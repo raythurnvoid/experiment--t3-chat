@@ -1,10 +1,11 @@
 import { describe, expect, test } from "vitest";
+import { files_chunk_exact_text } from "../server/files-plain-text-chunking.ts";
 import { api, internal } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
 import { access_control_db_ensure_role_assignment } from "./access_control.ts";
 import { files_nodes_create_yjs_snapshot_update_from_text } from "./files_nodes_content.ts";
 import { r2_create_asset_key } from "./r2_assets.ts";
-import { test_convex, test_mocks_fill_db_with } from "./setup.test.ts";
+import { test_hydrate_text_pages, test_convex, test_mocks_fill_db_with } from "./setup.test.ts";
 import { files_chunk_markdown } from "../server/files-markdown-chunking-mastra.ts";
 import { files_INITIAL_CONTENT, files_ROOT_ID, files_get_utf8_byte_size } from "../shared/files.ts";
 
@@ -78,7 +79,7 @@ async function fixture() {
 	const readFileDocs = () =>
 		t.run(async (ctx) => ({
 			nodes: await ctx.db.query("files_nodes").collect(),
-			chunks: await ctx.db.query("files_text_chunks").collect(),
+			chunks: await test_hydrate_text_pages(ctx.db, await ctx.db.query("files_text_chunks").collect()),
 			plainChunks: await ctx.db.query("files_plain_text_chunks").collect(),
 			stats: await ctx.db.query("file_stats").collect(),
 			yjsSnapshots: await ctx.db.query("files_yjs_snapshots").collect(),
@@ -177,12 +178,12 @@ describe("create_file_node", () => {
 			sourceKind: "committed",
 			yjsSequence: 0,
 		};
-		expect(state.chunks[0]).toMatchObject({ ...contentScope, ...position, textChunk });
+		expect(state.chunks[0]).toMatchObject({ ...contentScope, ...files_chunk_exact_text(textChunk)[0] });
 		expect(state.plainChunks[0]).toMatchObject({
 			...contentScope,
 			...position,
 			plainTextChunk,
-			textChunkId: state.chunks[0]!._id,
+			contentHeadId: node.contentHeadId,
 			hasChunkAbove: false,
 			hasChunkBelow: false,
 		});

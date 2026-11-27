@@ -11,12 +11,6 @@ import { files_saved_content_db_get_head } from "./files-saved-content-head.ts";
 import { files_content_retention_db_index_uses_head } from "./files-content-retention.ts";
 
 const WRITES = Symbol("files_content_heads");
-const migrationWriters = new WeakSet<object>();
-
-export function files_content_heads_db_enter_exact_migration(ctx: MutationCtx) {
-	const writes = Reflect.get(ctx.db, WRITES) as object;
-	migrationWriters.add(writes);
-}
 const OWNER_TABLES = new Set<TableNames>([
 	"files_nodes",
 	"files_move_cohort_content",
@@ -57,6 +51,28 @@ const HEADER_FIELDS = [
 
 type Head = Doc<"files_saved_content_heads">;
 type Fields = Record<string, unknown>;
+// A Move or Save can copy a header that the field stripper has not reached yet.
+function omit_exact_migration_fields(table: TableNames, fields: Fields): Fields {
+	if (table === "files_move_cohort_items" && fields.afterProposal)
+		return {
+			...fields,
+			afterProposal: omit_exact_migration_fields("files_pending_updates", fields.afterProposal as Fields),
+		};
+	const keys =
+		table === "files_pending_updates"
+			? ["pagedTextRevision", "migratedTextRevision", "exactMigration"]
+			: table === "files_saved_content_heads"
+				? ["pageLayout", "exactMigration"]
+				: table === "files_text_chunks"
+					? ["pageLayout"]
+					: table === "files_text_bodies"
+						? ["auditHeaderId"]
+						: [];
+	if (!keys.some((key) => fields[key] !== undefined)) return fields;
+	const next = { ...fields };
+	for (const key of keys) if (key in next) next[key] = undefined;
+	return next;
+}
 type ContentWrites = {
 	db: MutationCtx["db"];
 	runMutation: MutationCtx["runMutation"];
@@ -82,18 +98,15 @@ function has_content(table: TableNames, doc: ContentDoc) {
 	);
 }
 
-type TextPage<T> = T extends unknown ? Omit<T, "textChunk" | "textId" | "pageLayout"> & { textChunk: string } : never;
+type TextPage<T> = T extends unknown ? Omit<T, "textId"> & { textChunk: string } : never;
 
 export async function files_content_heads_db_insert_text_page(
 	db: MutationCtx["db"],
 	page: TextPage<WithoutSystemFields<Doc<"files_text_chunks">>>,
-	pageLayout: true | "migration" = true,
 ) {
 	const { textChunk, ...fields } = page;
 	const textId = await db.insert("files_text_bodies", { text: textChunk });
-	const headerId = await db.insert("files_text_chunks", { ...fields, pageLayout, textId });
-	await db.patch("files_text_bodies", textId, { auditHeaderId: headerId });
-	return headerId;
+	return await db.insert("files_text_chunks", { ...fields, textId });
 }
 
 function header(node: Doc<"files_nodes"> | Doc<"files_saved_places">) {
@@ -164,39 +177,6 @@ export function files_content_heads_db_for_head(ctx: MutationCtx, head: Head): M
 
 export function files_content_heads_db_wrap(ctx: MutationCtx): ContentWrites {
 	const raw = ctx.db;
-	async function restartAudit() {
-		const audit = await raw.query("files_exact_migration_audit").first();
-		if (audit && audit.phase !== -5)
-			await raw.patch("files_exact_migration_audit", audit._id, {
-				phase: -5,
-				cursor: null,
-				rows: 0,
-				headers: 0,
-				bodies: 0,
-			});
-	}
-	async function noteLegacyLink(table: TableNames, fields: Fields) {
-		const link =
-			table === "files_plain_text_chunks"
-				? fields.textChunkId
-				: table === "files_index_candidates"
-					? (fields.value as Fields | undefined)?.textChunkId
-					: undefined;
-		if (!link) return;
-		if (!(await raw.get("files_text_chunks", link as Id<"files_text_chunks">)))
-			throw Error("Legacy search source is missing.");
-		await restartAudit();
-	}
-	async function invalidateExact(row: Doc<"files_text_chunks"> | null) {
-		if (row?.pageLayout === true) return;
-		if (row?.sourceKind === "pending") {
-			const owner = await raw.get("files_pending_updates", row.pendingUpdateId);
-			if (owner?.exactMigration) await raw.patch("files_pending_updates", owner._id, { exactMigration: undefined });
-		} else if (row?.contentHeadId) {
-			const owner = await raw.get("files_saved_content_heads", row.contentHeadId);
-			if (owner?.exactMigration) await raw.patch("files_saved_content_heads", owner._id, { exactMigration: undefined });
-		}
-	}
 	const pinned = new Map<Id<"files_saved_content_heads">, Head>();
 	const stagedInserts = new WeakSet<Fields>();
 	const dirty = new Set<Id<"files_nodes">>();
@@ -282,7 +262,6 @@ export function files_content_heads_db_wrap(ctx: MutationCtx): ContentWrites {
 						.unique();
 					const { lastSequenceId: _id, ...sequence } = content.afterSequence ?? { lastSequenceId: null };
 					after = await raw.insert("files_saved_content_heads", {
-						pageLayout: true,
 						organizationId: node.organizationId,
 						workspaceId: node.workspaceId,
 						fileNodeId: node._id,
@@ -465,12 +444,8 @@ export function files_content_heads_db_wrap(ctx: MutationCtx): ContentWrites {
 			if (property === WRITES) return writes;
 			if (property === "insert")
 				return async (table: TableNames, value: Fields) => {
-					if (table === "files_plain_text_chunks" || table === "files_index_candidates")
-						await noteLegacyLink(table, value);
-					if (table === "files_text_chunks" && value.pageLayout === undefined) await restartAudit();
-					if ((table === "files_pending_updates" || table === "files_saved_content_heads") && "exactMigration" in value)
-						value = { ...value, exactMigration: undefined };
 					const changesOwner = OWNER_TABLES.has(table);
+					value = omit_exact_migration_fields(table, value);
 					if (changesOwner) forget_reads();
 					let id: Id<TableNames>;
 					try {
@@ -481,7 +456,6 @@ export function files_content_heads_db_wrap(ctx: MutationCtx): ContentWrites {
 					if (table === "files_nodes" && value.kind === "file") {
 						const node = (await raw.get("files_nodes", id as Id<"files_nodes">))!;
 						const headId = await raw.insert("files_saved_content_heads", {
-							pageLayout: true,
 							organizationId: node.organizationId,
 							workspaceId: node.workspaceId,
 							fileNodeId: node._id,
@@ -497,8 +471,6 @@ export function files_content_heads_db_wrap(ctx: MutationCtx): ContentWrites {
 					}
 					if (CONTENT_TABLES.has(table)) await tag(table, id, value as ContentDoc, true);
 					else await sync_doc(table, id, true);
-					if (table === "files_text_chunks" && value.pageLayout !== true && !migrationWriters.has(writes))
-						await invalidateExact(await raw.get(table, id as Id<"files_text_chunks">));
 					return id;
 				};
 			if (property === "patch" || property === "replace" || property === "delete")
@@ -513,32 +485,8 @@ export function files_content_heads_db_wrap(ctx: MutationCtx): ContentWrites {
 					}
 					const table = args[0] as TableNames;
 					const id = args[1] as Id<TableNames>;
+					if (property !== "delete") args[2] = omit_exact_migration_fields(table, args[2] as Fields);
 					const patch = property === "delete" ? null : (args[2] as Fields);
-					if (patch && (table === "files_plain_text_chunks" || table === "files_index_candidates"))
-						await noteLegacyLink(table, patch);
-					const oldPage = table === "files_text_chunks" ? await raw.get(table, id as Id<"files_text_chunks">) : null;
-					if (!migrationWriters.has(writes)) {
-						if (table === "files_text_chunks") {
-							await invalidateExact(oldPage);
-							// A change of owner must invalidate both snapshots.
-							if (patch && ("pendingUpdateId" in patch || "contentHeadId" in patch || property === "replace")) {
-								for (const [key, ownerTable] of [
-									["pendingUpdateId", "files_pending_updates"],
-									["contentHeadId", "files_saved_content_heads"],
-								] as const) {
-									const ownerId = patch[key] as Id<typeof ownerTable> | undefined;
-									if (ownerId && (await raw.get(ownerTable, ownerId))?.exactMigration)
-										await raw.patch(ownerTable, ownerId, { exactMigration: undefined });
-								}
-							}
-						}
-						if (
-							(table === "files_pending_updates" || table === "files_saved_content_heads") &&
-							patch &&
-							"exactMigration" in patch
-						)
-							args[2] = { ...patch, exactMigration: undefined };
-					}
 					const changesOwner = OWNER_TABLES.has(table);
 					const write = async () => {
 						if (changesOwner) forget_reads();
@@ -555,12 +503,8 @@ export function files_content_heads_db_wrap(ctx: MutationCtx): ContentWrites {
 					)
 						return await write();
 					if (table === "files_text_chunks" && property === "delete") {
-						if (oldPage?.textId) {
-							const body = await raw.get("files_text_bodies", oldPage.textId);
-							if (!body || (body.auditHeaderId && body.auditHeaderId !== oldPage._id))
-								throw Error("Exact body has a different owner.");
-							await raw.delete("files_text_bodies", oldPage.textId);
-						}
+						const page = await raw.get(table, id as Id<"files_text_chunks">);
+						if (page) await raw.delete("files_text_bodies", page.textId);
 					}
 					// Deleted content needs no new ownership tag.
 					if (CONTENT_TABLES.has(table) && property === "delete") return await write();
@@ -571,7 +515,7 @@ export function files_content_heads_db_wrap(ctx: MutationCtx): ContentWrites {
 						!("moveCohortId" in patch!)
 					)
 						return await write();
-					const old = table === "files_text_chunks" ? oldPage : await raw.get<TableNames>(table, id);
+					const old = await raw.get(table, id);
 					if (old && CONTENT_TABLES.has(table)) {
 						// Promotion keeps the same owner when it clears the Move tag.
 						const contentHeadId = await tag(table, id, old as ContentDoc);

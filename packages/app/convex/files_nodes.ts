@@ -1400,7 +1400,7 @@ export async function files_nodes_db_delete_subtree_batch(
 			continue;
 		}
 
-		const remainingTextChunks = args.batchSize - deletedCount;
+		const remainingTextChunks = Math.max(1, Math.floor((args.batchSize - deletedCount) / 2));
 		let textChunks = await ctx.db
 			.query("files_text_chunks")
 			.withIndex("by_organization_workspace_fileNode_chunkIndex", (q) =>
@@ -1420,10 +1420,9 @@ export async function files_nodes_db_delete_subtree_batch(
 				.take(remainingTextChunks);
 		}
 		for (const chunk of textChunks) {
-			const count = chunk.textId ? 2 : 1;
-			if (deletedCount + count > args.batchSize) return { done: false, deletedCount };
+			if (deletedCount + 2 > args.batchSize) return { done: false, deletedCount };
 			await ctx.db.delete("files_text_chunks", chunk._id);
-			deletedCount += count;
+			deletedCount += 2;
 		}
 		if (textChunks.length > 0) {
 			continue;
@@ -5207,11 +5206,7 @@ export const read_committed_file_chunks_line_range = internalQuery({
 				return { usable: true as const, nodeId: source.nodeId, content: "", moreLines: false };
 			}
 			// Seek to the first requested line. Its first character may be in an earlier page.
-			// Legacy Markdown can count the empty line after its final newline.
-			const lastLine = last.textChunk?.endsWith("\n")
-				? last.lineStart + last.textChunk.slice(0, -1).split("\n").length - 1
-				: last.lineEnd;
-			const startLine = Math.max(1, lastLine - maxLines + 1);
+			const startLine = Math.max(1, last.lineEnd - maxLines + 1);
 			const tailChunks = [];
 			let length = 0;
 			for await (const chunk of files_saved_content_db_text_chunks(ctx.db, { ...scope, startLine })) {
@@ -6551,47 +6546,10 @@ export type files_nodes_match_plain_text_file_lines_Result =
 
 // #endregion match
 
-async function db_legacy_search_snippet(ctx: QueryCtx, chunk: Doc<"files_plain_text_chunks">, savedOnly: boolean) {
-	const exact = chunk.textChunkId ? await ctx.db.get("files_text_chunks", chunk.textChunkId) : null;
-	if (savedOnly && !exact) return null;
-	if (
-		!exact ||
-		exact.organizationId !== chunk.organizationId ||
-		exact.workspaceId !== chunk.workspaceId ||
-		(exact.sourceKind === "committed"
-			? chunk.sourceKind !== "committed" || exact.fileNodeId !== chunk.fileNodeId
-			: chunk.sourceKind !== "pending" ||
-				exact.userId !== chunk.userId ||
-				exact.pendingUpdateId !== chunk.pendingUpdateId ||
-				exact.proposalRevision !== chunk.proposalRevision ||
-				exact.target.kind !== chunk.target.kind ||
-				exact.target.id !== chunk.target.id)
-	) {
-		const errorMessage = "Search chunk lost its exact text";
-		const errorData = { chunkId: chunk._id, textChunkId: chunk.textChunkId };
-		console.error(errorMessage, errorData);
-		throw should_never_happen(errorMessage, errorData);
-	}
-	// The saved-only reader has checked the hit against the current file. The source must match too.
-	if (
-		savedOnly &&
-		(exact.sourceKind !== "committed" ||
-			chunk.sourceKind !== "committed" ||
-			!chunk.contentHeadId ||
-			exact.contentHeadId !== chunk.contentHeadId)
-	)
-		return null;
-	return (await files_saved_content_db_hydrate_text_chunk(ctx.db, exact)).textChunk;
-}
-
-function db_search_snippet_reader(ctx: QueryCtx) {
+function db_search_snippet_reader(ctx: QueryCtx, savedOnly = false) {
 	const bodies = new Map<Id<"files_text_bodies">, Promise<string>>();
 	const heads = new Map<Id<"files_saved_content_heads">, Promise<Doc<"files_saved_content_heads"> | null>>();
-	return async (
-		chunk: Doc<"files_plain_text_chunks">,
-		proposal?: Doc<"files_pending_updates"> | null,
-		savedOnly = false,
-	) => {
+	return async (chunk: Doc<"files_plain_text_chunks">, proposal?: Doc<"files_pending_updates"> | null) => {
 		let head: Doc<"files_saved_content_heads"> | null = null;
 		if (chunk.sourceKind === "committed" && chunk.contentHeadId) {
 			let read = heads.get(chunk.contentHeadId);
@@ -6601,8 +6559,6 @@ function db_search_snippet_reader(ctx: QueryCtx) {
 			}
 			head = await read;
 		}
-		// The migration verifies this particular link before switching its snippet to offsets.
-		if (chunk.textChunkId) return await db_legacy_search_snippet(ctx, chunk, savedOnly);
 		const source =
 			chunk.sourceKind === "committed"
 				? head && { nodeId: chunk.fileNodeId, head }
@@ -6857,11 +6813,11 @@ export const text_search_files = internalQuery({
 		const items = [];
 		const rawPrefix = args.pathPrefix?.trim();
 		const pathPrefix = rawPrefix && rawPrefix !== "/" ? `/${rawPrefix.replace(/^\/+|\/+$/gu, "")}/` : null;
-		const snippet = db_search_snippet_reader(ctx);
+		const snippet = db_search_snippet_reader(ctx, args.savedOnly);
 		for (const searchChunk of result.page) {
 			const entry = await reader.resolveDocument(searchChunk);
 			const visible = entry && (!pathPrefix || entry.path.startsWith(pathPrefix));
-			const textChunk = visible ? await snippet(searchChunk, entry.pendingUpdate, args.savedOnly) : null;
+			const textChunk = visible ? await snippet(searchChunk, entry.pendingUpdate) : null;
 			// A search page cannot stop part way, because its cursor covers the whole page. So the action
 			// reads the same cursor again with fewer rows.
 			if (reader.exhausted || files_pending_overlay_list_over_budget(await ctx.meta.getTransactionMetrics()))

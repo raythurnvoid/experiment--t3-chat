@@ -28,6 +28,7 @@ import {
 	files_nodes_db_fill_text_node_content,
 } from "./files_nodes_content.ts";
 import {
+	test_hydrate_text_pages,
 	test_convex,
 	test_drain_billing_usage_event_outbox,
 	test_create_saved_text_file,
@@ -1814,7 +1815,7 @@ describe("external/system mount text materialization (Phase D)", () => {
 				asset,
 				mountFolder,
 				docsFolder,
-				textChunks,
+				textChunks: await test_hydrate_text_pages(ctx.db, textChunks),
 				plainTextChunks,
 				metadataDocs,
 				yjsSnapshots,

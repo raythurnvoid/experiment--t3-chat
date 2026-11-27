@@ -341,9 +341,9 @@ test("pending scope pages follow the latest saved path and archive state without
 	expect(repaired.chunks.length).toBeGreaterThan(4);
 	expect(repaired.metadata.length).toBeGreaterThan(4);
 	expect(
-		repaired.chunks.map((doc) => doc.textChunkId),
+		repaired.chunks.map(({ _id, _creationTime, ...fields }) => fields),
 		"the rename keeps the exact source of each pending search hit",
-	).toEqual(original.chunks.map((doc) => doc.textChunkId));
+	).toEqual(original.chunks.map(({ _id, _creationTime, ...fields }) => fields));
 	expect(
 		repaired.metadata.every((doc) => doc.path === repaired.node.path && doc.treePath === repaired.node.treePath),
 		"all pending metadata docs follow the latest saved path",

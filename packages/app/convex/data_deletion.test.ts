@@ -33,7 +33,7 @@ import { r2, r2_confirmed_object_delete } from "./r2_client.ts";
 import { r2_PUT_MAY_ARRIVE_MARGIN_MS, r2_create_asset_key } from "./r2_assets.ts";
 import { files_private_storage_db_reserve } from "./files_private_storage.ts";
 import { files_db_insert_pending_update, files_ROOT_ID } from "../server/files.ts";
-import { files_content_heads_db_wrap } from "../server/files-content-heads.ts";
+import { files_content_heads_db_insert_text_page, files_content_heads_db_wrap } from "../server/files-content-heads.ts";
 import { files_sort_text_key } from "../shared/files-sort.ts";
 import { files_subtree_ops_db_start_rebuild } from "./files_subtree_ops_rebuild.ts";
 import { files_pending_review_facts_db_get_state } from "../server/files-pending-review-facts.ts";
@@ -786,7 +786,7 @@ async function data_deletion_test_seed_workspace_content_bulk(
 			yjsLastSequenceId,
 			textKind: "rich_text",
 		});
-		const textChunkId = await ctx.db.insert("files_text_chunks", {
+		await files_content_heads_db_insert_text_page(ctx.db, {
 			organizationId: args.organizationId,
 			workspaceId: args.workspaceId,
 			fileNodeId,
@@ -807,7 +807,6 @@ async function data_deletion_test_seed_workspace_content_bulk(
 				fileNodeId,
 				sourceKind: "committed",
 				yjsSequence: 1,
-				textChunkId,
 				chunkIndex: 0,
 				plainTextChunk: `${args.tag} ${i}`,
 				startIndex: 0,
@@ -876,7 +875,7 @@ async function data_deletion_test_seed_workspace_content_bulk(
 				size: files_get_utf8_byte_size(`# pending ${i}`),
 				updatedAt: Date.now(),
 			});
-			const pendingTextChunkId = await ctx.db.insert("files_text_chunks", {
+			await files_content_heads_db_insert_text_page(ctx.db, {
 				organizationId: args.organizationId,
 				workspaceId: args.workspaceId,
 				sourceKind: "pending",
@@ -900,7 +899,6 @@ async function data_deletion_test_seed_workspace_content_bulk(
 				sourceKind: "pending",
 				userId: args.userId,
 				pendingUpdateId,
-				textChunkId: pendingTextChunkId,
 				chunkIndex: 0,
 				plainTextChunk: `pending ${i}`,
 				startIndex: 0,
@@ -8810,7 +8808,7 @@ describe("finalize_user_deletion_data", () => {
 					expiresAt: now + 4 * 60 * 60 * 1000,
 				});
 				for (let chunkIndex = 0; chunkIndex < 2; chunkIndex += 1) {
-					await ctx.db.insert("files_text_chunks", {
+					await files_content_heads_db_insert_text_page(ctx.db, {
 						organizationId: user.defaultOrganizationId,
 						workspaceId: user.defaultWorkspaceId,
 						target: { kind: "saved", id: nodeId },

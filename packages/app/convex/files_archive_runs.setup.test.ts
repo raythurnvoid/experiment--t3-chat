@@ -4,7 +4,7 @@ import { api, internal } from "./_generated/api.js";
 import type { Doc, Id } from "./_generated/dataModel.js";
 import { activities_db_require_by_source_id, activities_is_active } from "./activities_db.ts";
 import { test_convex, test_finish_saved_scope_jobs, test_mocks, test_mocks_fill_db_with } from "./setup.test.ts";
-import { files_content_heads_db_wrap } from "../server/files-content-heads.ts";
+import { files_content_heads_db_insert_text_page, files_content_heads_db_wrap } from "../server/files-content-heads.ts";
 import { files_sort_text_key } from "../shared/files-sort.ts";
 
 export async function fixture(options: Parameters<typeof test_convex>[0] = { transactionLimits: true }) {
@@ -91,7 +91,7 @@ export async function seed_tree(f: Fixture, args: { name: string; folderCount: n
 				const path = `${folderPath}/${name}`;
 				const fileNodeId = await insert_node({ parentId: folderId, name, kind: "file", path });
 				fileIds.push(fileNodeId);
-				const textChunkId = await ctx.db.insert("files_text_chunks", {
+				await files_content_heads_db_insert_text_page(ctx.db, {
 					organizationId: f.db.organizationId,
 					workspaceId: f.db.workspaceId,
 					fileNodeId,
@@ -111,7 +111,6 @@ export async function seed_tree(f: Fixture, args: { name: string; folderCount: n
 					fileNodeId,
 					sourceKind: "committed",
 					yjsSequence: 1,
-					textChunkId,
 					chunkIndex: 0,
 					plainTextChunk: name,
 					startIndex: 0,

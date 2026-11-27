@@ -62,7 +62,6 @@ import { files_nodes_db_hard_delete_node } from "./files_nodes.ts";
 import { db_get_file_content_materialization_db_state } from "./files_nodes_db.ts";
 import { files_compute_wc_counts, files_nodes_db_upsert_file_stats } from "./files_nodes_create_db.ts";
 import { files_content_heads_db_insert_text_page } from "../server/files-content-heads.ts";
-import { files_saved_content_db_get_head } from "../server/files-saved-content-head.ts";
 import { files_chunk_exact_text } from "../server/files-plain-text-chunking.ts";
 import { files_index_db_request } from "../server/files-index.ts";
 import {
@@ -859,9 +858,6 @@ async function db_finalize_editable_text_file_node_from_r2_assets(
 	// Store only the exact text here, like Save and materialization. The background index worker
 	// builds the search chunks and the frontmatter docs in pages, so over-cap frontmatter cannot
 	// throw inside the infinite-retry conversion workpool.
-	const head = await files_saved_content_db_get_head(ctx.db, args.fileNodeId);
-	if (!head) throw should_never_happen("Upload conversion has no saved head", { fileNodeId: args.fileNodeId });
-	if (head.pageLayout !== true) await ctx.db.patch("files_saved_content_heads", head._id, { pageLayout: true });
 	await Promise.all(
 		files_chunk_exact_text(args.text).map((page) =>
 			files_content_heads_db_insert_text_page(ctx.db, {

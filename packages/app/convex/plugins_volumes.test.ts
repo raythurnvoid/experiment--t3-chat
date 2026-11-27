@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { crypto_sha256_hex } from "../server/crypto-utils.ts";
 import { files_ROOT_ID, files_get_utf8_byte_size } from "../server/files.ts";
 import { files_chunk_plain_text } from "../server/files-plain-text-chunking.ts";
-import { files_content_heads_db_wrap } from "../server/files-content-heads.ts";
+import { files_content_heads_db_insert_text_page, files_content_heads_db_wrap } from "../server/files-content-heads.ts";
 import { files_sort_text_key } from "../shared/files-sort.ts";
 import { users_SYSTEM_AUTHOR } from "../shared/users.ts";
 import { api, internal } from "./_generated/api.js";
@@ -12,6 +12,7 @@ import { files_nodes_db_create_node_recursively_at_path } from "./files_nodes_cr
 import { files_nodes_db_insert_file_content_docs } from "./files_nodes_create.ts";
 import { r2 } from "./r2_client.ts";
 import {
+	test_hydrate_text_pages,
 	test_convex,
 	test_create_saved_text_file,
 	test_meta_search,
@@ -232,7 +233,7 @@ async function create_volume_fixture() {
 		await ctx.db.patch("files_nodes", nodeId, { assetId, statsId });
 		const chunks = files_chunk_plain_text(volume_text);
 		for (const [index, { textChunk, ...chunk }] of chunks.entries()) {
-			const textChunkId = await ctx.db.insert("files_text_chunks", {
+			await files_content_heads_db_insert_text_page(ctx.db, {
 				...scope,
 				fileNodeId: nodeId,
 				sourceKind: "committed",
@@ -249,7 +250,6 @@ async function create_volume_fixture() {
 				...chunk,
 				fileNodeId: nodeId,
 				sourceKind: "committed",
-				textChunkId,
 				hasChunkAbove: index > 0,
 				hasChunkBelow: index < chunks.length - 1,
 			});
@@ -884,12 +884,18 @@ describe("volume content storage", () => {
 			});
 			return {
 				node: await ctx.db.get("files_nodes", result._yay),
-				chunks: await ctx.db
-					.query("files_text_chunks")
-					.withIndex("by_organization_workspace_fileNode_chunkIndex", (q) =>
-						q.eq("organizationId", f.scope.organizationId).eq("workspaceId", f.volumeId).eq("fileNodeId", result._yay),
-					)
-					.collect(),
+				chunks: await test_hydrate_text_pages(
+					ctx.db,
+					await ctx.db
+						.query("files_text_chunks")
+						.withIndex("by_organization_workspace_fileNode_chunkIndex", (q) =>
+							q
+								.eq("organizationId", f.scope.organizationId)
+								.eq("workspaceId", f.volumeId)
+								.eq("fileNodeId", result._yay),
+						)
+						.collect(),
+				),
 			};
 		});
 		expect(created.node).toMatchObject({

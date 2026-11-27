@@ -222,12 +222,7 @@ import { files_visible_db_create_reader } from "./files_visible_db.ts";
 import { ai_chat_workspaces_db_authorize_file_scope } from "./ai_chat_workspaces.ts";
 import { files_db_resolve_scope } from "./files_scopes.ts";
 import { crypto_sha256_hex } from "../server/crypto-utils.ts";
-import { files_chunk_markdown_bounds } from "../server/files-markdown-chunking-mastra.ts";
-import {
-	files_chunk_exact_text,
-	files_chunk_plain_text,
-	files_exact_text_stage_batch,
-} from "../server/files-plain-text-chunking.ts";
+import { files_chunk_exact_text, files_exact_text_stage_batch } from "../server/files-plain-text-chunking.ts";
 import { files_content_sources_action_prepare } from "./files_content_sources.ts";
 import {
 	files_nodes_db_hand_unpublished_assets_to_deletion_ledger,
@@ -289,7 +284,6 @@ async function db_begin_content_replacement(
 		throw should_never_happen("Prepared source does not match its file", { nodeId: node._id });
 	const values = {
 		...fields,
-		pageLayout: prepared ? prepared.pageLayout : (true as const),
 		statsId: prepared?.statsId ?? null,
 		yjsContentHeadId: previous.yjsContentHeadId,
 	};
@@ -5078,7 +5072,6 @@ async function action_replace_file_content(
 		requestId: args.requestId,
 		requestHash: await crypto_sha256_hex(text),
 		textByteSize,
-		pageLayout: true,
 	});
 	if (begun._nay) return begun;
 	const { request, head } = begun._yay;
@@ -5104,26 +5097,20 @@ async function action_replace_file_content(
 				contentType: files_editable_text_content_type_of(head.contentType) ?? "application/octet-stream",
 			}),
 			(async () => {
-				// Resume pre-cutover requests with the same chunk numbering they already staged.
-				const chunks = head.pageLayout
-					? Result({ _yay: files_chunk_exact_text(text) })
-					: head.textKind === "rich_text"
-						? await files_chunk_markdown_bounds(text)
-						: Result({ _yay: files_chunk_plain_text(text) });
-				if (chunks._nay) return Result({ _nay: { message: chunks._nay.message } });
+				const chunks = files_chunk_exact_text(text);
 				const stage = { saveId: request._id, generation: progress.generation };
 				let nextChunkIndex = progress.nextChunkIndex;
-				while (nextChunkIndex < chunks._yay.length) {
+				while (nextChunkIndex < chunks.length) {
 					const page = await ctx.runMutation(internal.files_content_saves.stage_page, {
 						...stage,
 						firstChunkIndex: nextChunkIndex,
-						chunks: files_exact_text_stage_batch(chunks._yay, nextChunkIndex, stage),
+						chunks: files_exact_text_stage_batch(chunks, nextChunkIndex, stage),
 					});
 					if (page._nay) return page;
 					if (page._yay === -1) break;
 					nextChunkIndex = page._yay;
 				}
-				return Result({ _yay: chunks._yay.length });
+				return Result({ _yay: chunks.length });
 			})(),
 		]);
 		if (upload.status === "rejected") throw upload.reason;

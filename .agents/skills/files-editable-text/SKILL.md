@@ -515,7 +515,9 @@ repeats access and policy checks, chunks content, and publishes all file docs in
 It shares the database helpers in `files_nodes_create_db` with folder creation and the public API.
 Keep membership and write-access queries separate so their cached results remain reusable.
 
-Exact content uses `files_text_chunks.textChunk` for both document shapes. Search rows store the searchable plain text and link to the original snippet through `files_plain_text_chunks.textChunkId`. Search resolves the path and checks access before it reads that snippet.
+Both text shapes keep their exact source in pages of up to 16,000 UTF-16 code units. A `files_text_chunks` header holds line bounds, character offsets and an ID for its own `files_text_bodies` row. Reading those bodies in order preserves the original text, including CRLF. Deleting the header deletes its body in the same mutation.
+
+Search rows store plain text and the original character range. After the path and access checks, search reads that range from the hit's saved content head or the draft's current indexed revision and Move view. A hit can span two pages. The index can still serve a previous saved head while the next Save is indexing.
 
 # Public Link Reader
 
@@ -523,8 +525,8 @@ Exact content uses `files_text_chunks.textChunk` for both document shapes. Searc
 (`packages/app/convex/files_share_links.ts`, `get_share_link_view`). For editable text it follows
 these rules.
 
-- It reads only committed text. `files_saved_content_db_text_chunks` selects the file's saved
-  content head and reads its `files_text_chunks` through `by_contentHead_yjsSeq_chunk`. It joins
+- It reads only committed text. `files_saved_content_db_text_headers` selects the file's saved
+  content head through `by_contentHead_yjsSeq_chunk`. The public reader counts each header and body read. It joins
   them with `files_merge_contiguous_chunks`. It never reads pending chunks, proposal branches,
   unsaved editor text, or the live Yjs head, and it never asks for materialization. So a
   collaborative file shows its last materialized text, usually a few seconds behind live typing. A

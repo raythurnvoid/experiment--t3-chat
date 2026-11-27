@@ -13,6 +13,7 @@ import { files_db_yjs_push_update } from "../convex/files_nodes.ts";
 import { db_insert_file_text_content } from "../convex/files_nodes_create.ts";
 import { r2_confirmed_object_delete } from "../convex/r2_client.ts";
 import {
+	test_hydrate_text_pages,
 	test_save_file_pending_update,
 	test_finish_pending_update_run,
 	test_convex,
@@ -35,7 +36,7 @@ import {
 } from "../shared/files.ts";
 import { bash_run_command, bash_run_job } from "./bash.ts";
 import { bash_READ_INLINE_MAX_BYTES } from "./bash-utils.ts";
-import { files_content_heads_db_wrap } from "./files-content-heads.ts";
+import { files_content_heads_db_insert_text_page, files_content_heads_db_wrap } from "./files-content-heads.ts";
 
 export const test_db_files_mount = "/home/cloud-usr/w/personal/home";
 export const function_name_of = (ref: unknown) => {
@@ -414,7 +415,7 @@ export async function seed_organization_node(args: {
 			await ctx.db.patch("files_text_chunks", second._id, { startIndex: second.startIndex + 1 });
 		} else {
 			const first = chunks[0];
-			await ctx.db.insert("files_text_chunks", {
+			await files_content_heads_db_insert_text_page(ctx.db, {
 				organizationId: scope.organizationId,
 				workspaceId: scope.workspaceId,
 				fileNodeId: fileId,
@@ -1054,7 +1055,7 @@ export async function read_committed_text(
 			.query("files_text_chunks")
 			.withIndex("by_contentHead_yjsSeq_chunk", (q) => q.eq("contentHeadId", node.contentHeadId!))
 			.collect();
-		return chunks
+		return (await test_hydrate_text_pages(ctx.db, chunks))
 			.sort((left, right) => left.chunkIndex - right.chunkIndex)
 			.map((chunk) => chunk.textChunk)
 			.join("");

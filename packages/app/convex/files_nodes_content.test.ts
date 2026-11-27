@@ -3,6 +3,7 @@ import { getFunctionName } from "convex/server";
 import { applyUpdate, Doc as YjsDoc, encodeStateAsUpdate, encodeStateVector } from "yjs";
 import { api, internal } from "./_generated/api.js";
 import {
+	test_hydrate_text_pages,
 	test_convex,
 	test_create_saved_text_file,
 	test_finish_file_index,
@@ -73,7 +74,7 @@ describe("public private text Save", () => {
 					collaborationEnabled,
 				});
 				const chunks = await ctx.db.query("files_text_chunks").collect();
-				expect(chunks.map((chunk) => chunk.textChunk).join("")).toBe(text);
+				expect((await test_hydrate_text_pages(ctx.db, chunks)).map((chunk) => chunk.textChunk).join("")).toBe(text);
 				expect(await ctx.db.query("files_snapshots").collect()).toMatchObject([
 					{ fileNodeId: result._yay.target.id, assetId: node!.assetId },
 				]);

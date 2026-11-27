@@ -450,7 +450,7 @@ export const owner_prefix_types = internalQuery({
 });
 
 export const pending_chunks = internalQuery({
-	args: { pendingUpdateId: v.id("files_pending_updates"), cursor: v.union(v.string(), v.null()) },
+	args: { pendingUpdateId: v.id("files_pending_updates"), cursor: v.null() },
 	returns: paginationResultValidator(doc(app_convex_schema, "files_plain_text_chunks")),
 	handler: async (ctx, args) => {
 		return await ctx.db
@@ -458,8 +458,7 @@ export const pending_chunks = internalQuery({
 			.withIndex("by_pendingUpdate_chunkIndex", (q) =>
 				q.eq("pendingUpdateId", args.pendingUpdateId).eq("moveView.cohortId", undefined).eq("moveView.view", undefined),
 			)
-			// A legacy worker can pass a cursor for the old index. Tagged docs already left this range.
-			.paginate({ cursor: null, numItems: PAGE_SIZE });
+			.paginate({ cursor: args.cursor, numItems: PAGE_SIZE });
 	},
 });
 

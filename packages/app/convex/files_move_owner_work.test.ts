@@ -1,7 +1,9 @@
+import { files_chunk_markdown_bounds } from "../server/files-markdown-chunking-mastra.ts";
+import { files_chunk_exact_text } from "../server/files-plain-text-chunking.ts";
 import { R2 } from "@convex-dev/r2";
 import { Workpool } from "@convex-dev/workpool";
-import { files_content_heads_db_insert_text_page } from "../server/files-content-heads.ts";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { files_content_heads_db_insert_text_page } from "../server/files-content-heads.ts";
 import { api, internal } from "./_generated/api.js";
 import type { ActionCtx, MutationCtx } from "./_generated/server.js";
 import type { Doc, Id } from "./_generated/dataModel.js";
@@ -371,26 +373,6 @@ async function pending_scope_docs(
 	}));
 }
 
-async function old_chunk_cursor(
-	f: Awaited<ReturnType<typeof native_pending_scope>>,
-	table: "files_text_chunks" | "files_plain_text_chunks",
-	pendingUpdateId: Id<"files_pending_updates">,
-) {
-	return await f.t.run(async (ctx) => {
-		const page = await ctx.db
-			.query(table)
-			.withIndex("by_pendingUpdate_chunkIndex", (q) =>
-				q.eq("pendingUpdateId", pendingUpdateId).eq("moveView.cohortId", undefined).eq("moveView.view", undefined),
-			)
-			.paginate({ cursor: null, numItems: 1 });
-		expect(page.isDone).toBe(false);
-		// The previous indexes had no revision field or exact page layout.
-		const fields = JSON.parse(page.continueCursor) as Array<string | null>;
-		fields.splice(3, table === "files_text_chunks" ? 2 : 1);
-		return JSON.stringify(fields);
-	});
-}
-
 test("public Move joins empty owner phases in one step", async () => {
 	const t = test_convex({ transactionLimits: true });
 	const db = await t.run((ctx) => test_mocks_fill_db_with.membership(ctx));
@@ -511,9 +493,6 @@ test("public Move seals unselected pending scope before the switch and keeps eac
 	const f = await native_pending_scope({ pauseBeforeInitialStep: true });
 	const originals = await Promise.all(f.proposals.map((proposal) => pending_scope_docs(f, proposal)));
 	const selectedChunks = new Map<Id<"files_pending_updates">, Id<"files_plain_text_chunks">[]>();
-	const firstProposal = f.proposals[0]!;
-	const oldPage = await old_chunk_cursor(f, "files_plain_text_chunks", firstProposal._id);
-	let resumed = false;
 	expect(
 		originals.every((docs) => docs.plain.length > 8 && docs.metadata.length > 8),
 		"native branches need several scope pages",
@@ -522,26 +501,6 @@ test("public Move seals unselected pending scope before the switch and keeps eac
 		const cohort = (await f.t.run((ctx) => ctx.db.get("files_move_cohorts", f.cohortId)))!;
 		if (cohort.workPhase === "publish") break;
 		expect(cohort.errorCode).toBeNull();
-		if (!resumed && (await pending_scope_docs(f, firstProposal, "before")).plain.length > 0) {
-			resumed = await f.t.run(async (ctx) => {
-				const ranges = await ctx.db
-					.query("files_move_work_ranges")
-					.withIndex("by_cohort_order", (q) => q.eq("cohortId", f.cohortId))
-					.collect();
-				for (const range of ranges) {
-					if (!range.cursor || !range.ownerWorkId || range.phase !== "stage") continue;
-					const position = JSON.parse(range.cursor) as { phase: string; page: string | null };
-					if (position.phase !== "pending_plain") continue;
-					const owner = await ctx.db.get("files_move_owner_work", range.ownerWorkId);
-					if (owner?.pendingUpdateId !== firstProposal._id) continue;
-					await ctx.db.patch("files_move_work_ranges", range._id, {
-						cursor: JSON.stringify({ ...position, page: oldPage }),
-					});
-					return true;
-				}
-				return false;
-			});
-		}
 		await f.t.action(internal.files_move_run.run, {
 			cohortId: f.cohortId,
 			step: cohort.step,
@@ -550,7 +509,6 @@ test("public Move seals unselected pending scope before the switch and keeps eac
 		});
 		if (pass === 999) throw new Error("Pending scope staging did not finish");
 	}
-	expect(resumed, "a partially staged Move resumes from its stored old-index page").toBe(true);
 	for (const [index, proposal] of f.proposals.entries()) {
 		const before = await pending_scope_docs(f, proposal, "before");
 		const after = await pending_scope_docs(f, proposal, "after");
@@ -582,8 +540,8 @@ test("public Move seals unselected pending scope before the switch and keeps eac
 		expect(
 			after.metadata.every((doc) => doc.path === "/target/source.md" && doc.treePath === "/target/source.md"),
 		).toBe(true);
-		expect(after.plain.map((doc) => "textChunkId" in doc && doc.textChunkId)).toEqual(
-			before.plain.map((doc) => "textChunkId" in doc && doc.textChunkId),
+		expect(after.plain.map(({ _id, _creationTime, moveView, ...fields }) => fields)).toEqual(
+			before.plain.map(({ _id, _creationTime, moveView, ...fields }) => fields),
 		);
 		const point = await f.t.run((ctx) =>
 			files_saved_content_collect(
@@ -802,9 +760,10 @@ test("an edit of a big draft drains its old chunks while a Move holds another fi
 			}),
 		).toEqual({ _yay: null });
 	}
-	// Each unit is one chunk: 300 chunks per table, more than the 128 that an edit deletes inline.
+	// More than 128 search chunks survive the inline edit cleanup.
 	await save(`x\n\n${"first body ".repeat(100)}\n\n`.repeat(300));
-	await save(`x\n\n${"later body ".repeat(100)}\n\n`.repeat(300));
+	const laterText = `x\n\n${"later body ".repeat(100)}\n\n`.repeat(300);
+	await save(laterText);
 	// Run the due drain jobs by hand, so the Move's own jobs do not run and it keeps the workspace.
 	for (let pass = 0; pass < 50; pass++) {
 		const job = await f.t.run(async (ctx) =>
@@ -842,9 +801,11 @@ test("an edit of a big draft drains its old chunks while a Move holds another fi
 	});
 	expect(slot?.cohortId, "the Move still holds the workspace").toBe(f.cohortId);
 	const current = files_pending_update_index_revision(proposal);
-	expect(
-		chunks.filter((chunk) => chunk.sourceKind === "pending" && chunk.proposalRevision === current).length,
-	).toBeGreaterThan(2 * 128);
+	const expectedSearch = await files_chunk_markdown_bounds(laterText);
+	if (expectedSearch._nay) throw new Error(expectedSearch._nay.message);
+	expect(expectedSearch._yay.length).toBeGreaterThan(128);
+	expect(chunks.filter((row) => "plainTextChunk" in row)).toHaveLength(expectedSearch._yay.length);
+	expect(chunks.filter((row) => "textId" in row)).toHaveLength(files_chunk_exact_text(laterText).length);
 	expect(
 		chunks.filter((chunk) => chunk.sourceKind !== "pending" || chunk.proposalRevision !== current),
 		"old chunks of a draft the Move does not hold drain at once",
@@ -1025,7 +986,7 @@ async function insert_old_pending_docs(
 			const { _id: _id, _creationTime: _time, ...fields } = doc;
 			const older = { ...fields, proposalRevision: fields.proposalRevision - 1 };
 			for (let index = 0; index < count; index++) {
-				if ("textId" in older && older.textId) {
+				if ("textId" in older) {
 					const body = (await ctx.db.get("files_text_bodies", older.textId))!;
 					ids.push(await files_content_heads_db_insert_text_page(ctx.db, { ...older, textChunk: body.text }));
 				} else ids.push(await ctx.db.insert(table, older as never));
@@ -1120,8 +1081,6 @@ test("after a Stop, the drain removes many old docs of a proposal the Move held"
 	const f = await native_pending_scope({ pauseBeforeInitialStep: true });
 	const proposal = f.proposals[0]!;
 	const original = await pending_scope_docs(f, proposal);
-	const exactPage = await old_chunk_cursor(f, "files_text_chunks", proposal._id);
-	const plainPage = await old_chunk_cursor(f, "files_plain_text_chunks", proposal._id);
 	// More old plain chunks than one drain page, and old docs in the tables before and after it.
 	const ids = await insert_old_pending_docs(f, proposal._id, {
 		files_text_chunks: 2,
@@ -1151,22 +1110,6 @@ test("after a Stop, the drain removes many old docs of a proposal the Move held"
 		{ _yay: null },
 	);
 	await test_finish_transfer_run(f.asUser, f.runId);
-	// Old queued calls may survive the Stop. Restart both reordered indexes.
-	for (const [tableIndex, cursor] of [
-		[undefined, exactPage],
-		[1, plainPage],
-	] as const)
-		await f.t.mutation(internal.files_pending_updates.drain_pending_update_docs, {
-			pendingUpdateId: proposal._id,
-			tableIndex,
-			cursor,
-		});
-	expect(
-		await f.t.run((ctx) => ctx.db.get("files_text_chunks", ids[0] as Id<"files_text_chunks">)),
-		"exact drain restarts",
-	).toBeNull();
-	const remaining = await read_old_pending_docs(f, proposal._id);
-	expect(remaining.length, "plain drain also deletes stale rows before its old cursor").toBeLessThan(600);
 	// Run only the drain jobs that are already scheduled, page by page.
 	for (let pass = 0; pass < 50; pass++) {
 		const job = await f.t.run(async (ctx) =>

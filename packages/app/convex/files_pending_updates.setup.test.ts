@@ -6,6 +6,7 @@ import { getFunctionName } from "convex/server";
 import { api, internal } from "./_generated/api.js";
 import type { ActionCtx } from "./_generated/server.js";
 import {
+	test_hydrate_text_pages,
 	test_save_file_pending_update,
 	test_finish_pending_update_run,
 	test_convex,
@@ -17,7 +18,6 @@ import type { Doc, Id } from "./_generated/dataModel.js";
 import { files_nodes_db_insert_file_content_docs } from "./files_nodes_create.ts";
 import { files_pending_overlay_list } from "../server/files-pending-overlay.ts";
 import { files_content_heads_db_insert_text_page, files_content_heads_db_wrap } from "../server/files-content-heads.ts";
-import { files_saved_content_db_hydrate_text_chunk } from "../server/files-saved-content.ts";
 import { files_saved_content_db_get_head } from "../server/files-saved-content-head.ts";
 import { files_metadata_maps_db_write } from "../server/files-metadata-maps.ts";
 import { r2_confirmed_object_delete } from "./r2_client.ts";
@@ -481,10 +481,9 @@ export async function read_committed_text(args: {
 	if (!head) throw new Error("Expected a saved file content head");
 	const chunks = await args.ctx.db
 		.query("files_text_chunks")
-		.withIndex("by_contentHead_yjsSeq_chunk", (q) => q.eq("contentHeadId", head._id).eq("pageLayout", head.pageLayout))
+		.withIndex("by_contentHead_yjsSeq_chunk", (q) => q.eq("contentHeadId", head._id))
 		.collect();
-	const pages = await Promise.all(chunks.map((chunk) => files_saved_content_db_hydrate_text_chunk(args.ctx.db, chunk)));
-	return pages.map((page) => page.textChunk).join("");
+	return (await test_hydrate_text_pages(args.ctx.db, chunks)).map((chunk) => chunk.textChunk).join("");
 }
 
 export async function read_file_yjs_snapshot_update(args: {
@@ -845,10 +844,11 @@ export async function list_pending_update_text_chunks(args: {
 	ctx: MutationCtx;
 	pendingUpdateId: Id<"files_pending_updates">;
 }) {
-	return await args.ctx.db
+	const headers = await args.ctx.db
 		.query("files_text_chunks")
 		.withIndex("by_pendingUpdate_chunkIndex", (q) => q.eq("pendingUpdateId", args.pendingUpdateId))
 		.collect();
+	return test_hydrate_text_pages(args.ctx.db, headers);
 }
 
 export async function list_pending_update_plain_text_chunks(args: {

@@ -141,9 +141,7 @@ export const start = internalMutation({
 		const lastChunk = head
 			? await ctx.db
 					.query("files_text_chunks")
-					.withIndex("by_contentHead_yjsSeq_chunk", (q) =>
-						q.eq("contentHeadId", head._id).eq("pageLayout", head.pageLayout),
-					)
+					.withIndex("by_contentHead_yjsSeq_chunk", (q) => q.eq("contentHeadId", head._id))
 					.order("desc")
 					.first()
 			: null;
@@ -202,24 +200,26 @@ export const read_input = internalQuery({
 
 export const read_text = internalQuery({
 	args: { ...guard_args, cursor: v.union(v.string(), v.null()) },
+	returns: v.null(),
+	// A bridge worker discards its partial text on null and asks advance to schedule the same step.
+	handler: () => null,
+});
+
+export const read_source_page = internalQuery({
+	args: { ...guard_args, cursor: v.union(v.string(), v.null()) },
 	returns: v.union(paginationResultValidator(v.object({ textChunk: v.string() })), v.null()),
 	handler: async (ctx, args) => {
 		const run = await current(ctx, args);
 		if (!run || run.phase !== "prepare_candidates" || !run.contentHeadId || !(await workspace_live(ctx, run)))
 			return null;
-		const head = await ctx.db.get("files_saved_content_heads", run.contentHeadId);
-		if (!head) throw should_never_happen("Index source is missing", { runId: run._id });
+		const headId = run.contentHeadId;
 		// Ten 16,000-unit pages contain at most 480,000 UTF-8 bytes.
 		const headers = await ctx.db
 			.query("files_text_chunks")
-			.withIndex("by_contentHead_yjsSeq_chunk", (q) =>
-				q.eq("contentHeadId", head._id).eq("pageLayout", head.pageLayout),
-			)
-			.paginate({ cursor: args.cursor, numItems: head.pageLayout ? 10 : 128, maximumBytesRead: PAGE_BYTES });
+			.withIndex("by_contentHead_yjsSeq_chunk", (q) => q.eq("contentHeadId", headId))
+			.paginate({ cursor: args.cursor, numItems: 10, maximumBytesRead: PAGE_BYTES });
 		const page = await Promise.all(
 			headers.page.map(async (header) => {
-				if (header.sourceKind !== "committed" || header.yjsSequence !== run.yjsSequence)
-					throw should_never_happen("Cannot index multiple saved text sequences", { headId: head._id });
 				const { textChunk } = await files_saved_content_db_hydrate_text_chunk(ctx.db, header);
 				return { textChunk };
 			}),
@@ -283,7 +283,7 @@ export const prepare_candidates = internalAction({
 			const text: string[] = [];
 			while (true) {
 				const page: PaginationResult<{ textChunk: string }> | null = await ctx.runQuery(
-					internal.files_index.read_text,
+					internal.files_index.read_source_page,
 					{ ...args, cursor },
 				);
 				if (!page) {
@@ -382,24 +382,6 @@ export const prepare_candidates = internalAction({
 			if (done) break;
 			position += page.length;
 		}
-		return null;
-	},
-});
-
-// Old actions and scheduled calls finish through the same guarded cancellation path.
-export const prepare_metadata = internalAction({
-	args: guard_args,
-	returns: v.null(),
-	handler: async (ctx, args): Promise<null> => await ctx.runMutation(internal.files_index.advance, args),
-});
-
-export const stage_metadata = internalMutation({
-	args: { ...guard_args, position: v.number(), done: v.boolean(), values: v.array(metadataCandidate.fields.value) },
-	returns: v.null(),
-	handler: async (ctx, args) => {
-		const run = await current(ctx, args);
-		if (run?.phase === "build_metadata")
-			await progress(ctx, run, { phase: "cleanup_candidates", aborting: true, cursor: null });
 		return null;
 	},
 });
@@ -687,11 +669,6 @@ export const advance = internalMutation({
 			return null;
 		}
 		switch (run.phase) {
-			case "build_text":
-			case "build_metadata":
-				// A pre-cutover run may have staged search rows with the old page layout.
-				await progress(ctx, run, { phase: "cleanup_candidates", aborting: true, cursor: null });
-				break;
 			case "prepare_candidates":
 				await schedule(ctx, run);
 				break;
@@ -785,17 +762,9 @@ export const recover = internalMutation({
 	returns: v.null(),
 	handler: async (ctx) => {
 		await ctx.scheduler.runAfter(0, internal.files_index.recover_requests, { cutoff: Date.now(), cursor: null });
-		const oldText = await ctx.db
-			.query("files_index_runs")
-			.withIndex("by_phase_nextAttemptAt", (q) => q.eq("phase", "build_text"))
-			.first();
-		const oldMetadata = await ctx.db
-			.query("files_index_runs")
-			.withIndex("by_phase_nextAttemptAt", (q) => q.eq("phase", "build_metadata"))
-			.first();
 		await ctx.scheduler.runAfter(0, internal.files_index.recover_page, {
 			cutoff: Date.now(),
-			phase: oldText ? "build_text" : oldMetadata ? "build_metadata" : "prepare_candidates",
+			phase: "prepare_candidates",
 			cursor: null,
 		});
 		return null;
@@ -832,8 +801,6 @@ export const recover_page = internalMutation({
 	returns: v.null(),
 	handler: async (ctx, args) => {
 		const phases = [
-			"build_text",
-			"build_metadata",
 			"prepare_candidates",
 			"ready",
 			"tag_text",

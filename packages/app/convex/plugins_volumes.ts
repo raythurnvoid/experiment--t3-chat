@@ -159,7 +159,7 @@ export async function plugins_volumes_db_drain_batch(
 		.take(Math.floor(batchSize / 2));
 	if (text.length > 0) {
 		for (const doc of text) await ctx.db.delete("files_text_chunks", doc._id);
-		return { done: false, deletedCount: text.reduce((count, row) => count + (row.textId ? 2 : 1), 0) };
+		return { done: false, deletedCount: text.length * 2 };
 	}
 	const metadata = await ctx.db
 		.query("files_metadata_docs")

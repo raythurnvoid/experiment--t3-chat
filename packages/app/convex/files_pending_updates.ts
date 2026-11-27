@@ -605,10 +605,6 @@ export async function files_pending_update_db_replace_chunks(
 			}),
 		),
 	);
-	await ctx.db.patch("files_pending_updates", args.pendingUpdateId, {
-		pagedTextRevision: args.proposalRevision,
-		exactMigration: undefined,
-	});
 
 	await Promise.all(
 		chunks._yay.map((chunk, index) =>

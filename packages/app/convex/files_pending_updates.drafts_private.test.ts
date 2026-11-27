@@ -1,6 +1,8 @@
 // Private draft tests: chains, folder replacement, names and storage, then collaboration-off, provenance,
 // chunk and expiry tests. Preparation and replacement tests are in files_pending_updates.drafts_replace.test.ts.
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { files_chunk_exact_text } from "../server/files-plain-text-chunking.ts";
+import { files_chunk_markdown } from "../server/files-markdown-chunking-mastra.ts";
 import { api, internal } from "./_generated/api.js";
 import {
 	test_save_file_pending_update,
@@ -2362,9 +2364,11 @@ describe("pending file chunk docs lifecycle", () => {
 		const firstPlainTextChunks = await t.run((ctx) =>
 			list_pending_update_plain_text_chunks({ ctx, pendingUpdateId: pendingRow._id }),
 		);
-		expect(firstTextChunks.length).toBeGreaterThan(0);
-		expect(firstPlainTextChunks).toHaveLength(firstTextChunks.length);
-		expect(firstTextChunks.map((chunk) => chunk.textChunk).join("\n")).toContain("Chunk needle one");
+		const expected = await files_chunk_markdown(firstMarkdown);
+		if (expected._nay) throw new Error(expected._nay.message);
+		expect(firstTextChunks).toMatchObject(files_chunk_exact_text(firstMarkdown));
+		expect(firstPlainTextChunks).toHaveLength(expected._yay.length);
+		expect(firstTextChunks.map((chunk) => chunk.textChunk).join("")).toBe(firstMarkdown);
 		expect(firstPlainTextChunks.map((chunk) => chunk.plainTextChunk).join("\n")).toContain("Chunk needle one");
 		expect(firstTextChunks[0]).toMatchObject({
 			organizationId: seeded.organizationId,
@@ -2386,10 +2390,10 @@ describe("pending file chunk docs lifecycle", () => {
 			sourceKind: "pending",
 			chunkIndex: 0,
 		});
-		expect(new Set(firstTextChunks.map((chunk) => chunk._id))).toContain(firstPlainTextChunks[0]?.textChunkId);
-		for (const chunk of firstPlainTextChunks) {
-			const textChunk = firstTextChunks.find((candidate) => candidate._id === chunk.textChunkId);
-			if (!textChunk) throw new Error("Expected linked text chunk");
+		for (const [index, chunk] of firstPlainTextChunks.entries()) {
+			const textChunk = expected._yay[index]!;
+			expect(firstMarkdown.slice(chunk.startIndex, chunk.endIndex)).toBe(textChunk.textChunk);
+			expect(chunk.plainTextChunk).toBe(textChunk.plainTextChunk);
 			expect(chunk).not.toHaveProperty("textChunk");
 			expect(chunk).toMatchObject({
 				startIndex: textChunk.startIndex,
@@ -2429,9 +2433,11 @@ describe("pending file chunk docs lifecycle", () => {
 		const secondPlainTextChunks = await t.run((ctx) =>
 			list_pending_update_plain_text_chunks({ ctx, pendingUpdateId: pendingRow._id }),
 		);
-		expect(secondTextChunks.length).toBeGreaterThan(0);
-		expect(secondPlainTextChunks).toHaveLength(secondTextChunks.length);
-		expect(secondTextChunks.map((chunk) => chunk.textChunk).join("\n")).toContain("Chunk needle two");
+		const secondExpected = await files_chunk_markdown(secondMarkdown);
+		if (secondExpected._nay) throw new Error(secondExpected._nay.message);
+		expect(secondTextChunks).toMatchObject(files_chunk_exact_text(secondMarkdown));
+		expect(secondPlainTextChunks).toHaveLength(secondExpected._yay.length);
+		expect(secondTextChunks.map((chunk) => chunk.textChunk).join("")).toBe(secondMarkdown);
 		expect(secondTextChunks.map((chunk) => chunk.textChunk).join("\n")).not.toContain("Chunk needle one");
 		expect(secondPlainTextChunks.map((chunk) => chunk.plainTextChunk).join("\n")).toContain("Chunk needle two");
 		expect(secondPlainTextChunks.map((chunk) => chunk.plainTextChunk).join("\n")).not.toContain("Chunk needle one");

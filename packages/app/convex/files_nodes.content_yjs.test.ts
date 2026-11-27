@@ -5,7 +5,8 @@ import { R2 } from "@convex-dev/r2";
 import { MockLanguageModelV3 } from "ai/test";
 import { afterEach, beforeEach, describe, expect, test as baseTest, vi, type MockInstance } from "vitest";
 import { applyUpdate, Doc as YjsDoc, encodeStateAsUpdate, encodeStateVector } from "yjs";
-import { Result } from "common/errors-as-values-utils.ts";
+import { files_nodes_db_insert_committed_text_chunks } from "./files_nodes_create_db.ts";
+import { files_chunk_exact_text } from "../server/files-plain-text-chunking.ts";
 import { api, internal } from "./_generated/api.js";
 import { files_db_yjs_push_update, files_line_range_from_text, files_tail_lines_from_text } from "./files_nodes.ts";
 import { files_nodes_db_insert_file_content_docs } from "./files_nodes_create.ts";
@@ -431,17 +432,11 @@ test("materialize_file_content preserves saved content when source chunking fail
 	});
 	const savedYjsBytes = r2Writes.get(before.yjsKey!);
 
-	const chunkMarkdownSpy = vi
-		.spyOn(await import("../server/files-markdown-chunking-mastra.ts"), "files_chunk_markdown_bounds")
-		.mockResolvedValueOnce(
-			Result({
-				_nay: {
-					name: "nay",
-					message: "Error while chunking markdown",
-					cause: new Error("Test chunking failure"),
-				},
-			}),
-		);
+	const chunkSpy = vi
+		.spyOn(await import("../server/files-plain-text-chunking.ts"), "files_chunk_exact_text")
+		.mockImplementationOnce(() => {
+			throw new Error("Test exact chunking failure");
+		});
 
 	await expect(
 		t.action(internal.files_nodes_content.materialize_file_content, {
@@ -451,8 +446,8 @@ test("materialize_file_content preserves saved content when source chunking fail
 			userId: db.userId,
 			targetSequence: pushResult._yay.newSequence,
 		}),
-	).resolves.toMatchObject({ _nay: { message: "Error while chunking markdown" } });
-	expect(chunkMarkdownSpy).toHaveBeenCalled();
+	).rejects.toThrow("Test exact chunking failure");
+	expect(chunkSpy).toHaveBeenCalled();
 
 	const after = await t.run(async (ctx) => {
 		const fileNode = await ctx.db.get("files_nodes", nodeId);
@@ -754,10 +749,9 @@ test("read_committed_file_chunks_line_range/stats match full-text slicing across
 	});
 	const r2Writes = test_setup_r2_capture();
 
-	// Long enough to materialize into several chunks (default maxChunkSize 1200), so reads exercise
-	// the cross-chunk seek + merge, not a single chunk.
+	// Make a two-page file so a range can cross the exact page boundary.
 	const paragraphs = Array.from(
-		{ length: 40 },
+		{ length: 240 },
 		(_, i) =>
 			`Paragraph ${i + 1} carries searchable words alpha-${i} beta gamma delta epsilon zeta eta theta${i === 0 ? " 🙂" : ""}.`,
 	);
@@ -811,7 +805,7 @@ test("read_committed_file_chunks_line_range/stats match full-text slicing across
 		throw new Error("Expected committed markdown to be stored in R2");
 	}
 	// Guard the test is meaningful: the document really spans multiple chunks.
-	expect(chunkCount).toBeGreaterThan(1);
+	expect(chunkCount).toBe(2);
 
 	const totalLines = committed.split("\n").length;
 	const readRange = (args: { startLine: number; maxLines: number; fromEnd?: boolean }) => {
@@ -832,7 +826,7 @@ test("read_committed_file_chunks_line_range/stats match full-text slicing across
 	// final lines — each must equal slicing the full committed text.
 	for (const [startLine, maxLines] of [
 		[1, 5],
-		[41, 6],
+		[files_chunk_exact_text(committed)[0]!.lineEnd - 1, 6],
 		[Math.max(1, totalLines - 3), 10],
 	] as const) {
 		const result = await readRange({ startLine, maxLines });
@@ -1041,7 +1035,7 @@ test("match_text_file_lines and match_plain_text_file_lines query committed and 
 		"outputneedle-01",
 		...Array.from({ length: 25 }, (_, lineIndex) => `group-1-after-${lineIndex + 1}`),
 		...Array.from({ length: 154 }, (_, index) =>
-			index % 2 === 0 ? `outputneedle-dense-${index + 1}` : `dense-filler-${index + 1}`,
+			index % 2 === 0 ? `outputneedle-dense-${index + 1}` : `dense-filler-${index + 1}${" filler".repeat(32)}`,
 		),
 	].join("\n");
 	const cappedOutputNodeId = await test_materialize_markdown_file({
@@ -1261,43 +1255,13 @@ async function test_insert_committed_external_markdown(args: {
 		});
 		await ctx.db.patch("files_nodes", nodeId, { assetId, statsId });
 		// Committed chunks with yjsSequence OMITTED: external rows are addressed by node id alone.
-		const textChunkIds = await Promise.all(
-			chunks._yay.map((chunk) =>
-				ctx.db.insert("files_text_chunks", {
-					organizationId: organizations_GLOBAL_ORGANIZATION_ID,
-					workspaceId: organizations_GLOBAL_GITHUB_WORKSPACE_ID,
-					fileNodeId: nodeId,
-					sourceKind: "committed",
-					chunkIndex: chunk.chunkIndex,
-					textChunk: chunk.textChunk,
-					startIndex: chunk.startIndex,
-					endIndex: chunk.endIndex,
-					lineStart: chunk.lineStart,
-					lineEnd: chunk.lineEnd,
-					chunkFlags: chunk.chunkFlags,
-				}),
-			),
-		);
-		await Promise.all(
-			chunks._yay.map((chunk, index) =>
-				ctx.db.insert("files_plain_text_chunks", {
-					organizationId: organizations_GLOBAL_ORGANIZATION_ID,
-					workspaceId: organizations_GLOBAL_GITHUB_WORKSPACE_ID,
-					fileNodeId: nodeId,
-					sourceKind: "committed",
-					textChunkId: textChunkIds[index],
-					chunkIndex: chunk.chunkIndex,
-					plainTextChunk: chunk.plainTextChunk,
-					startIndex: chunk.startIndex,
-					endIndex: chunk.endIndex,
-					lineStart: chunk.lineStart,
-					lineEnd: chunk.lineEnd,
-					chunkFlags: chunk.chunkFlags,
-					hasChunkAbove: index > 0,
-					hasChunkBelow: index < chunks._yay.length - 1,
-				}),
-			),
-		);
+		await files_nodes_db_insert_committed_text_chunks(ctx, {
+			organizationId: organizations_GLOBAL_ORGANIZATION_ID,
+			workspaceId: organizations_GLOBAL_GITHUB_WORKSPACE_ID,
+			nodeId,
+			exactPages: files_chunk_exact_text(markdown),
+			chunks: chunks._yay,
+		});
 		return nodeId;
 	});
 }
@@ -1309,7 +1273,7 @@ test("external (reserved) scope reads committed chunks and R2 without Yjs, pendi
 	const r2Writes = test_setup_r2_capture();
 
 	const paragraphs = Array.from(
-		{ length: 50 },
+		{ length: 240 },
 		(_, i) =>
 			`External paragraph ${i + 1} carries words alpha-${i} beta gamma delta epsilon zeta eta theta${i === 0 ? " 🙂" : ""}.`,
 	);
@@ -1342,7 +1306,7 @@ test("external (reserved) scope reads committed chunks and R2 without Yjs, pendi
 			.collect()
 			.then((chunks) => chunks.length),
 	);
-	expect(chunkCount).toBeGreaterThan(1);
+	expect(chunkCount).toBe(2);
 
 	const readScope = {
 		organizationId: organizations_GLOBAL_ORGANIZATION_ID,
@@ -1391,7 +1355,7 @@ test("external (reserved) scope reads committed chunks and R2 without Yjs, pendi
 	};
 	for (const [startLine, maxLines] of [
 		[1, 5],
-		[20, 6],
+		[files_chunk_exact_text(markdown)[0]!.lineEnd - 1, 6],
 		[Math.max(1, totalLines - 3), 10],
 	] as const) {
 		const result = await readRange({ startLine, maxLines });
@@ -1434,7 +1398,7 @@ test("external (reserved) scope reads committed chunks and R2 without Yjs, pendi
 	if (!markdownGrep) throw new Error("expected external markdown grep");
 	expect(markdownGrep.lines.map(({ lineNumber, line }) => ({ lineNumber, line }))).toEqual([
 		{ lineNumber: 3, line: "externalneedle one" },
-		{ lineNumber: 58, line: "externalneedle two" },
+		{ lineNumber: paragraphs.length + 8, line: "externalneedle two" },
 	]);
 
 	const plainGrep = await t.query(internal.files_nodes.match_plain_text_file_lines, {

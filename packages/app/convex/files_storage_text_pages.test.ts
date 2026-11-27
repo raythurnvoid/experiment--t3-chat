@@ -32,7 +32,7 @@ afterEach(() => {
 	vi.useRealTimers();
 });
 
-test("a draft snippet reads only its selected revision and physical layout", async () => {
+test("a draft snippet reads only its current revision", async () => {
 	const t = test_convex({ transactionLimits: true });
 	const scope = await t.run((ctx) => test_mocks_fill_db_with.membership(ctx));
 	const user = t.withIdentity({ issuer: "https://clerk.test", external_id: scope.userId });
@@ -50,7 +50,7 @@ test("a draft snippet reads only its selected revision and physical layout", asy
 	const hit = await t.run(async (ctx) => {
 		const row = (await ctx.db.query("files_plain_text_chunks").collect()).find((row) => row.sourceKind === "pending");
 		if (row?.sourceKind !== "pending") throw new Error("Expected a draft hit");
-		await ctx.db.patch("files_plain_text_chunks", row._id, { textChunkId: undefined, startIndex: 2, endIndex: 8 });
+		await ctx.db.patch("files_plain_text_chunks", row._id, { startIndex: 2, endIndex: 8 });
 		return row;
 	});
 	const raw = "**ol\r\nd**";
@@ -73,26 +73,17 @@ test("a draft snippet reads only its selected revision and physical layout", asy
 		};
 		for (const [index, text] of [raw.slice(0, 4), raw.slice(4)].entries()) {
 			const page = { ...fields, chunkIndex: index, startIndex: index ? 4 : 0, endIndex: index ? raw.length : 4 };
-			await files_content_heads_db_insert_text_page(
-				ctx.db,
-				{ ...page, proposalRevision: hit.proposalRevision, textChunk: text },
-				"migration",
-			);
 			await files_content_heads_db_insert_text_page(ctx.db, {
 				...page,
 				proposalRevision: hit.proposalRevision,
-				textChunk: "x".repeat(text.length),
+				textChunk: text,
 			});
-			await files_content_heads_db_insert_text_page(
-				ctx.db,
-				{ ...page, proposalRevision: hit.proposalRevision - 1, textChunk: "y".repeat(text.length) },
-				"migration",
-			);
+			await files_content_heads_db_insert_text_page(ctx.db, {
+				...page,
+				proposalRevision: hit.proposalRevision - 1,
+				textChunk: "y".repeat(text.length),
+			});
 		}
-		await ctx.db.patch("files_pending_updates", hit.pendingUpdateId, {
-			pagedTextRevision: undefined,
-			migratedTextRevision: hit.proposalRevision,
-		});
 	});
 	const search = () =>
 		user.query(internal.files_nodes.text_search_files, {
@@ -105,10 +96,6 @@ test("a draft snippet reads only its selected revision and physical layout", asy
 			cursor: null,
 		});
 	expect((await search()).items).toMatchObject([{ textChunk: raw.slice(2, 8) }]);
-	await t.run((ctx) =>
-		ctx.db.patch("files_pending_updates", hit.pendingUpdateId, { pagedTextRevision: hit.proposalRevision }),
-	);
-	expect((await search()).items).toMatchObject([{ textChunk: "xxxxxx" }]);
 });
 
 test("a draft search keeps its exact Markdown before and after a Move", async () => {
@@ -275,7 +262,6 @@ test("saved search and tail read exact Markdown across page boundaries", async (
 		const hit = (await ctx.db.query("files_plain_text_chunks").first())!;
 		if (hit.sourceKind !== "committed" || !hit.contentHeadId) throw new Error("Expected saved search");
 		await ctx.db.patch("files_plain_text_chunks", hit._id, {
-			textChunkId: undefined,
 			plainTextChunk: "needle",
 			startIndex,
 			endIndex,
@@ -305,7 +291,6 @@ test("saved search and tail read exact Markdown across page boundaries", async (
 				}),
 			);
 		}
-		await ctx.db.patch("files_saved_content_heads", head._id, { pageLayout: true });
 		return ids;
 	});
 	const read = await t.run((ctx) =>

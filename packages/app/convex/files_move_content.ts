@@ -146,7 +146,6 @@ async function db_input(ctx: MutationCtx, content: Doc<"files_move_cohort_conten
 type StageStep = {
 	// Each prepared text is read once per step, not once per page. `chunk_page` keeps its chunk bounds.
 	inputs: Partial<Record<"staged" | "unstaged", ReturnType<typeof db_input>>>;
-	pagedText?: boolean;
 };
 
 function content_shape(
@@ -201,10 +200,6 @@ async function db_stage_page(ctx: MutationCtx, args: Context, step: StageStep) {
 				: 0;
 	const input = (role: "staged" | "unstaged") => (step.inputs[role] ??= db_input(ctx, content, role));
 	const sourceHead = content.beforeHeadId ? await ctx.db.get("files_saved_content_heads", content.beforeHeadId) : null;
-	// A Move keeps the layout of its prepared after-head, including its saved and draft cursors.
-	const pagedText = (step.pagedText ??= content.afterHeadId
-		? (await ctx.db.get("files_saved_content_heads", content.afterHeadId))!.pageLayout !== undefined
-		: false);
 	const logOwnerId = sourceHead?.yjsContentHeadId ?? null;
 	// Each probe below uses the same range as its page.
 	const source_chunks = (table: "files_text_chunks" | "files_plain_text_chunks") =>
@@ -277,43 +272,6 @@ async function db_stage_page(ctx: MutationCtx, args: Context, step: StageStep) {
 			if (await metadata_docs(part).first()) break;
 			part++;
 		} else break;
-	}
-	if (!pagedText && (phase === "text" || (phase === "pending_text" && part >= 2))) {
-		const pending = phase === "pending_text";
-		const text = await input(pending ? "unstaged" : "staged");
-		if (text && shape.rootKind) {
-			const chunks = await chunk_page(content, text.text, shape.rootKind);
-			if (chunks._nay) return chunks;
-			const owner = pending
-				? {
-						sourceKind: "pending" as const,
-						userId: cohort.userId,
-						target: { kind: "saved" as const, id: content.nodeId },
-						pendingUpdateId: proposal._id,
-						proposalRevision: proposal.revision + 1,
-					}
-				: {
-						sourceKind: "committed" as const,
-						fileNodeId: content.nodeId,
-						yjsSequence: shape.collaborationEnabled ? nextSequence : undefined,
-					};
-			for (const { textChunk, plainTextChunk, ...range } of chunks._yay.chunks) {
-				const fields = { ...scope, ...owner, ...range, moveView: tag };
-				const textChunkId = await ctx.db.insert("files_text_chunks", { ...fields, textChunk });
-				await ctx.db.insert("files_plain_text_chunks", {
-					...fields,
-					textChunkId,
-					plainTextChunk,
-					archiveOperationId: node.archiveOperationId ?? undefined,
-					hasChunkAbove: range.chunkIndex > 0,
-					hasChunkBelow: range.chunkIndex + 1 < chunks._yay.totalChunkCount,
-				});
-			}
-			const next = content.nextChunkIndex + chunks._yay.chunks.length;
-			if (next < chunks._yay.totalChunkCount)
-				return await db_progress(ctx, content, phase, part, null, false, next, chunks._yay.chunkBounds);
-		}
-		return await db_progress(ctx, content, pending ? "metadata" : "updates", 0, null, false);
 	}
 	if (phase === "sources") {
 		if (part < 2) {
@@ -536,7 +494,6 @@ async function db_stage_page(ctx: MutationCtx, args: Context, step: StageStep) {
 		const afterProposal = db_after_proposal({
 			content,
 			proposal,
-			pagedText,
 			nextSequence,
 			pendingContentVersion: node.pendingContentVersion + (prepared.kind === "replacement" ? 1 : 0),
 			rootKind: shape.rootKind,
@@ -559,7 +516,7 @@ async function db_stage_page(ctx: MutationCtx, args: Context, step: StageStep) {
 		await ctx.db.patch("files_move_cohort_items", item._id, { afterProposal });
 		return await db_progress(ctx, content, "seal", 0, null, false);
 	}
-	return await db_seal(ctx, { content, cohort, proposal, node, afterPlaceId: record.afterPlaceId, pagedText });
+	return await db_seal(ctx, { content, cohort, proposal, node, afterPlaceId: record.afterPlaceId });
 }
 
 /**
@@ -618,7 +575,6 @@ export const advance_stage = internalMutation({
 function db_after_proposal(args: {
 	content: Doc<"files_move_cohort_content">;
 	proposal: Doc<"files_pending_updates">;
-	pagedText: boolean;
 	nextSequence: number;
 	pendingContentVersion: number;
 	rootKind: Doc<"files_nodes">["textKind"];
@@ -634,7 +590,6 @@ function db_after_proposal(args: {
 		...header,
 		target: { kind: "saved" as const, id: content.nodeId },
 		revision: proposal.revision + 1,
-		pagedTextRevision: args.pagedText && content.unstagedTextInputId ? proposal.revision + 1 : undefined,
 		createIntent: undefined,
 		preparation: undefined,
 		pendingMove: undefined,
@@ -681,7 +636,6 @@ async function db_seal(
 		proposal: Doc<"files_pending_updates">;
 		node: Doc<"files_nodes">;
 		afterPlaceId: Id<"files_saved_places">;
-		pagedText: boolean;
 	},
 ) {
 	const { content, cohort, proposal, node } = args;
@@ -902,7 +856,6 @@ async function db_seal(
 	const afterProposal = db_after_proposal({
 		content: { ...content, afterAssetId: assetId },
 		proposal,
-		pagedText: args.pagedText,
 		nextSequence: afterSequence?.lastSequence ?? 0,
 		pendingContentVersion,
 		rootKind: shape.rootKind,

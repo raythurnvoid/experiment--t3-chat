@@ -300,18 +300,13 @@ async function db_check_credits(args: {
 }
 
 // Bound both old reads/deletes and new chunk inserts. A replacement can be much smaller than its old file.
-function file_budget(args: { bytes: number; chunks: number; path: string; mayHaveOldPages?: boolean }) {
-	const { bytes, chunks, path, mayHaveOldPages } = args;
+function file_budget(args: { bytes: number; chunks: number; path: string }) {
+	const { bytes, chunks, path } = args;
 	// Two neighboring exact pages together hold at least 16,000 units.
 	const pages = bytes ? Math.ceil(bytes / 8_000) + 1 : 0;
-	const oldChunks = mayHaveOldPages ? chunks : 0;
 	return {
-		bytes:
-			(mayHaveOldPages ? 4 : 3) * bytes +
-			(chunks + oldChunks) * (1_200 + files_get_utf8_byte_size(path)) +
-			pages * 1_200 +
-			64_000,
-		documents: chunks + oldChunks + 2 * pages + 80,
+		bytes: 3 * bytes + chunks * (1_200 + files_get_utf8_byte_size(path)) + pages * 1_200 + 64_000,
+		documents: chunks + 2 * pages + 80,
 	};
 }
 function old_file_budget(node: Doc<"files_nodes"> | null) {
@@ -321,7 +316,6 @@ function old_file_budget(node: Doc<"files_nodes"> | null) {
 				bytes,
 				chunks: bytes === 0 ? 0 : Math.ceil(bytes / 600) + 2,
 				path: node.path,
-				mayHaveOldPages: true,
 			})
 		: { bytes: 0, documents: 0 };
 }

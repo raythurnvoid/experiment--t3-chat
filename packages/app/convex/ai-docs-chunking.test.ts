@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { files_chunk_markdown } from "../server/files-markdown-chunking-mastra.ts";
+import { files_chunk_exact_text } from "../server/files-plain-text-chunking.ts";
 import { api, internal } from "./_generated/api.js";
 import { mock_nodes_content_storage } from "./files_nodes_content.setup.test.ts";
 import {
+	test_hydrate_text_pages,
 	test_convex,
 	test_create_saved_text_file,
 	test_finish_file_index,
@@ -19,7 +22,7 @@ afterEach(() => {
 	vi.useRealTimers();
 });
 
-test("native Save replaces exact chunks and their linked search rows", async () => {
+test("native Save replaces exact chunks and their search rows", async () => {
 	const t = test_convex({ transactionLimits: true });
 	const db = await t.run((ctx) => test_mocks_fill_db_with.membership(ctx));
 	const asUser = t.withIdentity({ issuer: "https://clerk.test", external_id: db.userId });
@@ -70,15 +73,20 @@ test("native Save replaces exact chunks and their linked search rows", async () 
 				.withIndex("by_contentHead_yjsSeq_chunk", (q) => q.eq("contentHeadId", previousHeadId))
 				.collect(),
 		).toEqual([]);
-		expect(textChunks.map((chunk) => chunk.textChunk).join("")).toBe(freshText);
-		expect(plainTextChunks.length).toBeGreaterThan(0);
+		expect(await test_hydrate_text_pages(ctx.db, textChunks)).toMatchObject(files_chunk_exact_text(freshText));
+		const expected = await files_chunk_markdown(freshText);
+		if (expected._nay) throw new Error(expected._nay.message);
+		expect(plainTextChunks).toHaveLength(expected._yay.length);
 		expect(textChunks.every((chunk) => chunk.startIndex >= 0 && chunk.endIndex > chunk.startIndex)).toBe(true);
-		for (const chunk of plainTextChunks) {
-			const textChunk = textChunks.find((candidate) => candidate._id === chunk.textChunkId);
-			if (!textChunk) throw new Error("Expected linked text chunk");
+		for (const [index, chunk] of plainTextChunks.entries()) {
+			const textChunk = expected._yay[index]!;
+			expect(freshText.slice(chunk.startIndex, chunk.endIndex)).toBe(textChunk.textChunk);
+			expect(chunk.plainTextChunk).toBe(textChunk.plainTextChunk);
 			expect(chunk).not.toHaveProperty("textChunk");
 			expect(chunk).not.toHaveProperty("path");
 			expect(chunk).toMatchObject({
+				sourceKind: "committed",
+				contentHeadId: node.contentHeadId,
 				startIndex: textChunk.startIndex,
 				endIndex: textChunk.endIndex,
 				lineStart: textChunk.lineStart,

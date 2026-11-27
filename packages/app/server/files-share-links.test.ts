@@ -1,6 +1,7 @@
 import { R2 } from "@convex-dev/r2";
 import { Workpool } from "@convex-dev/workpool";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { files_content_heads_db_insert_text_page } from "./files-content-heads.ts";
 import { api } from "../convex/_generated/api.js";
 import { test_create_saved_placement_fixture as fixture } from "./files-saved-placement.test-fixtures.ts";
 
@@ -94,7 +95,7 @@ test("the public token reads the selected content head once during preparation",
 		const selectedHeadId = await ctx.db.insert("files_saved_content_heads", headFields);
 		await ctx.db.patch("files_nodes", f.nodeId, { contentHeadId: selectedHeadId });
 		const { _id: _id, _creationTime: _time, ...fields } = chunk;
-		await ctx.db.insert("files_text_chunks", {
+		await files_content_heads_db_insert_text_page(ctx.db, {
 			...fields,
 			contentHeadId: selectedHeadId,
 			moveView: { cohortId: f.cohortId, view: "before" },

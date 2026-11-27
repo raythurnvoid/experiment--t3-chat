@@ -3,8 +3,11 @@
 import { RateLimiter } from "@convex-dev/rate-limiter";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { FunctionReturnType } from "convex/server";
+import { files_chunk_markdown_bounds } from "../server/files-markdown-chunking-mastra.ts";
+import { files_chunk_exact_text } from "../server/files-plain-text-chunking.ts";
 import { api, internal } from "./_generated/api.js";
 import {
+	test_hydrate_text_pages,
 	test_save_file_pending_update,
 	test_finish_pending_update_run,
 	test_convex,
@@ -129,19 +132,22 @@ describe("save_file_pending_update", () => {
 				.unique(),
 		);
 		if (!receipt) throw new Error("Expected the published file");
-		const chunks = await t.run((ctx) =>
-			ctx.db
-				.query("files_text_chunks")
-				.withIndex("by_organization_workspace_fileNode_chunkIndex", (q) =>
-					q
-						.eq("organizationId", draft.organizationId)
-						.eq("workspaceId", draft.workspaceId)
-						.eq("fileNodeId", receipt.savedNodeId),
-				)
-				.collect(),
+		const chunks = await t.run(async (ctx) =>
+			test_hydrate_text_pages(
+				ctx.db,
+				await ctx.db
+					.query("files_text_chunks")
+					.withIndex("by_organization_workspace_fileNode_chunkIndex", (q) =>
+						q
+							.eq("organizationId", draft.organizationId)
+							.eq("workspaceId", draft.workspaceId)
+							.eq("fileNodeId", receipt.savedNodeId),
+					)
+					.collect(),
+			),
 		);
 		expect(chunks.map((chunk) => chunk.textChunk).join(""), "Paged Save keeps the exact accepted text").toBe(accepted);
-		expect(chunks.length, "This Save crosses the eight-chunk page boundary").toBeGreaterThan(8);
+		expect(chunks).toMatchObject(files_chunk_exact_text(accepted));
 		const pendingChunks = await t.run((ctx) =>
 			list_pending_update_text_chunks({ ctx, pendingUpdateId: draft.pendingUpdateId }),
 		);
@@ -149,17 +155,24 @@ describe("save_file_pending_update", () => {
 			expect(pendingChunks.map((chunk) => chunk.textChunk).join(""), "Paged Save keeps the exact remaining draft").toBe(
 				remaining,
 			);
-			expect(pendingChunks.length).toBeGreaterThan(8);
+			expect(pendingChunks).toMatchObject(files_chunk_exact_text(remaining));
 			const proposal = await t.run((ctx) => ctx.db.get("files_pending_updates", draft.pendingUpdateId));
 			if (!proposal) throw new Error("Expected the remaining draft");
 			expect(
 				(await t.run((ctx) => read_pending_row_markdown_state({ ctx, pendingUpdate: proposal }))).unstagedMarkdown,
 			).toBe(remaining);
 		} else expect(pendingChunks).toEqual([]);
+		const expected = [];
+		for (const text of partial ? [accepted, remaining] : [accepted]) {
+			const bounds = await files_chunk_markdown_bounds(text);
+			if (bounds._nay) throw new Error(bounds._nay.message);
+			expect(bounds._yay.length, "Search conversion crosses the eight-chunk batch").toBeGreaterThan(8);
+			expected.push(...bounds._yay.map((chunk) => chunk.textChunk));
+		}
 		expect(
 			conversion.mock.calls.flatMap(([args]) => args.markdownList),
 			"Save converts each accepted and remaining Markdown chunk once across its native pages",
-		).toEqual([...chunks, ...pendingChunks].map((chunk) => chunk.textChunk));
+		).toEqual(expected);
 	});
 
 	test("save_file_pending_update returns Not found when there is no pending doc", async () => {

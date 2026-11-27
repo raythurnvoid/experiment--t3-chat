@@ -6,7 +6,7 @@ import { files_get_utf8_byte_size } from "../shared/files.ts";
  * so plain-text and markdown chunks have comparable granularity for the search index.
  */
 const MAX_CHUNK_SIZE = 1200;
-export const EXACT_PAGE_SIZE = 16_000;
+const EXACT_PAGE_SIZE = 16_000;
 
 export type files_plain_text_chunk = {
 	chunkIndex: number;
@@ -35,11 +35,7 @@ export function files_exact_text_stage_batch(
 ) {
 	const batch = [];
 	let size = files_get_utf8_byte_size(JSON.stringify({ ...args, firstChunkIndex, chunks: [] }));
-	for (const { chunkIndex, startIndex, endIndex, lineStart, lineEnd, chunkFlags, textChunk } of pages.slice(
-		firstChunkIndex,
-		firstChunkIndex + 100,
-	)) {
-		const page = { chunkIndex, startIndex, endIndex, lineStart, lineEnd, chunkFlags, textChunk };
+	for (const page of pages.slice(firstChunkIndex, firstChunkIndex + 100)) {
 		size += files_get_utf8_byte_size(JSON.stringify(page)) + (batch.length ? 1 : 0);
 		if (size > 1024 * 1024) break;
 		batch.push(page);

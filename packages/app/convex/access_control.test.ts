@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { files_nodes_db_insert_committed_text_chunks } from "./files_nodes_create_db.ts";
+import { files_chunk_exact_text } from "../server/files-plain-text-chunking.ts";
 import { api, components, internal } from "./_generated/api.js";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server.js";
@@ -6122,45 +6124,14 @@ describe("file sharing", () => {
 				readOnlyDecisionId: null,
 				archiveOperationId: null,
 			});
-			const textChunkIds = await Promise.all(
-				chunks._yay.map((chunk) =>
-					ctx.db.insert("files_text_chunks", {
-						organizationId: fixture.organizationId,
-						workspaceId,
-						fileNodeId,
-						sourceKind: "committed",
-						yjsSequence: 0,
-						chunkIndex: chunk.chunkIndex,
-						textChunk: chunk.textChunk,
-						startIndex: chunk.startIndex,
-						endIndex: chunk.endIndex,
-						lineStart: chunk.lineStart,
-						lineEnd: chunk.lineEnd,
-						chunkFlags: chunk.chunkFlags,
-					}),
-				),
-			);
-			await Promise.all(
-				chunks._yay.map((chunk, index) =>
-					ctx.db.insert("files_plain_text_chunks", {
-						organizationId: fixture.organizationId,
-						workspaceId,
-						fileNodeId,
-						sourceKind: "committed",
-						yjsSequence: 0,
-						textChunkId: textChunkIds[index]!,
-						chunkIndex: chunk.chunkIndex,
-						plainTextChunk: chunk.plainTextChunk,
-						startIndex: chunk.startIndex,
-						endIndex: chunk.endIndex,
-						lineStart: chunk.lineStart,
-						lineEnd: chunk.lineEnd,
-						chunkFlags: chunk.chunkFlags,
-						hasChunkAbove: index > 0,
-						hasChunkBelow: index < chunks._yay.length - 1,
-					}),
-				),
-			);
+			await files_nodes_db_insert_committed_text_chunks(ctx, {
+				organizationId: fixture.organizationId,
+				workspaceId,
+				nodeId: fileNodeId,
+				yjsSequence: 0,
+				exactPages: files_chunk_exact_text(args.markdown),
+				chunks: chunks._yay,
+			});
 
 			return fileNodeId;
 		});
@@ -9040,45 +9011,14 @@ describe("file sharing", () => {
 				textKind: "rich_text",
 			});
 
-			const textChunkIds = await Promise.all(
-				chunks._yay.map((chunk) =>
-					ctx.db.insert("files_text_chunks", {
-						organizationId: fixture.organizationId,
-						workspaceId: fixture.defaultWorkspaceId,
-						fileNodeId,
-						sourceKind: "committed",
-						yjsSequence: 0,
-						chunkIndex: chunk.chunkIndex,
-						textChunk: chunk.textChunk,
-						startIndex: chunk.startIndex,
-						endIndex: chunk.endIndex,
-						lineStart: chunk.lineStart,
-						lineEnd: chunk.lineEnd,
-						chunkFlags: chunk.chunkFlags,
-					}),
-				),
-			);
-			await Promise.all(
-				chunks._yay.map((chunk, index) =>
-					ctx.db.insert("files_plain_text_chunks", {
-						organizationId: fixture.organizationId,
-						workspaceId: fixture.defaultWorkspaceId,
-						fileNodeId,
-						sourceKind: "committed",
-						yjsSequence: 0,
-						textChunkId: textChunkIds[index]!,
-						chunkIndex: chunk.chunkIndex,
-						plainTextChunk: chunk.plainTextChunk,
-						startIndex: chunk.startIndex,
-						endIndex: chunk.endIndex,
-						lineStart: chunk.lineStart,
-						lineEnd: chunk.lineEnd,
-						chunkFlags: chunk.chunkFlags,
-						hasChunkAbove: index > 0,
-						hasChunkBelow: index < chunks._yay.length - 1,
-					}),
-				),
-			);
+			await files_nodes_db_insert_committed_text_chunks(ctx, {
+				organizationId: fixture.organizationId,
+				workspaceId: fixture.defaultWorkspaceId,
+				nodeId: fileNodeId,
+				yjsSequence: 0,
+				exactPages: files_chunk_exact_text(markdown),
+				chunks: chunks._yay,
+			});
 
 			return fileNodeId;
 		});

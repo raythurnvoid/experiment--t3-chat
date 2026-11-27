@@ -789,7 +789,7 @@ async function db_purge_organization_workspace_content_batch(
 			.take(Math.max(1, Math.floor(batchSize / 2)));
 		if (textChunks.length > 0) {
 			await Promise.all(textChunks.map((doc) => ctx.db.delete("files_text_chunks", doc._id)));
-			return { done: false, deletedCount: textChunks.reduce((count, row) => count + (row.textId ? 2 : 1), 0) };
+			return { done: false, deletedCount: textChunks.length * 2 };
 		}
 
 		const metadataDocs = await ctx.db
@@ -1429,7 +1429,7 @@ async function db_purge_organization_workspace_content_batch(
 		.take(Math.max(1, Math.floor(batchSize / 2)));
 	if (textChunks.length > 0) {
 		await Promise.all(textChunks.map((doc) => ctx.db.delete("files_text_chunks", doc._id)));
-		return { done: false, deletedCount: textChunks.reduce((count, row) => count + (row.textId ? 2 : 1), 0) };
+		return { done: false, deletedCount: textChunks.length * 2 };
 	}
 
 	const yjsSnapshots = await ctx.db
@@ -3083,7 +3083,7 @@ async function db_drain_user_pending_updates_batch(ctx: MutationCtx, args: { use
 		.take(Math.max(1, Math.floor(args.batchSize / 2)));
 	if (textChunks.length > 0) {
 		await Promise.all(textChunks.map((doc) => ctx.db.delete("files_text_chunks", doc._id)));
-		return { done: false, deletedCount: textChunks.reduce((count, row) => count + (row.textId ? 2 : 1), 0) };
+		return { done: false, deletedCount: textChunks.length * 2 };
 	}
 
 	const metadataDocs = await ctx.db

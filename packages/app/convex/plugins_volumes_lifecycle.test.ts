@@ -1,5 +1,6 @@
 import { R2 } from "@convex-dev/r2";
 import { afterEach, beforeEach, describe, expect, test as baseTest, vi, type MockInstance } from "vitest";
+import { files_content_heads_db_wrap, files_content_heads_db_insert_text_page } from "../server/files-content-heads.ts";
 import { api, components, internal } from "./_generated/api.js";
 import type { Doc, Id } from "./_generated/dataModel.js";
 import type { MutationCtx } from "./_generated/server.js";
@@ -112,6 +113,7 @@ async function seed_generation(
 		fileCount: number;
 	},
 ) {
+	ctx = { ...ctx, db: files_content_heads_db_wrap(ctx).db };
 	const now = Date.now();
 	const generationId = await ctx.db.insert("plugins_volume_generations", {
 		organizationId: args.organizationId,
@@ -184,10 +186,9 @@ async function seed_generation(
 			lineEnd: 1,
 			chunkFlags: 0,
 		};
-		const textChunkId = await ctx.db.insert("files_text_chunks", { ...chunks, textChunk: "{}" });
+		await files_content_heads_db_insert_text_page(ctx.db, { ...chunks, textChunk: "{}" });
 		await ctx.db.insert("files_plain_text_chunks", {
 			...chunks,
-			textChunkId,
 			plainTextChunk: "{}",
 			hasChunkAbove: false,
 			hasChunkBelow: false,

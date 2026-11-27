@@ -4,10 +4,7 @@ import type { QueryCtx } from "../convex/_generated/server.js";
 import { should_never_happen } from "../shared/shared-utils.ts";
 import { files_saved_content_db_get_head } from "./files-saved-content-head.ts";
 import { files_saved_index_db_get_view } from "./files-saved-index.ts";
-import {
-	files_saved_placement_db_get_proposal,
-	type files_saved_placement_FixedView,
-} from "./files-saved-placement.ts";
+import type { files_saved_placement_FixedView } from "./files-saved-placement.ts";
 
 type Scope = Pick<Doc<"files_nodes">, "organizationId" | "workspaceId">;
 type Source =
@@ -135,34 +132,25 @@ export async function* files_saved_content_db_text_headers(db: QueryCtx["db"], a
 				? db
 						.query("files_text_chunks")
 						.withIndex("by_contentHead_lineEnd_chunk", (q) =>
-							q.eq("contentHeadId", head._id).eq("pageLayout", head.pageLayout).gte("lineEnd", args.startLine!),
+							q.eq("contentHeadId", head._id).gte("lineEnd", args.startLine!),
 						)
 				: args.startIndex !== undefined
 					? db
 							.query("files_text_chunks")
 							.withIndex("by_contentHead_endIndex_chunk", (q) =>
-								q.eq("contentHeadId", head._id).eq("pageLayout", head.pageLayout).gte("endIndex", args.startIndex!),
+								q.eq("contentHeadId", head._id).gte("endIndex", args.startIndex!),
 							)
 					: db.query("files_text_chunks").withIndex("by_contentHead_yjsSeq_chunk", (q) => {
-							const source = q.eq("contentHeadId", head._id).eq("pageLayout", head.pageLayout);
+							const source = q.eq("contentHeadId", head._id);
 							return args.yjsSequence === undefined ? source : source.eq("yjsSequence", args.yjsSequence);
 						});
 		yield* chunks.order(order);
 		return;
 	}
-	const proposal =
-		args.proposal ?? (await files_saved_placement_db_get_proposal(db, args.pendingUpdateId, args.fixedView));
-	if (!proposal || proposal.organizationId !== args.organizationId || proposal.workspaceId !== args.workspaceId) return;
-	const layout =
-		proposal.pagedTextRevision === args.proposalRevision
-			? true
-			: proposal.migratedTextRevision === args.proposalRevision
-				? "migration"
-				: undefined;
 	const tags = await files_saved_content_db_get_tags(db, {
 		pendingUpdateId: args.pendingUpdateId,
 		fixedView: args.fixedView,
-		proposal,
+		proposal: args.proposal,
 	});
 	const sources = tags.map((tag) => {
 		const chunks =
@@ -175,7 +163,6 @@ export async function* files_saved_content_db_text_headers(db: QueryCtx["db"], a
 								.eq("moveView.cohortId", tag?.cohortId)
 								.eq("moveView.view", tag?.view)
 								.eq("proposalRevision", args.proposalRevision)
-								.eq("pageLayout", layout)
 								.gte("lineEnd", args.startLine!),
 						)
 				: args.startIndex !== undefined
@@ -187,7 +174,6 @@ export async function* files_saved_content_db_text_headers(db: QueryCtx["db"], a
 									.eq("moveView.cohortId", tag?.cohortId)
 									.eq("moveView.view", tag?.view)
 									.eq("proposalRevision", args.proposalRevision)
-									.eq("pageLayout", layout)
 									.gte("endIndex", args.startIndex!),
 							)
 					: db
@@ -197,8 +183,7 @@ export async function* files_saved_content_db_text_headers(db: QueryCtx["db"], a
 									.eq("pendingUpdateId", args.pendingUpdateId)
 									.eq("moveView.cohortId", tag?.cohortId)
 									.eq("moveView.view", tag?.view)
-									.eq("proposalRevision", args.proposalRevision)
-									.eq("pageLayout", layout),
+									.eq("proposalRevision", args.proposalRevision),
 							);
 		return chunks.order(order);
 	});
@@ -219,10 +204,6 @@ export async function files_saved_content_db_hydrate_text_chunk(
 	header: Doc<"files_text_chunks">,
 	bodies?: Map<Id<"files_text_bodies">, Promise<string>>,
 ) {
-	if (!header.textId) {
-		if (header.textChunk === undefined) throw should_never_happen("Exact text header has no body", { id: header._id });
-		return { ...header, textChunk: header.textChunk };
-	}
 	let text = bodies?.get(header.textId);
 	if (!text) {
 		text = db.get("files_text_bodies", header.textId).then((body) => {

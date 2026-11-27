@@ -408,9 +408,9 @@ async function db_prepare_share_link_view(ctx: QueryCtx, token: string) {
 			}),
 		)) {
 			if (chunk.sourceKind !== "committed") continue;
-			if (chunk.textId) reads_reserve({ reads, calls: 1, docs: 1 });
+			reads_reserve({ reads, calls: 1, docs: 1 });
 			const hydrated = await files_saved_content_db_hydrate_text_chunk(ctx.db, chunk);
-			if (chunk.textId) reads_count(reads, { text: hydrated.textChunk });
+			reads_count(reads, { text: hydrated.textChunk });
 			chunks.push({ ...chunk, textChunk: hydrated.textChunk });
 		}
 

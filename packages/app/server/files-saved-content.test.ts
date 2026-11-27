@@ -2,6 +2,7 @@ import { R2 } from "@convex-dev/r2";
 import { Workpool } from "@convex-dev/workpool";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { FunctionReturnType } from "convex/server";
+import { files_content_heads_db_insert_text_page, files_content_heads_db_wrap } from "./files-content-heads.ts";
 import { api, internal } from "../convex/_generated/api.js";
 import { files_pending_update_index_revision, files_u8_to_array_buffer } from "../shared/files.ts";
 import { test_create_saved_placement_fixture as fixture } from "./files-saved-placement.test-fixtures.ts";
@@ -109,9 +110,10 @@ async function content_fixture() {
 		return { beforeHeadId, afterHeadId };
 	});
 	await f.t.run(async (ctx) => {
+		const { db } = files_content_heads_db_wrap(ctx);
 		for (const table of ["files_text_chunks", "files_plain_text_chunks", "files_yjs_updates"] as const) {
 			const rows = await ctx.db.query(table).collect();
-			for (const row of rows) await ctx.db.delete(table, row._id);
+			for (const row of rows) await db.delete(table, row._id);
 		}
 	});
 	const add = (text: string, index: number, view?: "before" | "after", owner = view ?? "before") =>
@@ -131,10 +133,9 @@ async function content_fixture() {
 				lineEnd: index + 1,
 				chunkFlags: 0,
 			};
-			const textChunkId = await ctx.db.insert("files_text_chunks", { ...fields, textChunk: text });
+			const textChunkId = await files_content_heads_db_insert_text_page(ctx.db, { ...fields, textChunk: text });
 			const plainChunkId = await ctx.db.insert("files_plain_text_chunks", {
 				...fields,
-				textChunkId,
 				plainTextChunk: text,
 				hasChunkAbove: index > 0,
 				hasChunkBelow: index < 2,
@@ -313,15 +314,15 @@ test("a paged Yjs read stops when its effective lineage changes", async () => {
 
 test("content search pages both views and refuses a cursor after side rows change", async () => {
 	const f = await content_fixture();
-	await f.add("needle", 0);
-	await f.add("needle", 1, "before");
-	await f.add("other", 2, "after");
+	await f.add("find", 0);
+	await f.add("find", 1, "before");
+	await f.add("miss", 2, "after");
 	const args = {
 		organizationId: f.db.organizationId,
 		workspaceId: f.db.workspaceId,
 		userId: f.db.userId,
 		subject: { kind: "user" as const, userId: f.db.userId, plugin: null },
-		query: "needle",
+		query: "find",
 		numItems: 10,
 		cursor: null,
 	};
@@ -336,6 +337,7 @@ test("content search pages both views and refuses a cursor after side rows chang
 		if (result.isDone) break;
 		cursor = result.continueCursor;
 	}
+	expect(items.map((row) => row.textChunk)).toEqual(["find", "find"]);
 	expect(items.map((row) => row.chunkIndex).sort(), "search includes normal and selected chunks").toEqual([0, 1]);
 	const first = await f.t.query(internal.files_nodes.text_search_files, args);
 	await f.t.run((ctx) => files_saved_placement_db_bump_search_generation(ctx, f.db));
@@ -433,10 +435,9 @@ test("unselected pending content follows its exact source reservation without ac
 				chunkFlags: 0,
 			};
 			const text = `row${index}`;
-			const textChunkId = await ctx.db.insert("files_text_chunks", { ...fields, textChunk: text });
+			await files_content_heads_db_insert_text_page(ctx.db, { ...fields, textChunk: text });
 			const plain = {
 				...fields,
-				textChunkId,
 				plainTextChunk: text,
 				hasChunkAbove: index > 0,
 				hasChunkBelow: index < 2,
@@ -444,8 +445,8 @@ test("unselected pending content follows its exact source reservation without ac
 			// Old revisions overlap the same line and offset ranges while their drain is queued.
 			for (let old = 1; old <= 16; old++) {
 				const proposalRevision = fields.proposalRevision - old;
-				const stale = await ctx.db.insert("files_text_chunks", { ...fields, proposalRevision, textChunk: "old!" });
-				await ctx.db.insert("files_plain_text_chunks", { ...plain, proposalRevision, textChunkId: stale });
+				await files_content_heads_db_insert_text_page(ctx.db, { ...fields, proposalRevision, textChunk: "old!" });
+				await ctx.db.insert("files_plain_text_chunks", { ...plain, proposalRevision });
 			}
 			// The owner worker changes scope rows. The exact body stays normal and unchanged.
 			beforeIds.push(

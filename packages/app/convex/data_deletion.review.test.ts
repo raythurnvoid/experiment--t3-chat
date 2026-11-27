@@ -20,7 +20,7 @@ import { plugins_file_grants_db_ensure_pair } from "../server/plugins-file-grant
 import { files_pending_nodes_db_create } from "./files_pending_nodes.ts";
 import { files_private_storage_db_reserve } from "./files_private_storage.ts";
 import { files_db_insert_pending_update } from "../server/files.ts";
-import { files_content_heads_db_wrap } from "../server/files-content-heads.ts";
+import { files_content_heads_db_insert_text_page, files_content_heads_db_wrap } from "../server/files-content-heads.ts";
 import {
 	organizations_db_create,
 	organizations_db_create_workspace,
@@ -377,7 +377,7 @@ async function data_deletion_test_seed_workspace_content_bulk(
 			yjsLastSequenceId,
 			textKind: "rich_text",
 		});
-		const textChunkId = await ctx.db.insert("files_text_chunks", {
+		await files_content_heads_db_insert_text_page(ctx.db, {
 			organizationId: args.organizationId,
 			workspaceId: args.workspaceId,
 			fileNodeId,
@@ -398,7 +398,6 @@ async function data_deletion_test_seed_workspace_content_bulk(
 				fileNodeId,
 				sourceKind: "committed",
 				yjsSequence: 1,
-				textChunkId,
 				chunkIndex: 0,
 				plainTextChunk: `${args.tag} ${i}`,
 				startIndex: 0,
@@ -467,7 +466,7 @@ async function data_deletion_test_seed_workspace_content_bulk(
 				size: files_get_utf8_byte_size(`# pending ${i}`),
 				updatedAt: Date.now(),
 			});
-			const pendingTextChunkId = await ctx.db.insert("files_text_chunks", {
+			await files_content_heads_db_insert_text_page(ctx.db, {
 				organizationId: args.organizationId,
 				workspaceId: args.workspaceId,
 				sourceKind: "pending",
@@ -491,7 +490,6 @@ async function data_deletion_test_seed_workspace_content_bulk(
 				sourceKind: "pending",
 				userId: args.userId,
 				pendingUpdateId,
-				textChunkId: pendingTextChunkId,
 				chunkIndex: 0,
 				plainTextChunk: `pending ${i}`,
 				startIndex: 0,
@@ -983,10 +981,9 @@ async function review_seed_all_workspace_content(
 			lineEnd: 1,
 			chunkFlags: 0,
 		};
-		const textChunkId = await ctx.db.insert("files_text_chunks", { ...chunk, textChunk: "{}" });
+		await files_content_heads_db_insert_text_page(ctx.db, { ...chunk, textChunk: "{}" });
 		await ctx.db.insert("files_plain_text_chunks", {
 			...chunk,
-			textChunkId,
 			plainTextChunk: "{}",
 			hasChunkAbove: false,
 			hasChunkBelow: false,

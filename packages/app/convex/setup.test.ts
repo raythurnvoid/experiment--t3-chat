@@ -1,6 +1,7 @@
 import "./setup-env.test.ts";
 // `test_convex` and the cleanup after each test live in setup-base.test.ts, so a test file that
 // needs nothing else can skip the app modules this file loads.
+import { files_saved_content_db_hydrate_text_chunk } from "../server/files-saved-content.ts";
 import { test_convex } from "./setup-base.test.ts";
 import { expect, vi } from "vitest";
 import type { TestConvexRoot } from "convex-test";
@@ -51,6 +52,9 @@ import { files_saved_placement_db_bump_search_generation } from "../server/files
 
 export { test_convex };
 
+export function test_hydrate_text_pages(db: MutationCtx["db"], pages: Doc<"files_text_chunks">[]) {
+	return Promise.all(pages.map((page) => files_saved_content_db_hydrate_text_chunk(db, page)));
+}
 /**
  * Like `t.run`, but the writes of `fn` go through the overlay capture of the mutation wrapper, and
  * the pending overlay flushes before the run ends. Run the jobs it schedules with

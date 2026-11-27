@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { files_chunk_exact_text } from "../server/files-plain-text-chunking.ts";
+import { files_content_heads_db_insert_text_page } from "../server/files-content-heads.ts";
 import { api, internal } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
 import { activities_is_active } from "./activities_db.ts";
@@ -21,7 +23,6 @@ import {
 } from "./files_archive_runs.setup.test.ts";
 import { files_subtree_ops_db_delete, files_subtree_ops_db_insert } from "./files_subtree_ops_db.ts";
 import { proposal_doc } from "./files_pending_overlay.setup.test.ts";
-import { files_content_heads_db_insert_text_page } from "../server/files-content-heads.ts";
 import {
 	test_finish_saved_scope_jobs,
 	test_mocks,
@@ -356,8 +357,7 @@ describe("files_nodes.purge_nodes", () => {
 
 	test("a file that turns busy after its first write waits instead of staying locked", async () => {
 		const f = await fixture();
-		// A file with nothing to delete but its node. Its first call sets `purgeRunId`, then finds an
-		// index run that still reads it.
+		const raw = "# Still indexing";
 		const { fileId, stateId, indexRunId } = await test_run_with_flush(f.t, async (ctx) => {
 			const fileId = await ctx.db.insert("files_nodes", {
 				...test_mocks.files.base(),
@@ -373,6 +373,14 @@ describe("files_nodes.purge_nodes", () => {
 				treePath: "/bare.md",
 				pathDepth: 1,
 				archiveOperationId: files_archive_operation_id_new(Date.now() - 1000),
+			});
+			const headId = (await ctx.db.get("files_nodes", fileId))!.contentHeadId!;
+			await files_content_heads_db_insert_text_page(ctx.db, {
+				organizationId: f.db.organizationId,
+				workspaceId: f.db.workspaceId,
+				fileNodeId: fileId,
+				sourceKind: "committed",
+				...files_chunk_exact_text(raw)[0]!,
 			});
 			const placement = {
 				parentId: "root" as const,
@@ -391,9 +399,8 @@ describe("files_nodes.purge_nodes", () => {
 				fileNodeId: fileId,
 				indexRevision: 1,
 				contentRevision: 1,
-				contentHeadId: null,
+				contentHeadId: headId,
 				previousHeadId: null,
-				chunkCount: 0,
 				textKind: "rich_text",
 				placement,
 				phase: "prepare_candidates",
@@ -414,7 +421,7 @@ describe("files_nodes.purge_nodes", () => {
 				fileNodeId: fileId,
 				contentRevision: 1,
 				requestedRevision: 1,
-				requestedHeadId: (await ctx.db.get("files_nodes", fileId))!.contentHeadId!,
+				requestedHeadId: headId,
 				publishedRevision: 0,
 				publishedHeadId: null,
 				activeRunId: indexRunId,
@@ -427,8 +434,16 @@ describe("files_nodes.purge_nodes", () => {
 
 		const job = await purge_job(f, (await purge(f, [fileId])).runId);
 		expect((await read_activity(f, job.activityId)).status, "the job waits for the index run").toBe("running");
+		const source = await f.t.query(internal.files_index.read_source_page, {
+			runId: indexRunId,
+			step: 0,
+			generation: 0,
+			cursor: null,
+		});
+		expect(source, "the purging file fences the old index reader").toBeNull();
+		expect(await f.t.run((ctx) => ctx.db.query("files_text_bodies").first())).toMatchObject({ text: raw });
 		const canceled = await f.t.run((ctx) => ctx.db.get("files_index_runs", indexRunId));
-		expect(canceled, "purge fences the old reader and starts its normal cleanup").toMatchObject({
+		expect(canceled, "purge starts the index worker's normal cleanup").toMatchObject({
 			phase: "cleanup_candidates",
 			aborting: true,
 		});

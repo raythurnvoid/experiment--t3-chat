@@ -1,6 +1,7 @@
 // The Accept, folder table and draft budget tests, split from files_archive_runs.scope_budget.test.ts so the
 // files can run at the same time. See the comment at the top of that file.
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { files_chunk_exact_text } from "../server/files-plain-text-chunking.ts";
 import { api, internal } from "./_generated/api.js";
 import { add_member, archive, find_node, fixture, read_node } from "./files_archive_runs.setup.test.ts";
 import {
@@ -199,7 +200,11 @@ describe("scope change budgets with 3,000-chunk files at the longest path", () =
 		const read_chunk_revisions = async () => {
 			const proposal = (await f.t.run((ctx) => ctx.db.query("files_pending_updates").first()))!;
 			const revision = files_pending_update_index_revision(proposal);
-			const counts = { proposal, current: 0, old: 0 };
+			const counts = {
+				proposal,
+				current: { files_text_chunks: 0, files_plain_text_chunks: 0 },
+				old: { files_text_chunks: 0, files_plain_text_chunks: 0 },
+			};
 			for (const table of ["files_text_chunks", "files_plain_text_chunks"] as const) {
 				let cursor: string | null = null;
 				for (;;) {
@@ -209,8 +214,10 @@ describe("scope change budgets with 3,000-chunk files at the longest path", () =
 							.withIndex("by_pendingUpdate_chunkIndex", (q) => q.eq("pendingUpdateId", proposal._id))
 							.paginate({ cursor, numItems: 1_000 }),
 					);
-					for (const chunk of page.page)
-						counts[chunk.sourceKind === "pending" && chunk.proposalRevision === revision ? "current" : "old"] += 1;
+					for (const chunk of page.page) {
+						const current = chunk.sourceKind === "pending" && chunk.proposalRevision === revision;
+						counts[current ? "current" : "old"][table]++;
+					}
 					if (page.isDone) break;
 					cursor = page.continueCursor;
 				}
@@ -248,15 +255,19 @@ describe("scope change budgets with 3,000-chunk files at the longest path", () =
 		// The edit changes every chunk. Before the fix, deleting the old chunks here passed the limits.
 		expect(await save_draft(text.replaceAll("lorem", "dolor"))).toEqual({ _yay: null });
 		const edited = await read_chunk_revisions();
-		expect(edited.current).toBeGreaterThan(5_800);
+		const exactCount = files_chunk_exact_text(text).length;
+		expect(edited.current).toEqual({ files_text_chunks: exactCount, files_plain_text_chunks: 2_985 });
 		// Most old chunks wait for the drain. Readers already skip them.
-		expect(edited.old).toBeGreaterThan(5_000);
+		expect(edited.old).toEqual({ files_text_chunks: 0, files_plain_text_chunks: 2_985 - 128 });
 		expect(await grep("lorem")).toBe(0);
 		expect(await grep("dolor")).toBeGreaterThan(0);
 		expect(await search("lorem")).toBe(0);
 		expect(await search("dolor")).toBeGreaterThan(0);
 		await run_due_jobs();
-		expect(await read_chunk_revisions()).toMatchObject({ current: edited.current, old: 0 });
+		expect(await read_chunk_revisions()).toMatchObject({
+			current: edited.current,
+			old: { files_text_chunks: 0, files_plain_text_chunks: 0 },
+		});
 
 		// Discard, like expiry, deletes the proposal and leaves the big rest to the drain.
 		expect(
