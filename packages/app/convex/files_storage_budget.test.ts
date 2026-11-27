@@ -3,7 +3,7 @@ import { api } from "./_generated/api.js";
 import { mock_nodes_content_storage } from "./files_nodes_content.setup.test.ts";
 import type { Id } from "./_generated/dataModel.js";
 import { begin, discard, publish, retire, seal, stage_page } from "./files_content_saves.ts";
-import { advance, stage_metadata, start } from "./files_index.ts";
+import { advance, stage_candidates, start } from "./files_index.ts";
 import { compact_metadata_catalog } from "./files_pending_overlay.ts";
 import {
 	test_finish_storage_cleanup,
@@ -25,8 +25,8 @@ import {
 } from "./setup.test.ts";
 
 // Round up the settled corpus measurements. Lower both limits when storage falls.
-const BUDGET_TOTAL = 69;
-const BUDGET_PER_BYTE = 26;
+const BUDGET_TOTAL = 54;
+const BUDGET_PER_BYTE = 10.5;
 
 beforeEach(() => {
 	vi.useFakeTimers({ now: Date.UTC(2026, 10, 27) });
@@ -53,7 +53,7 @@ function measure_save_writes(measuring: () => boolean) {
 		retire,
 		discard,
 		start,
-		stage_metadata,
+		stage_candidates,
 		advance,
 		compact_metadata_catalog,
 	})) {
@@ -169,8 +169,11 @@ async function measure_corpus(sizes: number[], bodyCopies = 1, extraKeys = 0, me
 		const metadataDocs = (await ctx.db.query("files_metadata_docs").collect()).filter(
 			(doc) => doc.sourceKind === "committed",
 		);
-		const exactDocs = (await ctx.db.query("files_text_chunks").collect()).filter(
-			(doc) => doc.sourceKind === "committed",
+		const headers = await ctx.db.query("files_text_chunks").collect();
+		const exactDocs = headers.filter((doc) => doc.sourceKind === "committed");
+		const bodies = new Map((await ctx.db.query("files_text_bodies").collect()).map((body) => [body._id, body.text]));
+		expect(headers.map((header) => header.textId).sort(), "each exact header owns one body").toEqual(
+			[...bodies.keys()].sort(),
 		);
 		for (const [nodeId, text] of savedText) {
 			const node = (await ctx.db.get("files_nodes", nodeId))!;
@@ -180,7 +183,7 @@ async function measure_corpus(sizes: number[], bodyCopies = 1, extraKeys = 0, me
 			const search = await files_chunk_markdown(text);
 			const extracted = files_metadata_preflight_frontmatter(text);
 			if (search._nay || extracted._nay) throw new Error("Expected valid Markdown with frontmatter");
-			expect(exact.map((doc) => doc.textChunk).join("")).toBe(text);
+			expect(exact.map((doc) => bodies.get(doc.textId!)).join("")).toBe(text);
 			expect(chunks.map((doc) => doc.plainTextChunk)).toEqual(search._yay.map((chunk) => chunk.plainTextChunk));
 			expect(fields).toHaveLength(extracted._yay.indexDocumentCount);
 			for (const fieldPath of extracted._yay.metadata.fields)

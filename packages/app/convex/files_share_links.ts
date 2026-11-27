@@ -43,7 +43,10 @@ import {
 	files_saved_placement_db_get_node,
 	files_saved_placement_db_resolve_read_target,
 } from "../server/files-saved-placement.ts";
-import { files_saved_content_db_text_chunks } from "../server/files-saved-content.ts";
+import {
+	files_saved_content_db_hydrate_text_chunk,
+	files_saved_content_db_text_headers,
+} from "../server/files-saved-content.ts";
 import {
 	files_share_links_db_check_scope,
 	files_share_links_db_is_selected,
@@ -393,20 +396,22 @@ async function db_prepare_share_link_view(ctx: QueryCtx, token: string) {
 
 	// The saved text. Read only the committed chunks: never a draft, and never the live Yjs head, which
 	// can be ahead of the saved text.
-	const chunks: Array<Extract<Doc<"files_text_chunks">, { sourceKind: "committed" }>> = [];
+	const chunks: Array<Extract<Doc<"files_text_chunks">, { sourceKind: "committed" }> & { textChunk: string }> = [];
 	let prepared: files_share_rich_text_Prepared | null = null;
 	if (node.textKind !== null) {
 		for await (const chunk of reads_iterate(
 			reads,
-			files_saved_content_db_text_chunks(ctx.db, {
+			files_saved_content_db_text_headers(ctx.db, {
 				organizationId: link.organizationId,
 				workspaceId: link.workspaceId,
 				nodeId: node._id,
 			}),
 		)) {
-			if (chunk.sourceKind === "committed") {
-				chunks.push(chunk);
-			}
+			if (chunk.sourceKind !== "committed") continue;
+			if (chunk.textId) reads_reserve({ reads, calls: 1, docs: 1 });
+			const hydrated = await files_saved_content_db_hydrate_text_chunk(ctx.db, chunk);
+			if (chunk.textId) reads_count(reads, { text: hydrated.textChunk });
+			chunks.push({ ...chunk, textChunk: hydrated.textChunk });
 		}
 
 		// An empty file stores no chunk. Missing chunks of a non-empty file, or a gap, show nothing.

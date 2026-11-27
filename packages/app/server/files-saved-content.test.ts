@@ -3,7 +3,7 @@ import { Workpool } from "@convex-dev/workpool";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { FunctionReturnType } from "convex/server";
 import { api, internal } from "../convex/_generated/api.js";
-import { files_u8_to_array_buffer } from "../shared/files.ts";
+import { files_pending_update_index_revision, files_u8_to_array_buffer } from "../shared/files.ts";
 import { test_create_saved_placement_fixture as fixture } from "./files-saved-placement.test-fixtures.ts";
 import {
 	files_saved_content_collect,
@@ -403,13 +403,16 @@ test("accepted Yjs cleanup keeps a claimed asset and deletes it after release", 
 
 test("unselected pending content follows its exact source reservation without accepting the proposal", async () => {
 	const f = await content_fixture();
+	const indexRevision = { docs: 17, proposal: 18 };
+	const proposal = { ...f.proposal, revision: indexRevision.proposal, indexRevision };
 	const chunks = await f.t.run(async (ctx) => {
+		await ctx.db.patch("files_pending_updates", proposal._id, { revision: proposal.revision, indexRevision });
 		await ctx.db.insert("files_move_source_reservations", {
 			cohortId: f.cohortId,
 			source: { kind: "proposal", id: f.proposal._id },
 			mode: "proposal",
 			userId: f.db.userId,
-			generation: f.proposal.revision,
+			generation: proposal.revision,
 		});
 		const beforeIds = [];
 		const afterIds = [];
@@ -421,7 +424,7 @@ test("unselected pending content follows its exact source reservation without ac
 				target: f.proposal.target,
 				userId: f.db.userId,
 				pendingUpdateId: f.proposal._id,
-				proposalRevision: f.proposal.revision,
+				proposalRevision: files_pending_update_index_revision(proposal),
 				chunkIndex: index,
 				startIndex: index * 4,
 				endIndex: (index + 1) * 4,
@@ -438,6 +441,12 @@ test("unselected pending content follows its exact source reservation without ac
 				hasChunkAbove: index > 0,
 				hasChunkBelow: index < 2,
 			};
+			// Old revisions overlap the same line and offset ranges while their drain is queued.
+			for (let old = 1; old <= 16; old++) {
+				const proposalRevision = fields.proposalRevision - old;
+				const stale = await ctx.db.insert("files_text_chunks", { ...fields, proposalRevision, textChunk: "old!" });
+				await ctx.db.insert("files_plain_text_chunks", { ...plain, proposalRevision, textChunkId: stale });
+			}
 			// The owner worker changes scope rows. The exact body stays normal and unchanged.
 			beforeIds.push(
 				await ctx.db.insert("files_plain_text_chunks", {
@@ -460,11 +469,37 @@ test("unselected pending content follows its exact source reservation without ac
 				...f.db,
 				pendingUpdateId: f.proposal._id,
 				fixedView: view ? { cohortId: f.cohortId, view } : undefined,
+				proposalRevision: files_pending_update_index_revision(proposal),
 			};
 			const plain = await files_saved_content_collect(files_saved_content_db_plain_text_chunks(ctx.db, args));
 			const text = await files_saved_content_collect(files_saved_content_db_text_chunks(ctx.db, args));
 			return { ids: plain.map((row) => row._id), text: text.map((row) => row.textChunk).join("") };
 		});
+	await f.t.run(async (ctx) => {
+		const args = {
+			...f.db,
+			pendingUpdateId: proposal._id,
+			proposalRevision: files_pending_update_index_revision(proposal),
+		};
+		for (const source of [
+			files_saved_content_db_plain_text_chunks(ctx.db, args),
+			files_saved_content_db_text_chunks(ctx.db, args),
+			files_saved_content_db_text_chunks(ctx.db, { ...args, startLine: 2 }),
+			files_saved_content_db_text_chunks(ctx.db, { ...args, startIndex: 5 }),
+		]) {
+			const before = (await ctx.meta.getTransactionMetrics()).documentsRead.used;
+			let count = 0;
+			for await (const row of source) {
+				expect(row.sourceKind === "pending" && row.proposalRevision, "range reads the effective draft revision").toBe(
+					args.proposalRevision,
+				);
+				count++;
+			}
+			expect(count).toBeGreaterThan(0);
+			const reads = (await ctx.meta.getTransactionMetrics()).documentsRead.used - before;
+			expect(reads, "each range seeks past the old draft revisions").toBeLessThan(16);
+		}
+	});
 	expect(await read(), "unselected content keeps every original scope row during staging").toEqual({
 		ids: chunks.beforeIds,
 		text: "row0row1row2",
@@ -486,5 +521,5 @@ test("unselected pending content follows its exact source reservation without ac
 	expect(
 		await f.t.run((ctx) => ctx.db.get("files_pending_updates", f.proposal._id)),
 		"moving owner scope does not accept or mark its proposal",
-	).toEqual(f.proposal);
+	).toEqual(proposal);
 });

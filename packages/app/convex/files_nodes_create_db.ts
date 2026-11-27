@@ -13,6 +13,8 @@ import {
 } from "../server/files-saved-placement.ts";
 import { files_move_reservations_db_check } from "../server/files-move-reservations.ts";
 import { files_saved_content_db_get_head } from "../server/files-saved-content-head.ts";
+import { files_content_heads_db_insert_text_page } from "../server/files-content-heads.ts";
+import type { files_plain_text_chunk } from "../server/files-plain-text-chunking.ts";
 import { files_content_retention_db_uses_asset } from "../server/files-content-retention.ts";
 import { files_updated_by_db_sync_node } from "./files_updated_by.ts";
 import { access_control_db_can_act_on_file_node } from "./access_control.ts";
@@ -32,10 +34,7 @@ import { should_never_happen } from "../shared/shared-utils.ts";
 import { r2_create_asset_key, r2_enqueue_object_deletion_job, r2_PUT_MAY_ARRIVE_MARGIN_MS } from "./r2_assets.ts";
 
 /**
- * Insert a paired set of committed `files_text_chunks` + `files_plain_text_chunks` for one file node.
- * Editable Markdown materialization passes a real `yjsSequence`; read-only text materialization omits it.
- * Caller supplies the already-computed chunk array and the archive state for the
- * plain-text docs. Does not touch `file_stats` or `files_metadata_docs` — callers own those.
+ * Write exact source pages and the separately packed search chunks.
  */
 export async function files_nodes_db_insert_committed_text_chunks(
 	ctx: MutationCtx,
@@ -47,43 +46,29 @@ export async function files_nodes_db_insert_committed_text_chunks(
 		yjsSequence?: number;
 		moveView?: Doc<"files_text_chunks">["moveView"];
 		chunkCount?: number;
-		chunks: ReadonlyArray<{
-			chunkIndex: number;
-			textChunk: string;
-			plainTextChunk: string;
-			startIndex: number;
-			endIndex: number;
-			lineStart: number;
-			lineEnd: number;
-			chunkFlags: number;
-		}>;
+		exactPages: ReadonlyArray<Omit<files_plain_text_chunk, "plainTextChunk">>;
+		chunks: ReadonlyArray<files_plain_text_chunk>;
 	},
 ) {
+	await Promise.all(
+		args.exactPages.map((page) =>
+			files_content_heads_db_insert_text_page(ctx.db, {
+				organizationId: args.organizationId,
+				workspaceId: args.workspaceId,
+				fileNodeId: args.nodeId,
+				sourceKind: "committed",
+				moveView: args.moveView,
+				yjsSequence: args.yjsSequence,
+				...page,
+			}),
+		),
+	);
 	// Large plain text can have more chunks than Convex allows in one I/O batch.
 	for (let start = 0; start < args.chunks.length; start += 100) {
 		const chunks = args.chunks.slice(start, start + 100);
-		const textChunkIds = await Promise.all(
-			chunks.map(async (chunk) => {
-				const shared = {
-					organizationId: args.organizationId,
-					workspaceId: args.workspaceId,
-					fileNodeId: args.nodeId,
-					sourceKind: "committed" as const,
-					moveView: args.moveView,
-					...(args.yjsSequence === undefined ? {} : { yjsSequence: args.yjsSequence }),
-					chunkIndex: chunk.chunkIndex,
-					startIndex: chunk.startIndex,
-					endIndex: chunk.endIndex,
-					lineStart: chunk.lineStart,
-					lineEnd: chunk.lineEnd,
-					chunkFlags: chunk.chunkFlags,
-				};
-				return await ctx.db.insert("files_text_chunks", { ...shared, textChunk: chunk.textChunk });
-			}),
-		);
 
 		await Promise.all(
-			chunks.map((chunk, index) =>
+			chunks.map((chunk) =>
 				ctx.db.insert("files_plain_text_chunks", {
 					organizationId: args.organizationId,
 					workspaceId: args.workspaceId,
@@ -91,7 +76,6 @@ export async function files_nodes_db_insert_committed_text_chunks(
 					sourceKind: "committed",
 					moveView: args.moveView,
 					...(args.yjsSequence === undefined ? {} : { yjsSequence: args.yjsSequence }),
-					textChunkId: textChunkIds[index]!,
 					chunkIndex: chunk.chunkIndex,
 					archiveOperationId: args.archiveOperationId ?? undefined,
 					plainTextChunk: chunk.plainTextChunk,

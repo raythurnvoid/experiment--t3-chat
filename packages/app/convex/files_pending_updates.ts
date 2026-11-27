@@ -132,7 +132,8 @@ import {
 	files_yjs_doc_update_from_text,
 } from "../shared/files-tiptap.ts";
 import { files_chunk_markdown } from "../server/files-markdown-chunking-mastra.ts";
-import { files_chunk_plain_text } from "../server/files-plain-text-chunking.ts";
+import { files_content_heads_db_insert_text_page } from "../server/files-content-heads.ts";
+import { files_chunk_exact_text, files_chunk_plain_text } from "../server/files-plain-text-chunking.ts";
 import { files_pending_text_merge } from "../shared/files-pending-text-merge.ts";
 import {
 	files_MAX_TEXT_CONTENT_BYTES,
@@ -590,26 +591,24 @@ export async function files_pending_update_db_replace_chunks(
 		return chunks;
 	}
 
-	const textChunkIds = await Promise.all(
-		chunks._yay.map(async (chunk) => {
-			const shared = {
+	await Promise.all(
+		files_chunk_exact_text(args.unstagedText).map((page) =>
+			files_content_heads_db_insert_text_page(ctx.db, {
 				organizationId: args.organizationId,
 				workspaceId: args.workspaceId,
-				sourceKind: "pending" as const,
+				sourceKind: "pending",
 				userId: args.userId,
 				target: args.target,
 				pendingUpdateId: args.pendingUpdateId,
 				proposalRevision: args.proposalRevision,
-				chunkIndex: chunk.chunkIndex,
-				startIndex: chunk.startIndex,
-				endIndex: chunk.endIndex,
-				lineStart: chunk.lineStart,
-				lineEnd: chunk.lineEnd,
-				chunkFlags: chunk.chunkFlags,
-			};
-			return await ctx.db.insert("files_text_chunks", { ...shared, textChunk: chunk.textChunk });
-		}),
+				...page,
+			}),
+		),
 	);
+	await ctx.db.patch("files_pending_updates", args.pendingUpdateId, {
+		pagedTextRevision: args.proposalRevision,
+		exactMigration: undefined,
+	});
 
 	await Promise.all(
 		chunks._yay.map((chunk, index) =>
@@ -621,7 +620,6 @@ export async function files_pending_update_db_replace_chunks(
 				userId: args.userId,
 				pendingUpdateId: args.pendingUpdateId,
 				proposalRevision: args.proposalRevision,
-				textChunkId: textChunkIds[index]!,
 				archiveOperationId: fileNode?.archiveOperationId ?? undefined,
 				chunkIndex: chunk.chunkIndex,
 				plainTextChunk: chunk.plainTextChunk,
@@ -5268,6 +5266,8 @@ export type upsert_file_pending_archive_in_db_Result =
  * The most docs one drain run reads. Convex allows one `.paginate()` per run, so a run is one page.
  */
 const DRAIN_PAGE_SIZE = 512;
+// Each exact header deletes up to 48 KB of text outside the pagination byte limit.
+const EXACT_DRAIN_PAGE_SIZE = 16;
 
 const DRAIN_TABLES = ["files_text_chunks", "files_plain_text_chunks", "files_metadata_docs"] as const;
 
@@ -5301,41 +5301,49 @@ export const drain_pending_update_docs = internalMutation({
 			});
 			return null;
 		}
-		// A cursor holds the index key of its last doc, and a `fieldPath` key can be too long to store.
-		const query =
-			table === "files_metadata_docs"
-				? ctx.db
-						.query(table)
-						.withIndex("by_pendingUpdate", (q) =>
-							q
-								.eq("pendingUpdateId", args.pendingUpdateId)
-								.eq("moveView.cohortId", undefined)
-								.eq("moveView.view", undefined),
-						)
-				: ctx.db
-						.query(table)
-						.withIndex("by_pendingUpdate_chunkIndex", (q) =>
-							q
-								.eq("pendingUpdateId", args.pendingUpdateId)
-								.eq("moveView.cohortId", undefined)
-								.eq("moveView.view", undefined),
-						);
-		const page = await query.paginate({
-			cursor: args.cursor ?? null,
-			numItems: DRAIN_PAGE_SIZE,
-			maximumBytesRead: 2 * 1024 * 1024,
-		});
 		const pendingUpdate = await ctx.db.get("files_pending_updates", args.pendingUpdateId);
 		const current = pendingUpdate && files_pending_update_index_revision(pendingUpdate);
+		const limits = {
+			numItems: table === "files_text_chunks" ? EXACT_DRAIN_PAGE_SIZE : DRAIN_PAGE_SIZE,
+			maximumBytesRead: 2 * 1024 * 1024,
+		};
+		let page;
+		let hasOlder = false;
+		if (table === "files_metadata_docs") {
+			// Keep current metadata. Its cursor uses the proposal index without the long field path.
+			page = await ctx.db
+				.query(table)
+				.withIndex("by_pendingUpdate", (q) =>
+					q
+						.eq("pendingUpdateId", args.pendingUpdateId)
+						.eq("moveView.cohortId", undefined)
+						.eq("moveView.view", undefined),
+				)
+				.paginate({ ...limits, cursor: args.cursor ?? null });
+		} else {
+			// Delete from the start. Edits and a stopped Move can put old rows behind a previous page.
+			const stale = (older: boolean) =>
+				ctx.db.query(table).withIndex("by_pendingUpdate_chunkIndex", (q) => {
+					const view = q
+						.eq("pendingUpdateId", args.pendingUpdateId)
+						.eq("moveView.cohortId", undefined)
+						.eq("moveView.view", undefined);
+					if (current === null) return view;
+					return older ? view.lt("proposalRevision", current) : view.gt("proposalRevision", current);
+				});
+			hasOlder = current !== null && (await stale(true).first()) !== null;
+			page = await stale(hasOlder).paginate({ ...limits, cursor: null });
+		}
 		for (const doc of page.page) {
 			if (doc.sourceKind === "pending" && doc.proposalRevision === current) continue;
 			files_move_reservations_db_note_source(ctx.db, { table, id: doc._id, old: doc });
 			await ctx.db.delete(table, doc._id);
 		}
-		if (!page.isDone)
+		if (!page.isDone || hasOlder)
 			await ctx.scheduler.runAfter(0, internal.files_pending_updates.drain_pending_update_docs, {
-				...args,
-				cursor: page.continueCursor,
+				pendingUpdateId: args.pendingUpdateId,
+				tableIndex,
+				cursor: table === "files_metadata_docs" ? page.continueCursor : undefined,
 			});
 		else if (tableIndex + 1 < DRAIN_TABLES.length)
 			await ctx.scheduler.runAfter(0, internal.files_pending_updates.drain_pending_update_docs, {

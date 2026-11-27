@@ -434,7 +434,7 @@ All three index tables below use strict committed/pending variants. Committed do
   - required `userId`, `pendingUpdateId`, and `proposalRevision` for pending docs
   - optional `yjsSequence` for committed docs
   - `chunkIndex`
-  - `textChunk`
+  - `textId` points to the original text in `files_text_bodies`. Each body holds at most 16,000 UTF-16 units.
   - `startIndex` / `endIndex` / `lineStart` / `lineEnd` / `chunkFlags`
   - committed yjs-sequence indexes and pending-update indexes for exact reads and regex scans
 
@@ -447,7 +447,6 @@ Unified full-text search table:
   - `sourceKind: "committed" | "pending"`
   - required `userId`, `pendingUpdateId`, and `proposalRevision` for pending docs
   - optional `yjsSequence` for committed docs
-  - `textChunkId`
   - optional `archiveOperationId`
   - `chunkIndex`
   - `plainTextChunk`
@@ -456,7 +455,7 @@ Unified full-text search table:
   - search index `search_by_plainTextChunk` (filter fields `organizationId`, `workspaceId`, `archiveOperationId`, `sourceKind`, `userId`; committed chunks have no `userId`)
   - committed replacement, pending replacement, and scope patching indexes
 
-Full-text search checks the caller's access and the visible file or draft first. It gets the path from that file or draft and reads the original snippet through `textChunkId`. Saved-only search checks that the exact chunk belongs to the same saved content head. Plain-text regex search reads line numbers from `files_plain_text_chunks`.
+Full-text search checks access and visibility first. It gets the path from the file or draft. It reads the original Markdown between the hit's start and end offsets, including text on the next page when needed. Saved hits use their saved content head. Draft hits use the proposal, its effective revision and the visible Move view. Plain-text regex search reads line numbers from `files_plain_text_chunks`.
 
 Unified Markdown frontmatter metadata docs:
 
@@ -652,8 +651,8 @@ Important behavior:
 - Saves that push a live Yjs diff must pass the billing credit gate and emit one `file_save` usage event. The billing event name is intentionally unchanged for now to avoid a separate billing taxonomy migration.
 - Content-bearing doc lifecycle paths maintain pending `files_text_chunks`, pending `files_plain_text_chunks`, and pending `files_metadata_docs` in the same mutation. Chunking dispatches on the node's `textKind`: the Markdown chunker for `rich_text`, the byte-exact plain-text chunker for `plain_text`. YAML frontmatter is extracted and indexed for `rich_text` only. Replacing the `unstaged` text rebuilds those docs; a staged-only change reuses them. A full draft has about 3,000 chunks per table, so no mutation touches them all:
   - The current docs carry `files_pending_update_index_revision(proposal)`, not always `revision`. A bump that keeps the text (`files_pending_update_db_update_index_revision`) only sets `indexRevision: { docs, proposal }` on the proposal; any other bump makes it stale by itself. Every reader and writer that compares or sets a pending doc's `proposalRevision` uses that helper.
-  - `files_pending_update_db_delete_chunks` deletes at most 128 chunks per table inline (metadata is bounded by its caps and all goes). The rest waits for `drain_pending_update_docs`, which deletes docs whose proposal is gone or whose revision is not the current one, one page per run. Every caller deletes the proposal or bumps its revision in the same mutation, so readers skip the rest at once. Readers of the pending chunk range must filter by the helper value. A Move tags old docs but does not copy them, and the drain waits only while a Move holds that proposal, so a Stop cannot leave them behind. Other proposals drain at once. Structural-only docs own no pending indexed docs. If content collapses while `pendingMove` or `pendingArchive` remains, remove the pending indexed docs and retain the structural doc.
-- Committed materialization writes committed `files_text_chunks`, committed `files_plain_text_chunks`, and committed metadata docs; committed replacement deletes the old committed exact-text chunks, plain-text search chunks, and metadata docs for that file before inserting new docs.
+  - `files_pending_update_db_delete_chunks` deletes at most eight exact pages and 128 search chunks inline. It removes all metadata docs within the field limits. The rest waits for `drain_pending_update_docs`, which deletes docs whose proposal is gone or whose revision is not the current one, up to 16 exact pages per call. Deleting an exact page also reads its body. Every caller deletes the proposal or bumps its revision in the same mutation, so readers skip the rest at once. Readers of the pending chunk range must filter by the helper value. A Move tags old docs but does not copy them, and the drain waits only while a Move holds that proposal, so a Stop cannot leave them behind. Other proposals drain at once. Structural-only docs own no pending indexed docs. If content collapses while `pendingMove` or `pendingArchive` remains, remove the pending indexed docs and retain the structural doc.
+- Saved materialization writes exact pages and their text bodies. It queues the index worker to build search chunks and metadata for the saved head. The worker publishes the new index before cleaning up the old docs.
 - If committed chunk replacement fails, the materialization finalizer throws so Convex rolls back the node, snapshot, update, job, and chunk writes together. Returning `_nay` from that branch would commit a partial materialization.
 - Moving to Trash and restoring update `archiveOperationId` on `files_plain_text_chunks`. Metadata docs keep their path, tree path, and Trash marker in sync with the file.
 - Pending update doc writes also store `size` from the same current `unstaged` text whenever the unstaged branch is created or replaced. Staged-only changes preserve the existing size.

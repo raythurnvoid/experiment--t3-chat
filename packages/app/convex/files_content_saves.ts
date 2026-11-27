@@ -9,7 +9,10 @@ import { internal } from "./_generated/api.js";
 import { internalMutation } from "./functions.ts";
 import schema from "./schema.ts";
 import { v_result } from "../server/convex-utils.ts";
-import { files_content_heads_db_for_head } from "../server/files-content-heads.ts";
+import {
+	files_content_heads_db_for_head,
+	files_content_heads_db_insert_text_page,
+} from "../server/files-content-heads.ts";
 import { files_content_retention_db_index_uses_head } from "../server/files-content-retention.ts";
 import { files_saved_placement_db_get_node } from "../server/files-saved-placement.ts";
 import { files_saved_content_db_get_head } from "../server/files-saved-content-head.ts";
@@ -88,6 +91,7 @@ export const begin = internalMutation({
 		requestId: doc(schema, "files_content_save_requests").fields.requestId,
 		requestHash: doc(schema, "files_content_save_requests").fields.requestHash,
 		textByteSize: doc(schema, "files_content_save_requests").fields.textByteSize,
+		pageLayout: v.optional(v.literal(true)),
 	},
 	returns: v_result({
 		_yay: v.object({
@@ -117,20 +121,20 @@ export const begin = internalMutation({
 				return Result({ _nay: { name: "save_expired", message: "This Save expired. Save the file again." } });
 			if (request.expiresAt !== null && request.expiresAt <= Date.now())
 				return Result({ _nay: { name: "save_expired", message: "This Save expired. Save the file again." } });
-			if (request.progress.state === "preparing")
+			const head =
+				request.progress.state === "committed"
+					? null
+					: await ctx.db.get("files_saved_content_heads", request.progress.headId);
+			if (request.progress.state === "preparing") {
+				// An action started before the bridge can stage only legacy chunks.
+				if (head?.pageLayout && !args.pageLayout)
+					return Result({ _nay: { message: "Save again to finish this request." } });
 				await ctx.db.patch("files_r2_assets", request.progress.assetId, {
 					putMayArriveUntil: Date.now() + r2_UNFINALIZED_ASSET_TTL_MS,
 				});
+			}
 			// A lost reply must never turn an old Save into a new write.
-			return Result({
-				_yay: {
-					request,
-					head:
-						request.progress.state === "committed"
-							? null
-							: await ctx.db.get("files_saved_content_heads", request.progress.headId),
-				},
-			});
+			return Result({ _yay: { request, head } });
 		}
 		const authorized = await writable_file(ctx, args);
 		if (authorized._nay) return authorized;
@@ -152,6 +156,7 @@ export const begin = internalMutation({
 		const { _id: _headId, _creationTime: _headCreatedAt, ...fields } = head;
 		const headId = await ctx.db.insert("files_saved_content_heads", {
 			...fields,
+			pageLayout: args.pageLayout,
 			assetId,
 			contentByteSize: args.textByteSize,
 			statsId: null,
@@ -239,15 +244,18 @@ export const stage_page = internalMutation({
 			throw should_never_happen("Save candidate is not writable", { saveId: args.saveId });
 		const db = files_content_heads_db_for_head(ctx, head);
 		await Promise.all(
-			args.chunks.map((chunk) =>
-				db.insert("files_text_chunks", {
+			args.chunks.map((chunk) => {
+				const fields = {
 					organizationId: request.organizationId,
 					workspaceId: request.workspaceId,
 					fileNodeId: request.fileNodeId,
-					sourceKind: "committed",
+					sourceKind: "committed" as const,
 					...chunk,
-				}),
-			),
+				};
+				return head.pageLayout
+					? files_content_heads_db_insert_text_page(db, fields)
+					: db.insert("files_text_chunks", fields);
+			}),
 		);
 		const nextChunkIndex = progress.nextChunkIndex + args.chunks.length;
 		await ctx.db.patch("files_content_save_requests", request._id, {

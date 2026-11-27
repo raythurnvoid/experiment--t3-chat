@@ -19,9 +19,9 @@ import { files_metadata_db_delete_pending } from "./files_metadata.ts";
 import type { files_pending_updates_CohortContentContext } from "./files_pending_updates.ts";
 
 /**
- * How many docs of each chunk table a caller deletes inline. A small draft is gone at once. A big
- * draft has about 3,000 of each, and deleting them all in one mutation passes the Convex limits.
+ * An expiry batch can remove eight drafts. Keep room for the exact bodies, search rows and metadata.
  */
+const INLINE_EXACT_DELETE_LIMIT = 8;
 const INLINE_CHUNK_DELETE_LIMIT = 128;
 
 /**
@@ -38,7 +38,7 @@ export async function files_pending_update_db_delete_chunks(
 			.withIndex("by_pendingUpdate_chunkIndex", (q) =>
 				q.eq("pendingUpdateId", args.pendingUpdateId).eq("moveView.cohortId", undefined).eq("moveView.view", undefined),
 			)
-			.take(INLINE_CHUNK_DELETE_LIMIT + 1),
+			.take(INLINE_EXACT_DELETE_LIMIT + 1),
 		ctx.db
 			.query("files_plain_text_chunks")
 			.withIndex("by_pendingUpdate_chunkIndex", (q) =>
@@ -56,10 +56,10 @@ export async function files_pending_update_db_delete_chunks(
 		...plainTextChunks
 			.slice(0, INLINE_CHUNK_DELETE_LIMIT)
 			.map((chunk) => ctx.db.delete("files_plain_text_chunks", chunk._id)),
-		...textChunks.slice(0, INLINE_CHUNK_DELETE_LIMIT).map((chunk) => ctx.db.delete("files_text_chunks", chunk._id)),
+		...textChunks.slice(0, INLINE_EXACT_DELETE_LIMIT).map((chunk) => ctx.db.delete("files_text_chunks", chunk._id)),
 		// Metadata docs are bounded by the per-file metadata caps, so they all go here.
 		files_metadata_db_delete_pending(ctx, args),
-		...(textChunks.length > INLINE_CHUNK_DELETE_LIMIT || plainTextChunks.length > INLINE_CHUNK_DELETE_LIMIT
+		...(textChunks.length > INLINE_EXACT_DELETE_LIMIT || plainTextChunks.length > INLINE_CHUNK_DELETE_LIMIT
 			? [ctx.scheduler.runAfter(0, internal.files_pending_updates.drain_pending_update_docs, args)]
 			: []),
 	]);

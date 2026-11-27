@@ -131,7 +131,8 @@ test("storage while a draft is open on the saved file", async () => {
 		const chunks = (await ctx.db.query("files_plain_text_chunks").collect()).filter(
 			(doc) => doc.sourceKind === "pending",
 		);
-		expect(exact.map((doc) => doc.textChunk).join("")).toBe(normalize_pending_update_markdown(draft));
+		const bodies = await Promise.all(exact.map((doc) => ctx.db.get("files_text_bodies", doc.textId!)));
+		expect(bodies.map((body) => body!.text).join("")).toBe(normalize_pending_update_markdown(draft));
 		expect(chunks.some((doc) => doc.plainTextChunk.includes("Draft."))).toBe(true);
 	});
 	await f.measure(initial + draft, "saved and draft bytes", 85);

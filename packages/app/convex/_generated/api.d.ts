@@ -48,6 +48,7 @@ import type * as file_quotes from "../file_quotes.js";
 import type * as files_archive_runs from "../files_archive_runs.js";
 import type * as files_browser from "../files_browser.js";
 import type * as files_content_saves from "../files_content_saves.js";
+import type * as exact_migration from "../exact_migration.js";
 import type * as files_content_sources from "../files_content_sources.js";
 import type * as files_folder_sorts from "../files_folder_sorts.js";
 import type * as files_index from "../files_index.js";
@@ -246,6 +247,7 @@ declare const fullApi: ApiFromModules<{
   files_archive_runs: typeof files_archive_runs;
   files_browser: typeof files_browser;
   files_content_saves: typeof files_content_saves;
+  exact_migration: typeof exact_migration;
   files_content_sources: typeof files_content_sources;
   files_folder_sorts: typeof files_folder_sorts;
   files_index: typeof files_index;

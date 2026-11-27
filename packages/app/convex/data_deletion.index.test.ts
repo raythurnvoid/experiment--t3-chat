@@ -56,7 +56,7 @@ test("workspace purge drains saved index work and receipts without touching anot
 				runs.push(run);
 				break;
 			}
-			if (run.phase === "build_metadata") await t.action(internal.files_index.prepare_metadata, args);
+			if (run.phase === "prepare_candidates") await t.action(internal.files_index.prepare_candidates, args);
 			else await t.mutation(internal.files_index.advance, args);
 		}
 	}

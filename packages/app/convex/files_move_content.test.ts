@@ -18,12 +18,17 @@ import {
 	files_saved_placement_db_get_node,
 	files_saved_placement_db_get_proposal,
 } from "../server/files-saved-placement.ts";
-import { files_saved_content_collect, files_saved_content_db_text_chunks } from "../server/files-saved-content.ts";
+import {
+	files_saved_content_collect,
+	files_saved_content_db_text_chunks,
+	files_saved_content_db_hydrate_text_chunk,
+} from "../server/files-saved-content.ts";
+import { files_content_heads_db_insert_text_page } from "../server/files-content-heads.ts";
 import { files_pending_overlay_db_flush } from "../server/files-pending-overlay.ts";
 import { files_db_load_pending_update_yjs_state_bytes, files_u8_to_array_buffer } from "../server/files.ts";
 import { files_yjs_doc_create_from_array_buffer_update } from "../shared/files-yjs.ts";
 import { files_yjs_doc_get_text } from "../shared/files-tiptap.ts";
-import { files_chunk_plain_text } from "../server/files-plain-text-chunking.ts";
+import { files_chunk_exact_text, files_chunk_plain_text } from "../server/files-plain-text-chunking.ts";
 
 const objects = new Map<string, string | ArrayBuffer>();
 
@@ -237,10 +242,11 @@ test("Move keeps other source versions and cleans an older published index", asy
 			.query("files_text_chunks")
 			.withIndex("by_contentHead_yjsSeq_chunk", (q) => q.eq("contentHeadId", head._id))
 			.first())!;
-		if (exact.sourceKind !== "committed") throw new Error("Expected saved source text");
-		const { _id: _chunkId, _creationTime: _chunkTime, ...chunk } = exact;
+		const hydrated = await files_saved_content_db_hydrate_text_chunk(ctx.db, exact);
+		if (hydrated.sourceKind !== "committed") throw new Error("Expected saved source text");
+		const { _id: _chunkId, _creationTime: _chunkTime, ...chunk } = hydrated;
 		await ctx.db.patch("files_text_chunks", exact._id, { contentHeadId: sourceHeadId });
-		const retainedChunkId = await ctx.db.insert("files_text_chunks", chunk);
+		const retainedChunkId = await files_content_heads_db_insert_text_page(ctx.db, chunk);
 		const plain = await ctx.db
 			.query("files_plain_text_chunks")
 			.withIndex("by_organization_workspace_source_fileNode_yjsSequence_chunkIndex", (q) =>
@@ -253,8 +259,7 @@ test("Move keeps other source versions and cleans an older published index", asy
 			.filter((q) => q.eq(q.field("contentHeadId"), head._id))
 			.first();
 		if (!plain) throw new Error("Expected the older published search chunk");
-		await ctx.db.patch("files_plain_text_chunks", plain._id, { textChunkId: retainedChunkId });
-		const stagedChunkId = await ctx.db.insert("files_text_chunks", {
+		const stagedChunkId = await files_content_heads_db_insert_text_page(ctx.db, {
 			...chunk,
 			contentHeadId: stagedHeadId,
 			textChunk: "unpublished source",
@@ -596,7 +601,7 @@ test("pages a long text from one chunking, also after a page loses the kept boun
 	for (let i = 0; i < 200; i++) {
 		const content = (await f.t.run((ctx) => ctx.db.get("files_move_cohort_content", f.context.contentId)))!;
 		// Content staged before the bounds were kept has none in the middle of a phase.
-		if (!dropped && content.phase === "text" && content.nextChunkIndex > 0) {
+		if (!dropped && content.phase === "plain_text" && content.nextChunkIndex > 0) {
 			expect(content.chunkBounds, "a text phase keeps its chunk bounds between pages").toBeDefined();
 			await f.t.run((ctx) => ctx.db.patch("files_move_cohort_content", content._id, { chunkBounds: undefined }));
 			dropped = true;
@@ -619,7 +624,11 @@ test("pages a long text from one chunking, also after a page loses the kept boun
 				committed: (await ctx.db.get("files_pending_update_text_inputs", content.acceptedTextInputId!))!.text,
 				pending: (await ctx.db.get("files_pending_update_text_inputs", content.unstagedTextInputId!))!.text,
 			},
-			text: (await ctx.db.query("files_text_chunks").collect()).filter(after),
+			text: await Promise.all(
+				(await ctx.db.query("files_text_chunks").collect())
+					.filter(after)
+					.map((row) => files_saved_content_db_hydrate_text_chunk(ctx.db, row)),
+			),
 			plain: (await ctx.db.query("files_plain_text_chunks").collect()).filter(after),
 		};
 	});
@@ -640,7 +649,7 @@ test("pages a long text from one chunking, also after a page loses the kept boun
 				chunkFlags,
 			})),
 			`the ${sourceKind} rows match one full chunking`,
-		).toEqual(expected.map(({ plainTextChunk: _plain, ...chunk }) => chunk));
+		).toEqual(files_chunk_exact_text(inputs[sourceKind]));
 		expect(
 			rows(plain).map(({ chunkIndex, plainTextChunk, hasChunkAbove, hasChunkBelow }) => ({
 				chunkIndex,
@@ -782,7 +791,15 @@ test("a 700 KB Save stages and repairs in few steps, and no step nears a limit",
 				)
 			).flat(),
 		);
-	expect((await untagged()).length, "the draft has old chunks to tag").toBeGreaterThan(1000);
+	const old = await untagged();
+	expect(
+		old.filter((row) => "plainTextChunk" in row),
+		"the draft has every small search chunk",
+	).toHaveLength(files_chunk_plain_text(text).length);
+	expect(
+		old.filter((row) => !("plainTextChunk" in row)),
+		"the draft has every large exact page",
+	).toHaveLength(files_chunk_exact_text(text).length);
 	expect(await f.t.action((ctx) => files_move_content_action_prepare(ctx, f.prepareContext))).toEqual({ _yay: null });
 	while (!(await step((ctx) => files_move_content_db_stage(ctx, f.context))));
 	expect(await untagged(), "staging tags every old draft chunk").toEqual([]);

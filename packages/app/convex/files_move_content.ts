@@ -29,7 +29,8 @@ import {
 	files_chunk_markdown_add_plain_text,
 	files_chunk_markdown_bounds,
 } from "../server/files-markdown-chunking-mastra.ts";
-import { files_chunk_plain_text } from "../server/files-plain-text-chunking.ts";
+import { files_content_heads_db_insert_text_page } from "../server/files-content-heads.ts";
+import { files_chunk_exact_text, files_chunk_plain_text } from "../server/files-plain-text-chunking.ts";
 import { files_yjs_scan_client_update } from "../shared/files-yjs.ts";
 import {
 	files_content_type_index_fields,
@@ -145,6 +146,7 @@ async function db_input(ctx: MutationCtx, content: Doc<"files_move_cohort_conten
 type StageStep = {
 	// Each prepared text is read once per step, not once per page. `chunk_page` keeps its chunk bounds.
 	inputs: Partial<Record<"staged" | "unstaged", ReturnType<typeof db_input>>>;
+	pagedText?: boolean;
 };
 
 function content_shape(
@@ -199,6 +201,10 @@ async function db_stage_page(ctx: MutationCtx, args: Context, step: StageStep) {
 				: 0;
 	const input = (role: "staged" | "unstaged") => (step.inputs[role] ??= db_input(ctx, content, role));
 	const sourceHead = content.beforeHeadId ? await ctx.db.get("files_saved_content_heads", content.beforeHeadId) : null;
+	// A Move keeps the layout of its prepared after-head, including its saved and draft cursors.
+	const pagedText = (step.pagedText ??= content.afterHeadId
+		? (await ctx.db.get("files_saved_content_heads", content.afterHeadId))!.pageLayout !== undefined
+		: false);
 	const logOwnerId = sourceHead?.yjsContentHeadId ?? null;
 	// Each probe below uses the same range as its page.
 	const source_chunks = (table: "files_text_chunks" | "files_plain_text_chunks") =>
@@ -272,6 +278,43 @@ async function db_stage_page(ctx: MutationCtx, args: Context, step: StageStep) {
 			part++;
 		} else break;
 	}
+	if (!pagedText && (phase === "text" || (phase === "pending_text" && part >= 2))) {
+		const pending = phase === "pending_text";
+		const text = await input(pending ? "unstaged" : "staged");
+		if (text && shape.rootKind) {
+			const chunks = await chunk_page(content, text.text, shape.rootKind);
+			if (chunks._nay) return chunks;
+			const owner = pending
+				? {
+						sourceKind: "pending" as const,
+						userId: cohort.userId,
+						target: { kind: "saved" as const, id: content.nodeId },
+						pendingUpdateId: proposal._id,
+						proposalRevision: proposal.revision + 1,
+					}
+				: {
+						sourceKind: "committed" as const,
+						fileNodeId: content.nodeId,
+						yjsSequence: shape.collaborationEnabled ? nextSequence : undefined,
+					};
+			for (const { textChunk, plainTextChunk, ...range } of chunks._yay.chunks) {
+				const fields = { ...scope, ...owner, ...range, moveView: tag };
+				const textChunkId = await ctx.db.insert("files_text_chunks", { ...fields, textChunk });
+				await ctx.db.insert("files_plain_text_chunks", {
+					...fields,
+					textChunkId,
+					plainTextChunk,
+					archiveOperationId: node.archiveOperationId ?? undefined,
+					hasChunkAbove: range.chunkIndex > 0,
+					hasChunkBelow: range.chunkIndex + 1 < chunks._yay.totalChunkCount,
+				});
+			}
+			const next = content.nextChunkIndex + chunks._yay.chunks.length;
+			if (next < chunks._yay.totalChunkCount)
+				return await db_progress(ctx, content, phase, part, null, false, next, chunks._yay.chunkBounds);
+		}
+		return await db_progress(ctx, content, pending ? "metadata" : "updates", 0, null, false);
+	}
 	if (phase === "sources") {
 		if (part < 2) {
 			const table = part === 0 ? "files_text_chunks" : "files_plain_text_chunks";
@@ -296,6 +339,21 @@ async function db_stage_page(ctx: MutationCtx, args: Context, step: StageStep) {
 	if (phase === "text" || phase === "plain_text") {
 		const staged = await input("staged");
 		if (staged && shape.rootKind) {
+			if (phase === "text") {
+				const exact = files_chunk_exact_text(staged.text);
+				const pages = exact.slice(content.nextChunkIndex, content.nextChunkIndex + PAGE_SIZE);
+				await files_nodes_db_insert_committed_text_chunks(ctx, {
+					...scope,
+					nodeId: content.nodeId,
+					yjsSequence: shape.collaborationEnabled ? nextSequence : undefined,
+					moveView: tag,
+					exactPages: pages,
+					chunks: [],
+				});
+				return content.nextChunkIndex + pages.length < exact.length
+					? await db_progress(ctx, content, "text", 0, null, false, content.nextChunkIndex + pages.length)
+					: await db_progress(ctx, content, "plain_text", 0, null, false);
+			}
 			const chunks = await chunk_page(content, staged.text, shape.rootKind);
 			if (chunks._nay) return chunks;
 			const page = chunks._yay.chunks;
@@ -305,6 +363,7 @@ async function db_stage_page(ctx: MutationCtx, args: Context, step: StageStep) {
 				archiveOperationId: node.archiveOperationId ?? undefined,
 				yjsSequence: shape.collaborationEnabled ? nextSequence : undefined,
 				chunks: page,
+				exactPages: [],
 				moveView: tag,
 				chunkCount: chunks._yay.totalChunkCount,
 			});
@@ -312,7 +371,7 @@ async function db_stage_page(ctx: MutationCtx, args: Context, step: StageStep) {
 				return await db_progress(
 					ctx,
 					content,
-					"text",
+					"plain_text",
 					0,
 					null,
 					false,
@@ -368,15 +427,31 @@ async function db_stage_page(ctx: MutationCtx, args: Context, step: StageStep) {
 	if (phase === "pending_text" || phase === "pending_plain_text") {
 		if (part < 2) {
 			const table = part === 0 ? "files_text_chunks" : "files_plain_text_chunks";
-			// The index is pendingUpdateId, moveView.cohortId, moveView.view, chunkIndex. Tagging sets
-			// moveView, so a tagged chunk leaves this range at once, also for later reads in this
-			// mutation. Each `take` from the start then gets the next untagged chunks, with no cursor.
+			// Tagging removes each chunk from the untagged range, also for later reads in this mutation.
 			const rows = await pending_chunks(table).take(PAGE_SIZE);
 			for (const row of rows) await ctx.db.patch(table, row._id, { moveView: beforeTag });
 			return await db_progress(ctx, content, "pending_text", rows.length < PAGE_SIZE ? part + 1 : part, null, false);
 		}
 		const unstaged = await input("unstaged");
 		if (unstaged && shape.rootKind) {
+			if (phase === "pending_text") {
+				const exact = files_chunk_exact_text(unstaged.text);
+				const pages = exact.slice(content.nextChunkIndex, content.nextChunkIndex + PAGE_SIZE);
+				for (const page of pages)
+					await files_content_heads_db_insert_text_page(ctx.db, {
+						...scope,
+						sourceKind: "pending",
+						userId: cohort.userId,
+						target: { kind: "saved", id: content.nodeId },
+						pendingUpdateId: proposal._id,
+						proposalRevision: proposal.revision + 1,
+						moveView: tag,
+						...page,
+					});
+				return content.nextChunkIndex + pages.length < exact.length
+					? await db_progress(ctx, content, "pending_text", part, null, false, content.nextChunkIndex + pages.length)
+					: await db_progress(ctx, content, "pending_plain_text", part, null, false);
+			}
 			const chunks = await chunk_page(content, unstaged.text, shape.rootKind);
 			if (chunks._nay) return chunks;
 			for (const chunk of chunks._yay.chunks) {
@@ -395,10 +470,8 @@ async function db_stage_page(ctx: MutationCtx, args: Context, step: StageStep) {
 					chunkFlags: chunk.chunkFlags,
 					moveView: tag,
 				};
-				const textChunkId = await ctx.db.insert("files_text_chunks", { ...shared, textChunk: chunk.textChunk });
 				await ctx.db.insert("files_plain_text_chunks", {
 					...shared,
-					textChunkId,
 					plainTextChunk: chunk.plainTextChunk,
 					archiveOperationId: node.archiveOperationId ?? undefined,
 					hasChunkAbove: chunk.chunkIndex > 0,
@@ -409,7 +482,7 @@ async function db_stage_page(ctx: MutationCtx, args: Context, step: StageStep) {
 				return await db_progress(
 					ctx,
 					content,
-					"pending_text",
+					"pending_plain_text",
 					part,
 					null,
 					false,
@@ -463,6 +536,7 @@ async function db_stage_page(ctx: MutationCtx, args: Context, step: StageStep) {
 		const afterProposal = db_after_proposal({
 			content,
 			proposal,
+			pagedText,
 			nextSequence,
 			pendingContentVersion: node.pendingContentVersion + (prepared.kind === "replacement" ? 1 : 0),
 			rootKind: shape.rootKind,
@@ -485,7 +559,7 @@ async function db_stage_page(ctx: MutationCtx, args: Context, step: StageStep) {
 		await ctx.db.patch("files_move_cohort_items", item._id, { afterProposal });
 		return await db_progress(ctx, content, "seal", 0, null, false);
 	}
-	return await db_seal(ctx, { content, cohort, proposal, node, afterPlaceId: record.afterPlaceId });
+	return await db_seal(ctx, { content, cohort, proposal, node, afterPlaceId: record.afterPlaceId, pagedText });
 }
 
 /**
@@ -544,6 +618,7 @@ export const advance_stage = internalMutation({
 function db_after_proposal(args: {
 	content: Doc<"files_move_cohort_content">;
 	proposal: Doc<"files_pending_updates">;
+	pagedText: boolean;
 	nextSequence: number;
 	pendingContentVersion: number;
 	rootKind: Doc<"files_nodes">["textKind"];
@@ -559,6 +634,7 @@ function db_after_proposal(args: {
 		...header,
 		target: { kind: "saved" as const, id: content.nodeId },
 		revision: proposal.revision + 1,
+		pagedTextRevision: args.pagedText && content.unstagedTextInputId ? proposal.revision + 1 : undefined,
 		createIntent: undefined,
 		preparation: undefined,
 		pendingMove: undefined,
@@ -605,6 +681,7 @@ async function db_seal(
 		proposal: Doc<"files_pending_updates">;
 		node: Doc<"files_nodes">;
 		afterPlaceId: Id<"files_saved_places">;
+		pagedText: boolean;
 	},
 ) {
 	const { content, cohort, proposal, node } = args;
@@ -825,6 +902,7 @@ async function db_seal(
 	const afterProposal = db_after_proposal({
 		content: { ...content, afterAssetId: assetId },
 		proposal,
+		pagedText: args.pagedText,
 		nextSequence: afterSequence?.lastSequence ?? 0,
 		pendingContentVersion,
 		rootKind: shape.rootKind,

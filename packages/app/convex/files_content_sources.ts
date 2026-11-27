@@ -7,9 +7,11 @@ import type { ActionCtx } from "./_generated/server.js";
 import { internal } from "./_generated/api.js";
 import { internalMutation } from "./functions.ts";
 import { files_saved_content_db_get_head } from "../server/files-saved-content-head.ts";
-import { files_content_heads_db_for_head } from "../server/files-content-heads.ts";
-import { files_chunk_markdown_bounds } from "../server/files-markdown-chunking-mastra.ts";
-import { files_chunk_plain_text } from "../server/files-plain-text-chunking.ts";
+import {
+	files_content_heads_db_for_head,
+	files_content_heads_db_insert_text_page,
+} from "../server/files-content-heads.ts";
+import { files_chunk_exact_text, files_exact_text_stage_batch } from "../server/files-plain-text-chunking.ts";
 import { files_get_utf8_byte_size } from "../shared/files.ts";
 import { should_never_happen } from "../shared/shared-utils.ts";
 import { files_compute_wc_counts } from "./files_nodes_create_db.ts";
@@ -32,32 +34,23 @@ export async function files_content_sources_action_prepare(
 		assetId: args.assetId,
 		textByteSize: files_get_utf8_byte_size(args.text),
 		rootKind: args.rootKind,
+		pageLayout: true,
 	});
 	if (!prepared) return Result({ _nay: { message: "The file changed while preparing its content." } });
-	const chunks =
-		prepared.textKind === "rich_text"
-			? await files_chunk_markdown_bounds(args.text)
-			: Result({ _yay: files_chunk_plain_text(args.text) });
-	if (chunks._nay) return Result({ _nay: { message: chunks._nay.message } });
-	for (let start = 0; start < chunks._yay.length; start += 100) {
+	const chunks = files_chunk_exact_text(args.text);
+	const stage = { headId: prepared.headId, yjsSequence: args.yjsSequence };
+	for (let start = 0; start < chunks.length;) {
+		const batch = files_exact_text_stage_batch(chunks, start, stage);
 		await ctx.runMutation(internal.files_content_sources.stage_page, {
-			headId: prepared.headId,
+			...stage,
 			firstChunkIndex: start,
-			yjsSequence: args.yjsSequence,
-			chunks: chunks._yay.slice(start, start + 100).map((chunk) => ({
-				chunkIndex: chunk.chunkIndex,
-				textChunk: chunk.textChunk,
-				startIndex: chunk.startIndex,
-				endIndex: chunk.endIndex,
-				lineStart: chunk.lineStart,
-				lineEnd: chunk.lineEnd,
-				chunkFlags: chunk.chunkFlags,
-			})),
+			chunks: batch,
 		});
+		start += batch.length;
 	}
 	await ctx.runMutation(internal.files_content_sources.seal, {
 		headId: prepared.headId,
-		chunkCount: chunks._yay.length,
+		chunkCount: chunks.length,
 		textLength: args.text.length,
 		...files_compute_wc_counts(args.text),
 	});
@@ -69,6 +62,7 @@ export const begin = internalMutation({
 		nodeId: v.id("files_nodes"),
 		assetId: v.id("files_r2_assets"),
 		textByteSize: v.number(),
+		pageLayout: v.optional(v.literal(true)),
 		rootKind: v.optional(v.union(v.literal("rich_text"), v.literal("plain_text"))),
 	},
 	returns: v.union(
@@ -93,6 +87,7 @@ export const begin = internalMutation({
 		const { _id: _id, _creationTime: _time, ...fields } = previous;
 		const headId = await ctx.db.insert("files_saved_content_heads", {
 			...fields,
+			pageLayout: args.pageLayout,
 			textKind,
 			assetId: args.assetId,
 			contentByteSize: args.textByteSize,
@@ -129,7 +124,9 @@ export const stage_page = internalMutation({
 		if (head.ready) return;
 		const last = await ctx.db
 			.query("files_text_chunks")
-			.withIndex("by_contentHead_yjsSeq_chunk", (q) => q.eq("contentHeadId", head._id))
+			.withIndex("by_contentHead_yjsSeq_chunk", (q) =>
+				q.eq("contentHeadId", head._id).eq("pageLayout", head.pageLayout),
+			)
 			.order("desc")
 			.first();
 		const nextIndex = last ? last.chunkIndex + 1 : 0;
@@ -148,16 +145,19 @@ export const stage_page = internalMutation({
 		}
 		const db = files_content_heads_db_for_head(ctx, head);
 		await Promise.all(
-			args.chunks.map((chunk) =>
-				db.insert("files_text_chunks", {
+			args.chunks.map((chunk) => {
+				const fields = {
 					organizationId: head.organizationId,
 					workspaceId: head.workspaceId,
 					fileNodeId: head.fileNodeId,
-					sourceKind: "committed",
+					sourceKind: "committed" as const,
 					yjsSequence: args.yjsSequence,
 					...chunk,
-				}),
-			),
+				};
+				return head.pageLayout
+					? files_content_heads_db_insert_text_page(db, fields)
+					: db.insert("files_text_chunks", fields);
+			}),
 		);
 	},
 });
@@ -178,7 +178,9 @@ export const seal = internalMutation({
 		if (head.ready) return;
 		const last = await ctx.db
 			.query("files_text_chunks")
-			.withIndex("by_contentHead_yjsSeq_chunk", (q) => q.eq("contentHeadId", head._id))
+			.withIndex("by_contentHead_yjsSeq_chunk", (q) =>
+				q.eq("contentHeadId", head._id).eq("pageLayout", head.pageLayout),
+			)
 			.order("desc")
 			.first();
 		if ((last ? last.chunkIndex + 1 : 0) !== args.chunkCount || (last?.endIndex ?? 0) !== args.textLength)

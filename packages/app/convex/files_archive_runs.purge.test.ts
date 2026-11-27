@@ -20,6 +20,8 @@ import {
 	type Fixture,
 } from "./files_archive_runs.setup.test.ts";
 import { files_subtree_ops_db_delete, files_subtree_ops_db_insert } from "./files_subtree_ops_db.ts";
+import { proposal_doc } from "./files_pending_overlay.setup.test.ts";
+import { files_content_heads_db_insert_text_page } from "../server/files-content-heads.ts";
 import {
 	test_finish_saved_scope_jobs,
 	test_mocks,
@@ -69,6 +71,91 @@ async function list_workspace_paths(f: Fixture) {
 }
 
 describe("files_nodes.purge_nodes", () => {
+	test("the parent purge stays within its byte budget with full saved and retired draft pages", async ({ task }) => {
+		const f = await fixture();
+		const tree = await seed_tree(f, { name: "body-budget", folderCount: 1, filesPerFolder: 1 });
+		const nodeId = tree.fileIds[0]!;
+		const archived = await archive(f, [nodeId]);
+		if (archived._nay) throw Error(archived._nay.message);
+		if (archived._yay) await run_to_end(f, archived._yay);
+		expect((await read_node(f, nodeId)).archiveOperationId).toBeTruthy();
+		const target = { kind: "saved" as const, id: nodeId };
+		const scope = { organizationId: f.db.organizationId, workspaceId: f.db.workspaceId };
+		const firstPages = "界界界aa".repeat(3_200);
+		const fullPage = "界".repeat(16_000);
+		// Each version fits one Save. Old heads and draft revisions can await cleanup together.
+		for (let version = 1; version <= 16; version++) {
+			await f.t.run(async (ctx) => {
+				const node = (await ctx.db.get("files_nodes", nodeId))!;
+				const { _id, _creationTime, ...head } = (await ctx.db.get("files_saved_content_heads", node.contentHeadId!))!;
+				const contentHeadId = await ctx.db.insert("files_saved_content_heads", head);
+				const pendingUpdateId = await ctx.db.insert(
+					"files_pending_updates",
+					proposal_doc({ ...scope, userId: f.db.userId }, target, {}),
+				);
+				for (let chunkIndex = 0; chunkIndex < 16; chunkIndex++) {
+					const textChunk = chunkIndex < 4 ? firstPages : fullPage;
+					const row = {
+						...scope,
+						chunkIndex,
+						startIndex: chunkIndex * textChunk.length,
+						endIndex: (chunkIndex + 1) * textChunk.length,
+						lineStart: 1,
+						lineEnd: 1,
+						chunkFlags: 0,
+						textChunk,
+					};
+					await files_content_heads_db_insert_text_page(ctx.db, {
+						...row,
+						sourceKind: "committed",
+						fileNodeId: nodeId,
+						contentHeadId,
+						yjsSequence: version,
+					});
+					await files_content_heads_db_insert_text_page(ctx.db, {
+						...row,
+						sourceKind: "pending",
+						target,
+						userId: f.db.userId,
+						pendingUpdateId,
+						proposalRevision: version,
+					});
+				}
+				await ctx.db.delete("files_pending_updates", pendingUpdateId);
+			});
+		}
+		const first = await f.asOwner.run(async (ctx) => {
+			const result = await ctx.runMutation(api.files_nodes.purge_nodes, {
+				membershipId: f.db.membershipId,
+				nodeIds: [nodeId],
+			});
+			if (result._nay) throw Error(result._nay.message);
+			return { runId: result._yay.runId, bytesRead: (await ctx.meta.getTransactionMetrics()).bytesRead.used };
+		});
+		const job = await purge_job(f, first.runId);
+		const bytesRead = [first.bytesRead];
+		while (activities_is_active((await read_activity(f, job.activityId)).status)) {
+			const read = await test_run_with_flush(f.t, async (ctx) => {
+				const op = (await ctx.db
+					.query("files_subtree_ops")
+					.withIndex("by_archiveRun", (q) => q.eq("archiveRunId", job.runId))
+					.unique())!;
+				const walk = (await ctx.db
+					.query("files_subtree_op_walks")
+					.withIndex("by_op", (q) => q.eq("opId", op._id))
+					.unique())!;
+				await ctx.runMutation(internal.files_subtree_ops.advance, { opId: op._id, step: walk.step });
+				return (await ctx.meta.getTransactionMetrics()).bytesRead.used;
+			});
+			bytesRead.push(read);
+			expect(bytesRead.length).toBeLessThan(50);
+		}
+		Object.assign(task.meta, { bytesRead });
+		expect((await read_activity(f, job.activityId)).status).toBe("succeeded");
+		expect(await f.t.run((ctx) => ctx.db.get("files_nodes", nodeId))).toBeNull();
+		expect(await f.t.run((ctx) => ctx.db.query("files_text_bodies").first())).toBeNull();
+	});
+
 	test("deletes every page of a folder and keeps a read-only file with its folders", async () => {
 		const f = await fixture();
 		const tree = await seed_tree(f, { name: "big", folderCount: 2, filesPerFolder: 55 });
@@ -271,7 +358,7 @@ describe("files_nodes.purge_nodes", () => {
 		const f = await fixture();
 		// A file with nothing to delete but its node. Its first call sets `purgeRunId`, then finds an
 		// index run that still reads it.
-		const { fileId, stateId } = await f.t.run(async (ctx) => {
+		const { fileId, stateId, indexRunId } = await test_run_with_flush(f.t, async (ctx) => {
 			const fileId = await ctx.db.insert("files_nodes", {
 				...test_mocks.files.base(),
 				organizationId: f.db.organizationId,
@@ -309,7 +396,7 @@ describe("files_nodes.purge_nodes", () => {
 				chunkCount: 0,
 				textKind: "rich_text",
 				placement,
-				phase: "build_text",
+				phase: "prepare_candidates",
 				cursor: null,
 				nextPosition: 0,
 				step: 0,
@@ -327,7 +414,7 @@ describe("files_nodes.purge_nodes", () => {
 				fileNodeId: fileId,
 				contentRevision: 1,
 				requestedRevision: 1,
-				requestedHeadId: null,
+				requestedHeadId: (await ctx.db.get("files_nodes", fileId))!.contentHeadId!,
 				publishedRevision: 0,
 				publishedHeadId: null,
 				activeRunId: indexRunId,
@@ -335,12 +422,29 @@ describe("files_nodes.purge_nodes", () => {
 				nextAttemptAt: 0,
 				movePublication: null,
 			});
-			return { fileId, stateId };
+			return { fileId, stateId, indexRunId };
 		});
 
 		const job = await purge_job(f, (await purge(f, [fileId])).runId);
 		expect((await read_activity(f, job.activityId)).status, "the job waits for the index run").toBe("running");
-		await f.t.run((ctx) => ctx.db.patch("files_index_states", stateId, { activeRunId: null }));
+		const canceled = await f.t.run((ctx) => ctx.db.get("files_index_runs", indexRunId));
+		expect(canceled, "purge fences the old reader and starts its normal cleanup").toMatchObject({
+			phase: "cleanup_candidates",
+			aborting: true,
+		});
+		await f.t.mutation(internal.files_index.advance, {
+			runId: indexRunId,
+			step: canceled!.step,
+			generation: canceled!.generation,
+		});
+		expect(await f.t.run((ctx) => ctx.db.get("files_index_states", stateId))).toMatchObject({
+			activeRunId: null,
+			needsRun: false,
+		});
+		// A request queued before purge can still wake after the canceled run ends.
+		await f.t.run((ctx) => ctx.db.patch("files_index_states", stateId, { needsRun: true }));
+		await f.t.mutation(internal.files_index.start, { nodeId: fileId });
+		expect((await f.t.run((ctx) => ctx.db.get("files_index_states", stateId)))?.needsRun).toBe(false);
 		expect((await step_to_end(f, job)).status).toBe("succeeded");
 		expect(await f.t.run((ctx) => ctx.db.get("files_nodes", fileId))).toBeNull();
 	});

@@ -8,7 +8,7 @@ import { v } from "convex/values";
 import type { files_YjsRootKind } from "../server/files.ts";
 import { files_ROOT_ID } from "../shared/files.ts";
 import { files_chunk_markdown } from "../server/files-markdown-chunking-mastra.ts";
-import { files_chunk_plain_text } from "../server/files-plain-text-chunking.ts";
+import { files_chunk_exact_text, files_chunk_plain_text } from "../server/files-plain-text-chunking.ts";
 import { Result } from "common/errors-as-values-utils.ts";
 import { should_never_happen } from "../shared/shared-utils.ts";
 import { organizations_is_global_organization_id } from "../shared/organizations.ts";
@@ -66,6 +66,7 @@ export async function db_insert_file_text_content(
 		nodeId: args.nodeId,
 		archiveOperationId: args.archiveOperationId ?? undefined,
 		yjsSequence: args.yjsSequence,
+		exactPages: files_chunk_exact_text(args.textContent),
 		chunks: chunks._yay,
 	});
 

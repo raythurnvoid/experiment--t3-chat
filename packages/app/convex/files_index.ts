@@ -23,7 +23,9 @@ import {
 	files_saved_placement_db_bump_search_generation,
 	files_saved_placement_db_get_node,
 } from "../server/files-saved-placement.ts";
-import { files_chunk_markdown_add_plain_text } from "../server/files-markdown-chunking-mastra.ts";
+import { files_chunk_markdown } from "../server/files-markdown-chunking-mastra.ts";
+import { files_chunk_plain_text } from "../server/files-plain-text-chunking.ts";
+import { files_saved_content_db_hydrate_text_chunk } from "../server/files-saved-content.ts";
 import { files_pending_update_runs_db_resume_parked } from "./files_pending_update_runs_db.ts";
 import { activities_db_get_by_source_id, activities_is_active } from "./activities_db.ts";
 import { files_metadata_value_doc_payload } from "./files_metadata_db.ts";
@@ -45,6 +47,11 @@ const guard_args = { runId: v.id("files_index_runs"), step: v.number(), generati
 type Guard = { runId: Id<"files_index_runs">; step: number; generation: number };
 type Run = Doc<"files_index_runs">;
 type MetadataValue = Extract<Doc<"files_index_candidates">, { kind: "metadata" }>["value"];
+const [textCandidate, metadataCandidate] = app_convex_schema.tables.files_index_candidates.validator.members;
+const candidate = v.union(textCandidate.omit("runId", "position"), metadataCandidate.omit("runId", "position"));
+type Candidate =
+	| Pick<Extract<Doc<"files_index_candidates">, { kind: "text" }>, "kind" | "value">
+	| { kind: "metadata"; value: MetadataValue };
 
 function placement(node: Doc<"files_nodes">): Run["placement"] {
 	return {
@@ -77,8 +84,8 @@ async function workspace_live(ctx: QueryCtx | MutationCtx, run: Pick<Run, "organ
 async function schedule(ctx: MutationCtx, run: Run, delay = 0) {
 	const args = { runId: run._id, step: run.step, generation: run.generation };
 	const scheduledId =
-		run.phase === "build_metadata"
-			? await ctx.scheduler.runAfter(delay, internal.files_index.prepare_metadata, args)
+		run.phase === "prepare_candidates"
+			? await ctx.scheduler.runAfter(delay, internal.files_index.prepare_candidates, args)
 			: await ctx.scheduler.runAfter(delay, internal.files_index.advance, args);
 	await ctx.db.patch("files_index_runs", run._id, { scheduledId, nextAttemptAt: Date.now() + delay + RECOVER_MS });
 }
@@ -121,6 +128,11 @@ export const start = internalMutation({
 			await forget_deleted_file(ctx, state);
 			return null;
 		}
+		// Purge may already have removed some of this file's exact pages.
+		if (node.purgeRunId) {
+			if (state.needsRun) await ctx.db.patch("files_index_states", state._id, { needsRun: false });
+			return null;
+		}
 		if (state.requestedRevision <= state.publishedRevision) return null;
 		const head = state.requestedHeadId ? await ctx.db.get("files_saved_content_heads", state.requestedHeadId) : null;
 		if (state.requestedHeadId && (!head || head.fileNodeId !== node._id))
@@ -129,7 +141,9 @@ export const start = internalMutation({
 		const lastChunk = head
 			? await ctx.db
 					.query("files_text_chunks")
-					.withIndex("by_contentHead_yjsSeq_chunk", (q) => q.eq("contentHeadId", head._id))
+					.withIndex("by_contentHead_yjsSeq_chunk", (q) =>
+						q.eq("contentHeadId", head._id).eq("pageLayout", head.pageLayout),
+					)
 					.order("desc")
 					.first()
 			: null;
@@ -142,10 +156,9 @@ export const start = internalMutation({
 			contentHeadId: head?._id ?? null,
 			previousHeadId: null,
 			textKind: head?.textKind ?? null,
-			chunkCount: lastChunk ? lastChunk.chunkIndex + 1 : 0,
 			yjsSequence: lastChunk?.sourceKind === "committed" ? lastChunk.yjsSequence : undefined,
 			placement: placement(node),
-			phase: "build_text",
+			phase: "prepare_candidates",
 			cursor: null,
 			nextPosition: 0,
 			step: 0,
@@ -169,43 +182,6 @@ export const start = internalMutation({
 	},
 });
 
-async function build_text(ctx: MutationCtx, run: Run) {
-	if (!run.contentHeadId) return await progress(ctx, run, { phase: "build_metadata", cursor: null, nextPosition: 0 });
-	const page = await ctx.db
-		.query("files_text_chunks")
-		.withIndex("by_contentHead_yjsSeq_chunk", (q) => q.eq("contentHeadId", run.contentHeadId!))
-		.paginate({ cursor: run.cursor, numItems: PAGE_SIZE, maximumBytesRead: PAGE_BYTES });
-	const converted = run.textKind === "rich_text" ? files_chunk_markdown_add_plain_text(page.page) : null;
-	if (converted?._nay) throw should_never_happen("Saved Markdown chunks could not be indexed", converted._nay);
-	for (const [index, chunk] of page.page.entries()) {
-		await ctx.db.insert("files_index_candidates", {
-			runId: run._id,
-			kind: "text",
-			position: run.nextPosition + index,
-			value: {
-				textChunkId: chunk._id,
-				chunkIndex: chunk.chunkIndex,
-				plainTextChunk: converted?._yay[index]?.plainTextChunk ?? chunk.textChunk,
-				startIndex: chunk.startIndex,
-				endIndex: chunk.endIndex,
-				lineStart: chunk.lineStart,
-				lineEnd: chunk.lineEnd,
-				chunkFlags: chunk.chunkFlags,
-				archiveOperationId: run.placement.archiveOperationId ?? undefined,
-				hasChunkAbove: chunk.chunkIndex > 0,
-				hasChunkBelow: chunk.chunkIndex < run.chunkCount - 1,
-			},
-		});
-	}
-	return await progress(
-		ctx,
-		run,
-		page.isDone
-			? { phase: "build_metadata", cursor: null, nextPosition: 0 }
-			: { cursor: page.continueCursor, nextPosition: run.nextPosition + page.page.length },
-	);
-}
-
 export const read_input = internalQuery({
 	args: guard_args,
 	returns: v.union(
@@ -214,7 +190,7 @@ export const read_input = internalQuery({
 	),
 	handler: async (ctx, args) => {
 		const run = await current(ctx, args);
-		if (!run || run.phase !== "build_metadata" || !(await workspace_live(ctx, run))) return null;
+		if (!run || run.phase !== "prepare_candidates" || !(await workspace_live(ctx, run))) return null;
 		const input = await ctx.db
 			.query("files_index_inputs")
 			.withIndex("by_run", (q) => q.eq("runId", run._id))
@@ -226,28 +202,43 @@ export const read_input = internalQuery({
 
 export const read_text = internalQuery({
 	args: { ...guard_args, cursor: v.union(v.string(), v.null()) },
-	returns: v.union(paginationResultValidator(doc(app_convex_schema, "files_text_chunks")), v.null()),
+	returns: v.union(paginationResultValidator(v.object({ textChunk: v.string() })), v.null()),
 	handler: async (ctx, args) => {
 		const run = await current(ctx, args);
-		if (!run || run.phase !== "build_metadata" || !run.contentHeadId || !(await workspace_live(ctx, run))) return null;
-		return await ctx.db
+		if (!run || run.phase !== "prepare_candidates" || !run.contentHeadId || !(await workspace_live(ctx, run)))
+			return null;
+		const head = await ctx.db.get("files_saved_content_heads", run.contentHeadId);
+		if (!head) throw should_never_happen("Index source is missing", { runId: run._id });
+		// Ten 16,000-unit pages contain at most 480,000 UTF-8 bytes.
+		const headers = await ctx.db
 			.query("files_text_chunks")
-			.withIndex("by_contentHead_yjsSeq_chunk", (q) => q.eq("contentHeadId", run.contentHeadId!))
-			.paginate({ cursor: args.cursor, numItems: 128, maximumBytesRead: PAGE_BYTES });
+			.withIndex("by_contentHead_yjsSeq_chunk", (q) =>
+				q.eq("contentHeadId", head._id).eq("pageLayout", head.pageLayout),
+			)
+			.paginate({ cursor: args.cursor, numItems: head.pageLayout ? 10 : 128, maximumBytesRead: PAGE_BYTES });
+		const page = await Promise.all(
+			headers.page.map(async (header) => {
+				if (header.sourceKind !== "committed" || header.yjsSequence !== run.yjsSequence)
+					throw should_never_happen("Cannot index multiple saved text sequences", { headId: head._id });
+				const { textChunk } = await files_saved_content_db_hydrate_text_chunk(ctx.db, header);
+				return { textChunk };
+			}),
+		);
+		return { ...headers, page };
 	},
 });
 
-export const stage_metadata = internalMutation({
+export const stage_candidates = internalMutation({
 	args: {
 		...guard_args,
 		position: v.number(),
 		done: v.boolean(),
-		values: v.array(app_convex_schema.tables.files_index_candidates.validator.members[1].fields.value),
+		values: v.array(candidate),
 	},
 	returns: v.union(v.object(guard_args), v.null()),
 	handler: async (ctx, args) => {
 		const run = await current(ctx, args);
-		if (!run || run.phase !== "build_metadata" || run.nextPosition !== args.position) return null;
+		if (!run || run.phase !== "prepare_candidates" || run.nextPosition !== args.position) return null;
 		if (!(await workspace_live(ctx, run))) {
 			await progress(ctx, run, { phase: "cleanup_candidates", aborting: true });
 			return null;
@@ -255,9 +246,8 @@ export const stage_metadata = internalMutation({
 		for (const [index, value] of args.values.entries())
 			await ctx.db.insert("files_index_candidates", {
 				runId: run._id,
-				kind: "metadata",
 				position: args.position + index,
-				value,
+				...value,
 			});
 		if (args.done)
 			await files_index_db_ticket(ctx, {
@@ -274,7 +264,7 @@ export const stage_metadata = internalMutation({
 	},
 });
 
-export const prepare_metadata = internalAction({
+export const prepare_candidates = internalAction({
 	args: guard_args,
 	returns: v.null(),
 	handler: async (ctx, args) => {
@@ -287,11 +277,12 @@ export const prepare_metadata = internalAction({
 		const full = files_metadata_extract_entries(entries);
 		const values = files_metadata_search_values(full);
 		const entryIndexes = new Map(values.fields.map((field, index) => [field, index]));
-		if (run.textKind === "rich_text" && run.contentHeadId) {
+		const candidates: Candidate[] = [];
+		if (run.textKind && run.contentHeadId) {
 			let cursor: string | null = null;
 			const text: string[] = [];
 			while (true) {
-				const page: PaginationResult<Doc<"files_text_chunks">> | null = await ctx.runQuery(
+				const page: PaginationResult<{ textChunk: string }> | null = await ctx.runQuery(
 					internal.files_index.read_text,
 					{ ...args, cursor },
 				);
@@ -303,13 +294,29 @@ export const prepare_metadata = internalAction({
 				if (page.isDone) break;
 				cursor = page.continueCursor;
 			}
-			const frontmatter = files_metadata_preflight_frontmatter(text.join(""));
-			if (frontmatter._yay) {
+			const source = text.join("");
+			const markdown = run.textKind === "rich_text" ? await files_chunk_markdown(source) : null;
+			if (markdown?._nay) throw should_never_happen("Saved Markdown could not be indexed", { runId: run._id });
+			const chunks = markdown?._yay ?? files_chunk_plain_text(source);
+			for (const { textChunk: _raw, ...chunk } of chunks) {
+				candidates.push({
+					kind: "text",
+					value: {
+						...chunk,
+						archiveOperationId: run.placement.archiveOperationId ?? undefined,
+						hasChunkAbove: chunk.chunkIndex > 0,
+						hasChunkBelow: chunk.chunkIndex < chunks.length - 1,
+					},
+				});
+			}
+			const frontmatter = run.textKind === "rich_text" ? files_metadata_preflight_frontmatter(source) : null;
+			if (frontmatter?._yay) {
 				full.fields.push(...frontmatter._yay.fullMetadata.fields);
 				full.values.push(...frontmatter._yay.fullMetadata.values);
 				values.fields.push(...frontmatter._yay.metadata.fields);
 				values.values.push(...frontmatter._yay.metadata.values);
-			} else console.warn("Skipped invalid frontmatter while indexing", { runId: run._id, error: frontmatter._nay });
+			} else if (frontmatter?._nay)
+				console.warn("Skipped invalid frontmatter while indexing", { runId: run._id, error: frontmatter._nay });
 		}
 		const grouped = new Map<string, files_metadata_Value[]>();
 		const groupedFull = new Map<string, files_metadata_Value[]>();
@@ -357,23 +364,42 @@ export const prepare_metadata = internalAction({
 				entryIndex: entryIndexes.get(value.fieldPath),
 				...files_metadata_value_doc_payload(value),
 			});
+		for (const value of docs) candidates.push({ kind: "metadata", value });
 		let guard: Guard | null = args;
 		let position = run.nextPosition;
 		while (guard) {
-			const page: MetadataValue[] = [];
+			const page: Candidate[] = [];
 			let bytes = 0;
-			while (position + page.length < docs.length && page.length < PAGE_SIZE) {
-				const value = docs[position + page.length]!;
+			while (position + page.length < candidates.length && page.length < PAGE_SIZE) {
+				const value = candidates[position + page.length]!;
 				const size = new TextEncoder().encode(JSON.stringify(value)).byteLength;
 				if (page.length > 0 && bytes + size > PAGE_BYTES) break;
 				page.push(value);
 				bytes += size;
 			}
-			const done = position + page.length === docs.length;
-			guard = await ctx.runMutation(internal.files_index.stage_metadata, { ...guard, position, values: page, done });
+			const done = position + page.length === candidates.length;
+			guard = await ctx.runMutation(internal.files_index.stage_candidates, { ...guard, position, values: page, done });
 			if (done) break;
 			position += page.length;
 		}
+		return null;
+	},
+});
+
+// Old actions and scheduled calls finish through the same guarded cancellation path.
+export const prepare_metadata = internalAction({
+	args: guard_args,
+	returns: v.null(),
+	handler: async (ctx, args): Promise<null> => await ctx.runMutation(internal.files_index.advance, args),
+});
+
+export const stage_metadata = internalMutation({
+	args: { ...guard_args, position: v.number(), done: v.boolean(), values: v.array(metadataCandidate.fields.value) },
+	returns: v.null(),
+	handler: async (ctx, args) => {
+		const run = await current(ctx, args);
+		if (run?.phase === "build_metadata")
+			await progress(ctx, run, { phase: "cleanup_candidates", aborting: true, cursor: null });
 		return null;
 	},
 });
@@ -626,13 +652,13 @@ async function finish(ctx: MutationCtx, run: Run) {
 			await forget_deleted_file(ctx, state);
 			return null;
 		}
+		const needsRun = !node.purgeRunId && state.requestedRevision > state.publishedRevision;
 		await ctx.db.patch("files_index_states", state._id, {
 			activeRunId: null,
-			needsRun: state.requestedRevision > state.publishedRevision,
+			needsRun,
 			nextAttemptAt: Date.now() + RECOVER_MS,
 		});
-		if (state.requestedRevision > state.publishedRevision)
-			await ctx.scheduler.runAfter(0, internal.files_index.start, { nodeId: run.fileNodeId });
+		if (needsRun) await ctx.scheduler.runAfter(0, internal.files_index.start, { nodeId: run.fileNodeId });
 	}
 	return null;
 }
@@ -643,10 +669,8 @@ export const advance = internalMutation({
 	handler: async (ctx, args) => {
 		const run = await current(ctx, args);
 		if (!run) return null;
-		if (
-			!run.aborting &&
-			(!(await ctx.db.get("files_nodes", run.fileNodeId)) || (!run.published && !(await workspace_live(ctx, run))))
-		) {
+		const node = run.aborting ? null : await ctx.db.get("files_nodes", run.fileNodeId);
+		if (!run.aborting && (!node || (!run.published && (node.purgeRunId || !(await workspace_live(ctx, run)))))) {
 			const publishing = run.admitted;
 			if (publishing) {
 				const slot = await slot_for(ctx, run);
@@ -664,9 +688,11 @@ export const advance = internalMutation({
 		}
 		switch (run.phase) {
 			case "build_text":
-				await build_text(ctx, run);
-				break;
 			case "build_metadata":
+				// A pre-cutover run may have staged search rows with the old page layout.
+				await progress(ctx, run, { phase: "cleanup_candidates", aborting: true, cursor: null });
+				break;
+			case "prepare_candidates":
 				await schedule(ctx, run);
 				break;
 			case "ready":
@@ -759,9 +785,17 @@ export const recover = internalMutation({
 	returns: v.null(),
 	handler: async (ctx) => {
 		await ctx.scheduler.runAfter(0, internal.files_index.recover_requests, { cutoff: Date.now(), cursor: null });
+		const oldText = await ctx.db
+			.query("files_index_runs")
+			.withIndex("by_phase_nextAttemptAt", (q) => q.eq("phase", "build_text"))
+			.first();
+		const oldMetadata = await ctx.db
+			.query("files_index_runs")
+			.withIndex("by_phase_nextAttemptAt", (q) => q.eq("phase", "build_metadata"))
+			.first();
 		await ctx.scheduler.runAfter(0, internal.files_index.recover_page, {
 			cutoff: Date.now(),
-			phase: "build_text",
+			phase: oldText ? "build_text" : oldMetadata ? "build_metadata" : "prepare_candidates",
 			cursor: null,
 		});
 		return null;
@@ -800,6 +834,7 @@ export const recover_page = internalMutation({
 		const phases = [
 			"build_text",
 			"build_metadata",
+			"prepare_candidates",
 			"ready",
 			"tag_text",
 			"tag_metadata",

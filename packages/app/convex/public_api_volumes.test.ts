@@ -13,6 +13,7 @@ import {
 	test_run_with_flush,
 } from "./setup.test.ts";
 import { crypto_sha256_hex } from "../server/crypto-utils.ts";
+import { files_saved_content_collect, files_saved_content_db_text_chunks } from "../server/files-saved-content.ts";
 import { files_get_utf8_byte_size, files_ROOT_ID } from "../server/files.ts";
 import { users_SYSTEM_AUTHOR } from "../shared/users.ts";
 import type { api_schemas_Main } from "../shared/api-schemas.ts";
@@ -687,15 +688,13 @@ describe("volumes stage, write, and publish", () => {
 		const note = nodes.find((node) => node.name === "README.md")!;
 		const saved = await f.t.run(async (ctx) => ({
 			text: (
-				await ctx.db
-					.query("files_text_chunks")
-					.withIndex("by_organization_workspace_fileNode_chunkIndex", (q) =>
-						q
-							.eq("organizationId", f.owner.organizationId)
-							.eq("workspaceId", note.workspaceId)
-							.eq("fileNodeId", note._id),
-					)
-					.collect()
+				await files_saved_content_collect(
+					files_saved_content_db_text_chunks(ctx.db, {
+						organizationId: note.organizationId,
+						workspaceId: note.workspaceId,
+						nodeId: note._id,
+					}),
+				)
 			)
 				.map((row) => row.textChunk)
 				.join(""),
@@ -1931,15 +1930,13 @@ describe("volumes replacement transaction budget", () => {
 		const prior = (await volume_nodes(f)).filter((node) => node.kind === "file");
 		for (const node of prior) {
 			const saved = await f.t.run((ctx) =>
-				ctx.db
-					.query("files_text_chunks")
-					.withIndex("by_organization_workspace_fileNode_chunkIndex", (q) =>
-						q
-							.eq("organizationId", f.owner.organizationId)
-							.eq("workspaceId", node.workspaceId)
-							.eq("fileNodeId", node._id),
-					)
-					.collect(),
+				files_saved_content_collect(
+					files_saved_content_db_text_chunks(ctx.db, {
+						organizationId: node.organizationId,
+						workspaceId: node.workspaceId,
+						nodeId: node._id,
+					}),
+				),
 			);
 			expect(saved.map((row) => row.textChunk).join("")).toBe(content);
 		}

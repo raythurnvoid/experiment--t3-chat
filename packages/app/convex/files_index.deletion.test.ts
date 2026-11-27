@@ -32,7 +32,7 @@ async function create_upload(f: Fixture, filename: string) {
 
 async function advance(f: Fixture, run: Doc<"files_index_runs">) {
 	const args = { runId: run._id, step: run.step, generation: run.generation };
-	if (run.phase === "build_metadata") await f.t.action(internal.files_index.prepare_metadata, args);
+	if (run.phase === "prepare_candidates") await f.t.action(internal.files_index.prepare_candidates, args);
 	else await f.t.mutation(internal.files_index.advance, args);
 }
 
@@ -110,7 +110,7 @@ test.each([false, true])(
 	},
 );
 
-test.each(["build_metadata", "tag_text", "install_text", "install_metadata", "publish", "cleanup_metadata"] as const)(
+test.each(["prepare_candidates", "tag_text", "install_text", "install_metadata", "publish", "cleanup_metadata"] as const)(
 	"upload cancellation releases an index paused at %s",
 	async (phase) => {
 		const f = await fixture(true);
@@ -137,7 +137,7 @@ test.each(["build_metadata", "tag_text", "install_text", "install_metadata", "pu
 		for (let step = 0; step < 100; step++) {
 			const run = await f.t.run((ctx) => ctx.db.get("files_index_runs", runId));
 			if (!run) throw new Error("The native index ended before the pause");
-			if (run.phase === "build_metadata") metadataGuard = { runId, step: run.step, generation: run.generation };
+			if (run.phase === "prepare_candidates") metadataGuard = { runId, step: run.step, generation: run.generation };
 			if (run.phase === phase) {
 				paused = run;
 				break;
@@ -180,7 +180,7 @@ test.each(["build_metadata", "tag_text", "install_text", "install_metadata", "pu
 		await expect_released(f, nodeId);
 		expect(failure, "deleted upload cleanup completes without retrying a missing source").toBeNull();
 		expect(metadataGuard).not.toBeNull();
-		await f.t.action(internal.files_index.prepare_metadata, metadataGuard!);
+		await f.t.action(internal.files_index.prepare_candidates, metadataGuard!);
 		expect(
 			await f.t.run((ctx) =>
 				ctx.db

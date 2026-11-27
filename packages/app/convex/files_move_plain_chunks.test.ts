@@ -1,6 +1,7 @@
 import { Workpool } from "@convex-dev/workpool";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { FunctionArgs, FunctionReturnType } from "convex/server";
+import { files_saved_content_db_text_chunks, files_saved_content_collect } from "../server/files-saved-content.ts";
 import { api, internal } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
 import { advance } from "./files_move_cohorts.ts";
@@ -272,9 +273,9 @@ async function assert_reused(f: Fixture, original: Awaited<ReturnType<typeof chu
 		"pure Move leaves original chunks untagged",
 	).toBe(true);
 	const exact = await f.t.run((ctx) =>
-		Promise.all(current.map((row) => ctx.db.get("files_text_chunks", row.textChunkId))),
+		files_saved_content_collect(files_saved_content_db_text_chunks(ctx.db, { ...f.db, nodeId: f.nodeId })),
 	);
-	expect(exact.map((row) => row?.textChunk).join("")).toBe(text);
+	expect(exact.map((row) => row.textChunk).join("")).toBe(text);
 }
 
 async function finish(f: Fixture, move: Move) {

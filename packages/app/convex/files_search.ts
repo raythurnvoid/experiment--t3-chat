@@ -152,7 +152,7 @@ export async function files_search_db_create_reader(
 			if (isMetadata ? entry.kind !== "private" : !hasPendingContent) return null;
 		} else if (!isMetadata && hasPendingContent) return null;
 
-		return { target, path: entry.path };
+		return { target, path: entry.path, pendingUpdate };
 	}
 
 	return {

@@ -942,13 +942,15 @@ const files_chunk_position_fields = {
 
 const files_text_chunk_fields = {
 	...files_chunk_position_fields,
-	textChunk: v.string(),
+	textChunk: v.optional(v.string()),
+	textId: v.optional(v.id("files_text_bodies")),
+	pageLayout: v.optional(v.union(v.literal(true), v.literal("migration"))),
 };
 
 const files_plain_text_chunk_fields = {
 	...files_chunk_position_fields,
 	/** Linked exact text chunk for exact reads and integrity checks. */
-	textChunkId: v.id("files_text_chunks"),
+	textChunkId: v.optional(v.id("files_text_chunks")),
 	archiveOperationId: v.optional(v.string()),
 	plainTextChunk: v.string(),
 	hasChunkAbove: v.boolean(),
@@ -1137,7 +1139,16 @@ export const files_pending_prepared_content_validator = v.union(
 	}),
 );
 
+const exactMigration = v.optional(
+	v.object({
+		token: v.string(),
+		phase: v.union(v.literal("reset"), v.literal("stage"), v.literal("verify")),
+		count: v.number(),
+	}),
+);
+
 export const files_pending_update_header_validator = v.object({
+	exactMigration,
 	organizationId: v.id("organizations"),
 	workspaceId: v.id("organizations_workspaces"),
 	userId: v.id("users"),
@@ -1278,6 +1289,9 @@ export const files_pending_update_header_validator = v.object({
 	 * Read it with `files_pending_update_index_revision`.
 	 */
 	indexRevision: v.optional(v.object({ docs: v.number(), proposal: v.number() })),
+	/** Effective content revision whose exact pages are ready. */
+	pagedTextRevision: v.optional(v.number()),
+	migratedTextRevision: v.optional(v.number()),
 	size: v.number(),
 	updatedAt: v.number(),
 	/**
@@ -2435,7 +2449,7 @@ const app_convex_schema = defineSchema({
 		contentRevision: v.number(),
 		contentHeadId: v.union(v.id("files_saved_content_heads"), v.null()),
 		previousHeadId: v.union(v.id("files_saved_content_heads"), v.null()),
-		chunkCount: v.number(),
+		chunkCount: v.optional(v.number()),
 		textKind: files_saved_placement_fields.textKind,
 		yjsSequence: v.optional(v.number()),
 		placement: v.object({
@@ -2452,6 +2466,7 @@ const app_convex_schema = defineSchema({
 		phase: v.union(
 			v.literal("build_text"),
 			v.literal("build_metadata"),
+			v.literal("prepare_candidates"),
 			v.literal("ready"),
 			v.literal("tag_text"),
 			v.literal("tag_metadata"),
@@ -5039,6 +5054,8 @@ const app_convex_schema = defineSchema({
 
 	// Current and prepared content owners. Location copies never choose their content fields.
 	files_saved_content_heads: defineTable({
+		exactMigration,
+		pageLayout: v.optional(v.union(v.literal(true), v.literal("migration"))),
 		organizationId: files_committed_index_fields.organizationId,
 		workspaceId: files_committed_index_fields.workspaceId,
 		fileNodeId: v.id("files_nodes"),
@@ -5772,6 +5789,19 @@ const app_convex_schema = defineSchema({
 		.index("by_organization_workspace_node", ["organizationId", "workspaceId", "nodeId"])
 		.index("by_organization_workspace_scope", ["organizationId", "workspaceId", "restrictedScopeNodeId"]),
 
+	files_exact_migration_audit: defineTable({
+		bridgePushId: v.string(),
+		pushedAt: v.number(),
+		headers: v.number(),
+		bodies: v.number(),
+		attempt: v.string(),
+		cutoff: v.number(),
+		phase: v.number(),
+		cursor: v.union(v.string(), v.null()),
+		rows: v.number(),
+	}),
+	/** One private body per exact header. Read only by ID. */
+	files_text_bodies: defineTable({ text: v.string(), auditHeaderId: v.optional(v.id("files_text_chunks")) }),
 	/** Exact text chunks for committed Yjs materializations and per-user pending updates. */
 	files_text_chunks: defineTable(
 		v.union(
@@ -5779,10 +5809,10 @@ const app_convex_schema = defineSchema({
 			v.object({ ...files_pending_index_fields, ...files_text_chunk_fields }),
 		),
 	)
-		.index("by_contentHead_yjsSeq_chunk", ["contentHeadId", "yjsSequence", "chunkIndex"])
+		.index("by_contentHead_yjsSeq_chunk", ["contentHeadId", "pageLayout", "yjsSequence", "chunkIndex"])
 		.index("by_contentHead_view_chunk", ["contentHeadId", "moveView.cohortId", "moveView.view", "chunkIndex"])
-		.index("by_contentHead_lineEnd_chunk", ["contentHeadId", "lineEnd", "chunkIndex"])
-		.index("by_contentHead_endIndex_chunk", ["contentHeadId", "endIndex", "chunkIndex"])
+		.index("by_contentHead_lineEnd_chunk", ["contentHeadId", "pageLayout", "lineEnd", "chunkIndex"])
+		.index("by_contentHead_endIndex_chunk", ["contentHeadId", "pageLayout", "endIndex", "chunkIndex"])
 		.index("by_organization_workspace_fileNode_chunkIndex", [
 			"organizationId",
 			"workspaceId",
@@ -5791,7 +5821,14 @@ const app_convex_schema = defineSchema({
 			"moveView.view",
 			"chunkIndex",
 		])
-		.index("by_pendingUpdate_chunkIndex", ["pendingUpdateId", "moveView.cohortId", "moveView.view", "chunkIndex"])
+		.index("by_pendingUpdate_chunkIndex", [
+			"pendingUpdateId",
+			"moveView.cohortId",
+			"moveView.view",
+			"proposalRevision",
+			"pageLayout",
+			"chunkIndex",
+		])
 		.index("by_organization_workspace_target_chunkIndex", [
 			"organizationId",
 			"workspaceId",
@@ -5805,6 +5842,8 @@ const app_convex_schema = defineSchema({
 			"pendingUpdateId",
 			"moveView.cohortId",
 			"moveView.view",
+			"proposalRevision",
+			"pageLayout",
 			"lineEnd",
 			"chunkIndex",
 		])
@@ -5812,6 +5851,8 @@ const app_convex_schema = defineSchema({
 			"pendingUpdateId",
 			"moveView.cohortId",
 			"moveView.view",
+			"proposalRevision",
+			"pageLayout",
 			"endIndex",
 			"chunkIndex",
 		])
@@ -5820,7 +5861,7 @@ const app_convex_schema = defineSchema({
 	/**
 	 * Unified plain-text search docs. Pending docs are user-scoped; committed docs are global within
 	 * the organization/workspace and suppressed at query time for files the acting user is editing.
-	 * Search result display fields are duplicated here so full-text hits do not hydrate linked docs.
+	 * Search hits keep the source range. Readers fetch its exact text after checking access.
 	 */
 	files_plain_text_chunks: defineTable(
 		v.union(
@@ -5856,7 +5897,13 @@ const app_convex_schema = defineSchema({
 			"yjsSequence",
 			"chunkIndex",
 		])
-		.index("by_pendingUpdate_chunkIndex", ["pendingUpdateId", "moveView.cohortId", "moveView.view", "chunkIndex"])
+		.index("by_pendingUpdate_chunkIndex", [
+			"pendingUpdateId",
+			"moveView.cohortId",
+			"moveView.view",
+			"proposalRevision",
+			"chunkIndex",
+		])
 		.index("by_organization_workspace_target_chunkIndex", [
 			"organizationId",
 			"workspaceId",

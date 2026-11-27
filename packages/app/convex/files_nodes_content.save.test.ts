@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { R2 } from "@convex-dev/r2";
-import { Result } from "common/errors-as-values-utils.ts";
+import { replace_file_content } from "./files_nodes_content.ts";
 import { api, internal } from "./_generated/api.js";
 import type { Doc } from "./_generated/dataModel.js";
 import { fixture } from "./files_pending_overlay.setup.test.ts";
@@ -10,6 +10,7 @@ import {
 	test_finish_file_index,
 	test_finish_saved_scope_jobs,
 	test_max_chunks_markdown,
+	test_spy_handler,
 } from "./setup.test.ts";
 import { seed_billing_snapshot_for_user } from "./files_nodes.setup.test.ts";
 import { upsert_file_pending_update_public_for_test } from "./files_pending_updates.setup.test.ts";
@@ -155,7 +156,6 @@ test.each(["upload", "staging"] as const)("Save waits for both branches after %s
 	const uploadResume = Promise.withResolvers<void>();
 	const stagingResume = Promise.withResolvers<void>();
 	const capturedFetch = fetch;
-	const parse = markdown_chunks.files_chunk_markdown_bounds;
 	vi.stubGlobal(
 		"fetch",
 		vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
@@ -167,18 +167,17 @@ test.each(["upload", "staging"] as const)("Save waits for both branches after %s
 			return await capturedFetch(input, init);
 		}),
 	);
-	vi.spyOn(markdown_chunks, "files_chunk_markdown_bounds").mockImplementation(async (input) => {
-		stagingEntered.resolve();
-		await stagingResume.promise;
-		if (failure === "staging")
-			return Result({
-				_nay: {
-					name: "nay",
-					message: "Error while chunking markdown",
-					cause: new Error("Staging failed for this test"),
-				},
-			});
-		return await parse(input);
+	test_spy_handler(replace_file_content, async (handler, ctx, args) => {
+		const runMutation = ctx.runMutation.bind(ctx);
+		vi.spyOn(ctx, "runMutation").mockImplementation(async (...mutationArgs) => {
+			if (mutationArgs[1] && "firstChunkIndex" in mutationArgs[1]) {
+				stagingEntered.resolve();
+				await stagingResume.promise;
+				if (failure === "staging") throw new Error("Staging failed for this test");
+			}
+			return await runMutation(mutationArgs[0], mutationArgs[1], mutationArgs[2]);
+		});
+		return await handler(ctx, args);
 	});
 	let settled = false;
 	const saving = f.asU
@@ -199,7 +198,13 @@ test.each(["upload", "staging"] as const)("Save waits for both branches after %s
 			},
 		);
 	try {
-		await Promise.all([uploadEntered.promise, stagingEntered.promise]);
+		await Promise.race([
+			Promise.all([uploadEntered.promise, stagingEntered.promise]),
+			saving.then((outcome) => {
+				if ("error" in outcome && outcome.error instanceof Error) throw outcome.error;
+				throw new Error("Save ended before staging started");
+			}),
+		]);
 		if (failure === "upload") uploadResume.resolve();
 		else stagingResume.resolve();
 		for (let step = 0; step < 20; step++) await f.t.run((ctx) => ctx.db.get("files_nodes", f.nodeId));
@@ -208,7 +213,7 @@ test.each(["upload", "staging"] as const)("Save waits for both branches after %s
 		stagingResume.resolve();
 		const outcome = await saving;
 		if (failure === "upload") expect(outcome).toMatchObject({ error: { message: "Upload failed for this test" } });
-		else expect(outcome).toMatchObject({ result: { _nay: { message: "Error while chunking markdown" } } });
+		else expect(outcome).toMatchObject({ error: { message: "Staging failed for this test" } });
 		const request = await f.t.run((ctx) =>
 			ctx.db
 				.query("files_content_save_requests")
@@ -629,7 +634,7 @@ async function index_until(f: Awaited<ReturnType<typeof create_file>>, phase: Do
 		const run = await index_run(f);
 		if (run.phase === phase) return run;
 		const args = { runId: run._id, step: run.step, generation: run.generation };
-		if (run.phase === "build_metadata") await f.t.action(internal.files_index.prepare_metadata, args);
+		if (run.phase === "prepare_candidates") await f.t.action(internal.files_index.prepare_candidates, args);
 		else await f.t.mutation(internal.files_index.advance, args);
 	}
 	throw new Error(`The index did not reach ${phase}`);
@@ -689,7 +694,7 @@ test("a busy file publishes its captured source before catching up to the latest
 			text: "---\ntopic: first\n---\nFirst saved text\n",
 		}),
 	).toHaveProperty("_yay");
-	const firstRun = await index_until(f, "build_metadata");
+	const firstRun = await index_until(f, "prepare_candidates");
 	expect(
 		await f.asU.action(api.files_nodes_content.replace_file_content, {
 			...args,
@@ -728,18 +733,30 @@ test("a busy file publishes its captured source before catching up to the latest
 
 test("old index callbacks cannot write after a step or recovery generation changes", async () => {
 	const f = await create_file();
+	const text = "---\ntopic: current\n---\nBody\n";
 	expect(
 		await f.asU.action(api.files_nodes_content.replace_file_content, {
 			membershipId: f.db.membershipId,
 			nodeId: f.nodeId,
 			requestId: "fenced-index",
-			text: "---\ntopic: current\n---\nBody\n",
+			text,
 		}),
 	).toHaveProperty("_yay");
 	await f.t.mutation(internal.files_index.start, { nodeId: f.nodeId });
 	const firstRun = await index_run(f);
 	const oldStep = { runId: firstRun._id, step: firstRun.step, generation: firstRun.generation };
-	await f.t.mutation(internal.files_index.advance, oldStep);
+	const chunks = await markdown_chunks.files_chunk_markdown(text);
+	if (chunks._nay) throw new Error("Expected a searchable Markdown file");
+	const { textChunk: _raw, ...first } = chunks._yay[0]!;
+	const firstPage = {
+		...oldStep,
+		position: 0,
+		done: false,
+		values: [
+			{ kind: "text" as const, value: { ...first, hasChunkAbove: false, hasChunkBelow: chunks._yay.length > 1 } },
+		],
+	};
+	await f.t.mutation(internal.files_index.stage_candidates, firstPage);
 	const read = () =>
 		f.t.run(async (ctx) => ({
 			run: await ctx.db.get("files_index_runs", firstRun._id),
@@ -749,25 +766,28 @@ test("old index callbacks cannot write after a step or recovery generation chang
 				.collect(),
 		}));
 	const afterStep = await read();
-	await f.t.mutation(internal.files_index.advance, oldStep);
+	expect(afterStep.candidates).toHaveLength(1);
+	await f.t.mutation(internal.files_index.stage_candidates, firstPage);
 	expect(await read(), "a duplicate step does not repeat candidate writes").toEqual(afterStep);
-	const beforeRecovery = await index_until(f, "build_metadata");
-	if (!beforeRecovery.scheduledId) throw new Error("Expected scheduled metadata work");
+	const beforeRecovery = await index_until(f, "prepare_candidates");
+	if (!beforeRecovery.scheduledId) throw new Error("Expected a scheduled index action");
 	await f.t.run((ctx) => ctx.scheduler.cancel(beforeRecovery.scheduledId!));
 	await f.t.mutation(internal.files_index.recover_page, {
-		phase: "build_metadata",
+		phase: "prepare_candidates",
 		cutoff: beforeRecovery.nextAttemptAt + 1,
 		cursor: null,
 	});
 	const recovered = await read();
 	expect(recovered.run?.generation).toBe(beforeRecovery.generation + 1);
-	await f.t.action(internal.files_index.prepare_metadata, {
+	await f.t.action(internal.files_index.prepare_candidates, {
 		runId: beforeRecovery._id,
 		step: beforeRecovery.step,
 		generation: beforeRecovery.generation,
 	});
-	expect(await read(), "an old metadata action cannot write after recovery").toEqual(recovered);
+	expect(await read(), "an old index action cannot write after recovery").toEqual(recovered);
 	await test_finish_file_index(f.t, f.nodeId);
+	const published = await f.t.run((ctx) => ctx.db.query("files_plain_text_chunks").collect());
+	expect(published.map((row) => row.plainTextChunk)).toEqual(chunks._yay.map((chunk) => chunk.plainTextChunk));
 });
 
 test("ready index jobs share the workspace in their ready order", async () => {
@@ -820,7 +840,7 @@ test("custom metadata is frozen during a build and catches up after clear and re
 	expect(
 		await f.asU.mutation(api.files_metadata.set_entries, { ...metadataArgs, metadataYaml: "topic: first" }),
 	).toHaveProperty("_yay");
-	const first = await index_until(f, "build_metadata");
+	const first = await index_until(f, "prepare_candidates");
 	const captured = await f.t.run((ctx) =>
 		ctx.db
 			.query("files_index_inputs")

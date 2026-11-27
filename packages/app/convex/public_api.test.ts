@@ -557,6 +557,29 @@ describe("public files content search", () => {
 		const sharedId = await seed(db.workspaceId, "/notes/one.md", "a searchable sentence", "unpublished proposal");
 		await seed(db.workspaceId, "/notes-old/two.md", "searchable sponsor only");
 		await seed(other._yay.workspaceId, "/notes/foreign.md", "searchable foreign file");
+		const staleId = await seed(db.workspaceId, "/notes/stale.md", "searchable stale snippet");
+		await test_run_with_flush(t, async (ctx) => {
+			const node = (await ctx.db.get("files_nodes", staleId))!;
+			const hit = await ctx.db
+				.query("files_plain_text_chunks")
+				.withIndex("by_organization_workspace_source_fileNode_yjsSequence_chunkIndex", (q) =>
+					q
+						.eq("organizationId", db.organizationId)
+						.eq("workspaceId", db.workspaceId)
+						.eq("sourceKind", "committed")
+						.eq("fileNodeId", staleId),
+				)
+				.unique();
+			expect(hit, "the retained hit still belongs to the current file").toMatchObject({
+				contentHeadId: node.contentHeadId,
+				plainTextChunk: expect.stringContaining("searchable stale"),
+			});
+			const exact = await ctx.db
+				.query("files_text_chunks")
+				.withIndex("by_contentHead_yjsSeq_chunk", (q) => q.eq("contentHeadId", node.contentHeadId))
+				.unique();
+			await ctx.db.delete("files_text_chunks", exact!._id);
+		});
 		const account = await asOwner.mutation(api.access_control.create_service_account, {
 			membershipId: db.membershipId,
 			name: "Search reader",

@@ -4,19 +4,26 @@ import type { QueryCtx } from "../convex/_generated/server.js";
 import { should_never_happen } from "../shared/shared-utils.ts";
 import { files_saved_content_db_get_head } from "./files-saved-content-head.ts";
 import { files_saved_index_db_get_view } from "./files-saved-index.ts";
-import { type files_saved_placement_FixedView } from "./files-saved-placement.ts";
+import {
+	files_saved_placement_db_get_proposal,
+	type files_saved_placement_FixedView,
+} from "./files-saved-placement.ts";
 
 type Scope = Pick<Doc<"files_nodes">, "organizationId" | "workspaceId">;
 type Source =
 	| { nodeId: Id<"files_nodes">; pendingUpdateId?: never }
-	| { pendingUpdateId: Id<"files_pending_updates">; nodeId?: never };
+	| { pendingUpdateId: Id<"files_pending_updates">; proposalRevision: number; nodeId?: never };
 
 export async function files_saved_content_db_get_tags(
 	db: QueryCtx["db"],
-	args: { pendingUpdateId: Id<"files_pending_updates">; fixedView?: files_saved_placement_FixedView },
+	args: {
+		pendingUpdateId: Id<"files_pending_updates">;
+		fixedView?: files_saved_placement_FixedView;
+		proposal?: Doc<"files_pending_updates">;
+	},
 ) {
 	let tag: files_saved_placement_FixedView | undefined;
-	const proposal = await db.get("files_pending_updates", args.pendingUpdateId);
+	const proposal = args.proposal ?? (await db.get("files_pending_updates", args.pendingUpdateId));
 	// Unselected proposals keep their header while their scope docs move.
 	const reservation =
 		proposal && !proposal.moveCohortId
@@ -101,45 +108,61 @@ export async function files_saved_content_collect<T>(source: AsyncIterable<T>) {
 	return docs;
 }
 
-export async function* files_saved_content_db_text_chunks(
-	db: QueryCtx["db"],
-	args: Scope &
-		Source & {
-			fixedView?: files_saved_placement_FixedView;
-			order?: "asc" | "desc";
-			startLine?: number;
-			startIndex?: number;
-			yjsSequence?: number;
-			proposalRevision?: number;
-		},
-): AsyncGenerator<Doc<"files_text_chunks">> {
+type TextSource = Scope &
+	Source & {
+		fixedView?: files_saved_placement_FixedView;
+		order?: "asc" | "desc";
+		startLine?: number;
+		startIndex?: number;
+		yjsSequence?: number;
+		head?: Doc<"files_saved_content_heads">;
+		proposal?: Doc<"files_pending_updates">;
+	};
+
+export async function* files_saved_content_db_text_headers(db: QueryCtx["db"], args: TextSource) {
 	const order = args.order ?? "asc";
 	if (args.nodeId !== undefined) {
-		const head = await files_saved_content_db_get_head(db, args.nodeId, args.fixedView);
-		if (!head || head.organizationId !== args.organizationId || head.workspaceId !== args.workspaceId) return;
+		const head = args.head ?? (await files_saved_content_db_get_head(db, args.nodeId, args.fixedView));
+		if (
+			!head ||
+			head.fileNodeId !== args.nodeId ||
+			head.organizationId !== args.organizationId ||
+			head.workspaceId !== args.workspaceId
+		)
+			return;
 		const chunks =
 			args.startLine !== undefined
 				? db
 						.query("files_text_chunks")
 						.withIndex("by_contentHead_lineEnd_chunk", (q) =>
-							q.eq("contentHeadId", head._id).gte("lineEnd", args.startLine!),
+							q.eq("contentHeadId", head._id).eq("pageLayout", head.pageLayout).gte("lineEnd", args.startLine!),
 						)
 				: args.startIndex !== undefined
 					? db
 							.query("files_text_chunks")
 							.withIndex("by_contentHead_endIndex_chunk", (q) =>
-								q.eq("contentHeadId", head._id).gte("endIndex", args.startIndex!),
+								q.eq("contentHeadId", head._id).eq("pageLayout", head.pageLayout).gte("endIndex", args.startIndex!),
 							)
 					: db.query("files_text_chunks").withIndex("by_contentHead_yjsSeq_chunk", (q) => {
-							const source = q.eq("contentHeadId", head._id);
+							const source = q.eq("contentHeadId", head._id).eq("pageLayout", head.pageLayout);
 							return args.yjsSequence === undefined ? source : source.eq("yjsSequence", args.yjsSequence);
 						});
 		yield* chunks.order(order);
 		return;
 	}
+	const proposal =
+		args.proposal ?? (await files_saved_placement_db_get_proposal(db, args.pendingUpdateId, args.fixedView));
+	if (!proposal || proposal.organizationId !== args.organizationId || proposal.workspaceId !== args.workspaceId) return;
+	const layout =
+		proposal.pagedTextRevision === args.proposalRevision
+			? true
+			: proposal.migratedTextRevision === args.proposalRevision
+				? "migration"
+				: undefined;
 	const tags = await files_saved_content_db_get_tags(db, {
 		pendingUpdateId: args.pendingUpdateId,
 		fixedView: args.fixedView,
+		proposal,
 	});
 	const sources = tags.map((tag) => {
 		const chunks =
@@ -151,6 +174,8 @@ export async function* files_saved_content_db_text_chunks(
 								.eq("pendingUpdateId", args.pendingUpdateId)
 								.eq("moveView.cohortId", tag?.cohortId)
 								.eq("moveView.view", tag?.view)
+								.eq("proposalRevision", args.proposalRevision)
+								.eq("pageLayout", layout)
 								.gte("lineEnd", args.startLine!),
 						)
 				: args.startIndex !== undefined
@@ -161,6 +186,8 @@ export async function* files_saved_content_db_text_chunks(
 									.eq("pendingUpdateId", args.pendingUpdateId)
 									.eq("moveView.cohortId", tag?.cohortId)
 									.eq("moveView.view", tag?.view)
+									.eq("proposalRevision", args.proposalRevision)
+									.eq("pageLayout", layout)
 									.gte("endIndex", args.startIndex!),
 							)
 					: db
@@ -169,14 +196,11 @@ export async function* files_saved_content_db_text_chunks(
 								q
 									.eq("pendingUpdateId", args.pendingUpdateId)
 									.eq("moveView.cohortId", tag?.cohortId)
-									.eq("moveView.view", tag?.view),
+									.eq("moveView.view", tag?.view)
+									.eq("proposalRevision", args.proposalRevision)
+									.eq("pageLayout", layout),
 							);
-		// One proposal's text is bounded on write. Keep its existing revision check.
-		return (
-			args.proposalRevision === undefined
-				? chunks
-				: chunks.filter((q) => q.eq(q.field("proposalRevision"), args.proposalRevision))
-		).order(order);
+		return chunks.order(order);
 	});
 	yield* merge(
 		sources,
@@ -190,9 +214,35 @@ export async function* files_saved_content_db_text_chunks(
 	);
 }
 
+export async function files_saved_content_db_hydrate_text_chunk(
+	db: QueryCtx["db"],
+	header: Doc<"files_text_chunks">,
+	bodies?: Map<Id<"files_text_bodies">, Promise<string>>,
+) {
+	if (!header.textId) {
+		if (header.textChunk === undefined) throw should_never_happen("Exact text header has no body", { id: header._id });
+		return { ...header, textChunk: header.textChunk };
+	}
+	let text = bodies?.get(header.textId);
+	if (!text) {
+		text = db.get("files_text_bodies", header.textId).then((body) => {
+			if (!body) throw should_never_happen("Exact text body is missing", { id: header._id });
+			return body.text;
+		});
+		bodies?.set(header.textId, text);
+	}
+	return { ...header, textChunk: await text };
+}
+
+export async function* files_saved_content_db_text_chunks(db: QueryCtx["db"], args: TextSource) {
+	for await (const header of files_saved_content_db_text_headers(db, args)) {
+		yield await files_saved_content_db_hydrate_text_chunk(db, header);
+	}
+}
+
 export async function* files_saved_content_db_plain_text_chunks(
 	db: QueryCtx["db"],
-	args: Scope & Source & { fixedView?: files_saved_placement_FixedView; proposalRevision?: number },
+	args: Scope & Source & { fixedView?: files_saved_placement_FixedView },
 ): AsyncGenerator<Doc<"files_plain_text_chunks">> {
 	if (args.nodeId !== undefined) {
 		const node = await db.get("files_nodes", args.nodeId);
@@ -224,20 +274,17 @@ export async function* files_saved_content_db_plain_text_chunks(
 		pendingUpdateId: args.pendingUpdateId,
 		fixedView: args.fixedView,
 	});
-	const sources = tags.map((tag) => {
-		const chunks = db
+	const sources = tags.map((tag) =>
+		db
 			.query("files_plain_text_chunks")
 			.withIndex("by_pendingUpdate_chunkIndex", (q) =>
 				q
 					.eq("pendingUpdateId", args.pendingUpdateId)
 					.eq("moveView.cohortId", tag?.cohortId)
-					.eq("moveView.view", tag?.view),
-			);
-		// Like the text chunks: old chunks can wait for their drain in the same range.
-		return args.proposalRevision === undefined
-			? chunks
-			: chunks.filter((q) => q.eq(q.field("proposalRevision"), args.proposalRevision));
-	});
+					.eq("moveView.view", tag?.view)
+					.eq("proposalRevision", args.proposalRevision),
+			),
+	);
 	yield* merge(sources, (doc) => [doc.chunkIndex], "asc");
 }
 

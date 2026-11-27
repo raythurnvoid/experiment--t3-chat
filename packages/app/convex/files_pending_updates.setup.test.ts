@@ -16,7 +16,8 @@ import type { MutationCtx } from "./_generated/server.js";
 import type { Doc, Id } from "./_generated/dataModel.js";
 import { files_nodes_db_insert_file_content_docs } from "./files_nodes_create.ts";
 import { files_pending_overlay_list } from "../server/files-pending-overlay.ts";
-import { files_content_heads_db_wrap } from "../server/files-content-heads.ts";
+import { files_content_heads_db_insert_text_page, files_content_heads_db_wrap } from "../server/files-content-heads.ts";
+import { files_saved_content_db_hydrate_text_chunk } from "../server/files-saved-content.ts";
 import { files_saved_content_db_get_head } from "../server/files-saved-content-head.ts";
 import { files_metadata_maps_db_write } from "../server/files-metadata-maps.ts";
 import { r2_confirmed_object_delete } from "./r2_client.ts";
@@ -300,7 +301,7 @@ export async function seed_committed_chunks_for_file(args: {
 	markdown: string;
 }) {
 	const ctx = { ...args.ctx, db: files_content_heads_db_wrap(args.ctx).db };
-	const textChunkId = await ctx.db.insert("files_text_chunks", {
+	const textChunkId = await files_content_heads_db_insert_text_page(ctx.db, {
 		organizationId: args.organizationId,
 		workspaceId: args.workspaceId,
 		fileNodeId: args.nodeId,
@@ -320,7 +321,6 @@ export async function seed_committed_chunks_for_file(args: {
 		fileNodeId: args.nodeId,
 		sourceKind: "committed",
 		yjsSequence: 0,
-		textChunkId,
 		chunkIndex: 0,
 		plainTextChunk: args.markdown,
 		startIndex: 0,
@@ -481,9 +481,10 @@ export async function read_committed_text(args: {
 	if (!head) throw new Error("Expected a saved file content head");
 	const chunks = await args.ctx.db
 		.query("files_text_chunks")
-		.withIndex("by_contentHead_yjsSeq_chunk", (q) => q.eq("contentHeadId", head._id))
+		.withIndex("by_contentHead_yjsSeq_chunk", (q) => q.eq("contentHeadId", head._id).eq("pageLayout", head.pageLayout))
 		.collect();
-	return chunks.map((chunk) => chunk.textChunk).join("");
+	const pages = await Promise.all(chunks.map((chunk) => files_saved_content_db_hydrate_text_chunk(args.ctx.db, chunk)));
+	return pages.map((page) => page.textChunk).join("");
 }
 
 export async function read_file_yjs_snapshot_update(args: {

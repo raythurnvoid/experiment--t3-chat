@@ -24,7 +24,7 @@ async function index_until(
 		if (!run) throw new Error("Expected an active index run");
 		if (run.phase === phase) return run;
 		const args = { runId: run._id, step: run.step, generation: run.generation };
-		if (run.phase === "build_metadata") await f.t.action(internal.files_index.prepare_metadata, args);
+		if (run.phase === "prepare_candidates") await f.t.action(internal.files_index.prepare_candidates, args);
 		else await f.t.mutation(internal.files_index.advance, args);
 	}
 	throw new Error(`The index did not reach ${phase}`);

@@ -192,6 +192,10 @@ describe("files_purge_db_drain_node_batch", () => {
 		await f.t.run(async (ctx) => {
 			expect(await ctx.db.get("files_nodes", fileId)).toBeNull();
 			expect(await ctx.db.get("files_nodes", folderId)).toBeNull();
+			const pages = await ctx.db.query("files_text_chunks").collect();
+			expect((await ctx.db.query("files_text_bodies").collect()).map((body) => body._id).sort()).toEqual(
+				pages.map((page) => page.textId).sort(),
+			);
 			const is_left = (doc: object) => "fileNodeId" in doc && doc.fileNodeId === fileId;
 			const left = {
 				yjsUpdates: (await ctx.db.query("files_yjs_updates").collect()).filter(is_left),

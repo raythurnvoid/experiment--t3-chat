@@ -8,7 +8,7 @@ import {
 	plugins_volumes_db_retire_generation,
 	plugins_volumes_db_schedule_volume_drain,
 } from "./plugins_volumes.ts";
-import { test_convex, test_mocks, test_mocks_fill_db_with } from "./setup.test.ts";
+import { test_convex, test_mocks, test_mocks_fill_db_with, test_run_with_flush } from "./setup.test.ts";
 import { users_SYSTEM_AUTHOR } from "../shared/users.ts";
 
 const test = baseTest.sequential;
@@ -525,17 +525,24 @@ describe("plugins_volumes_db_drain_batch", () => {
 		await f.t.run((ctx) => seed_generation(ctx, { ...f, status: "published", fileCount: 50 }));
 		const other = await f.t.run((ctx) => test_mocks_fill_db_with.membership(ctx, { organizationName: "other-team" }));
 		const before = await read_scope_counts(f.t, f.volumeId);
+		const countBodies = () => f.t.run(async (ctx) => (await ctx.db.query("files_text_bodies").collect()).length);
+		const bodiesBefore = await countBodies();
 		expect(
 			await f.t.run((ctx) =>
 				plugins_volumes_db_drain_batch(ctx, { ...other, installationId: null, volumeId: f.volumeId, batchSize: 1000 }),
 			),
 		).toEqual({ done: true, deletedCount: 0 });
 		expect(await read_scope_counts(f.t, f.volumeId)).toEqual(before);
-		const result = await f.t.run((ctx) => plugins_volumes_db_drain_batch(ctx, { ...f, batchSize: 1000 }));
+		const result = await test_run_with_flush(f.t, (ctx) =>
+			plugins_volumes_db_drain_batch(ctx, { ...f, batchSize: 1000 }),
+		);
 		expect(result.done).toBe(false);
 		const after = await read_scope_counts(f.t, f.volumeId);
 		const deletedCount =
-			Object.values(before).reduce((a, b) => a + b, 0) - Object.values(after).reduce((a, b) => a + b, 0);
+			Object.values(before).reduce((a, b) => a + b, 0) +
+			bodiesBefore -
+			Object.values(after).reduce((a, b) => a + b, 0) -
+			(await countBodies());
 		expect(deletedCount).toBeLessThanOrEqual(200);
 		expect(result.deletedCount).toBe(deletedCount);
 	});
@@ -554,6 +561,7 @@ describe("plugins_volumes_db_drain_batch", () => {
 		await f.t.run((ctx) => plugins_volumes_db_schedule_volume_drain(ctx, { volumeId: f.volumeId }));
 		await f.t.finishAllScheduledFunctions(vi.runAllTimers);
 		expect(await read_scope_counts(f.t, f.volumeId)).toEqual(Object.fromEntries(scope_tables.map((name) => [name, 0])));
+		expect(await f.t.run((ctx) => ctx.db.query("files_text_bodies").first())).toBeNull();
 		expect(deleteObjectSpy).toHaveBeenCalledWith(expect.anything(), `volumes/${f.volumeId}/${generationId}/0`);
 		expect(await f.t.run((ctx) => ctx.db.get("plugins_volumes", f.volumeId))).toBeNull();
 	});

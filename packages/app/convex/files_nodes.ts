@@ -99,6 +99,8 @@ import { files_content_retention_db_uses_asset } from "../server/files-content-r
 import {
 	files_saved_content_collect,
 	files_saved_content_db_plain_text_chunks,
+	files_saved_content_db_hydrate_text_chunk,
+	files_saved_content_db_text_headers,
 	files_saved_content_db_text_chunks,
 	files_saved_content_db_yjs_updates,
 } from "../server/files-saved-content.ts";
@@ -1418,8 +1420,10 @@ export async function files_nodes_db_delete_subtree_batch(
 				.take(remainingTextChunks);
 		}
 		for (const chunk of textChunks) {
+			const count = chunk.textId ? 2 : 1;
+			if (deletedCount + count > args.batchSize) return { done: false, deletedCount };
 			await ctx.db.delete("files_text_chunks", chunk._id);
-			deletedCount++;
+			deletedCount += count;
 		}
 		if (textChunks.length > 0) {
 			continue;
@@ -5196,47 +5200,34 @@ export const read_committed_file_chunks_line_range = internalQuery({
 		const maxLines = Math.max(1, Math.min(files_READ_RANGE_MAX_LINES, Math.trunc(args.maxLines)));
 
 		if (args.fromEnd) {
-			// tail: stream chunks from the end (descending) only until they cover maxLines distinct
-			// lines, then reorder ascending and slice the last maxLines. The trailing chunks are
-			// consecutive (so contiguous), and reading just enough of them avoids pulling the whole file.
-			const tailChunks: Array<Doc<"files_text_chunks">> = [];
-			let lastLineEnd: number | null = null;
-			let tailChunksLength = 0;
-			for await (const chunk of files_saved_content_db_text_chunks(ctx.db, {
-				...args,
-				nodeId: source.nodeId,
-				pendingUpdateId: undefined,
-				startLine: undefined,
-				order: "desc",
-			})) {
-				if (lastLineEnd === null) lastLineEnd = chunk.lineEnd; // file's last line (first iterated, desc)
-				// Bound the walk by size as well as by lines: every piece of a mid-line-split long
-				// line shares one line number, so the distinct-line stop below can never fire inside
-				// it and `tail` on that file would otherwise buffer every chunk. Fall back instead.
-				tailChunksLength += chunk.textChunk.length;
-				if (tailChunksLength > files_READ_RANGE_MAX_SCAN_CHARS) {
-					return { usable: false as const };
-				}
-				tailChunks.push(chunk);
-				// Distinct lines covered so far = lastLine - earliestStart + 1 (contiguous chunks share at
-				// most a boundary line, so this counts distinct lines exactly, not a summed over-count).
-				if (lastLineEnd - chunk.lineStart + 1 >= maxLines) break;
-			}
-			if (tailChunks.length === 0) {
-				// A non-empty committed file must have chunks; if absent it is not yet materialized.
+			const scope = { ...args, nodeId: source.nodeId, pendingUpdateId: undefined, startLine: undefined };
+			const { value: last } = await files_saved_content_db_text_headers(ctx.db, { ...scope, order: "desc" }).next();
+			if (!last) {
 				if (source.byteSize > 0) return { usable: false as const };
 				return { usable: true as const, nodeId: source.nodeId, content: "", moreLines: false };
 			}
-			tailChunks.reverse(); // desc → asc (document order)
+			// Seek to the first requested line. Its first character may be in an earlier page.
+			// Legacy Markdown can count the empty line after its final newline.
+			const lastLine = last.textChunk?.endsWith("\n")
+				? last.lineStart + last.textChunk.slice(0, -1).split("\n").length - 1
+				: last.lineEnd;
+			const startLine = Math.max(1, lastLine - maxLines + 1);
+			const tailChunks = [];
+			let length = 0;
+			for await (const chunk of files_saved_content_db_text_chunks(ctx.db, { ...scope, startLine })) {
+				length += chunk.textChunk.length;
+				if (length > files_READ_RANGE_MAX_SCAN_CHARS) return { usable: false as const };
+				tailChunks.push(chunk);
+			}
 			const merged = files_merge_contiguous_chunks(tailChunks);
-			if (merged == null) return { usable: false as const };
+			if (merged === null) return { usable: false as const };
 			const tail = files_tail_lines_from_text(merged, maxLines);
-			// For `fromEnd`, `moreLines` means "lines precede this tail". `lineEnd` is 0-based, so the
-			// file has `lastLineEnd + 1` lines; the tail is partial iff that total exceeds maxLines, i.e.
-			// `lastLineEnd >= maxLines`. (Using the file's true last line, not the merged-suffix length,
-			// which can equal maxLines on a chunk boundary while earlier lines still exist.)
-			const moreLines = tail.moreAbove || (lastLineEnd ?? 0) >= maxLines;
-			return { usable: true as const, nodeId: source.nodeId, content: tail.content, moreLines };
+			return {
+				usable: true as const,
+				nodeId: source.nodeId,
+				content: tail.content,
+				moreLines: tail.moreAbove || startLine > 1,
+			};
 		}
 
 		// Seek to the first chunk whose lineEnd >= startLine (which contains the start of line
@@ -6234,9 +6225,6 @@ async function db_get_text_match_source(
 			: null;
 
 	let fileNode: Doc<"files_nodes"> | null = null;
-	let pendingUpdateId: Id<"files_pending_updates"> | null = null;
-	// Old chunks can wait for their drain in the same range. Read only the current ones.
-	let proposalRevision: number | undefined;
 	if (tenantScope) {
 		const entry = (await ctx.runQuery(internal.files_visible.internal_get_by_target, {
 			...tenantScope,
@@ -6253,14 +6241,20 @@ async function db_get_text_match_source(
 				!files_pending_update_has_pending_chunks(entry.pendingUpdate)
 			)
 				return null;
-			pendingUpdateId = entry.pendingUpdate._id;
-			proposalRevision = files_pending_update_index_revision(entry.pendingUpdate);
+			return {
+				fileNode,
+				pendingUpdateId: entry.pendingUpdate._id,
+				proposalRevision: files_pending_update_index_revision(entry.pendingUpdate),
+			};
 		} else {
 			fileNode = entry.node;
 			// A retained draft keeps its text even when Restore changes the saved type.
 			if (pending && !pending.preparation && files_pending_update_has_pending_chunks(pending)) {
-				pendingUpdateId = pending._id;
-				proposalRevision = files_pending_update_index_revision(pending);
+				return {
+					fileNode,
+					pendingUpdateId: pending._id,
+					proposalRevision: files_pending_update_index_revision(pending),
+				};
 			} else if (!files_node_has_editable_text_content(fileNode)) return null;
 		}
 	} else {
@@ -6287,7 +6281,7 @@ async function db_get_text_match_source(
 			return null;
 	}
 
-	return { fileNode, pendingUpdateId, proposalRevision };
+	return { fileNode, pendingUpdateId: null, proposalRevision: undefined };
 }
 
 /**
@@ -6557,8 +6551,8 @@ export type files_nodes_match_plain_text_file_lines_Result =
 
 // #endregion match
 
-async function db_search_snippet(ctx: QueryCtx, chunk: Doc<"files_plain_text_chunks">, savedOnly = false) {
-	const exact = await ctx.db.get("files_text_chunks", chunk.textChunkId);
+async function db_legacy_search_snippet(ctx: QueryCtx, chunk: Doc<"files_plain_text_chunks">, savedOnly: boolean) {
+	const exact = chunk.textChunkId ? await ctx.db.get("files_text_chunks", chunk.textChunkId) : null;
 	if (savedOnly && !exact) return null;
 	if (
 		!exact ||
@@ -6587,7 +6581,77 @@ async function db_search_snippet(ctx: QueryCtx, chunk: Doc<"files_plain_text_chu
 			exact.contentHeadId !== chunk.contentHeadId)
 	)
 		return null;
-	return exact.textChunk;
+	return (await files_saved_content_db_hydrate_text_chunk(ctx.db, exact)).textChunk;
+}
+
+function db_search_snippet_reader(ctx: QueryCtx) {
+	const bodies = new Map<Id<"files_text_bodies">, Promise<string>>();
+	const heads = new Map<Id<"files_saved_content_heads">, Promise<Doc<"files_saved_content_heads"> | null>>();
+	return async (
+		chunk: Doc<"files_plain_text_chunks">,
+		proposal?: Doc<"files_pending_updates"> | null,
+		savedOnly = false,
+	) => {
+		let head: Doc<"files_saved_content_heads"> | null = null;
+		if (chunk.sourceKind === "committed" && chunk.contentHeadId) {
+			let read = heads.get(chunk.contentHeadId);
+			if (!read) {
+				read = ctx.db.get("files_saved_content_heads", chunk.contentHeadId);
+				heads.set(chunk.contentHeadId, read);
+			}
+			head = await read;
+		}
+		// The migration verifies this particular link before switching its snippet to offsets.
+		if (chunk.textChunkId) return await db_legacy_search_snippet(ctx, chunk, savedOnly);
+		const source =
+			chunk.sourceKind === "committed"
+				? head && { nodeId: chunk.fileNodeId, head }
+				: proposal && { pendingUpdateId: chunk.pendingUpdateId, proposalRevision: chunk.proposalRevision, proposal };
+		if (!source) {
+			if (savedOnly) return null;
+			throw should_never_happen("Search snippet lost its owner", { id: chunk._id });
+		}
+		let next = chunk.startIndex;
+		let text = "";
+		// All bounds are integer UTF-16 offsets. The first end greater than start overlaps this hit.
+		for await (const header of files_saved_content_db_text_headers(ctx.db, {
+			organizationId: chunk.organizationId,
+			workspaceId: chunk.workspaceId,
+			startIndex: next + 1,
+			...source,
+		})) {
+			if (
+				header.organizationId !== chunk.organizationId ||
+				header.workspaceId !== chunk.workspaceId ||
+				(header.sourceKind === "pending"
+					? chunk.sourceKind !== "pending" ||
+						header.userId !== chunk.userId ||
+						header.target.kind !== chunk.target.kind ||
+						header.target.id !== chunk.target.id
+					: chunk.sourceKind !== "committed" || header.fileNodeId !== chunk.fileNodeId)
+			)
+				throw should_never_happen("Search snippet has a different exact owner", { id: chunk._id });
+			if (
+				header.startIndex > next ||
+				(next !== chunk.startIndex && header.startIndex !== next) ||
+				header.endIndex <= next ||
+				(header.sourceKind === "committed" &&
+					chunk.sourceKind === "committed" &&
+					header.yjsSequence !== chunk.yjsSequence)
+			)
+				break;
+			const end = Math.min(chunk.endIndex, header.endIndex);
+			const { textChunk } = await files_saved_content_db_hydrate_text_chunk(ctx.db, header, bodies);
+			if (textChunk.length !== header.endIndex - header.startIndex)
+				throw should_never_happen("Search snippet has an invalid exact page length", { id: chunk._id });
+			text += textChunk.slice(next - header.startIndex, end - header.startIndex);
+			next = end;
+			if (next === chunk.endIndex) return text;
+		}
+		// Public search can still see a retained hit after its exact text is gone.
+		if (savedOnly) return null;
+		throw should_never_happen("Search snippet has incomplete exact pages", { id: chunk._id });
+	};
 }
 
 function db_text_search_filtered_query(
@@ -6793,10 +6857,11 @@ export const text_search_files = internalQuery({
 		const items = [];
 		const rawPrefix = args.pathPrefix?.trim();
 		const pathPrefix = rawPrefix && rawPrefix !== "/" ? `/${rawPrefix.replace(/^\/+|\/+$/gu, "")}/` : null;
+		const snippet = db_search_snippet_reader(ctx);
 		for (const searchChunk of result.page) {
 			const entry = await reader.resolveDocument(searchChunk);
 			const visible = entry && (!pathPrefix || entry.path.startsWith(pathPrefix));
-			const textChunk = visible ? await db_search_snippet(ctx, searchChunk, args.savedOnly) : null;
+			const textChunk = visible ? await snippet(searchChunk, entry.pendingUpdate, args.savedOnly) : null;
 			// A search page cannot stop part way, because its cursor covers the whole page. So the action
 			// reads the same cursor again with fewer rows.
 			if (reader.exhausted || files_pending_overlay_list_over_budget(await ctx.meta.getTransactionMetrics()))
@@ -6806,7 +6871,8 @@ export const text_search_files = internalQuery({
 			// match.
 			if (!entry || textChunk === null) continue;
 			items.push({
-				...entry,
+				target: entry.target,
+				path: entry.path,
 				textChunk,
 				chunkIndex: searchChunk.chunkIndex,
 				startIndex: searchChunk.startIndex,
@@ -7140,6 +7206,7 @@ export const search_saved = query({
 				throw convex_invalid_cursor_error("The search page grew past its cap");
 			}
 			const chunks = result.page.flatMap((chunk) => (chunk.sourceKind === "committed" ? [chunk] : []));
+			const snippet = db_search_snippet_reader(ctx);
 			// Accepted exception: content search filters after the search index; a locked item is never
 			// returned for a content match.
 			const rows = await readable_rows(
@@ -7153,7 +7220,7 @@ export const search_saved = query({
 					rows.map(async (row) => {
 						// Chunks come in relevance order, so the first chunk of a file is its best one.
 						const chunk = chunks.find((searchChunk) => searchChunk.fileNodeId === row.nodeId)!;
-						const textChunk = (await db_search_snippet(ctx, chunk))!;
+						const textChunk = (await snippet(chunk))!;
 						return { ...row, textChunk, lineStart: chunk.lineStart };
 					}),
 				),

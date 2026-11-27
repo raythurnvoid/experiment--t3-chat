@@ -800,7 +800,6 @@ async function db_stage_pending_scope(
 	args: Args & {
 		ownerWorkId: Id<"files_move_owner_work">;
 		phase: "pending_plain" | "pending_metadata";
-		cursor: string | null;
 	},
 ) {
 	const work = await ctx.db.get("files_move_owner_work", args.ownerWorkId);
@@ -850,13 +849,12 @@ async function db_stage_pending_scope(
 					.withIndex("by_pendingUpdate_fieldPath", (q) =>
 						q.eq("pendingUpdateId", proposal._id).eq("moveView.cohortId", undefined).eq("moveView.view", undefined),
 					);
-	if (args.cursor === null && !(await query().first()))
-		return Result({ _yay: { cursor: null, done: true, paged: false, parentPage: false } });
+	if (!(await query().first())) return Result({ _yay: { cursor: null, done: true, paged: false, parentPage: false } });
 	const page: PaginationResult<Doc<"files_plain_text_chunks"> | Doc<"files_metadata_docs">> =
 		args.phase === "pending_plain"
 			? await ctx.runQuery(internal.files_move_pages.pending_chunks, {
 					pendingUpdateId: proposal._id,
-					cursor: args.cursor,
+					cursor: null,
 				})
 			: await ctx.runQuery(internal.files_move_pages.pending_metadata, { pendingUpdateId: proposal._id, cursor: null });
 	for (const row of page.page) {
@@ -886,10 +884,10 @@ async function db_stage_pending_scope(
 				});
 		}
 	}
-	// Tagged metadata leaves this range. Its cursor can contain a field key too large to store.
+	// Tagging removes each row from the untagged range. The next page starts at the front.
 	return Result({
 		_yay: {
-			cursor: page.isDone || args.phase === "pending_metadata" ? null : page.continueCursor,
+			cursor: null,
 			done: page.isDone,
 			paged: true,
 			parentPage: false,
@@ -931,7 +929,6 @@ export async function files_move_owner_work_db_stage(ctx: MutationCtx, args: Arg
 				...args,
 				ownerWorkId: range.ownerWorkId,
 				phase: cursor.phase,
-				cursor: cursor.page,
 			});
 			if (staged._nay) return staged;
 			paged = staged._yay.paged;

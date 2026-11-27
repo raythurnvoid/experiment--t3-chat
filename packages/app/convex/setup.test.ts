@@ -34,6 +34,7 @@ import { files_db_yjs_push_update } from "./files_nodes.ts";
 import { db_replace_file_chunks } from "./files_nodes_content.ts";
 import { files_nodes_db_insert_committed_text_chunks } from "./files_nodes_create_db.ts";
 import { files_chunk_markdown } from "../server/files-markdown-chunking-mastra.ts";
+import { files_chunk_exact_text } from "../server/files-plain-text-chunking.ts";
 import { path_tree_prefix_upper_bound, server_convex_get_user_fallback_to_anonymous } from "../server/server-utils.ts";
 import { quotas_db_ensure } from "./quotas.ts";
 import { api, components, internal } from "./_generated/api.js";
@@ -117,7 +118,7 @@ export async function test_finish_file_index(
 		if (!run) throw new Error("The active file index run is missing");
 		const args = { runId: run._id, step: run.step, generation: run.generation };
 		await beforeStep?.(run.phase);
-		if (run.phase === "build_metadata") await t.action(internal.files_index.prepare_metadata, args);
+		if (run.phase === "prepare_candidates") await t.action(internal.files_index.prepare_candidates, args);
 		else await t.mutation(internal.files_index.advance, args);
 	}
 	const waiting = await t.run(async (ctx) => {
@@ -1399,6 +1400,7 @@ export async function test_fill_saved_file_with_max_chunks(
 	}
 	const chunks = await chunking;
 	if (chunks._nay) throw new Error(chunks._nay.message);
+	const pages = files_chunk_exact_text(test_max_chunks_markdown(head));
 	const previousHeadId = await test_run_with_flush(t, async (ctx) => {
 		const node = (await ctx.db.get("files_nodes", nodeId))!;
 		const scope = { organizationId: node.organizationId, workspaceId: node.workspaceId };
@@ -1407,13 +1409,12 @@ export async function test_fill_saved_file_with_max_chunks(
 		const headId = await ctx.db.insert("files_saved_content_heads", { ...fields, statsId: null });
 		await ctx.db.patch("files_nodes", nodeId, { contentHeadId: headId, statsId: null });
 		// Start a fresh source owner, then replace its small prefix with the full test chunks.
-		const replaced = await db_replace_file_chunks(ctx, {
+		await db_replace_file_chunks(ctx, {
 			...scope,
 			nodeId,
 			previousHeadId: previous._id,
 			textContent: head,
 		});
-		if (replaced._nay) throw new Error(replaced._nay.message);
 		const headChunks = await Promise.all([
 			ctx.db
 				.query("files_text_chunks")
@@ -1445,6 +1446,7 @@ export async function test_fill_saved_file_with_max_chunks(
 				nodeId,
 				archiveOperationId: node.archiveOperationId ?? undefined,
 				chunkCount: chunks._yay.length,
+				exactPages: start === 0 ? pages : [],
 				chunks: chunks._yay.slice(start, start + 100),
 			});
 		});

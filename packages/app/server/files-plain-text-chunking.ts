@@ -1,10 +1,12 @@
 import { create_line_start_offsets, get_line_number_from_offset } from "./files-line-offsets.ts";
+import { files_get_utf8_byte_size } from "../shared/files.ts";
 
 /**
  * Default maximum chunk size (in UTF-16 code units), mirroring the markdown chunker's `MAX_CHUNK_SIZE`
  * so plain-text and markdown chunks have comparable granularity for the search index.
  */
 const MAX_CHUNK_SIZE = 1200;
+export const EXACT_PAGE_SIZE = 16_000;
 
 export type files_plain_text_chunk = {
 	chunkIndex: number;
@@ -16,6 +18,34 @@ export type files_plain_text_chunk = {
 	lineEnd: number;
 	chunkFlags: number;
 };
+
+export function files_chunk_exact_text(text: string) {
+	return files_chunk_plain_text(text, { maxChunkSize: EXACT_PAGE_SIZE }).map(
+		({ plainTextChunk: _plainTextChunk, ...page }) => page,
+	);
+}
+
+/**
+ * Keep each mutation below one MiB, including JSON escaping, offsets and request IDs.
+ */
+export function files_exact_text_stage_batch(
+	pages: ReadonlyArray<Omit<files_plain_text_chunk, "plainTextChunk">>,
+	firstChunkIndex: number,
+	args: Record<string, unknown>,
+) {
+	const batch = [];
+	let size = files_get_utf8_byte_size(JSON.stringify({ ...args, firstChunkIndex, chunks: [] }));
+	for (const { chunkIndex, startIndex, endIndex, lineStart, lineEnd, chunkFlags, textChunk } of pages.slice(
+		firstChunkIndex,
+		firstChunkIndex + 100,
+	)) {
+		const page = { chunkIndex, startIndex, endIndex, lineStart, lineEnd, chunkFlags, textChunk };
+		size += files_get_utf8_byte_size(JSON.stringify(page)) + (batch.length ? 1 : 0);
+		if (size > 1024 * 1024) break;
+		batch.push(page);
+	}
+	return batch;
+}
 
 function is_high_surrogate(codeUnit: number) {
 	return codeUnit >= 0xd800 && codeUnit <= 0xdbff;

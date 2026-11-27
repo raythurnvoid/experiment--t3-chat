@@ -1,5 +1,9 @@
 import { describe, expect, test } from "vitest";
-import { files_chunk_plain_text } from "./files-plain-text-chunking.ts";
+import {
+	files_chunk_exact_text,
+	files_chunk_plain_text,
+	files_exact_text_stage_batch,
+} from "./files-plain-text-chunking.ts";
 
 /**
  * Concatenating every chunk in order must reproduce the input exactly. This is the byte-exactness
@@ -19,6 +23,34 @@ function expect_chunks_tile_input(text: string, chunks: ReturnType<typeof files_
 }
 
 describe("files_chunk_plain_text", () => {
+	test("exact pages preserve Markdown, CRLF and an emoji on the 16,000-unit boundary", () => {
+		const text = "# " + "x".repeat(15_997) + "😀\r\n**end**";
+		const pages = files_chunk_exact_text(text);
+		expect(pages.map((page) => [page.startIndex, page.endIndex, page.lineStart, page.lineEnd])).toEqual([
+			[0, 15_999, 1, 1],
+			[15_999, text.length, 1, 2],
+		]);
+		expect(pages.map((page) => page.textChunk).join("")).toBe(text);
+		expect(files_chunk_plain_text(text).length).toBeGreaterThan(pages.length);
+	});
+
+	test("stages a 900 KB control-heavy file in complete requests below one MiB", () => {
+		const text = String.fromCharCode(0, 2, 3, 10).repeat(225_000);
+		const pages = files_chunk_exact_text(text);
+		const args = { saveId: "x".repeat(64), generation: 1 };
+		const batches = [];
+		for (let firstChunkIndex = 0; firstChunkIndex < pages.length;) {
+			const chunks = files_exact_text_stage_batch(pages, firstChunkIndex, args);
+			expect(chunks.length).toBeGreaterThan(0);
+			const bytes = new TextEncoder().encode(JSON.stringify({ ...args, firstChunkIndex, chunks })).length;
+			expect(bytes, "each serialized stage request fits one MiB").toBeLessThanOrEqual(1024 * 1024);
+			batches.push(...chunks);
+			firstChunkIndex += chunks.length;
+		}
+		expect(files_exact_text_stage_batch(pages, 0, args).length).toBeLessThan(pages.length);
+		expect(batches).toEqual(pages);
+	});
+
 	test("returns no chunks for empty input", () => {
 		expect(files_chunk_plain_text("")).toEqual([]);
 	});

@@ -4,6 +4,7 @@ import type { FunctionReturnType } from "convex/server";
 import { MockLanguageModelV3 } from "ai/test";
 import { afterEach, beforeEach, describe, expect, test as baseTest, vi } from "vitest";
 import { Doc as YjsDoc, encodeStateAsUpdate } from "yjs";
+import { files_saved_content_db_text_chunks, files_saved_content_collect } from "../server/files-saved-content.ts";
 import { api, components, internal } from "./_generated/api.js";
 import { db_insert_file_text_content } from "./files_nodes_create.ts";
 import { files_nodes_db_archive_node, files_nodes_db_restore_node } from "./files_nodes.ts";
@@ -24,7 +25,7 @@ import {
 	test_run_with_flush,
 	test_finish_file_index,
 } from "./setup.test.ts";
-import { files_ROOT_ID, files_u8_to_array_buffer } from "../server/files.ts";
+import { files_pending_update_index_revision, files_ROOT_ID, files_u8_to_array_buffer } from "../server/files.ts";
 import {
 	files_yjs_doc_create_from_text,
 	files_yjs_doc_get_text,
@@ -341,7 +342,7 @@ test("text_search_files scopes to a path prefix without sibling-prefix leakage a
 	expect(scopedTinyLimit.items.map((i) => i.path)).toEqual(["/scope/inside.md"]);
 });
 
-test("saved search skips a snippet linked to another content head", async () => {
+test("saved search skips a retained hit for a prior saved head", async () => {
 	const t = test_convex();
 	const db = await t.run(async (ctx) => {
 		const userId = await ctx.db.insert("users", { clerkUserId: "clerk-search-head" });
@@ -361,24 +362,6 @@ test("saved search skips a snippet linked to another content head", async () => 
 			numItems: 10,
 			cursor: null,
 		});
-	expect((await search()).items).toMatchObject([{ textChunk: expect.stringContaining("# marker") }]);
-	await t.run(async (ctx) => {
-		const hit = (await ctx.db.query("files_plain_text_chunks").first())!;
-		const exact = await ctx.db.get("files_text_chunks", hit.textChunkId);
-		if (exact?.sourceKind !== "committed" || !exact.contentHeadId) throw new Error("Expected a saved source");
-		const head = (await ctx.db.get("files_saved_content_heads", exact.contentHeadId))!;
-		const { _id, _creationTime, ...fields } = head;
-		const olderHeadId = await ctx.db.insert("files_saved_content_heads", {
-			...fields,
-			fileNodeId: nodeId,
-			retired: true,
-		});
-		await ctx.db.patch("files_text_chunks", exact._id, {
-			contentHeadId: olderHeadId,
-			textChunk: "old private snippet",
-		});
-	});
-	expect((await search()).items).toEqual([]);
 	const key = await asUser.mutation(api.public_api.api_credential_create, {
 		membershipId: db.membershipId,
 		serviceAccountId: null,
@@ -386,13 +369,28 @@ test("saved search skips a snippet linked to another content head", async () => 
 		scopes: ["files:list", "files:read"],
 	});
 	if (key._nay) throw new Error(key._nay.message);
-	const response = await t.fetch("/api/v1/files/search", {
-		method: "POST",
-		headers: { Authorization: `Bearer ${key._yay.credential}`, "Content-Type": "application/json" },
-		body: JSON.stringify({ query: "marker" }),
+	const publicSearch = async () => {
+		const response = await t.fetch("/api/v1/files/search", {
+			method: "POST",
+			headers: { Authorization: `Bearer ${key._yay.credential}`, "Content-Type": "application/json" },
+			body: JSON.stringify({ query: "marker" }),
+		});
+		expect(response.status).toBe(200);
+		return (await response.json()).items;
+	};
+	expect(await publicSearch()).toMatchObject([{ snippet: "# marker" }]);
+	expect((await search()).items).toMatchObject([{ textChunk: normalize_pending_update_markdown("# marker") }]);
+	await t.run(async (ctx) => {
+		const hit = (await ctx.db.query("files_plain_text_chunks").first())!;
+		if (hit.sourceKind !== "committed" || !hit.contentHeadId) throw new Error("Expected a saved hit");
+		const head = (await ctx.db.get("files_saved_content_heads", hit.contentHeadId))!;
+		const { _id, _creationTime, ...fields } = head;
+		// The index still serves this head while the next Save waits for indexing.
+		const nextHeadId = await ctx.db.insert("files_saved_content_heads", { ...fields, fileNodeId: nodeId });
+		await ctx.db.patch("files_nodes", nodeId, { contentHeadId: nextHeadId });
 	});
-	expect(response.status).toBe(200);
-	expect((await response.json()).items, "public search skips a snippet from a different saved version").toEqual([]);
+	expect((await search()).items).toEqual([]);
+	expect(await publicSearch(), "public search skips the retained hit").toEqual([]);
 });
 
 test("text_search_files searches pending unstaged content instead of stale committed chunks", async () => {
@@ -506,10 +504,11 @@ test("text_search_files searches pending unstaged content instead of stale commi
 					.eq("pendingUpdateId", pendingDoc._id)
 					.eq("moveView.cohortId", undefined)
 					.eq("moveView.view", undefined)
+					.eq("proposalRevision", files_pending_update_index_revision(pendingDoc))
 					.eq("chunkIndex", expectedChunk.chunkIndex),
 			)
 			.first();
-		if (!plainTextChunk) throw new Error("Expected pending plain-text chunk");
+		if (plainTextChunk?.sourceKind !== "pending") throw new Error("Expected pending plain-text chunk");
 		expect(plainTextChunk).not.toHaveProperty("textChunk");
 		expect(plainTextChunk).not.toHaveProperty("path");
 		expect(plainTextChunk).toMatchObject({
@@ -521,9 +520,19 @@ test("text_search_files searches pending unstaged content instead of stale commi
 			hasChunkAbove: expectedChunk.chunkIndex > 0,
 			hasChunkBelow: expectedChunk.chunkIndex < expectedChunks._yay.length - 1,
 		});
-		expect(await ctx.db.get("files_text_chunks", plainTextChunk.textChunkId)).toMatchObject({
-			textChunk: expectedChunk.textChunk,
-		});
+		const pages = await files_saved_content_collect(
+			files_saved_content_db_text_chunks(ctx.db, {
+				...db,
+				pendingUpdateId: pendingDoc._id,
+				proposalRevision: plainTextChunk.proposalRevision,
+			}),
+		);
+		expect(
+			pages
+				.map((page) => page.textChunk)
+				.join("")
+				.slice(plainTextChunk.startIndex, plainTextChunk.endIndex),
+		).toBe(expectedChunk.textChunk);
 	});
 
 	const pendingSearch = await search("pendingneedle");

@@ -458,7 +458,8 @@ export const pending_chunks = internalQuery({
 			.withIndex("by_pendingUpdate_chunkIndex", (q) =>
 				q.eq("pendingUpdateId", args.pendingUpdateId).eq("moveView.cohortId", undefined).eq("moveView.view", undefined),
 			)
-			.paginate({ cursor: args.cursor, numItems: PAGE_SIZE });
+			// A legacy worker can pass a cursor for the old index. Tagged docs already left this range.
+			.paginate({ cursor: null, numItems: PAGE_SIZE });
 	},
 });
 

@@ -124,10 +124,12 @@ API or plugin door can do it yet.
 - The first drain call sets `files_nodes.purgeRunId`. From then on every write refuses the node with
   "This item is being deleted." (`files_write_policy`), even a forced one. A started node always
   finishes: Stop, a lost membership or the deadline end the job only between nodes. A later run takes
-  over a `purgeRunId` left by an ended run.
+  over a `purgeRunId` left by an ended run. A new index run cannot start on that node. Purge asks an
+  unpublished index run to cancel and lets a published run finish. It keeps exact pages until the
+  worker releases the file, then deletes up to eight saved pages and eight draft pages per drain call.
 - Kept, never deleted: a Read-only item, an item the person may no longer manage, and an item still
   busy before its first delete (a running Move, a pending hold, a save request, a plugin storage
-  target, an index run). A kept item keeps its folders too. The job ends "Partly completed" and the
+  target). A kept item keeps its folders too. The job ends "Partly completed" and the
   dialog lists the kept names under "Not deleted (N)".
 - Deleting a stored asset takes its `storedFileBytes` off the workspace `stored_file_bytes` counter.
   Assets settled before that field existed give nothing back. Credits are never refunded.

@@ -409,7 +409,7 @@ describe("files_pending_overlay saved places", () => {
 				break;
 			}
 			const args = { runId: run._id, step: run.step, generation: run.generation };
-			if (run.phase === "build_metadata") await f.t.action(internal.files_index.prepare_metadata, args);
+			if (run.phase === "prepare_candidates") await f.t.action(internal.files_index.prepare_candidates, args);
 			else await f.t.mutation(internal.files_index.advance, args);
 		}
 		expect(paused, "the saved index has tagged all old metadata before the draft worker resumes").toBe(true);

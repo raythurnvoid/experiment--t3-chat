@@ -28,7 +28,7 @@ import { files_trash_entries_db_set_area } from "../server/files-trash-entries.t
 const DRAIN_BATCH_SIZE = 64;
 
 /**
- * Yjs updates and snapshots can be large, so one call deletes fewer of them.
+ * Exact text bodies, Yjs updates and snapshots can be large.
  */
 const DRAIN_LARGE_BATCH_SIZE = 8;
 
@@ -186,6 +186,23 @@ export async function files_purge_db_drain_node_batch(
 
 	if (node.purgeRunId !== runId) {
 		await ctx.db.patch("files_nodes", nodeId, { purgeRunId: runId });
+	}
+
+	// Cancel an unpublished reader, even if its action failed before it could advance.
+	// Keep exact pages until the index worker finishes its own cleanup.
+	const indexState = await ctx.db
+		.query("files_index_states")
+		.withIndex("by_fileNode", (q) => q.eq("fileNodeId", nodeId))
+		.unique();
+	if (indexState?.activeRunId) {
+		const run = await ctx.db.get("files_index_runs", indexState.activeRunId);
+		if (run && !run.aborting && !run.published)
+			await ctx.runMutation(internal.files_index.advance, {
+				runId: run._id,
+				step: run.step,
+				generation: run.generation,
+			});
+		return { kind: "busy" as const };
 	}
 
 	// Include ended consents. This node cannot accept new ones after the purge starts.
@@ -346,7 +363,7 @@ export async function files_purge_db_drain_node_batch(
 				.withIndex("by_organization_workspace_fileNode_chunkIndex", (q) =>
 					q.eq("organizationId", organizationId).eq("workspaceId", workspaceId).eq("fileNodeId", nodeId),
 				)
-				.take(DRAIN_BATCH_SIZE),
+				.take(DRAIN_LARGE_BATCH_SIZE),
 			ctx.db
 				.query("files_text_chunks")
 				.withIndex("by_organization_workspace_target_chunkIndex", (q) =>
@@ -356,7 +373,7 @@ export async function files_purge_db_drain_node_batch(
 						.eq("target.kind", "saved")
 						.eq("target.id", nodeId),
 				)
-				.take(DRAIN_BATCH_SIZE),
+				.take(DRAIN_LARGE_BATCH_SIZE),
 		]);
 	// One doc can be in both ranges of its table, so delete each id once.
 	const metadataDocIds = new Set([...metadataDocs, ...metadataTargetDocs].map((doc) => doc._id));
@@ -470,13 +487,6 @@ export async function files_purge_db_drain_node_batch(
 		await channels_db_purge_channel_batch(ctx, { channel, batchSize: DRAIN_BATCH_SIZE });
 		return { kind: "more" as const };
 	}
-
-	// An index run still reads the file's heads, which the last call below retires. Runs are short.
-	const indexState = await ctx.db
-		.query("files_index_states")
-		.withIndex("by_fileNode", (q) => q.eq("fileNodeId", nodeId))
-		.unique();
-	if (indexState?.activeRunId) return { kind: "busy" as const };
 
 	// Last call: the small one-per-node docs, then the node.
 	await files_share_links_db_delete_for_node(ctx, { organizationId, workspaceId, nodeId });

@@ -1142,7 +1142,7 @@ describe("apply_file_pending_move", () => {
 				.unique();
 			expect(plainTextChunk?._id, "a pure file Move keeps its original plain chunk").toBe(plainTextChunkId);
 			expect(plainTextChunk).not.toHaveProperty("moveView");
-			expect((await ctx.db.get("files_text_chunks", plainTextChunk!.textChunkId))?.textChunk).toBe(seeded.baseMarkdown);
+			expect(await read_committed_text({ ctx, ...seeded })).toBe(seeded.baseMarkdown);
 			expect(plainTextChunk?.plainTextChunk).toBe(seeded.baseMarkdown);
 			expect(plainTextChunk).not.toHaveProperty("path");
 
@@ -1312,8 +1312,10 @@ describe("apply_file_pending_move", () => {
 				childChunkIds.plainTextChunkId,
 			);
 			expect(childChunk).not.toHaveProperty("moveView");
-			expect(childChunk?.textChunkId).toBe(childChunkIds.textChunkId);
-			expect((await ctx.db.get("files_text_chunks", childChunkIds.textChunkId))?.textChunk).toBe(seeded.baseMarkdown);
+			expect(await ctx.db.get("files_text_chunks", childChunkIds.textChunkId)).toMatchObject({
+				fileNodeId: seeded.nodeId,
+			});
+			expect(await read_committed_text({ ctx, ...seeded })).toBe(seeded.baseMarkdown);
 			expect(childChunk?.plainTextChunk).toBe(seeded.baseMarkdown);
 			expect(childChunk).not.toHaveProperty("path");
 		});

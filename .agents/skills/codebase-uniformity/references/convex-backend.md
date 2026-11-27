@@ -47,9 +47,9 @@ Convex rejects values close to 1 MiB, so large binary state never travels or sto
 
 ## Search Chunks
 
-- Full-text search reads offsets from `files_plain_text_chunks`. After checking access and visibility, follow the hit's `textChunkId` to read the original Markdown snippet.
-- Exact text scans query `files_text_chunks` directly.
-- Check the linked chunk's file or draft owner. Saved-only search also checks its content head.
+- Full-text search reads offsets from `files_plain_text_chunks`. Check access and visibility before loading the original Markdown.
+- Seek into `files_text_chunks` and read the bodies through `textId`. A snippet can span pages.
+- For a saved hit, use its content head. For a draft, bind its proposal, effective revision and Move view.
 - Keep invariant error metadata structured and never log chunk text or document bodies.
 - Keep query filters before pagination for the current full-text overlay. Do not add a JavaScript re-filter or a separate page probe that changes the established page semantics.
 - Do not hide hard caps such as `.take(100)` inside a cursor phase unless the cursor can advance past that cap.
