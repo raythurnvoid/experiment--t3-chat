@@ -4972,7 +4972,6 @@ const app_convex_schema = defineSchema({
 			restrictedScopeNodeId: v.union(v.id("files_nodes"), v.null()),
 		}),
 	)
-		.index("by_move_view", ["moveView.cohortId", "moveView.view"])
 		// Whole-file staging needs short cursors even when a metadata key is very long.
 		.index("by_organization_workspace_source_fileNode", [
 			"organizationId",
@@ -5848,8 +5847,7 @@ const app_convex_schema = defineSchema({
 			"proposalRevision",
 			"endIndex",
 			"chunkIndex",
-		])
-		.index("by_move_view", ["moveView.cohortId", "moveView.view"]),
+		]),
 
 	/**
 	 * Saved text search in the organization and workspace. A current draft can hide the saved hit.
@@ -5875,8 +5873,7 @@ const app_convex_schema = defineSchema({
 			"moveView.view",
 			"yjsSequence",
 			"chunkIndex",
-		])
-		.index("by_move_view", ["moveView.cohortId", "moveView.view"]),
+		]),
 
 	files_pending_plain_text_chunks: defineTable(
 		v.object({ ...files_pending_index_fields, ...files_plain_text_chunk_fields }),
@@ -9549,8 +9546,6 @@ const app_convex_schema = defineSchema({
 			"updatedAt",
 		])
 		.index("by_source_id", ["source.id"])
-		// A queued Move may not have a cohort yet.
-		.index("by_transferKind_status", ["source.transferKind", "status"])
 		.index("by_user_workspace_source_kind_status", ["userId", "workspaceId", "source.kind", "status"])
 		.index("by_user_workspace_source_kind_isRename_status", [
 			"userId",
