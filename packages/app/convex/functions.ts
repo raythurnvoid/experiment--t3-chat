@@ -42,6 +42,3 @@ const customization = {
 export const mutation = customMutation(raw_mutation, customization);
 
 export const internalMutation = customMutation(raw_internal_mutation, customization);
-
-// Retiring unserved copies must not schedule overlay jobs or change the saved catalog.
-export const retireDraftCopiesMutation = raw_internal_mutation;

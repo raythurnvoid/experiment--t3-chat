@@ -3092,23 +3092,6 @@ async function db_drain_user_pending_updates_batch(ctx: MutationCtx, args: { use
 	});
 	if (busy._nay) return { done: false, deletedCount: 0 };
 
-	// Keep the proposal until both copies of its private search data have gone.
-	const oldText = await ctx.db
-		.query("files_plain_text_chunks")
-		.withIndex("by_pendingUpdate_chunkIndex", (q) => q.eq("pendingUpdateId", pendingUpdate._id))
-		.take(args.batchSize);
-	if (oldText.length) {
-		await Promise.all(oldText.map((doc) => ctx.db.delete("files_plain_text_chunks", doc._id)));
-		return { done: false, deletedCount: oldText.length };
-	}
-	const oldMetadata = await ctx.db
-		.query("files_metadata_docs")
-		.withIndex("by_pendingUpdate", (q) => q.eq("pendingUpdateId", pendingUpdate._id))
-		.take(args.batchSize);
-	if (oldMetadata.length) {
-		await Promise.all(oldMetadata.map((doc) => ctx.db.delete("files_metadata_docs", doc._id)));
-		return { done: false, deletedCount: oldMetadata.length };
-	}
 	const plainTextChunks = await ctx.db
 		.query("files_pending_plain_text_chunks")
 		.withIndex("by_pendingUpdate_chunkIndex", (q) => q.eq("pendingUpdateId", pendingUpdate._id))
@@ -3404,11 +3387,7 @@ async function db_drain_user_finalization_batch(
 		.query("ai_chat_threads")
 		.withIndex("by_createdBy", (q) => q.eq("createdBy", args.userId))
 		.first();
-	if (!thread) {
-		// A discarded proposal can still have a second copy. Retirement wakes the queue.
-		const overlap = await ctx.db.query("files_draft_split_runs").first();
-		return { done: overlap === null, deletedCount: 0 };
-	}
+	if (!thread) return { done: true, deletedCount: 0 };
 	const drained = await db_drain_thread_batch(ctx, { thread, batchSize: args.batchSize, now: args.now });
 	return { done: false, deletedCount: drained.deletedCount };
 }

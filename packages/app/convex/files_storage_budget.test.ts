@@ -25,8 +25,8 @@ import {
 } from "./setup.test.ts";
 
 // Round up the settled corpus measurements. Lower both limits when storage falls.
-const BUDGET_TOTAL = 54;
-const BUDGET_PER_BYTE = 10.5;
+const BUDGET_TOTAL = 46;
+const BUDGET_PER_BYTE = 7.4;
 
 beforeEach(() => {
 	vi.useFakeTimers({ now: Date.UTC(2026, 10, 27) });

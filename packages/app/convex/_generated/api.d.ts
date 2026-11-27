@@ -49,8 +49,6 @@ import type * as files_archive_runs from "../files_archive_runs.js";
 import type * as files_browser from "../files_browser.js";
 import type * as files_content_saves from "../files_content_saves.js";
 import type * as files_content_sources from "../files_content_sources.js";
-import type * as files_draft_split from "../files_draft_split.js";
-import type * as files_draft_split_cleanup from "../files_draft_split_cleanup.js";
 import type * as files_folder_sorts from "../files_folder_sorts.js";
 import type * as files_index from "../files_index.js";
 import type * as files_ingestion from "../files_ingestion.js";
@@ -249,8 +247,6 @@ declare const fullApi: ApiFromModules<{
   files_browser: typeof files_browser;
   files_content_saves: typeof files_content_saves;
   files_content_sources: typeof files_content_sources;
-  files_draft_split: typeof files_draft_split;
-  files_draft_split_cleanup: typeof files_draft_split_cleanup;
   files_folder_sorts: typeof files_folder_sorts;
   files_index: typeof files_index;
   files_ingestion: typeof files_ingestion;

@@ -139,6 +139,7 @@ describe("private search", () => {
 		let cursor: string | null = null;
 		let draftFinished = false;
 		const visibleDrafts = new Set<number>();
+		let checkedOldCursors = false;
 		for (let page = 0; page < 30; page++) {
 			const result: FunctionReturnType<typeof internal.files_nodes.text_search_files> = await f.t.query(
 				internal.files_nodes.text_search_files,
@@ -158,6 +159,7 @@ describe("private search", () => {
 				visibleDrafts.add(hit.chunkIndex);
 			}
 			if (result.isDone) {
+				expect(checkedOldCursors).toBe(true);
 				expect(draftFinished, "draft and saved windows run separately").toBe(true);
 				expect(visibleDrafts.size, "the owner sees every draft match").toBe(1024);
 				expect(result.searchedTop, "saved candidates set the top flag").toBe(true);
@@ -167,6 +169,37 @@ describe("private search", () => {
 			expect(result.searchedTop, "draft candidates never set the top flag").toBe(false);
 			cursor = result.continueCursor;
 			const position = JSON.parse(cursor);
+			if (position.sourceIndex === 1 && position.cursor !== null && !checkedOldCursors) {
+				for (const savedOnly of [undefined, true]) {
+					const args = {
+						organizationId,
+						workspaceId,
+						userId,
+						subject: { kind: "user" as const, userId, plugin: null },
+						query,
+						pathPrefix: "/draft",
+						numItems: 100,
+						savedOnly,
+					};
+					const oldPosition = savedOnly
+						? JSON.parse((await f.t.query(internal.files_nodes.text_search_files, { ...args, cursor: null })).continueCursor)
+						: position;
+					const oldScope = JSON.parse(oldPosition.scope);
+					delete oldScope.searchIndexVersion;
+					const scope = JSON.stringify({
+						draftTable: "files_pending_plain_text_chunks",
+						...oldScope,
+					});
+					await expect(
+						f.t.query(internal.files_nodes.text_search_files, {
+							...args,
+							cursor: JSON.stringify({ ...oldPosition, scope }),
+						}),
+						"the old saved search cursor must restart after the filter changes",
+					).rejects.toThrow("Search changed. Start the search again.");
+				}
+				checkedOldCursors = true;
+			}
 			if (position.sourceIndex === 1 && position.cursor === null) {
 				expect(position.read, "the saved window starts at zero").toBe(0);
 				draftFinished = true;

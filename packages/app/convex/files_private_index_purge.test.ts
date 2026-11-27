@@ -43,10 +43,7 @@ async function draft(f: Fixture, path: string) {
 			throw Error("Missing private text or metadata");
 		const { _id: textId, _creationTime: textCreated, ...body } = text;
 		const { _id: fieldId, _creationTime: fieldCreated, ...meta } = field;
-		const { legacyId: textSource, ...plain } = body;
-		const { legacyId: fieldSource, ...value } = meta;
-		await ctx.db.insert("files_plain_text_chunks", plain);
-		await ctx.db.insert("files_metadata_docs", value);
+
 		// Publish can leave older revisions for its background drain.
 		const exact = await ctx.db
 			.query("files_text_chunks")
@@ -77,14 +74,14 @@ async function draft(f: Fixture, path: string) {
 async function remaining(f: Fixture, id: Id<"files_pending_updates">) {
 	return f.t.run(async (ctx) => {
 		const counts = [];
-		for (const table of ["files_plain_text_chunks", "files_pending_plain_text_chunks", "files_text_chunks"] as const) {
+		for (const table of ["files_pending_plain_text_chunks", "files_text_chunks"] as const) {
 			const docs = await ctx.db
 				.query(table)
 				.withIndex("by_pendingUpdate_chunkIndex", (q) => q.eq("pendingUpdateId", id))
 				.collect();
 			counts.push(docs.length);
 		}
-		for (const table of ["files_metadata_docs", "files_pending_metadata_docs"] as const) {
+		for (const table of ["files_pending_metadata_docs"] as const) {
 			const docs = await ctx.db
 				.query(table)
 				.withIndex("by_pendingUpdate", (q) => q.eq("pendingUpdateId", id))
@@ -126,8 +123,8 @@ test.each(["discard before purge", "purge discards", "publish then purge", "disc
 			expect((await f.t.run((ctx) => ctx.db.get("files_nodes", victim)))?.publishedFromPrivateNodeId).toBe(
 				item.target.id,
 			);
-			expect((await remaining(f, item.pendingUpdateId)).some(Boolean), "Publish left old private index docs").toBe(
-				true,
+			expect((await remaining(f, item.pendingUpdateId)).some(Boolean), "Publish cleared the serving draft index").toBe(
+				false,
 			);
 		} else if (route !== "purge discards") {
 			const closed = await f.asOwner.mutation(api.files_pending_updates.discard_file_pending_update, {
@@ -262,7 +259,7 @@ test("purge resumes its folder page after Discard cleanup removes a later child"
 			.withIndex("by_pendingUpdate", (q) => q.eq("pendingUpdateId", kept.pendingUpdateId))
 			.first();
 		if (!row || row.sourceKind !== "pending") throw Error("Expected private properties");
-		const { _id, _creationTime, legacyId, ...value } = row;
+		const { _id, _creationTime, ...value } = row;
 		const field = {
 			...value,
 			target: gone,
@@ -271,8 +268,7 @@ test("purge resumes its folder page after Discard cleanup removes a later child"
 			path: "/victim/zy-removed",
 			treePath: "/victim/zy-removed/",
 		};
-		const legacyIdForField = await ctx.db.insert("files_metadata_docs", field);
-		await ctx.db.insert("files_pending_metadata_docs", { ...field, legacyId: legacyIdForField });
+		await ctx.db.insert("files_pending_metadata_docs", field);
 	});
 	const closedLast = await f.asOwner.mutation(api.files_pending_updates.discard_file_pending_update, {
 		membershipId: f.db.membershipId,

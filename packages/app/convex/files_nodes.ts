@@ -6677,7 +6677,6 @@ function db_text_search_filtered_query(
 		.withSearchIndex("search_by_plainTextChunk", (q) =>
 			q
 				.search("plainTextChunk", args.query)
-				.eq("sourceKind", "committed")
 				.eq("organizationId", args.organizationId)
 				.eq("workspaceId", args.workspaceId)
 				.eq("moveView.cohortId", args.tag?.cohortId)
@@ -6825,7 +6824,8 @@ export const text_search_files = internalQuery({
 			(sourceKind) => tags.map((tag) => ({ sourceKind, tag })),
 		);
 		const cursorScope = JSON.stringify({
-			draftTable: "files_pending_plain_text_chunks",
+			// A cursor belongs to one full-text index and its filters.
+			searchIndexVersion: 3,
 			organizationId: args.organizationId,
 			workspaceId: args.workspaceId,
 			userId: args.userId,
@@ -7191,7 +7191,6 @@ export const search_saved = query({
 				.withSearchIndex("search_by_plainTextChunk", (q) =>
 					q
 						.search("plainTextChunk", text)
-						.eq("sourceKind", "committed")
 						.eq("organizationId", membership.organizationId)
 						.eq("workspaceId", membership.workspaceId)
 						.eq("archiveOperationId", undefined)
@@ -7202,7 +7201,7 @@ export const search_saved = query({
 			if (result.page.length > SEARCH_SAVED_MAX_ITEMS) {
 				throw convex_invalid_cursor_error("The search page grew past its cap");
 			}
-			const chunks = result.page.flatMap((chunk) => (chunk.sourceKind === "committed" ? [chunk] : []));
+			const chunks = result.page;
 			const snippet = db_search_snippet_reader(ctx);
 			// Accepted exception: content search filters after the search index; a locked item is never
 			// returned for a content match.

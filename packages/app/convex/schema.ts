@@ -4928,7 +4928,7 @@ const app_convex_schema = defineSchema({
 	 * Indexed metadata docs for a file. Field docs support existence search for presence-only
 	 * metadata. Value docs support string, number, boolean, and maybe_date search. Arrays insert one
 	 * value doc for each primitive item. Date-like strings also insert a maybe_date companion whose
-	 * epoch-millisecond timestamp uses numberValue for range search.
+	 * epoch-millisecond timestamp uses searchValue for range search.
 	 *
 	 * Two field prefixes write here, and `fieldPath` says which one owns a doc:
 	 * - `frontmatter.*` docs are extracted from a Markdown file's own YAML frontmatter, so a content
@@ -4936,25 +4936,21 @@ const app_convex_schema = defineSchema({
 	 * - `metadata.*` docs are the file metadata a user or an agent wrote next to the file. They work
 	 *   for every file kind, including binary uploads, and a content save never touches them.
 	 *
-	 * Pending docs are user-scoped. Query code filters out other users' pending docs
-	 * and hides stale committed docs for files the acting user is editing. Private new files also
-	 * have pending custom metadata. Saved custom metadata is written straight to committed.
+	 * User-scoped draft rows live in files_pending_metadata_docs. Readers hide a saved row
+	 * when the acting user's current draft replaces it.
 	 */
 	files_metadata_docs: defineTable(
-		v.union(
-			v.object({
-				...files_committed_index_fields,
-				moveView: v.optional(files_index_view_tag_validator),
-				...files_metadata_index_fields,
-				...files_metadata_committed_sort_fields,
-				/**
-				 * Copy of the node's `restrictedScopeNodeId` (its area), on field and value docs. The
-				 * metadata catalog counts each doc in its area's rows.
-				 */
-				restrictedScopeNodeId: v.union(v.id("files_nodes"), v.null()),
-			}),
-			v.object({ ...files_pending_index_fields, ...files_metadata_index_fields }),
-		),
+		v.object({
+			...files_committed_index_fields,
+			moveView: v.optional(files_index_view_tag_validator),
+			...files_metadata_index_fields,
+			...files_metadata_committed_sort_fields,
+			/**
+			 * Copy of the node's `restrictedScopeNodeId` (its area), on field and value docs. The
+			 * metadata catalog counts each doc in its area's rows.
+			 */
+			restrictedScopeNodeId: v.union(v.id("files_nodes"), v.null()),
+		}),
 	)
 		.index("by_move_view", ["moveView.cohortId", "moveView.view"])
 		// Whole-file staging needs short cursors even when a metadata key is very long.
@@ -4966,7 +4962,6 @@ const app_convex_schema = defineSchema({
 			"moveView.cohortId",
 			"moveView.view",
 		])
-		.index("by_pendingUpdate", ["pendingUpdateId", "moveView.cohortId", "moveView.view"])
 		.index("by_organization_workspace_source_fileNode_fieldPath", [
 			"organizationId",
 			"workspaceId",
@@ -4976,16 +4971,6 @@ const app_convex_schema = defineSchema({
 			"moveView.view",
 			"fieldPath",
 		])
-		.index("by_organization_workspace_target_fieldPath", [
-			"organizationId",
-			"workspaceId",
-			"target.kind",
-			"target.id",
-			"moveView.cohortId",
-			"moveView.view",
-			"fieldPath",
-		])
-		.index("by_pendingUpdate_fieldPath", ["pendingUpdateId", "moveView.cohortId", "moveView.view", "fieldPath"])
 		// Saved-only metadata search: committed docs with one key, then by value, then in path order, so
 		// a folder scope is one `treePath` range. Committed docs have no `userId`.
 		.index("by_org_ws_source_archive_docKind_field_value_tree", [
@@ -5033,29 +5018,7 @@ const app_convex_schema = defineSchema({
 			"name",
 		]),
 
-	files_draft_split_runs: defineTable({
-		// A bridge timeout reopens edits and invalidates a switch still being deployed.
-		phase: v.literal("audited"),
-		lastPause: v.optional(
-			v.object({ startedAt: v.number(), auditedAt: v.union(v.number(), v.null()), endedAt: v.number() }),
-		),
-		startedAt: v.number(),
-		pausedAt: v.union(v.number(), v.null()),
-		auditedAt: v.union(v.number(), v.null()),
-		step: v.number(),
-		cursor: v.union(v.string(), v.null()),
-		rows: v.number(),
-		version: v.number(),
-		auditVersion: v.union(v.number(), v.null()),
-	}),
-
-	files_pending_metadata_docs: defineTable(
-		v.object({
-			legacyId: v.optional(v.id("files_metadata_docs")),
-			...files_pending_index_fields,
-			...files_metadata_index_fields,
-		}),
-	)
+	files_pending_metadata_docs: defineTable(v.object({ ...files_pending_index_fields, ...files_metadata_index_fields }))
 		.index("by_pendingUpdate", ["pendingUpdateId", "moveView.cohortId", "moveView.view"])
 		.index("by_organization_workspace_target_fieldPath", [
 			"organizationId",
@@ -5067,8 +5030,7 @@ const app_convex_schema = defineSchema({
 			"fieldPath",
 		])
 		.index("by_pendingUpdate_fieldPath", ["pendingUpdateId", "moveView.cohortId", "moveView.view", "fieldPath"])
-		.index("by_move_view", ["moveView.cohortId", "moveView.view"])
-		.index("by_legacy", ["legacyId"]),
+		.index("by_move_view", ["moveView.cohortId", "moveView.view"]),
 
 	// Current and prepared content owners. Location copies never choose their content fields.
 	files_saved_content_heads: defineTable({
@@ -5861,33 +5823,19 @@ const app_convex_schema = defineSchema({
 		.index("by_move_view", ["moveView.cohortId", "moveView.view"]),
 
 	/**
-	 * Unified plain-text search docs. Pending docs are user-scoped; committed docs are global within
-	 * the organization/workspace and suppressed at query time for files the acting user is editing.
+	 * Saved text search in the organization and workspace. A current draft can hide the saved hit.
 	 * Search hits keep the source range. Readers fetch its exact text after checking access.
 	 */
 	files_plain_text_chunks: defineTable(
-		v.union(
-			v.object({
-				...files_committed_index_fields,
-				...files_plain_text_chunk_fields,
-				moveView: v.optional(files_index_view_tag_validator),
-			}),
-			v.object({ ...files_pending_index_fields, ...files_plain_text_chunk_fields }),
-		),
+		v.object({
+			...files_committed_index_fields,
+			...files_plain_text_chunk_fields,
+			moveView: v.optional(files_index_view_tag_validator),
+		}),
 	)
-		// `sourceKind` and `userId` let a search read committed chunks only, or one user's pending chunks
-		// only. Committed chunks have no `userId`.
 		.searchIndex("search_by_plainTextChunk", {
 			searchField: "plainTextChunk",
-			filterFields: [
-				"organizationId",
-				"workspaceId",
-				"moveView.cohortId",
-				"moveView.view",
-				"archiveOperationId",
-				"sourceKind",
-				"userId",
-			],
+			filterFields: ["organizationId", "workspaceId", "moveView.cohortId", "moveView.view", "archiveOperationId"],
 		})
 		.index("by_organization_workspace_source_fileNode_yjsSequence_chunkIndex", [
 			"organizationId",
@@ -5899,6 +5847,22 @@ const app_convex_schema = defineSchema({
 			"yjsSequence",
 			"chunkIndex",
 		])
+		.index("by_move_view", ["moveView.cohortId", "moveView.view"]),
+
+	files_pending_plain_text_chunks: defineTable(
+		v.object({ ...files_pending_index_fields, ...files_plain_text_chunk_fields }),
+	)
+		.searchIndex("search_by_plainTextChunk", {
+			searchField: "plainTextChunk",
+			filterFields: [
+				"organizationId",
+				"workspaceId",
+				"moveView.cohortId",
+				"moveView.view",
+				"archiveOperationId",
+				"userId",
+			],
+		})
 		.index("by_pendingUpdate_chunkIndex", [
 			"pendingUpdateId",
 			"moveView.cohortId",
@@ -5916,43 +5880,6 @@ const app_convex_schema = defineSchema({
 			"chunkIndex",
 		])
 		.index("by_move_view", ["moveView.cohortId", "moveView.view"]),
-
-	files_pending_plain_text_chunks: defineTable(
-		v.object({
-			legacyId: v.optional(v.id("files_plain_text_chunks")),
-			...files_pending_index_fields,
-			...files_plain_text_chunk_fields,
-		}),
-	)
-		.searchIndex("search_by_plainTextChunk", {
-			searchField: "plainTextChunk",
-			filterFields: [
-				"organizationId",
-				"workspaceId",
-				"moveView.cohortId",
-				"moveView.view",
-				"archiveOperationId",
-				"userId",
-			],
-		})
-		.index("by_pendingUpdate_chunkIndex", [
-			"pendingUpdateId",
-			"moveView.cohortId",
-			"moveView.view",
-			"proposalRevision",
-			"chunkIndex",
-		])
-		.index("by_organization_workspace_target_chunkIndex", [
-			"organizationId",
-			"workspaceId",
-			"target.kind",
-			"target.id",
-			"moveView.cohortId",
-			"moveView.view",
-			"chunkIndex",
-		])
-		.index("by_move_view", ["moveView.cohortId", "moveView.view"])
-		.index("by_legacy", ["legacyId"]),
 
 	files_yjs_snapshots: defineTable({
 		moveView: v.optional(files_move_view_tag_validator),

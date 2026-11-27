@@ -1,6 +1,6 @@
 ---
 name: file-metadata
-description: Spec for the flat key-value metadata stored next to a file or folder — the `metadata.*` half of `files_metadata_docs`, the YAML edit format, the two write doors (`files_metadata.set_entries` for the Properties modal and `update_entries_by_path` for the agent), the key grammar and caps, how it sits beside Markdown frontmatter in `meta search`, and the sidebar search box language (`packages/app/shared/files-search-query.ts`) with its doors (the saved-only `files_nodes.search_saved` and `search_saved_metadata`, `list_search_fields`, `list_search_values`). Use when changing `packages/app/shared/files-metadata.ts`, `packages/app/shared/files-search-query.ts`, the metadata or search box regions of `packages/app/convex/files_metadata.ts`, the Properties modal in `packages/app/src/components/files/files-properties-modal.tsx`, the `set_file_metadata` agent tool in `packages/app/server/server-ai-tools.ts`, or `meta search` / `meta get` in `packages/app/server/bash-meta-command.ts`.
+description: Spec for the flat key-value metadata stored next to a file or folder — the `metadata.*` fields in saved and draft metadata tables, the YAML edit format, the two write doors (`files_metadata.set_entries` for the Properties modal and `update_entries_by_path` for the agent), the key grammar and caps, how it sits beside Markdown frontmatter in `meta search`, and the sidebar search box language (`packages/app/shared/files-search-query.ts`) with its doors (the saved-only `files_nodes.search_saved` and `search_saved_metadata`, `list_search_fields`, `list_search_values`). Use when changing `packages/app/shared/files-metadata.ts`, `packages/app/shared/files-search-query.ts`, the metadata or search box regions of `packages/app/convex/files_metadata.ts`, the Properties modal in `packages/app/src/components/files/files-properties-modal.tsx`, the `set_file_metadata` agent tool in `packages/app/server/server-ai-tools.ts`, or `meta search` / `meta get` in `packages/app/server/bash-meta-command.ts`.
 ---
 
 # Mental Model
@@ -37,8 +37,8 @@ Full maps live in `files_metadata_maps`, with an exact `by_owner` index. The own
 private proposal, or immutable Copy capture. Entries keep their order. Each map has a revision.
 An empty map has no document. Draft and copy headers never contain the full map.
 
-Entries are indexed in the same `files_metadata_docs` table that Markdown frontmatter uses. The
-`fieldPath` prefix is what tells the two sources apart:
+Saved metadata and Markdown frontmatter use `files_metadata_docs`. Drafts use
+`files_pending_metadata_docs`. Both tables use the same `fieldPath` prefixes.
 
 | Source | Prefix | Written by |
 | --- | --- | --- |

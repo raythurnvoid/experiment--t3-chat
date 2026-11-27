@@ -57,40 +57,36 @@ export async function files_pending_nodes_db_drain_private_index(
 		await ctx.db.delete("files_text_chunks", page._id);
 	}
 	if (exact.length > 0) return exact.length;
-	for (const table of ["files_plain_text_chunks", "files_pending_plain_text_chunks"] as const) {
-		const text = await ctx.db
-			.query(table)
-			.withIndex("by_organization_workspace_target_chunkIndex", (q) =>
-				q
-					.eq("organizationId", scope.organizationId)
-					.eq("workspaceId", scope.workspaceId)
-					.eq("target.kind", "private")
-					.eq("target.id", privateNodeId),
-			)
-			.take(32);
-		for (const doc of text) {
-			files_move_reservations_db_note_source(ctx.db, { table: table, id: doc._id, old: doc });
-			await ctx.db.delete(table, doc._id);
-		}
-		if (text.length > 0) return text.length;
+	const text = await ctx.db
+		.query("files_pending_plain_text_chunks")
+		.withIndex("by_organization_workspace_target_chunkIndex", (q) =>
+			q
+				.eq("organizationId", scope.organizationId)
+				.eq("workspaceId", scope.workspaceId)
+				.eq("target.kind", "private")
+				.eq("target.id", privateNodeId),
+		)
+		.take(32);
+	for (const doc of text) {
+		files_move_reservations_db_note_source(ctx.db, { table: "files_pending_plain_text_chunks", id: doc._id, old: doc });
+		await ctx.db.delete("files_pending_plain_text_chunks", doc._id);
 	}
-	for (const table of ["files_metadata_docs", "files_pending_metadata_docs"] as const) {
-		const fields = await ctx.db
-			.query(table)
-			.withIndex("by_organization_workspace_target_fieldPath", (q) =>
-				q
-					.eq("organizationId", scope.organizationId)
-					.eq("workspaceId", scope.workspaceId)
-					.eq("target.kind", "private")
-					.eq("target.id", privateNodeId),
-			)
-			.take(32);
-		for (const doc of fields) {
-			files_move_reservations_db_note_source(ctx.db, { table: table, id: doc._id, old: doc });
-			await ctx.db.delete(table, doc._id);
-		}
-		if (fields.length > 0) return fields.length;
+	if (text.length > 0) return text.length;
+	const fields = await ctx.db
+		.query("files_pending_metadata_docs")
+		.withIndex("by_organization_workspace_target_fieldPath", (q) =>
+			q
+				.eq("organizationId", scope.organizationId)
+				.eq("workspaceId", scope.workspaceId)
+				.eq("target.kind", "private")
+				.eq("target.id", privateNodeId),
+		)
+		.take(32);
+	for (const doc of fields) {
+		files_move_reservations_db_note_source(ctx.db, { table: "files_pending_metadata_docs", id: doc._id, old: doc });
+		await ctx.db.delete("files_pending_metadata_docs", doc._id);
 	}
+	if (fields.length > 0) return fields.length;
 	return 0;
 }
 
