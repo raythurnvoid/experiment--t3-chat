@@ -51,6 +51,7 @@ async function expect_released(f: Fixture, nodeId: Id<"files_nodes">) {
 		runs: await ctx.db.query("files_index_runs").collect(),
 		inputs: await ctx.db.query("files_index_inputs").collect(),
 		candidates: await ctx.db.query("files_index_candidates").collect(),
+		marks: await ctx.db.query("files_view_marks").collect(),
 		metadata: await ctx.db.query("files_metadata_docs").collect(),
 		plain: await ctx.db.query("files_plain_text_chunks").collect(),
 		jobs: await ctx.db.query("files_pending_overlay_jobs").collect(),
@@ -58,7 +59,7 @@ async function expect_released(f: Fixture, nodeId: Id<"files_nodes">) {
 	expect(state.slot && "indexRunId" in state.slot, "deleted upload releases the workspace publisher").toBeFalsy();
 	expect(state.slot?.cohortId ?? null).toBeNull();
 	expect(state.index, "deleted upload leaves no retry state").toBeNull();
-	for (const rows of [state.tickets, state.runs, state.inputs, state.candidates]) expect(rows).toEqual([]);
+	for (const rows of [state.tickets, state.runs, state.inputs, state.candidates, state.marks]) expect(rows).toEqual([]);
 	for (const rows of [state.metadata, state.plain])
 		expect(
 			rows.filter((row) => row.sourceKind === "committed" && row.fileNodeId === nodeId),
@@ -153,12 +154,12 @@ test.each(["prepare_candidates", "tag_text", "install_text", "install_metadata",
 		if (phase === "publish") {
 			const tagged = await f.t.run((ctx) =>
 				ctx.db
-					.query("files_metadata_docs")
-					.withIndex("by_move_view", (q) => q.eq("moveView.cohortId", runId))
+					.query("files_view_marks")
+					.withIndex("by_cohort_table", (q) => q.eq("cohortId", runId).eq("rowTable", "files_metadata_docs"))
 					.collect(),
 			);
 			expect(
-				new Set(tagged.map((row) => row.moveView?.view)),
+				new Set(tagged.map((row) => row.view)),
 				"the canceled upload has both complete index sides",
 			).toEqual(new Set(["before", "after"]));
 		}

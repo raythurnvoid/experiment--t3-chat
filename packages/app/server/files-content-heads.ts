@@ -9,6 +9,7 @@ import { files_metadata_FRONTMATTER_FIELD_PREFIX } from "../shared/files-metadat
 import { should_never_happen } from "../shared/shared-utils.ts";
 import { files_saved_content_db_get_head } from "./files-saved-content-head.ts";
 import { files_content_retention_db_index_uses_head } from "./files-content-retention.ts";
+import { files_view_marks_db_set, files_view_marks_is_table } from "./files-view-marks.ts";
 
 const WRITES = Symbol("files_content_heads");
 const OWNER_TABLES = new Set<TableNames>([
@@ -50,13 +51,14 @@ const HEADER_FIELDS = [
 ] as const;
 
 type Head = Doc<"files_saved_content_heads">;
-type Fields = Record<string, unknown>;
+type Fields = Record<string, unknown> & { moveView?: Pick<Doc<"files_view_marks">, "cohortId" | "view"> };
 type ContentWrites = {
 	db: MutationCtx["db"];
 	runMutation: MutationCtx["runMutation"];
 	pin: (head: Head) => void;
 	stageInsert: (value: Fields, head: Head) => void;
 	isStagedInsert: (value: Fields) => boolean;
+	noteUntaggedMetadata: (id: Id<"files_metadata_docs">) => void;
 	flush: () => Promise<void>;
 };
 type ContentDoc = {
@@ -120,6 +122,11 @@ export function files_content_heads_db_is_staged_insert(db: MutationCtx["db"], t
 	return writes?.isStagedInsert(value) === true;
 }
 
+export function files_content_heads_db_note_untagged_metadata(db: MutationCtx["db"], id: Id<"files_metadata_docs">) {
+	const writes = Reflect.get(db, WRITES) as ContentWrites | undefined;
+	writes?.noteUntaggedMetadata(id);
+}
+
 // The caller checks its Save or index run before writing this private candidate.
 export function files_content_heads_db_for_head(ctx: MutationCtx, head: Head): MutationCtx["db"] {
 	const writes = Reflect.get(ctx.db, WRITES) as ContentWrites | undefined;
@@ -155,6 +162,9 @@ export function files_content_heads_db_for_head(ctx: MutationCtx, head: Head): M
 
 export function files_content_heads_db_wrap(ctx: MutationCtx): ContentWrites {
 	const raw = ctx.db;
+	const markWrites = new Map<Id<TableNames>, Promise<void>>();
+	// An old overlay read can skip a mark lookup until this transaction writes the row's tag.
+	let untaggedMetadata: Map<Id<TableNames>, boolean> | undefined = new Map();
 	const pinned = new Map<Id<"files_saved_content_heads">, Head>();
 	const stagedInserts = new WeakSet<Fields>();
 	const dirty = new Set<Id<"files_nodes">>();
@@ -430,6 +440,8 @@ export function files_content_heads_db_wrap(ctx: MutationCtx): ContentWrites {
 					} finally {
 						if (changesOwner) forget_reads();
 					}
+					if (value.moveView && files_view_marks_is_table(table))
+						await files_view_marks_db_set(raw, table, id as Id<typeof table>, value.moveView, true);
 					if (table === "files_nodes" && value.kind === "file") {
 						const node = (await raw.get("files_nodes", id as Id<"files_nodes">))!;
 						const headId = await raw.insert("files_saved_content_heads", {
@@ -465,6 +477,30 @@ export function files_content_heads_db_wrap(ctx: MutationCtx): ContentWrites {
 					const patch = property === "delete" ? null : (args[2] as Fields);
 					const changesOwner = OWNER_TABLES.has(table);
 					const write = async () => {
+						if (files_view_marks_is_table(table) && (!patch || property === "replace" || "moveView" in patch)) {
+							const skipMark = property === "delete" && untaggedMetadata?.get(id) === true;
+							if (table === "files_metadata_docs") untaggedMetadata?.set(id, false);
+							// Two parallel changes to one doc must see each other's mark.
+							const update = async () => {
+								let updateMark = !skipMark;
+								if (table === "files_text_chunks" && property === "delete") {
+									const page = await raw.get(table, id as Id<"files_text_chunks">);
+									if (page) await raw.delete("files_text_bodies", page.textId);
+									updateMark = !!page?.moveView;
+								}
+								await Reflect.apply(method, target, args);
+								if (updateMark) await files_view_marks_db_set(raw, table, id as Id<typeof table>, patch?.moveView);
+							};
+							const previous = markWrites.get(id);
+							const next = previous ? previous.then(update) : update();
+							markWrites.set(id, next);
+							try {
+								await next;
+							} finally {
+								if (markWrites.get(id) === next) markWrites.delete(id);
+							}
+							return;
+						}
 						if (changesOwner) forget_reads();
 						try {
 							return await Reflect.apply(method, target, args);
@@ -478,10 +514,6 @@ export function files_content_heads_db_wrap(ctx: MutationCtx): ContentWrites {
 						(property === "patch" && Object.keys(patch!).every((key) => key === "contentHeadId"))
 					)
 						return await write();
-					if (table === "files_text_chunks" && property === "delete") {
-						const page = await raw.get(table, id as Id<"files_text_chunks">);
-						if (page) await raw.delete("files_text_bodies", page.textId);
-					}
 					// Deleted content needs no new ownership tag.
 					if (CONTENT_TABLES.has(table) && property === "delete") return await write();
 					if (
@@ -547,6 +579,7 @@ export function files_content_heads_db_wrap(ctx: MutationCtx): ContentWrites {
 
 	const runMutation: MutationCtx["runMutation"] = async (mutation, ...args) => {
 		// A child has its own wrapper and can change any saved content selection.
+		untaggedMetadata = undefined;
 		forget_reads();
 		try {
 			return await ctx.runMutation(mutation, ...args);
@@ -565,6 +598,9 @@ export function files_content_heads_db_wrap(ctx: MutationCtx): ContentWrites {
 		},
 		isStagedInsert(value: Fields) {
 			return stagedInserts.has(value);
+		},
+		noteUntaggedMetadata(id: Id<"files_metadata_docs">) {
+			if (untaggedMetadata && !untaggedMetadata.has(id)) untaggedMetadata.set(id, true);
 		},
 		async flush() {
 			for (const nodeId of dirty) {

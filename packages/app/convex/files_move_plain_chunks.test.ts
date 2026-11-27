@@ -471,6 +471,15 @@ describe("Move unchanged plain chunks", () => {
 		await drive_to(f, move, "publish");
 		await assert_reused(f, original);
 		const staged = await chunks(f, replacedId);
+		const marks = await f.t.run((ctx) =>
+			ctx.db
+				.query("files_view_marks")
+				.withIndex("by_cohort_table", (q) => q.eq("cohortId", move.cohortId).eq("rowTable", "files_plain_text_chunks"))
+				.collect(),
+		);
+		expect(marks.map((mark) => mark.rowId).sort(), "every staged search row has a mark").toEqual(
+			staged.map((row) => row._id).sort(),
+		);
 		expect(staged.filter((row) => row.moveView?.view === "before")).toHaveLength(replacedChunks.length);
 		expect(staged.filter((row) => row.moveView?.view === "after")).toHaveLength(replacedChunks.length);
 		expect(
@@ -481,6 +490,7 @@ describe("Move unchanged plain chunks", () => {
 		).toBe(true);
 		await finish(f, move);
 		const archived = await chunks(f, replacedId);
+		expect(await f.t.run((ctx) => ctx.db.query("files_view_marks").first())).toBeNull();
 		expect(archived).toHaveLength(replacedChunks.length);
 		expect(
 			archived.every((row) => row.moveView === undefined && row.archiveOperationId?.endsWith(`-${move.cohortId}`)),
@@ -503,6 +513,7 @@ describe("Move unchanged plain chunks", () => {
 				}),
 			).toEqual({ _yay: null });
 			await finish(f, move);
+			expect(await f.t.run((ctx) => ctx.db.query("files_view_marks").first())).toBeNull();
 			await assert_reused(f, original);
 			await assert_reads(f, published ? "/target/source/note.txt" : "/source/note.txt");
 		},

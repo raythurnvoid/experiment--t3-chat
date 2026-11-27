@@ -55,7 +55,7 @@ import {
 import { files_visible_resolve_db_create, type files_visible_resolve_Facts } from "./files-visible-resolve.ts";
 import { files_pending_types_compute } from "./files-pending-types.ts";
 import { files_metadata_maps_db_delete } from "./files-metadata-maps.ts";
-import { files_content_heads_db_flush } from "./files-content-heads.ts";
+import { files_content_heads_db_flush, files_content_heads_db_note_untagged_metadata } from "./files-content-heads.ts";
 import { files_trash_entries_db_sync, files_trash_entries_db_sync_draft_areas } from "./files-trash-entries.ts";
 import {
 	files_metadata_catalog_add_write,
@@ -1026,6 +1026,8 @@ export function files_pending_overlay_db_wrap(ctx: MutationCtx) {
 							return;
 						}
 						const old = await read_old(table, id);
+						if (table === "files_metadata_docs" && property === "delete" && old && !old.moveView)
+							files_content_heads_db_note_untagged_metadata(raw, id as Id<"files_metadata_docs">);
 						await Reflect.apply(write, target, args);
 						// A same-id write in `Promise.all` may have ended first: build on its doc.
 						const known = state.lastKnown.get(id) ?? old;

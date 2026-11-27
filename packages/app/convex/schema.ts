@@ -483,6 +483,12 @@ const files_type_query_candidate_validator = v.object({
 
 export const files_move_view_validator = v.union(v.literal("before"), v.literal("after"));
 
+export const files_view_mark_table_validator = v.union(
+	v.literal("files_metadata_docs"),
+	v.literal("files_plain_text_chunks"),
+	v.literal("files_text_chunks"),
+);
+
 export const files_move_view_tag_validator = v.object({
 	cohortId: v.id("files_move_cohorts"),
 	view: files_move_view_validator,
@@ -5781,6 +5787,15 @@ const app_convex_schema = defineSchema({
 		.index("by_organization_workspace_node", ["organizationId", "workspaceId", "nodeId"])
 		.index("by_organization_workspace_scope", ["organizationId", "workspaceId", "restrictedScopeNodeId"]),
 
+	/** One row per tagged source. Move and index cleanup read only their own range. */
+	files_view_marks: defineTable({
+		...files_index_view_tag_validator.fields,
+		rowTable: files_view_mark_table_validator,
+		rowId: v.union(v.id("files_metadata_docs"), v.id("files_plain_text_chunks"), v.id("files_text_chunks")),
+	})
+		.index("by_cohort_table", ["cohortId", "rowTable", "view"])
+		.index("by_row", ["rowId"]),
+
 	/** One private body per exact header. Read only by ID. */
 	files_text_bodies: defineTable({ text: v.string() }),
 	/** Exact text chunks for committed Yjs materializations and per-user pending updates. */
@@ -9534,6 +9549,8 @@ const app_convex_schema = defineSchema({
 			"updatedAt",
 		])
 		.index("by_source_id", ["source.id"])
+		// A queued Move may not have a cohort yet.
+		.index("by_transferKind_status", ["source.transferKind", "status"])
 		.index("by_user_workspace_source_kind_status", ["userId", "workspaceId", "source.kind", "status"])
 		.index("by_user_workspace_source_kind_isRename_status", [
 			"userId",
