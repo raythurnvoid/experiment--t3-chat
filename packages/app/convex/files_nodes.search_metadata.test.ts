@@ -2482,7 +2482,7 @@ describe("list_tree_children_sorted", () => {
 			jobs: await ctx.db.query("files_pending_overlay_jobs").collect(),
 			metadataDocs: await ctx.db
 				.query("files_metadata_docs")
-				.withIndex("by_organization_workspace_source_fileNode", (q) =>
+				.withIndex("by_organization_workspace_source_fileNode_fieldPath", (q) =>
 					q
 						.eq("organizationId", db.organizationId)
 						.eq("workspaceId", db.workspaceId)

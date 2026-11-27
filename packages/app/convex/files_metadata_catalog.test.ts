@@ -946,46 +946,6 @@ describe("catalog rebuild and check", () => {
 		expect(await list_rows(t)).toEqual(expected);
 	});
 
-	test("an old catalog seed keeps its native range and counts across pages", async () => {
-		const { t, scope } = await seed();
-		await seed_catalog(t, scope);
-		const expected = await list_rows(t);
-		const first = await t.run((ctx) =>
-			ctx.db
-				.query("files_metadata_docs")
-				.withIndex("by_organization_workspace_source_fileNode", (q) =>
-					q
-						.eq("organizationId", scope.organizationId)
-						.eq("workspaceId", scope.workspaceId)
-						.eq("sourceKind", "committed"),
-				)
-				.paginate({ cursor: null, numItems: 100, maximumBytesRead: 1024 * 1024 }),
-		);
-		expect(first.isDone).toBe(false);
-		const markerId = await start_rebuild(t, scope, "catalog");
-		if (!markerId) throw new Error("Expected a rebuild marker");
-		let resumed = false;
-		const audit = { table: "catalog" as const, cursor: null, cutoff: Date.now() + 60_000 };
-		await run_rebuild_jobs(t, async () => {
-			const marker = await t.run((ctx) => ctx.db.get("files_metadata_catalog_compactors", markerId));
-			if (marker?.phase === "reading_fields") {
-				// A rebuild already seeding at deployment owns its original native index.
-				await t.run((ctx) => ctx.db.patch("files_metadata_catalog_compactors", markerId, { phase: "seeding" }));
-				expect((await t.query(internal.migrations.audit_metadata_index_cursors, audit)).old).toBe(1);
-			}
-			if (marker?.phase === "seeding") {
-				const jobs = await t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect());
-				resumed ||= jobs.some(
-					(job) => job.name.includes("rebuild_metadata_catalog_step") && job.args[0]?.cursor === first.continueCursor,
-				);
-			}
-			await compact_once(t);
-		});
-		expect(resumed, "the second seed page uses the original cursor").toBe(true);
-		expect(await list_rows(t)).toEqual(expected);
-		expect((await t.query(internal.migrations.audit_metadata_index_cursors, audit)).old).toBe(0);
-	});
-
 	test("a rebuild counts a file whose docs span pages ended by bytes", async () => {
 		const { t, scope } = await seed();
 		const a = await create_folder(t, scope, "/a");
@@ -1716,7 +1676,7 @@ describe("catalog lifecycle", () => {
 		await test_run_with_flush(t, async (ctx) => {
 			for (const doc of await ctx.db
 				.query("files_metadata_docs")
-				.withIndex("by_organization_workspace_source_fileNode", (q) =>
+				.withIndex("by_organization_workspace_source_fileNode_fieldPath", (q) =>
 					q
 						.eq("organizationId", scope.organizationId)
 						.eq("workspaceId", scope.workspaceId)

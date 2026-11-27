@@ -1200,7 +1200,7 @@ describe("Move write reservations", () => {
 			const before = await ctx.meta.getTransactionMetrics();
 			const old = await ctx.db
 				.query("files_metadata_docs")
-				.withIndex("by_organization_workspace_source_fileNode", (q) =>
+				.withIndex("by_organization_workspace_source_fileNode_fieldPath", (q) =>
 					q
 						.eq("organizationId", f.db.organizationId)
 						.eq("workspaceId", f.db.workspaceId)
@@ -1224,7 +1224,7 @@ describe("Move write reservations", () => {
 		const saved = await f.t.run((ctx) =>
 			ctx.db
 				.query("files_metadata_docs")
-				.withIndex("by_organization_workspace_source_fileNode", (q) =>
+				.withIndex("by_organization_workspace_source_fileNode_fieldPath", (q) =>
 					q
 						.eq("organizationId", f.db.organizationId)
 						.eq("workspaceId", f.db.workspaceId)

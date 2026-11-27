@@ -24,8 +24,8 @@ import {
 	test_spy_handler,
 } from "./setup.test.ts";
 
-// The temporary activity index guards the physical migration against queued Moves.
-const BUDGET_TOTAL = 40.98;
+// Round up the settled corpus measurements. Lower both limits when storage falls.
+const BUDGET_TOTAL = 39.55;
 const BUDGET_PER_BYTE = 5.719;
 
 beforeEach(() => {

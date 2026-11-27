@@ -82,7 +82,7 @@ async function read_saved_docs(t: ReturnType<typeof test_convex>, nodeId: Id<"fi
 			.collect();
 		const metadata = await ctx.db
 			.query("files_metadata_docs")
-			.withIndex("by_organization_workspace_source_fileNode", (q) =>
+			.withIndex("by_organization_workspace_source_fileNode_fieldPath", (q) =>
 				q
 					.eq("organizationId", node.organizationId)
 					.eq("workspaceId", node.workspaceId)

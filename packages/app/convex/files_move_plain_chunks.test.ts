@@ -646,7 +646,7 @@ describe("Move unchanged plain chunks", () => {
 			const docs = await f.t.run((ctx) =>
 				ctx.db
 					.query("files_metadata_docs")
-					.withIndex("by_organization_workspace_source_fileNode", (q) =>
+					.withIndex("by_organization_workspace_source_fileNode_fieldPath", (q) =>
 						q
 							.eq("organizationId", f.db.organizationId)
 							.eq("workspaceId", f.db.workspaceId)

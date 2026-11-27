@@ -4929,12 +4929,12 @@ const app_convex_schema = defineSchema({
 	/**
 	 * One marker per workspace while its compactor chain runs. Every compactor run gets the marker's
 	 * id, so deleting the marker stops the chain. Savers insert a `draining` marker and never patch
-	 * it. Only the rebuild uses `clearing` and `seeding`.
+	 * it. Only the rebuild uses `clearing` and `reading_fields`.
 	 */
 	files_metadata_catalog_compactors: defineTable({
 		organizationId: v.id("organizations"),
 		workspaceId: v.id("organizations_workspaces"),
-		phase: v.union(v.literal("clearing"), v.literal("seeding"), v.literal("reading_fields"), v.literal("draining")),
+		phase: v.union(v.literal("clearing"), v.literal("reading_fields"), v.literal("draining")),
 	}).index("by_org_ws", ["organizationId", "workspaceId"]),
 
 	/**
@@ -4983,15 +4983,6 @@ const app_convex_schema = defineSchema({
 			restrictedScopeNodeId: v.union(v.id("files_nodes"), v.null()),
 		}),
 	)
-		// Whole-file staging needs short cursors even when a metadata key is very long.
-		.index("by_organization_workspace_source_fileNode", [
-			"organizationId",
-			"workspaceId",
-			"sourceKind",
-			"fileNodeId",
-			"moveView.cohortId",
-			"moveView.view",
-		])
 		.index("by_organization_workspace_source_fileNode_fieldPath", [
 			"organizationId",
 			"workspaceId",
@@ -9570,7 +9561,6 @@ const app_convex_schema = defineSchema({
 		])
 		.index("by_source_id", ["source.id"])
 		.index("by_user_workspace_source_kind_status", ["userId", "workspaceId", "source.kind", "status"])
-		.index("by_transferKind_status", ["source.transferKind", "status"])
 		.index("by_user_workspace_source_kind_isRename_status", [
 			"userId",
 			"workspaceId",

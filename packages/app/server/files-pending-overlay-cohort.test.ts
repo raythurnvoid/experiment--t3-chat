@@ -625,13 +625,12 @@ describe("Move owner views", () => {
 					treePath: f.saved.treePath,
 					restrictedScopeNodeId: f.saved.restrictedScopeNodeId,
 					docKind: "field",
-					fieldPath: `metadata.key${String(index).padStart(3, "0")}`,
+					fieldPath: `metadata.key${index}`,
 				});
 		});
 		let cursor: string | null = null;
 		let done = false;
 		let pages = 0;
-		let resumedOldPage = false;
 		while (!done && pages < 40) {
 			const result = await f.t.run((ctx) =>
 				files_pending_overlay_db_stage_owner_fields(ctx, {
@@ -646,33 +645,9 @@ describe("Move owner views", () => {
 			if (!result._yay!.done)
 				expect(result._yay!.cursor, "each unfinished field page advances its native cursor").not.toBe(cursor);
 			cursor = result._yay!.cursor;
-			const position = JSON.parse(cursor) as { phase: string; page: string | null; fieldIndex?: boolean };
-			if (!resumedOldPage && position.phase === "normal" && position.page) {
-				expect(position.fieldIndex).toBe(true);
-				// Both orders have copied the same padded keys. Resume with the older index's actual cursor.
-				const oldPage = await f.t.run((ctx) =>
-					ctx.db
-						.query("files_metadata_docs")
-						.withIndex("by_organization_workspace_source_fileNode", (q) =>
-							q
-								.eq("organizationId", f.db.organizationId)
-								.eq("workspaceId", f.db.workspaceId)
-								.eq("sourceKind", "committed")
-								.eq("fileNodeId", f.nodeId)
-								.eq("moveView.cohortId", undefined)
-								.eq("moveView.view", undefined),
-						)
-						.paginate({ cursor: null, numItems: 8 }),
-				);
-				cursor = JSON.stringify({ phase: "normal", page: oldPage.continueCursor });
-				const resumedCursor = cursor;
-				await f.t.run((ctx) => ctx.db.patch("files_move_owner_work", ownerWorkId, { fieldCursor: resumedCursor }));
-				resumedOldPage = true;
-			}
 			done = result._yay!.done;
 			pages++;
 		}
-		expect(resumedOldPage).toBe(true);
 		expect(done).toBe(true);
 		// Each page reads at most 8 metadata docs, so 151 fields need at least 19 pages.
 		expect(pages).toBeGreaterThanOrEqual(Math.ceil(151 / 8));

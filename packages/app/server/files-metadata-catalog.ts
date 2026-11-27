@@ -374,7 +374,7 @@ export async function files_metadata_catalog_db_compact(
 	// schedules one more run, so the chain ends only after a run with nothing to apply. A walk, like a
 	// Restrict, inserts deltas in steps a few seconds apart. If this run deleted the marker while the
 	// next step runs, that step, which read the marker, would conflict and do all its work again.
-	if (next || deltas.length > 0 || marker.phase === "seeding" || marker.phase === "reading_fields")
+	if (next || deltas.length > 0 || marker.phase === "reading_fields")
 		await ctx.scheduler.runAfter(
 			// The read above takes a delta only once it is more than the cutoff old.
 			next ? Math.max(0, next._creationTime + COMPACT_CUTOFF_MS + 1 - Date.now()) : COMPACT_CUTOFF_MS,
@@ -433,7 +433,7 @@ export async function files_metadata_catalog_db_rebuild(
 
 /**
  * One rebuild job. While the marker is `clearing` it deletes up to `CLEAR_BATCH_SIZE` deltas or rows.
- * While reading fields it reads one page of saved metadata docs and inserts their deltas; the
+ * While it is `reading_fields` it reads one page of saved metadata docs and inserts their deltas; the
  * compactor applies them meanwhile. The last page sets the marker to `draining`, so the compactor
  * deletes it when no delta is left. A missing marker, or one in another phase, ends the chain.
  *
@@ -497,17 +497,12 @@ export async function files_metadata_catalog_db_rebuild_step(
 			await ctx.scheduler.runAfter(0, internal.files_pending_overlay.rebuild_metadata_catalog_step, args);
 		return;
 	}
-	if (marker.phase !== "seeding" && marker.phase !== "reading_fields") return;
+	if (marker.phase !== "reading_fields") return;
 
 	// A background pass that reads every saved doc of the workspace once. No suggestion read may copy it.
-	// Finish old pages on their original index. A restart would add their counts twice.
-	const index =
-		marker.phase === "seeding"
-			? "by_organization_workspace_source_fileNode"
-			: "by_organization_workspace_source_fileNode_fieldPath";
 	const page = await ctx.db
 		.query("files_metadata_docs")
-		.withIndex(index, (q) =>
+		.withIndex("by_organization_workspace_source_fileNode_fieldPath", (q) =>
 			q.eq("organizationId", scope.organizationId).eq("workspaceId", scope.workspaceId).eq("sourceKind", "committed"),
 		)
 		.paginate({ cursor: args.cursor, numItems: SEED_PAGE_SIZE, maximumBytesRead: SEED_PAGE_BYTES });

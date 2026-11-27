@@ -333,7 +333,6 @@ export type files_pending_overlay_SavedPlacesCursor = {
 		id: Id<"files_pending_places">;
 		phase: "clear" | "build" | "cleanup";
 		page: string | null;
-		fieldIndex?: boolean;
 		refreshId: string;
 		fieldsVersion: number;
 		metadataRevision: number;
@@ -2272,11 +2271,7 @@ export async function files_pending_overlay_db_stage_owner_fields(
 	if ((work.status !== "staged" && work.status !== "validated") || work.fieldCursor !== args.cursor)
 		return Result({ _nay: { name: "stopped", message: "This Move field page already changed." } });
 	const cursor = args.cursor
-		? (JSON.parse(args.cursor) as {
-				phase: "before" | "normal" | "after" | "done";
-				page: string | null;
-				fieldIndex?: boolean;
-			})
+		? (JSON.parse(args.cursor) as { phase: "before" | "normal" | "after" | "done"; page: string | null })
 		: { phase: "before" as const, page: null };
 	const before = { cohortId: cohort._id, view: "before" as const };
 	const after = { cohortId: cohort._id, view: "after" as const };
@@ -2310,7 +2305,6 @@ export async function files_pending_overlay_db_stage_owner_fields(
 		if (!place || (place.target.kind === "private" && !proposal)) cursor.phase = "done";
 		else {
 			const tag = cursor.phase === "after" ? after : undefined;
-			if (place.target.kind === "saved" && cursor.page === null) cursor.fieldIndex = true;
 			const source = () =>
 				place.target.kind === "private"
 					? ctx.db
@@ -2330,7 +2324,7 @@ export async function files_pending_overlay_db_stage_owner_fields(
 								.eq("moveView.cohortId", tag?.cohortId)
 								.eq("moveView.view", tag?.view),
 						);
-			// Source docs stay in place. Continue on the same index until this view ends.
+			// Source docs stay in place until this view is fully staged.
 			const page: PaginationResult<Doc<"files_metadata_docs" | "files_pending_metadata_docs">> | null =
 				cursor.page === null && !(await source().first())
 					? null
@@ -2343,7 +2337,6 @@ export async function files_pending_overlay_db_stage_owner_fields(
 											organizationId: place.organizationId,
 											workspaceId: place.workspaceId,
 											nodeId: place.target.id,
-											fieldIndex: cursor.fieldIndex,
 										},
 							cohortId: tag?.cohortId ?? null,
 							cursor: cursor.page,
