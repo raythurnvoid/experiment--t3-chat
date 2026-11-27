@@ -84,7 +84,6 @@ export async function files_nodes_db_insert_committed_text_chunks(
 					lineStart: chunk.lineStart,
 					lineEnd: chunk.lineEnd,
 					chunkFlags: chunk.chunkFlags,
-					hasChunkAbove: chunk.chunkIndex > 0,
 					hasChunkBelow: chunk.chunkIndex < (args.chunkCount ?? args.chunks.length) - 1,
 				}),
 			),

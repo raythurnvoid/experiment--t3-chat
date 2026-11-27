@@ -5170,11 +5170,11 @@ describe("service upload archive", () => {
 		expect(await replay.json()).toMatchObject({ archivedNodes: 0, complete: true });
 	});
 
-	test("archives 3,000-chunk notes at the longest path within 75% of the limits", async () => {
+	test("archives 1,500-chunk notes at the longest path within 75% of the limits", async () => {
 		const t = test_convex({ transactionLimits: test_LIMITS_AT_75_PERCENT });
 		const fixture = await seed_installation(t);
 		const sealed = await seal_token({ t, fixture, destinationPathPrefix: "/meetings/meeting-1" });
-		// Each plain text chunk stores the path, and a 900 KB note can have about 3,000 chunks.
+		// Each 900 KB note has about 1,500 packed search chunks.
 		const folder = `/meetings/meeting-1/${["0", "1", "2"].map((digit) => digit.repeat(files_NAME_MAX_LENGTH)).join("/")}/`;
 		const paths = ["a", "b"].map((letter) => `${folder}${letter.repeat(files_PATH_MAX_LENGTH - folder.length - 3)}.md`);
 		for (const path of paths) expect((await write_note({ t, sealed, path })).status).toBe(200);
@@ -5182,7 +5182,7 @@ describe("service upload archive", () => {
 			paths.includes(node.path),
 		);
 		expect(notes).toHaveLength(2);
-		for (const note of notes) expect(await test_fill_saved_file_with_max_chunks(t, note._id)).toBeGreaterThan(2900);
+		for (const note of notes) expect(await test_fill_saved_file_with_max_chunks(t, note._id)).toBe(1_493);
 
 		const response = await call({
 			t,

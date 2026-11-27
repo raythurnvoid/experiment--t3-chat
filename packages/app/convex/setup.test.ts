@@ -1377,8 +1377,8 @@ export const test_LIMITS_AT_75_PERCENT = {
 };
 
 /**
- * A 900 KB markdown text with about 3,000 chunks, the most one file can have: each "x" line and each
- * long paragraph is its own chunk. `head` goes first, for example frontmatter.
+ * A 900 KB Markdown fixture with about 1,500 packed search chunks.
+ * `head` goes first, for example frontmatter.
  */
 export function test_max_chunks_markdown(head = "") {
 	const unit = `x\n\n${"lorem ipsum ".repeat(100)}\n\n`;

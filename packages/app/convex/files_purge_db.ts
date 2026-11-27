@@ -20,6 +20,10 @@ import {
 	files_move_reservations_db_check_node_write,
 	files_move_reservations_db_note_source,
 } from "../server/files-move-reservations.ts";
+import {
+	files_s9_db_delete_proposal_receipt_batch,
+	files_s9_db_drop_receipt_batch,
+} from "../server/files-s9-draft-receipts.ts";
 import { files_trash_entries_db_set_area } from "../server/files-trash-entries.ts";
 
 /**
@@ -236,6 +240,7 @@ export async function files_purge_db_drain_node_batch(
 		.withIndex("by_target", (q) => q.eq("target.kind", "saved").eq("target.id", nodeId))
 		.first();
 	if (pendingUpdate) {
+		if (await files_s9_db_delete_proposal_receipt_batch(ctx, pendingUpdate._id)) return { kind: "more" as const };
 		const discarded = await files_pending_updates_db_discard_saved(ctx, pendingUpdate);
 		return { kind: discarded._nay ? ("busy" as const) : ("more" as const) };
 	}
@@ -285,6 +290,7 @@ export async function files_purge_db_drain_node_batch(
 				.withIndex("by_target", (q) => q.eq("target.kind", "private").eq("target.id", leaf._id))
 				.first();
 			if (!proposal) return { kind: "busy" as const };
+			if (await files_s9_db_delete_proposal_receipt_batch(ctx, proposal._id)) return { kind: "more" as const };
 			const discarded = await files_pending_nodes_db_discard(ctx, {
 				organizationId,
 				workspaceId,
@@ -504,6 +510,21 @@ export async function files_purge_db_drain_node_batch(
 		return { kind: "more" as const };
 	}
 
+	// A prior Discard may have queued cleanup after removing this node's proposal.
+	const receipt = await ctx.db
+		.query("files_s9_draft_rebuilds")
+		.withIndex("by_organization_workspace_target", (q) =>
+			q
+				.eq("organizationId", organizationId)
+				.eq("workspaceId", workspaceId)
+				.eq("target.kind", "saved")
+				.eq("target.id", nodeId),
+		)
+		.first();
+	if (receipt) {
+		await files_s9_db_drop_receipt_batch(ctx, receipt);
+		return { kind: "more" as const };
+	}
 	// The file's comment channel, with its messages, threads and uploads.
 	const channel = await ctx.db
 		.query("channels")

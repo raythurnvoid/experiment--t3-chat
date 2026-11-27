@@ -2401,7 +2401,6 @@ describe("pending file chunk docs lifecycle", () => {
 				lineStart: textChunk.lineStart,
 				lineEnd: textChunk.lineEnd,
 				chunkFlags: textChunk.chunkFlags,
-				hasChunkAbove: chunk.chunkIndex > 0,
 				hasChunkBelow: chunk.chunkIndex < firstPlainTextChunks.length - 1,
 			});
 		}

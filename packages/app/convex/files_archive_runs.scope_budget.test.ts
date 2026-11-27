@@ -1,7 +1,6 @@
 // Budget tests for the doors that change a file's scope: Archive, Restore, replace and agent
-// delete. Each file has about 3,000 chunks (the most a 900 KB file can have) at a 1,024-char
-// path, because every plain text chunk stores the path. The limits are set to 75% of the Convex
-// limits, so any transaction past the 25% margin throws, also in scheduled jobs.
+// delete. Each file has about 1,500 packed search chunks at a 1,024-char path.
+// The tests use 75% of the Convex limits, also in scheduled jobs.
 //
 // The upload-urls test is in files_archive_runs.scope_budget_upload.test.ts and the Accept, folder table and
 // draft tests are in files_archive_runs.scope_budget_accept.test.ts, so the three files can run at the same time.
@@ -29,7 +28,7 @@ afterEach(() => {
 	vi.useRealTimers();
 });
 
-describe("scope change budgets with 3,000-chunk files at the longest path", () => {
+describe("scope change budgets with 1,500-chunk files at the longest path", () => {
 	test("folder Archive", async () => {
 		const f = await fixture({ transactionLimits: test_LIMITS_AT_75_PERCENT });
 		const nodeIds = await max_files(f, [deep_path("a"), deep_path("b")]);

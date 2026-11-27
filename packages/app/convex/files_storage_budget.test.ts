@@ -24,9 +24,9 @@ import {
 	test_spy_handler,
 } from "./setup.test.ts";
 
-// Round up the settled corpus measurements. Lower both limits when storage falls.
+// The migration briefly adds one activity index to catch queued Moves.
 const BUDGET_TOTAL = 42.5;
-const BUDGET_PER_BYTE = 5.8;
+const BUDGET_PER_BYTE = 5.72;
 
 beforeEach(() => {
 	vi.useFakeTimers({ now: Date.UTC(2026, 10, 27) });

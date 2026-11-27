@@ -624,7 +624,6 @@ export async function files_pending_update_db_replace_chunks(
 				lineStart: chunk.lineStart,
 				lineEnd: chunk.lineEnd,
 				chunkFlags: chunk.chunkFlags,
-				hasChunkAbove: index > 0,
 				hasChunkBelow: index < chunks._yay.length - 1,
 			}),
 		),

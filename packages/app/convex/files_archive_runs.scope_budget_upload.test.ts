@@ -19,7 +19,7 @@ afterEach(() => {
 	vi.useRealTimers();
 });
 
-describe("scope change budgets with 3,000-chunk files at the longest path", () => {
+describe("scope change budgets with 1,500-chunk files at the longest path", () => {
 	test("upload-urls replaces 20 files", async () => {
 		const f = await fixture({ transactionLimits: test_LIMITS_AT_75_PERCENT });
 		// FILES_UPLOAD_URLS_MAX_ITEMS in public_api.ts: the most files one call can replace.

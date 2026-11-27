@@ -6877,7 +6877,7 @@ export const text_search_files = internalQuery({
 				lineStart: searchChunk.lineStart,
 				lineEnd: searchChunk.lineEnd,
 				chunkFlags: searchChunk.chunkFlags,
-				hasChunkAbove: searchChunk.hasChunkAbove,
+				hasChunkAbove: searchChunk.chunkIndex > 0,
 				hasChunkBelow: searchChunk.hasChunkBelow,
 			});
 		}

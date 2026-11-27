@@ -186,16 +186,20 @@ function set_chunk_bitmask_flags(args: {
 /**
  * Chunk Markdown without the plain text. Indexes, lines and flags describe the whole file.
  */
-export async function files_chunk_markdown_bounds(markdown: string, options?: { maxChunkSize?: number }) {
+export async function files_chunk_markdown_bounds(
+	markdown: string,
+	options?: { maxChunkSize?: number; packAdjacent?: boolean },
+) {
 	if (markdown.length === 0) {
 		return Result({ _yay: [] });
 	}
 
+	const maxSize = options?.maxChunkSize ?? MAX_CHUNK_SIZE;
 	let chunkDocs;
 	try {
 		chunkDocs = await MDocument.fromMarkdown(markdown).chunk({
 			strategy: "markdown",
-			maxSize: options?.maxChunkSize ?? MAX_CHUNK_SIZE,
+			maxSize,
 			overlap: OVERLAP,
 			// Prevent regex separator literals (e.g. "#{1,6}") from leaking into merged chunks.
 			separatorPosition: "start",
@@ -226,12 +230,12 @@ export async function files_chunk_markdown_bounds(markdown: string, options?: { 
 	}> = [];
 
 	for (const chunkDoc of chunkDocs) {
-		const textChunk = chunkDoc.text;
+		let textChunk = chunkDoc.text;
 		if (textChunk.length === 0) {
 			continue;
 		}
 
-		const startIndex = chunkDoc.metadata?.["startIndex"];
+		let startIndex = chunkDoc.metadata?.["startIndex"];
 		if (
 			typeof startIndex !== "number" ||
 			!Number.isInteger(startIndex) ||
@@ -239,12 +243,24 @@ export async function files_chunk_markdown_bounds(markdown: string, options?: { 
 			startIndex > markdown.length
 		) {
 			throw should_never_happen("Failed to resolve chunk start index from Mastra metadata", {
-				chunkDoc,
+				chunkLength: textChunk.length,
+				documentLength: markdown.length,
 			});
 		}
 
-		const chunkIndex = chunks.length;
 		const endIndex = startIndex + textChunk.length;
+		const previous = chunks.at(-1);
+		if (
+			options?.packAdjacent !== false &&
+			previous &&
+			previous.endIndex === startIndex &&
+			endIndex - previous.startIndex <= maxSize
+		) {
+			chunks.pop();
+			startIndex = previous.startIndex;
+			textChunk = previous.textChunk + textChunk;
+		}
+		const chunkIndex = chunks.length;
 
 		const lineStart = get_line_number_from_offset({
 			targetOffset: startIndex,
@@ -295,7 +311,10 @@ export function files_chunk_markdown_add_plain_text<T extends { textChunk: strin
 	return Result({ _yay: chunks.map((chunk, index) => ({ ...chunk, plainTextChunk: plainTexts._yay[index]! })) });
 }
 
-export async function files_chunk_markdown(markdown: string, options?: { maxChunkSize?: number }) {
+export async function files_chunk_markdown(
+	markdown: string,
+	options?: { maxChunkSize?: number; packAdjacent?: boolean },
+) {
 	const chunks = await files_chunk_markdown_bounds(markdown, options);
 	if (chunks._nay) return chunks;
 	return files_chunk_markdown_add_plain_text(chunks._yay);

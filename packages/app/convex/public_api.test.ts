@@ -12685,17 +12685,17 @@ describe("service file writes", () => {
 		expect(await absent.json()).toMatchObject({ archivedNodes: 0, complete: true, refused: [] });
 	});
 
-	test("the plugin archive door archives a 3,000-chunk file at the longest path within 75% of the limits", async () => {
+	test("the plugin archive door archives a 1,500-chunk file at the longest path within 75% of the limits", async () => {
 		const t = test_convex({ transactionLimits: test_LIMITS_AT_75_PERCENT });
 		install_r2_object_reads();
 		const db = await seed_signed_in_membership({ t, clerkUserId: "clerk-service-archive-budget" });
 		const service = await seed_sealed_service({ t, db });
-		// Each plain text chunk stores the path, and a 900 KB file can have about 3,000 chunks.
+		// The 900 KB file has about 1,500 packed search chunks.
 		const folder = `/meetings/${["0", "1", "2"].map((digit) => digit.repeat(files_NAME_MAX_LENGTH)).join("/")}/`;
 		const path = `${folder}${"a".repeat(files_PATH_MAX_LENGTH - folder.length - 3)}.md`;
 		expect((await service_write({ t, token: service.token, path, content: "# S\n" })).status).toBe(200);
 		const node = await find_active_node({ t, db, path });
-		expect(await test_fill_saved_file_with_max_chunks(t, node!._id)).toBeGreaterThan(2900);
+		expect(await test_fill_saved_file_with_max_chunks(t, node!._id)).toBe(1_493);
 
 		const archived = await t.fetch("/api/v1/files/plugin-archive", {
 			method: "POST",

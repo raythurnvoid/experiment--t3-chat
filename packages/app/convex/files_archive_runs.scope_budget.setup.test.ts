@@ -54,7 +54,7 @@ export function deep_path(letter: string) {
 }
 
 /**
- * Saved files, each with about 3,000 chunks. With `fill: false` they stay small: call
+ * Saved files, each with about 1,500 search chunks. With `fill: false` they stay small: call
  * `fill_max_chunks` later.
  */
 export async function max_files(f: Fixture, paths: string[], options: { head?: string; fill?: boolean } = {}) {
@@ -69,7 +69,7 @@ export async function max_files(f: Fixture, paths: string[], options: { head?: s
 
 export async function fill_max_chunks(f: Fixture, nodeIds: Array<Id<"files_nodes">>, head?: string) {
 	for (const nodeId of nodeIds)
-		expect(await test_fill_saved_file_with_max_chunks(f.t, nodeId, head)).toBeGreaterThan(2900);
+		expect(await test_fill_saved_file_with_max_chunks(f.t, nodeId, head)).toBeGreaterThan(1450);
 }
 
 /**

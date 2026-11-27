@@ -124,7 +124,6 @@ describe("private search", () => {
 					lineStart: 1,
 					lineEnd: 1,
 					chunkFlags: 0,
-					hasChunkAbove: false,
 					hasChunkBelow: false,
 				};
 				await ctx.db.insert("files_pending_plain_text_chunks", { ...draft, ...fields });

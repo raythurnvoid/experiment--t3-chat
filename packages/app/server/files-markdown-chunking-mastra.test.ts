@@ -1,4 +1,5 @@
-import { describe, expect, test } from "vitest";
+import { MDocument } from "@mastra/rag";
+import { describe, expect, test, vi } from "vitest";
 import {
 	files_chunk_has_bitmask_flag,
 	files_chunk_BITMASK_FLAGS,
@@ -10,6 +11,39 @@ import {
 } from "../shared/files-tiptap.ts";
 
 describe("files_chunk_markdown", () => {
+	test("keeps private text out of an invalid chunk offset error", async () => {
+		const text = "private draft fixture";
+		const docs = MDocument.fromMarkdown(text, { startIndex: -1 }).getDocs();
+		const chunk = vi.spyOn(MDocument.prototype, "chunk").mockResolvedValueOnce(docs);
+		const log = vi.spyOn(console, "error").mockImplementation(() => {});
+		try {
+			const result = files_chunk_markdown(text);
+			await expect(result).rejects.toThrow("Failed to resolve chunk start index");
+			expect(log).toHaveBeenCalled();
+			expect(JSON.stringify(log.mock.calls), "the diagnostic must omit the draft text").not.toContain(text);
+			await expect(result).rejects.not.toThrow(text);
+		} finally {
+			chunk.mockRestore();
+			log.mockRestore();
+		}
+	});
+
+	test("packs adjacent Markdown fragments within the search chunk size", async () => {
+		const source = ["# A", "# B", "```", "a".repeat(1200), "```", "# C", "tail"].join("\n");
+		const result = await files_chunk_markdown(source);
+		if (result._nay) throw new Error("Expected Markdown search chunks");
+		const chunks = result._yay;
+		expect(chunks.map((chunk) => chunk.textChunk).join("")).toBe(source);
+		for (const [index, chunk] of chunks.entries()) {
+			expect(chunk.endIndex - chunk.startIndex).toBeLessThanOrEqual(1200);
+			expect(chunk.chunkIndex).toBe(index);
+			if (index > 0) {
+				expect(chunk.startIndex).toBe(chunks[index - 1]!.endIndex);
+				expect(chunk.endIndex - chunks[index - 1]!.startIndex).toBeGreaterThan(1200);
+			}
+		}
+	});
+
 	test("builds chunk metadata and flags", async () => {
 		const markdownContent = [
 			"# Page title",

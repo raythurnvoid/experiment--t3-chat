@@ -30,13 +30,13 @@ afterEach(() => {
 	vi.useRealTimers();
 });
 
-describe("scope change budgets with 3,000-chunk files at the longest path", () => {
+describe("scope change budgets with 1,500-chunk files at the longest path", () => {
 	test("Accept of an agent delete also removes the owner's full draft", async () => {
 		const f = await fixture({ transactionLimits: test_LIMITS_AT_75_PERCENT });
 		const scope = { organizationId: f.db.organizationId, workspaceId: f.db.workspaceId, userId: f.db.userId };
 		const [nodeId] = await max_files(f, [deep_path("a")]);
 		const target = { kind: "saved", id: nodeId! } as const;
-		// The owner's draft has about 3,000 chunks too. Then the agent proposes to delete the file.
+		// The owner's draft has about 1,500 search chunks too. Then the agent proposes to delete the file.
 		const batch = await f.t.mutation(
 			internal.files_pending_updates.create_file_pending_update_operation_batch_internal,
 			{
@@ -256,9 +256,9 @@ describe("scope change budgets with 3,000-chunk files at the longest path", () =
 		expect(await save_draft(text.replaceAll("lorem", "dolor"))).toEqual({ _yay: null });
 		const edited = await read_chunk_revisions();
 		const exactCount = files_chunk_exact_text(text).length;
-		expect(edited.current).toEqual({ files_text_chunks: exactCount, files_pending_plain_text_chunks: 2_985 });
+		expect(edited.current).toEqual({ files_text_chunks: exactCount, files_pending_plain_text_chunks: 1_493 });
 		// Most old chunks wait for the drain. Readers already skip them.
-		expect(edited.old).toEqual({ files_text_chunks: 0, files_pending_plain_text_chunks: 2_985 - 128 });
+		expect(edited.old).toEqual({ files_text_chunks: exactCount - 8, files_pending_plain_text_chunks: 1_493 - 128 });
 		expect(await grep("lorem")).toBe(0);
 		expect(await grep("dolor")).toBeGreaterThan(0);
 		expect(await search("lorem")).toBe(0);

@@ -89,16 +89,20 @@ async function db_progress(
  * whole text and returns the bounds of every chunk, and the step keeps them on the content doc. Later pages
  * read their bounds there, so a big text is chunked once and not once per page.
  */
-async function chunk_page(content: Doc<"files_move_cohort_content">, text: string, rootKind: files_YjsRootKind) {
+async function chunk_page(
+	content: Doc<"files_move_cohort_content">,
+	text: string,
+	rootKind: files_YjsRootKind,
+	legacyBounds: () => Promise<boolean>,
+) {
 	let bounds = content.chunkBounds ? new Uint32Array(content.chunkBounds) : null;
 	if (!bounds) {
 		const chunks =
 			rootKind === "rich_text"
-				? await files_chunk_markdown_bounds(text)
+				? await files_chunk_markdown_bounds(text, { packAdjacent: !content.nextChunkIndex || !(await legacyBounds()) })
 				: Result({ _yay: files_chunk_plain_text(text) });
 		if (chunks._nay) return chunks;
-		// The chunker merges small pieces, so even a text made to give tiny chunks keeps its bounds small:
-		// 900,000 characters made 6,553 chunks, 128 KiB of the 1 MiB doc limit.
+		// Five 32-bit numbers per chunk. The dense 900 KB Markdown fixture needs about 28 KiB.
 		bounds = Uint32Array.from(
 			chunks._yay.flatMap((chunk) => [
 				chunk.startIndex,
@@ -312,7 +316,25 @@ async function db_stage_page(ctx: MutationCtx, args: Context, step: StageStep) {
 					? await db_progress(ctx, content, "text", 0, null, false, content.nextChunkIndex + pages.length)
 					: await db_progress(ctx, content, "plain_text", 0, null, false);
 			}
-			const chunks = await chunk_page(content, staged.text, shape.rootKind);
+			const chunks = await chunk_page(content, staged.text, shape.rootKind, async () => {
+				// With no cached bounds, resume in the format of the first staged chunk.
+				const first = await ctx.db
+					.query("files_plain_text_chunks")
+					.withIndex("by_organization_workspace_source_fileNode_yjsSequence_chunkIndex", (q) =>
+						q
+							.eq("organizationId", scope.organizationId)
+							.eq("workspaceId", scope.workspaceId)
+							.eq("sourceKind", "committed")
+							.eq("fileNodeId", content.nodeId)
+							.eq("moveView.cohortId", tag.cohortId)
+							.eq("moveView.view", tag.view)
+							.eq("yjsSequence", shape.collaborationEnabled ? nextSequence : undefined)
+							.eq("chunkIndex", 0),
+					)
+					.unique();
+				if (!first) throw should_never_happen("Move lost its first saved search chunk", { contentId: content._id });
+				return first.hasChunkAbove !== undefined;
+			});
 			if (chunks._nay) return chunks;
 			const page = chunks._yay.chunks;
 			await files_nodes_db_insert_committed_text_chunks(ctx, {
@@ -410,7 +432,21 @@ async function db_stage_page(ctx: MutationCtx, args: Context, step: StageStep) {
 					? await db_progress(ctx, content, "pending_text", part, null, false, content.nextChunkIndex + pages.length)
 					: await db_progress(ctx, content, "pending_plain_text", part, null, false);
 			}
-			const chunks = await chunk_page(content, unstaged.text, shape.rootKind);
+			const chunks = await chunk_page(content, unstaged.text, shape.rootKind, async () => {
+				const first = await ctx.db
+					.query("files_pending_plain_text_chunks")
+					.withIndex("by_pendingUpdate_chunkIndex", (q) =>
+						q
+							.eq("pendingUpdateId", proposal._id)
+							.eq("moveView.cohortId", tag.cohortId)
+							.eq("moveView.view", tag.view)
+							.eq("proposalRevision", proposal.revision + 1)
+							.eq("chunkIndex", 0),
+					)
+					.unique();
+				if (!first) throw should_never_happen("Move lost its first draft search chunk", { contentId: content._id });
+				return first.hasChunkAbove !== undefined;
+			});
 			if (chunks._nay) return chunks;
 			for (const chunk of chunks._yay.chunks) {
 				const shared = {
@@ -432,7 +468,6 @@ async function db_stage_page(ctx: MutationCtx, args: Context, step: StageStep) {
 					...shared,
 					plainTextChunk: chunk.plainTextChunk,
 					archiveOperationId: node.archiveOperationId ?? undefined,
-					hasChunkAbove: chunk.chunkIndex > 0,
 					hasChunkBelow: chunk.chunkIndex < chunks._yay.totalChunkCount - 1,
 				});
 			}

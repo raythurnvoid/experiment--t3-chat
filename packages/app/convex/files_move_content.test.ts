@@ -656,10 +656,9 @@ test("pages a long text from one chunking, also after a page loses the kept boun
 			`the ${sourceKind} rows match one full chunking`,
 		).toEqual(files_chunk_exact_text(inputs[sourceKind]));
 		expect(
-			rows(plain).map(({ chunkIndex, plainTextChunk, hasChunkAbove, hasChunkBelow }) => ({
+			rows(plain).map(({ chunkIndex, plainTextChunk, hasChunkBelow }) => ({
 				chunkIndex,
 				plainTextChunk,
-				hasChunkAbove,
 				hasChunkBelow,
 			})),
 			`the ${sourceKind} plain rows match one full chunking`,
@@ -667,7 +666,6 @@ test("pages a long text from one chunking, also after a page loses the kept boun
 			expected.map((chunk) => ({
 				chunkIndex: chunk.chunkIndex,
 				plainTextChunk: chunk.plainTextChunk,
-				hasChunkAbove: chunk.chunkIndex > 0,
 				hasChunkBelow: chunk.chunkIndex < expected.length - 1,
 			})),
 		);

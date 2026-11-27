@@ -184,7 +184,6 @@ describe("create_file_node", () => {
 			...position,
 			plainTextChunk,
 			contentHeadId: node.contentHeadId,
-			hasChunkAbove: false,
 			hasChunkBelow: false,
 		});
 		expect(state.stats).toHaveLength(1);

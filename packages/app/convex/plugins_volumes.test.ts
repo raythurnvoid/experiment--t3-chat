@@ -3,7 +3,11 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { crypto_sha256_hex } from "../server/crypto-utils.ts";
 import { files_ROOT_ID, files_get_utf8_byte_size } from "../server/files.ts";
 import { files_chunk_plain_text } from "../server/files-plain-text-chunking.ts";
-import { files_content_heads_db_insert_text_page, files_content_heads_db_wrap } from "../server/files-content-heads.ts";
+import {
+	files_content_heads_db_for_head,
+	files_content_heads_db_insert_text_page,
+	files_content_heads_db_wrap,
+} from "../server/files-content-heads.ts";
 import { files_sort_text_key } from "../shared/files-sort.ts";
 import { users_SYSTEM_AUTHOR } from "../shared/users.ts";
 import { api, internal } from "./_generated/api.js";
@@ -11,9 +15,11 @@ import { files_media_validation_db_advance_version } from "./files_media_validat
 import { files_nodes_db_create_node_recursively_at_path } from "./files_nodes_create_db.ts";
 import { files_nodes_db_insert_file_content_docs } from "./files_nodes_create.ts";
 import { r2 } from "./r2_client.ts";
+import { migrations_s9_db_saved } from "./migrations_s9_db.ts";
 import {
 	test_hydrate_text_pages,
 	test_convex,
+	test_LIMITS_AT_75_PERCENT,
 	test_create_saved_text_file,
 	test_meta_search,
 	test_mocks_fill_db_with,
@@ -32,8 +38,8 @@ afterEach(() => {
 	vi.useRealTimers();
 });
 
-async function create_volume_fixture() {
-	const t = test_convex();
+async function create_volume_fixture(options?: Parameters<typeof test_convex>[0]) {
+	const t = test_convex(options);
 	const owner = await t.run((ctx) => test_mocks_fill_db_with.membership(ctx, { organizationName: "volume-team" }));
 	const reader = await t.run((ctx) =>
 		test_mocks_fill_db_with.membership(ctx, { organizationName: "personal", workspaceName: "home" }),
@@ -801,6 +807,75 @@ describe("volume action final checks", () => {
 });
 
 describe("volume content storage", () => {
+	test("rebuilds a full volume file's search in one bounded transaction and preserves its exact pages", async ({
+		task,
+	}) => {
+		const f = await create_volume_fixture({ transactionLimits: test_LIMITS_AT_75_PERCENT });
+		const text = ("x".repeat(600) + "\n").repeat(1497).padEnd(900_000, "y");
+		const chunks = files_chunk_plain_text(text);
+		const ids = await test_run_with_flush(f.t, async (ctx) => {
+			const node = (await ctx.db.get("files_nodes", f.nodeId))!;
+			const head = (await ctx.db.get("files_saved_content_heads", node.contentHeadId!))!;
+			const db = files_content_heads_db_for_head(ctx, head);
+			for (const row of await ctx.db.query("files_text_chunks").collect())
+				await ctx.db.delete("files_text_chunks", row._id);
+			for (const row of await ctx.db.query("files_plain_text_chunks").collect())
+				await ctx.db.delete("files_plain_text_chunks", row._id);
+			await ctx.db.patch("files_r2_assets", f.assetId, { size: files_get_utf8_byte_size(text) });
+			const owner = { ...f.scope, fileNodeId: f.nodeId, sourceKind: "committed" as const };
+			const pages = [];
+			for (const { plainTextChunk, ...chunk } of files_chunk_plain_text(text, { maxChunkSize: 16_000 })) {
+				pages.push(await files_content_heads_db_insert_text_page(db, { ...owner, ...chunk }));
+			}
+			return { headId: head._id, pages };
+		});
+		for (let offset = 0; offset < chunks.length; offset += 100) {
+			await test_run_with_flush(f.t, async (ctx) => {
+				const head = (await ctx.db.get("files_saved_content_heads", ids.headId))!;
+				const db = files_content_heads_db_for_head(ctx, head);
+				for (const { textChunk, ...chunk } of chunks.slice(offset, offset + 100)) {
+					await db.insert("files_plain_text_chunks", {
+						...f.scope,
+						fileNodeId: f.nodeId,
+						sourceKind: "committed",
+						...chunk,
+						hasChunkAbove: chunk.chunkIndex > 0,
+						hasChunkBelow: chunk.chunkIndex < chunks.length - 1,
+					});
+				}
+			});
+		}
+		const before = await f.t.query(internal.migrations.s9_saved_before, { nodeId: f.nodeId });
+		const rebuild = () =>
+			test_run_with_flush(f.t, async (ctx) => {
+				const result = await migrations_s9_db_saved(ctx, f.nodeId, before.hash);
+				return { result, metrics: await ctx.meta.getTransactionMetrics() };
+			});
+		const first = await rebuild();
+		Object.assign(task.meta, { publishMetrics: first.metrics });
+		expect(first.result).toEqual({ hash: before.hash, changed: false, chunks: chunks.length, rebuilt: chunks.length });
+		expect(first.metrics.documentsWritten.used).toBe(chunks.length * 2);
+		expect((await rebuild()).result, JSON.stringify(first.metrics)).toEqual({
+			hash: before.hash,
+			alreadyCurrent: true,
+		});
+		expect(await f.t.query(internal.migrations.s9_saved_audit, { nodeId: f.nodeId, hash: before.hash })).toMatchObject({
+			hash: before.hash,
+			legacy: false,
+		});
+		expect(
+			await f.t.run(async (ctx) => (await ctx.db.query("files_text_chunks").collect()).map((row) => row._id)),
+		).toEqual(ids.pages);
+		const saved = await f.t.run(async (ctx) => ({
+			bodies: (await ctx.db.query("files_text_bodies").collect()).map((body) => body.text).join(""),
+			node: await ctx.db.get("files_nodes", f.nodeId),
+			volume: await ctx.db.get("plugins_volumes", f.volumeId),
+		}));
+		expect(await crypto_sha256_hex(saved.bodies)).toBe(await crypto_sha256_hex(text));
+		expect(saved.node?.contentHeadId).toBe(ids.headId);
+		expect(saved.volume?.publishedGenerationId).toBe(f.generationId);
+	}, 300_000);
+
 	test("stores large plain text within the concurrent I/O limit", async () => {
 		const f = await create_volume_fixture();
 		const text = `${"x".repeat(600)}\n`.repeat(1_490);

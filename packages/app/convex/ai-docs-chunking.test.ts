@@ -92,7 +92,6 @@ test("native Save replaces exact chunks and their search rows", async () => {
 				lineStart: textChunk.lineStart,
 				lineEnd: textChunk.lineEnd,
 				chunkFlags: textChunk.chunkFlags,
-				hasChunkAbove: chunk.chunkIndex > 0,
 				hasChunkBelow: chunk.chunkIndex < plainTextChunks.length - 1,
 			});
 		}

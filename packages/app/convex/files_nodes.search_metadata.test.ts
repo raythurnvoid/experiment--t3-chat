@@ -517,7 +517,6 @@ test("text_search_files searches pending unstaged content instead of stale commi
 			lineStart: expectedChunk.lineStart,
 			lineEnd: expectedChunk.lineEnd,
 			chunkFlags: expectedChunk.chunkFlags,
-			hasChunkAbove: expectedChunk.chunkIndex > 0,
 			hasChunkBelow: expectedChunk.chunkIndex < expectedChunks._yay.length - 1,
 		});
 		const pages = await files_saved_content_collect(

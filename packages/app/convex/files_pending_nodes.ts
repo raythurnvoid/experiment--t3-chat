@@ -20,6 +20,7 @@ import {
 	files_db_get_pending_update,
 } from "../server/files.ts";
 import { files_transfer_db_fence_private_target } from "./files_transfer.ts";
+import { files_s9_db_drop_receipt_batch } from "../server/files-s9-draft-receipts.ts";
 import {
 	files_move_reservations_db_check,
 	files_move_reservations_db_check_node_write,
@@ -87,7 +88,17 @@ export async function files_pending_nodes_db_drain_private_index(
 		await ctx.db.delete("files_pending_metadata_docs", doc._id);
 	}
 	if (fields.length > 0) return fields.length;
-	return 0;
+	const receipt = await ctx.db
+		.query("files_s9_draft_rebuilds")
+		.withIndex("by_organization_workspace_target", (q) =>
+			q
+				.eq("organizationId", scope.organizationId)
+				.eq("workspaceId", scope.workspaceId)
+				.eq("target.kind", "private")
+				.eq("target.id", privateNodeId),
+		)
+		.first();
+	return receipt ? await files_s9_db_drop_receipt_batch(ctx, receipt) : 0;
 }
 
 /**

@@ -758,9 +758,7 @@ test("old index callbacks cannot write after a step or recovery generation chang
 		...oldStep,
 		position: 0,
 		done: false,
-		values: [
-			{ kind: "text" as const, value: { ...first, hasChunkAbove: false, hasChunkBelow: chunks._yay.length > 1 } },
-		],
+		values: [{ kind: "text" as const, value: { ...first, hasChunkBelow: chunks._yay.length > 1 } }],
 	};
 	await f.t.mutation(internal.files_index.stage_candidates, firstPage);
 	const read = () =>
@@ -1345,7 +1343,7 @@ test(
 		expect(files_get_utf8_byte_size(oldText)).toBe(898_930);
 		const chunks = await markdown_chunks.files_chunk_markdown(oldText);
 		if (chunks._nay) throw new Error(chunks._nay.message);
-		expect(chunks._yay).toHaveLength(2985);
+		expect(chunks._yay).toHaveLength(1_493);
 		expect(longestPath).toHaveLength(1024);
 		const f = await create_file(longestPath, oldText);
 		await expect_saved_text(f, oldText);

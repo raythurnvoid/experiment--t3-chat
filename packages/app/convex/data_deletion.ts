@@ -70,6 +70,10 @@ import {
 import { files_subtree_ops_db_delete, files_subtree_ops_db_is_near_limits } from "./files_subtree_ops_db.ts";
 import { files_subtree_op_paths_db_advance } from "./files_subtree_op_paths_db.ts";
 import { files_db_delete_pending_update, files_db_expire_pending_update_operation_batch } from "../server/files.ts";
+import {
+	files_s9_db_delete_user_receipt_batch,
+	files_s9_db_drop_receipt_batch,
+} from "../server/files-s9-draft-receipts.ts";
 import { files_pending_overlay_db_delete_job } from "../server/files-pending-overlay.ts";
 import { files_type_query_db_delete_batch } from "../server/files-type-query.ts";
 import { files_pending_review_facts_db_get_state } from "../server/files-pending-review-facts.ts";
@@ -1778,6 +1782,14 @@ async function db_purge_organization_workspace_content_batch(
 		}
 	}
 
+	// A normal Discard may already have removed the proposal while its S9 cleanup is queued.
+	const receipt = await ctx.db
+		.query("files_s9_draft_rebuilds")
+		.withIndex("by_organization_workspace_target", (q) =>
+			q.eq("organizationId", organizationId).eq("workspaceId", workspaceId),
+		)
+		.first();
+	if (receipt) return { done: false, deletedCount: await files_s9_db_drop_receipt_batch(ctx, receipt) };
 	const mediaVersion = await ctx.db
 		.query("files_media_validation_versions")
 		.withIndex("by_organization_workspace", (q) =>
@@ -3082,7 +3094,8 @@ async function db_drain_user_pending_updates_batch(ctx: MutationCtx, args: { use
 		.take(args.batchSize);
 	const pendingUpdate = pendingUpdates[0];
 	if (!pendingUpdate) {
-		return { done: true, deletedCount: 0 };
+		const deletedCount = await files_s9_db_delete_user_receipt_batch(ctx, args.userId);
+		return { done: deletedCount === 0, deletedCount };
 	}
 	// Keep the draft and its children together while another user's Move is reading them.
 	const busy = await files_move_reservations_db_check_node_write(ctx.db, {
@@ -4008,8 +4021,9 @@ export const hard_delete_user_data = internalMutation({
 	handler: async (ctx, args) => {
 		const user = await ctx.db.get("users", args.userId);
 		if (!user) {
-			// The local user doc is already gone, so there is no account to reset.
-			return { done: true, deletedCount: 0 };
+			// A queued draft cleanup can outlive its user.
+			const deletedCount = await files_s9_db_delete_user_receipt_batch(ctx, args.userId);
+			return { done: deletedCount === 0, deletedCount };
 		}
 
 		const now = Date.now();

@@ -451,7 +451,7 @@ Saved and draft full-text search tables:
   - `chunkIndex`
   - `plainTextChunk`
   - `startIndex` / `endIndex` / `lineStart` / `lineEnd` / `chunkFlags`
-  - `hasChunkAbove` / `hasChunkBelow`
+  - `hasChunkBelow`. Search returns `hasChunkAbove` when `chunkIndex` is greater than zero.
   - each search index filters by tenant, Move view and archive state. Draft search also filters by user.
   - committed replacement, pending replacement, and scope patching indexes
 
