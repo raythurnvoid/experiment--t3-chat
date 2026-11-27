@@ -1468,6 +1468,11 @@ export const hard_delete_user_now = internalAction({
 		}
 
 		const purgeUserMod = args.purgeUserMod ?? "data";
+		const split = await ctx.runQuery(internal.files_draft_split.status, {});
+		if (split && split.phase !== "prepare") {
+			if (!args._test_disableReschedule) await ctx.scheduler.runAfter(5_000, internal.users.hard_delete_user_now, args);
+			return null;
+		}
 		if (purgeUserMod === "data") {
 			// Treat data mode as a live account reset; keep it out of the account-deletion billing/auth cleanup below.
 			for (let step = 0; step < 25; step += 1) {
@@ -1495,11 +1500,11 @@ export const hard_delete_user_now = internalAction({
 
 		// A Paste run retry can block its drain for a while, so wait 30 s instead of trying again at once.
 		// The user's file jobs do not hold the deletion: they keep running without the user.
-		const schedule_next_round = async () => {
+		const schedule_next_round = async (minimumDelay = 0) => {
 			if (args._test_disableReschedule) return;
 			const hasTransferRun = await ctx.runQuery(internal.data_deletion.has_transfer_run_for_user, { userId: user._id });
 			if (hasTransferRun) console.warn("Hard delete waits for a Paste run", { userId: user._id });
-			await ctx.scheduler.runAfter(hasTransferRun ? 30_000 : 0, internal.users.hard_delete_user_now, {
+			await ctx.scheduler.runAfter(hasTransferRun ? 30_000 : minimumDelay, internal.users.hard_delete_user_now, {
 				userId: user._id,
 				purgeUserMod,
 			});
@@ -1588,7 +1593,8 @@ export const hard_delete_user_now = internalAction({
 
 		if (!finalized) {
 			// Provider deletes are idempotent. Retry them before the next bounded local finalization pass.
-			await schedule_next_round();
+			// A completed user drain can still be waiting for draft copies to retire.
+			await schedule_next_round(30_000);
 			return null;
 		}
 

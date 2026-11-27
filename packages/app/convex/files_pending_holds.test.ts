@@ -145,6 +145,27 @@ async function finish(
 }
 
 describe("proposal hold expiry", () => {
+	test.each(["release", "recover"] as const)("draft hold %s waits through the final split audit", async (worker) => {
+		const f = await fixture();
+		const d = await draft(f);
+		await hold({ f, d });
+		vi.setSystemTime(d.proposal.expiresAt + 1);
+		await finish(f);
+		const runId = await f.t.mutation(internal.files_draft_split.begin, {});
+		await f.t.run((ctx) => ctx.db.patch("files_draft_split_runs", runId, { phase: "paused", pausedAt: Date.now() }));
+		const wake = () => worker === "release"
+			? f.t.mutation(internal.files_pending_holds.release_producer, { producer: f.producer })
+			: f.t.mutation(internal.files_pending_holds.recover, {});
+		await expect(wake(), "the paused hold schedules a retry").resolves.toBeNull();
+		expect((await read_draft(f, d.proposal)).expiresAt).toBe(d.proposal.expiresAt);
+		const jobs = await f.t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect());
+		const name = worker === "release" ? "release_producer" : "recover";
+		expect(jobs.some((job) => job.name.endsWith(":" + name) && job.scheduledTime === Date.now() + 5_000)).toBe(true);
+		await f.t.mutation(internal.files_draft_split.reopen, { id: runId });
+		await wake();
+		expect((await read_draft(f, d.proposal)).expiresAt).toBe(Date.now() + FOUR_HOURS);
+	});
+
 	test("an active output survives its deadline without a fake edit", async () => {
 		const f = await fixture();
 		const d = await draft(f);

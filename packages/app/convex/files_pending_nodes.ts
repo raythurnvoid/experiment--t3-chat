@@ -7,6 +7,7 @@ import type { MutationCtx } from "./_generated/server.js";
 import { internalMutation } from "./functions.ts";
 import { should_never_happen } from "../shared/shared-utils.ts";
 import { files_check_name_and_path_length } from "../shared/files.ts";
+import { files_draft_split_message, files_draft_split_paused } from "../server/files-draft-split-pause.ts";
 import {
 	files_private_storage_db_release,
 	files_private_storage_db_release_deleted_resource,
@@ -23,6 +24,7 @@ import { files_transfer_db_fence_private_target } from "./files_transfer.ts";
 import {
 	files_move_reservations_db_check,
 	files_move_reservations_db_check_node_write,
+	files_move_reservations_db_note_source,
 } from "../server/files-move-reservations.ts";
 import {
 	files_pending_nodes_db_get_ancestry,
@@ -30,6 +32,68 @@ import {
 } from "./files_pending_nodes_db.ts";
 const MAX_DISCARD_NODES = 256;
 const PUBLISH_RECEIPT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * A discarded private ID can be the last link from its index docs to their folder.
+ * Drain one target range before removing the identity, or while purging its published file.
+ * Zero means every range is empty. Otherwise this is the number of docs removed this time.
+ */
+export async function files_pending_nodes_db_drain_private_index(
+	ctx: MutationCtx,
+	scope: { organizationId: Id<"organizations">; workspaceId: Id<"organizations_workspaces"> },
+	privateNodeId: Id<"files_pending_nodes">,
+) {
+	const exact = await ctx.db
+		.query("files_text_chunks")
+		.withIndex("by_organization_workspace_target_chunkIndex", (q) =>
+			q
+				.eq("organizationId", scope.organizationId)
+				.eq("workspaceId", scope.workspaceId)
+				.eq("target.kind", "private")
+				.eq("target.id", privateNodeId),
+		)
+		.take(8);
+	for (const page of exact) {
+		files_move_reservations_db_note_source(ctx.db, { table: "files_text_chunks", id: page._id, old: page });
+		await ctx.db.delete("files_text_chunks", page._id);
+	}
+	if (exact.length > 0) return exact.length;
+	for (const table of ["files_plain_text_chunks", "files_pending_plain_text_chunks"] as const) {
+		const text = await ctx.db
+			.query(table)
+			.withIndex("by_organization_workspace_target_chunkIndex", (q) =>
+				q
+					.eq("organizationId", scope.organizationId)
+					.eq("workspaceId", scope.workspaceId)
+					.eq("target.kind", "private")
+					.eq("target.id", privateNodeId),
+			)
+			.take(32);
+		for (const doc of text) {
+			files_move_reservations_db_note_source(ctx.db, { table: table, id: doc._id, old: doc });
+			await ctx.db.delete(table, doc._id);
+		}
+		if (text.length > 0) return text.length;
+	}
+	for (const table of ["files_metadata_docs", "files_pending_metadata_docs"] as const) {
+		const fields = await ctx.db
+			.query(table)
+			.withIndex("by_organization_workspace_target_fieldPath", (q) =>
+				q
+					.eq("organizationId", scope.organizationId)
+					.eq("workspaceId", scope.workspaceId)
+					.eq("target.kind", "private")
+					.eq("target.id", privateNodeId),
+			)
+			.take(32);
+		for (const doc of fields) {
+			files_move_reservations_db_note_source(ctx.db, { table: table, id: doc._id, old: doc });
+			await ctx.db.delete(table, doc._id);
+		}
+		if (fields.length > 0) return fields.length;
+	}
+	return 0;
+}
 
 /**
  * Reserve a private identity and its one proposal. The caller checks the current draft path,
@@ -48,6 +112,8 @@ export async function files_pending_nodes_db_create(
 		preparation?: Doc<"files_pending_updates">["preparation"];
 	},
 ) {
+	if (await files_draft_split_paused(ctx))
+		return Result({ _nay: { name: "busy", message: files_draft_split_message } });
 	if (args.parent.kind === "private") {
 		const ancestry = await files_pending_nodes_db_get_ancestry(ctx, { ...args, privateNodeId: args.parent.id });
 		if (ancestry._nay) return ancestry;
@@ -417,6 +483,10 @@ export const cleanup_discarded_node = internalMutation({
 			.unique();
 		// A purge deleted the task, or a newer job now owns it.
 		if (!task || task.nextAttemptAt > now) return null;
+		if (await files_draft_split_paused(ctx)) {
+			await db_schedule_cleanup({ ctx, task, runAt: now + 5_000 });
+			return null;
+		}
 
 		const node = await ctx.db.get("files_pending_nodes", task.privateNodeId);
 		if (!node) {
@@ -465,6 +535,10 @@ export const cleanup_discarded_node = internalMutation({
 		await ctx.runMutation(internal.files_pending_updates.remove_fenced_private_pending_update, {
 			privateNodeId: node._id,
 		});
+		if (await files_pending_nodes_db_drain_private_index(ctx, node, node._id)) {
+			await db_schedule_cleanup({ ctx, task, runAt: now });
+			return null;
+		}
 
 		const batches = await ctx.db
 			.query("files_pending_update_operation_batches")

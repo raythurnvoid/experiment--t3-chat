@@ -1,4 +1,5 @@
 import { Result } from "common/errors-as-values-utils.ts";
+import { files_draft_split_message } from "../server/files-draft-split-pause.ts";
 import {
 	files_pending_update_runs_RUN_TIMEOUT_MS as RUN_TIMEOUT_MS,
 	files_pending_update_runs_db_resume_parked,
@@ -704,6 +705,8 @@ export async function files_pending_update_runs_db_start(
 	});
 	if (!membership) return Result({ _nay: { message: "Unauthorized" } });
 
+	const split = await ctx.db.query("files_draft_split_runs").unique();
+	if (split && split.phase !== "prepare") return Result({ _nay: { message: files_draft_split_message } });
 	if (
 		!args.requestId ||
 		args.requestId.length > 200 ||
@@ -2298,6 +2301,11 @@ export const advance = internalMutation({
 	args: { runId: v.id("files_pending_update_runs") },
 	returns: v.null(),
 	handler: async (ctx, args) => {
+		const split = await ctx.db.query("files_draft_split_runs").unique();
+		if (split && split.phase !== "prepare") {
+			await ctx.scheduler.runAfter(5_000, internal.files_pending_update_runs.advance, args);
+			return null;
+		}
 		const run = await ctx.db.get("files_pending_update_runs", args.runId);
 		if (!run || run.step !== "running") return null;
 
@@ -2673,6 +2681,11 @@ export const commit_unit = internalMutation({
 	},
 	returns: v.null(),
 	handler: async (originalCtx, args) => {
+		const split = await originalCtx.db.query("files_draft_split_runs").unique();
+		if (split && split.phase !== "prepare") {
+			await originalCtx.scheduler.runAfter(5_000, internal.files_pending_update_runs.commit_unit, args);
+			return null;
+		}
 		const cohortUnit = await originalCtx.db.get("files_pending_update_run_units", args.unitId);
 		if (cohortUnit?.kind === "cohort") {
 			const checked = await db_get_running_unit(originalCtx, args);

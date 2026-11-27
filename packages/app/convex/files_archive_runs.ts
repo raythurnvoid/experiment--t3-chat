@@ -31,6 +31,7 @@
 // first. It deletes each node for good and keeps a folder while anything inside it stays.
 
 import { v } from "convex/values";
+import { files_draft_split_message, files_draft_split_paused } from "../server/files-draft-split-pause.ts";
 import { doc } from "convex-helpers/validators";
 import { paginationOptsValidator, paginationResultValidator, type WithoutSystemFields } from "convex/server";
 import { Result } from "common/errors-as-values-utils.ts";
@@ -100,6 +101,7 @@ import {
 import { files_subtree_op_paths_tree_find_blocked } from "./files_subtree_op_paths_tree.ts";
 import { files_nodes_db_rebuild_node, files_subtree_ops_db_start_rebuild } from "./files_subtree_ops_rebuild.ts";
 import { files_purge_db_drain_node_batch } from "./files_purge_db.ts";
+import { files_pending_nodes_db_drain_private_index } from "./files_pending_nodes.ts";
 import { organizations_db_get_membership } from "./organizations_memberships_db.ts";
 import {
 	organizations_membership_lifetimes_db_ensure,
@@ -1453,9 +1455,58 @@ async function db_apply_purge(ctx: MutationCtx, args: StepArgs): Promise<StepOut
 			workspaceId: args.run.workspaceId,
 			node,
 			runId: args.runId,
+			privateIndexWalk: row.privateIndexWalk,
 		});
 		args.budget.nodes -= 1;
 		switch (drained.kind) {
+			case "private_children": {
+				args.writeState.isWritten = true;
+				// Keep only the private subtree walk here. Yjs, transfer and expiry jobs own their own data.
+				const pending: NonNullable<typeof row.privateIndexWalk> = row.privateIndexWalk ?? [
+					{ target: { kind: "saved", id: node._id }, children: "discarded", cursor: null },
+				];
+				if (!row.privateIndexWalk && node.publishedFromPrivateNodeId)
+					pending.push({
+						target: { kind: "private", id: node.publishedFromPrivateNodeId },
+						children: "discarded",
+						cursor: null,
+					});
+				const next = pending.at(-1)!;
+				if (next.children !== null) {
+					if (args.budget.hasPaginated) return { kind: "continue" };
+					args.budget.hasPaginated = true;
+					const children = await ctx.db
+						.query("files_pending_nodes")
+						.withIndex("by_org_ws_parent_state_name", (q) => {
+							const siblings = q
+								.eq("organizationId", args.run.organizationId)
+								.eq("workspaceId", args.run.workspaceId)
+								.eq("parent.kind", next.target.kind)
+								.eq("parent.id", next.target.id);
+							return next.children === "discarded" ? siblings.eq("state", "discarded") : siblings;
+						})
+						.paginate({ numItems: 8, cursor: next.cursor });
+					next.cursor = children.continueCursor;
+					if (children.isDone) next.children = null;
+					for (const child of children.page) {
+						if (child.state === "published") continue;
+						pending.push({
+							target: { kind: "private", id: child._id },
+							children: child.kind === "folder" ? "all" : null,
+							cursor: null,
+						});
+					}
+				} else {
+					if (
+						next.target.kind === "private" &&
+						(await files_pending_nodes_db_drain_private_index(ctx, args.run, next.target.id))
+					)
+						continue;
+					pending.pop();
+				}
+				await ctx.db.patch("files_subtree_op_nodes", row._id, { privateIndexWalk: pending });
+				continue;
+			}
 			case "more": {
 				args.writeState.isWritten = true;
 				continue;
@@ -3526,6 +3577,7 @@ export async function files_archive_runs_db_start(
 	},
 ) {
 	const force = args.force ?? false;
+	if (await files_draft_split_paused(ctx)) return Result({ _nay: { message: files_draft_split_message } });
 	// A plugin job checks its pins now, like every later step does. For a forced job this also asks for
 	// Read-only management in the installation's current capabilities.
 	const pluginCheck =
@@ -3828,6 +3880,7 @@ export async function files_archive_runs_db_start_purge(
 	const { organizationId, workspaceId } = args.membership;
 
 	const liveLimit = await files_subtree_ops_db_check_live_limit(ctx, { organizationId, workspaceId, count: 1 });
+	if (await files_draft_split_paused(ctx)) return Result({ _nay: { message: files_draft_split_message } });
 	if (liveLimit) return Result({ _nay: liveLimit });
 
 	// A restore or another purge of these paths waits for this job, and this job waits for them.

@@ -3865,7 +3865,8 @@ const app_convex_schema = defineSchema({
 		.index("by_expiresAt", ["expiresAt"])
 		.index("by_user", ["userId"])
 		.index("by_organization_workspace", ["organizationId", "workspaceId"])
-		.index("by_thread_state", ["threadId", "state.kind"]),
+		.index("by_thread_state", ["threadId", "state.kind"])
+		.index("by_split_state", ["state.kind"]),
 
 	files_pending_nodes: defineTable({
 		organizationId: v.id("organizations"),
@@ -5033,6 +5034,42 @@ const app_convex_schema = defineSchema({
 			"name",
 		]),
 
+	files_draft_split_runs: defineTable({
+		phase: v.union(v.literal("prepare"), v.literal("paused"), v.literal("audited")),
+		lastPause: v.optional(
+			v.object({ startedAt: v.number(), auditedAt: v.union(v.number(), v.null()), endedAt: v.number() }),
+		),
+		startedAt: v.number(),
+		pausedAt: v.union(v.number(), v.null()),
+		auditedAt: v.union(v.number(), v.null()),
+		step: v.number(),
+		cursor: v.union(v.string(), v.null()),
+		rows: v.number(),
+		version: v.number(),
+		auditVersion: v.union(v.number(), v.null()),
+	}),
+
+	files_pending_metadata_docs: defineTable(
+		v.object({
+			legacyId: v.optional(v.id("files_metadata_docs")),
+			...files_pending_index_fields,
+			...files_metadata_index_fields,
+		}),
+	)
+		.index("by_pendingUpdate", ["pendingUpdateId", "moveView.cohortId", "moveView.view"])
+		.index("by_organization_workspace_target_fieldPath", [
+			"organizationId",
+			"workspaceId",
+			"target.kind",
+			"target.id",
+			"moveView.cohortId",
+			"moveView.view",
+			"fieldPath",
+		])
+		.index("by_pendingUpdate_fieldPath", ["pendingUpdateId", "moveView.cohortId", "moveView.view", "fieldPath"])
+		.index("by_move_view", ["moveView.cohortId", "moveView.view"])
+		.index("by_legacy", ["legacyId"]),
+
 	// Current and prepared content owners. Location copies never choose their content fields.
 	files_saved_content_heads: defineTable({
 		organizationId: files_committed_index_fields.organizationId,
@@ -5879,6 +5916,43 @@ const app_convex_schema = defineSchema({
 			"chunkIndex",
 		])
 		.index("by_move_view", ["moveView.cohortId", "moveView.view"]),
+
+	files_pending_plain_text_chunks: defineTable(
+		v.object({
+			legacyId: v.optional(v.id("files_plain_text_chunks")),
+			...files_pending_index_fields,
+			...files_plain_text_chunk_fields,
+		}),
+	)
+		.searchIndex("search_by_plainTextChunk", {
+			searchField: "plainTextChunk",
+			filterFields: [
+				"organizationId",
+				"workspaceId",
+				"moveView.cohortId",
+				"moveView.view",
+				"archiveOperationId",
+				"userId",
+			],
+		})
+		.index("by_pendingUpdate_chunkIndex", [
+			"pendingUpdateId",
+			"moveView.cohortId",
+			"moveView.view",
+			"proposalRevision",
+			"chunkIndex",
+		])
+		.index("by_organization_workspace_target_chunkIndex", [
+			"organizationId",
+			"workspaceId",
+			"target.kind",
+			"target.id",
+			"moveView.cohortId",
+			"moveView.view",
+			"chunkIndex",
+		])
+		.index("by_move_view", ["moveView.cohortId", "moveView.view"])
+		.index("by_legacy", ["legacyId"]),
 
 	files_yjs_snapshots: defineTable({
 		moveView: v.optional(files_move_view_tag_validator),
@@ -7410,6 +7484,17 @@ const app_convex_schema = defineSchema({
 	 */
 	files_subtree_op_nodes: defineTable({
 		opId: v.id("files_subtree_ops"),
+		// A purge can finish its private index reads while Discard still holds other data.
+		// A missing walk has yet to start. An empty list means it finished.
+		privateIndexWalk: v.optional(
+			v.array(
+				v.object({
+					target: files_pending_target_validator,
+					children: v.union(v.literal("discarded"), v.literal("all"), v.null()),
+					cursor: v.union(v.string(), v.null()),
+				}),
+			),
+		),
 		sequence: v.number(),
 		nodeId: v.id("files_nodes"),
 		nodeDone: v.boolean(),

@@ -1,3 +1,4 @@
+import { files_draft_split_paused, files_draft_split_message } from "../server/files-draft-split-pause.ts";
 import {
 	query,
 	action,
@@ -1354,6 +1355,7 @@ export const create_file_pending_update_operation_batch = mutation({
 		if (!membership) {
 			return Result({ _nay: { message: "Unauthorized" } });
 		}
+		if (await files_draft_split_paused(ctx)) return Result({ _nay: { message: files_draft_split_message } });
 
 		if (args.target.kind === "private") {
 			const data = await files_pending_target_db_get_private(ctx, { membership, privateNodeId: args.target.id });
@@ -2457,6 +2459,10 @@ export const expire_file_pending_updates = internalMutation({
 			.unique();
 		// A purge deleted the check, or a newer job now owns it.
 		if (!check || check.nextCheckAt > now) return null;
+		if (await files_draft_split_paused(ctx)) {
+			await db_schedule_expiry_check({ ctx, check, checkAt: now + EXPIRY_RETRY_MS });
+			return null;
+		}
 
 		// Keep every draft while the owner still uses the app and is still a member here.
 		const [lastActive, membership] = await Promise.all([
@@ -2972,6 +2978,7 @@ export const settle_file_pending_update_no_change_in_db = internalMutation({
 		}),
 	}),
 	handler: async (ctx, args) => {
+		if (await files_draft_split_paused(ctx)) return Result({ _nay: { message: files_draft_split_message } });
 		const file = await ctx.db.get("files_nodes", args.nodeId);
 		if (
 			!file ||
@@ -3139,6 +3146,7 @@ export const refresh_file_pending_update_in_db = internalMutation({
 		}),
 	}),
 	handler: async (ctx, args) => {
+		if (await files_draft_split_paused(ctx)) return Result({ _nay: { message: files_draft_split_message } });
 		const file = await ctx.db.get("files_nodes", args.nodeId);
 		if (
 			!file ||
@@ -3386,6 +3394,7 @@ export const commit_file_pending_update_upsert_in_db = internalMutation({
 		}),
 	}),
 	handler: async (ctx, args) => {
+		if (await files_draft_split_paused(ctx)) return Result({ _nay: { message: files_draft_split_message } });
 		const file = await ctx.db.get("files_nodes", args.nodeId);
 		if (
 			!file ||
@@ -3743,6 +3752,7 @@ export async function files_pending_updates_db_commit_private_file(
 	if (data._nay) return data;
 	const { pendingUpdate } = data._yay;
 	if (!data._yay.canEdit) return Result({ _nay: { message: "This draft is read-only" } });
+	if (await files_draft_split_paused(ctx)) return Result({ _nay: { message: files_draft_split_message } });
 	if (pendingUpdate.revision !== args.expectedRevision)
 		return Result({ _nay: { name: "target_changed", message: "This draft changed. Read it again." } });
 	if (pendingUpdate.createIntent?.kind !== "text")
@@ -4639,6 +4649,7 @@ export const upsert_file_pending_move_in_db = internalMutation({
 		}),
 	}),
 	handler: async (ctx, args) => {
+		if (await files_draft_split_paused(ctx)) return Result({ _nay: { message: files_draft_split_message } });
 		if (args.target.kind === "private") {
 			const membership = await ctx.db
 				.query("organizations_workspaces_users")
@@ -5043,6 +5054,7 @@ export const upsert_file_pending_archive_in_db = internalMutation({
 		},
 	}),
 	handler: async (ctx, args) => {
+		if (await files_draft_split_paused(ctx)) return Result({ _nay: { message: files_draft_split_message } });
 		if (args.agentSource) {
 			const authorized = await ai_chat_workspaces_db_authorize_file_scope(ctx, {
 				...args,
@@ -5281,6 +5293,10 @@ export const drain_pending_update_docs = internalMutation({
 	},
 	returns: v.null(),
 	handler: async (ctx, args) => {
+		if (await files_draft_split_paused(ctx)) {
+			await ctx.scheduler.runAfter(EXPIRY_RETRY_MS, internal.files_pending_updates.drain_pending_update_docs, args);
+			return null;
+		}
 		const tableIndex = args.tableIndex ?? 0;
 		const table = DRAIN_TABLES[tableIndex];
 		if (!table) return null;
@@ -5368,6 +5384,7 @@ export const discard_file_pending_update = mutation({
 			membershipId: args.membershipId,
 		});
 		if (!membership) return Result({ _nay: { message: "Unauthorized" } });
+		if (await files_draft_split_paused(ctx)) return Result({ _nay: { message: files_draft_split_message } });
 		const scope = {
 			organizationId: membership.organizationId,
 			workspaceId: membership.workspaceId,
@@ -5443,6 +5460,7 @@ export const discard_file_pending_structural = mutation({
 		if (!membership) {
 			return Result({ _nay: { message: "Unauthorized" } });
 		}
+		if (await files_draft_split_paused(ctx)) return Result({ _nay: { message: files_draft_split_message } });
 		if (args.target.kind === "private")
 			return files_pending_nodes_db_discard(ctx, {
 				organizationId: membership.organizationId,
@@ -5587,6 +5605,7 @@ export const discard_file_pending_content = mutation({
 		if (!membership) {
 			return Result({ _nay: { message: "Unauthorized" } });
 		}
+		if (await files_draft_split_paused(ctx)) return Result({ _nay: { message: files_draft_split_message } });
 		if (args.target.kind === "private")
 			return files_pending_nodes_db_discard(ctx, {
 				organizationId: membership.organizationId,
@@ -5881,6 +5900,7 @@ export const commit_file_pending_update_rebase_in_db = internalMutation({
 		}),
 	}),
 	handler: async (ctx, args) => {
+		if (await files_draft_split_paused(ctx)) return Result({ _nay: { message: files_draft_split_message } });
 		const user = await ctx.db.get("users", args.userId);
 		if (!user || user.deletedAt !== undefined) {
 			return Result({ _nay: { message: "Unauthenticated" } });
@@ -7827,6 +7847,7 @@ export const save_file_pending_update_in_db = internalMutation({
 		}),
 	}),
 	handler: async (ctx, args) => {
+		if (await files_draft_split_paused(ctx)) return Result({ _nay: { message: files_draft_split_message } });
 		const userAuth = await server_convex_get_user_fallback_to_anonymous(ctx);
 		if (!userAuth) {
 			return Result({ _nay: { message: "Unauthenticated" } });
@@ -8349,6 +8370,7 @@ export const save_file_pending_update_non_collaborative_in_db = internalMutation
 	},
 	returns: v_result({ _yay: v.object({ revision: v.union(v.number(), v.null()) }) }),
 	handler: async (ctx, args) => {
+		if (await files_draft_split_paused(ctx)) return Result({ _nay: { message: files_draft_split_message } });
 		const userAuth = await server_convex_get_user_fallback_to_anonymous(ctx);
 		if (!userAuth) {
 			return Result({ _nay: { message: "Unauthenticated" } });
@@ -9601,6 +9623,7 @@ export const start_single_save_review = internalMutation({
 		),
 	}),
 	handler: async (ctx, args) => {
+		if (await files_draft_split_paused(ctx)) return Result({ _nay: { message: files_draft_split_message } });
 		const userAuth = await server_convex_get_user_fallback_to_anonymous(ctx);
 		if (!userAuth || userAuth.id !== args.userId) return Result({ _nay: { message: "Unauthenticated" } });
 		const membership = await organizations_db_get_membership(ctx, args);

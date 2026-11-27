@@ -1226,6 +1226,9 @@ export async function files_nodes_db_create_private_node_by_path(
 		return Result({ _yay: { ...existing, createdNodeIds: [] as Id<"files_pending_nodes">[], path: args.path } });
 	}
 	const { path, segments, missingFrom, now } = planned._yay;
+	const split = await ctx.db.query("files_draft_split_runs").unique();
+	if (split && split.phase !== "prepare")
+		return Result({ _nay: { message: "Draft edits are briefly paused. Try again in a moment." } });
 	let parent = planned._yay.parent;
 	const createdNodeIds: Id<"files_pending_nodes">[] = [];
 

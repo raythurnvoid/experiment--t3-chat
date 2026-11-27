@@ -1,5 +1,6 @@
 import { vOnCompleteArgs, vWorkId, Workpool, type WorkId } from "@convex-dev/workpool";
 import { compareValues, v } from "convex/values";
+import { files_draft_split_message, files_draft_split_paused } from "../server/files-draft-split-pause.ts";
 import { doc } from "convex-helpers/validators";
 import { Result } from "common/errors-as-values-utils.ts";
 import { components, internal } from "./_generated/api.js";
@@ -1514,6 +1515,7 @@ async function db_start(
 ) {
 	const { membership } = args;
 	const sourceCount = args.expectedSourceCount ?? args.sources.length;
+	if (await files_draft_split_paused(ctx)) return Result({ _nay: { message: files_draft_split_message } });
 	if (!args.requestId || args.requestId.length > 128) return Result({ _nay: { message: "Invalid request ID" } });
 	if (
 		!Number.isSafeInteger(sourceCount) ||
@@ -2744,6 +2746,7 @@ export const retry_remaining = mutation({
 		if (owned._nay) return owned;
 		const { run, membership } = owned._yay;
 		if (!args.requestId || args.requestId.length > 128) return Result({ _nay: { message: "Invalid request ID" } });
+		if (await files_draft_split_paused(ctx)) return Result({ _nay: { message: files_draft_split_message } });
 
 		const activity = await files_transfer_status_db_require_activity(ctx, run._id);
 		const memberships = await db_get_run_memberships({ ctx, run, activity });
@@ -3760,6 +3763,11 @@ async function db_advance(
 	sealedMemberships?: Awaited<ReturnType<typeof db_get_run_memberships>>,
 ) {
 	// Each joined unit reads the run and its Activity again and repeats the Stop and deadline checks.
+	const split = await ctx.db.query("files_draft_split_runs").unique();
+	if (split && split.phase !== "prepare") {
+		await ctx.scheduler.runAfter(5_000, internal.files_transfer.advance, args);
+		return null;
+	}
 	// A set `checked` also means this transaction already passed the checks below.
 	let checked: { membership: Doc<"organizations_workspaces_users">; writeContext: files_nodes_WriteContext } | null =
 		null;

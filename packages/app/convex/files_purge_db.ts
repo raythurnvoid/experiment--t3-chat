@@ -9,7 +9,7 @@ import { access_control_db_resolve_trash_entry_area } from "./access_control.ts"
 import { channels_db_purge_channel_batch } from "./channels.ts";
 import { files_media_validation_db_advance_version } from "./files_media_validation.ts";
 import { cancel_file_content_materialization, files_nodes_db_handoff_yjs_cleanup_task } from "./files_nodes.ts";
-import { files_pending_nodes_db_discard } from "./files_pending_nodes.ts";
+import { files_pending_nodes_db_discard, files_pending_nodes_db_drain_private_index } from "./files_pending_nodes.ts";
 import { files_pending_updates_db_discard_saved } from "./files_pending_updates.ts";
 import { files_share_links_db_delete_for_node } from "./files_share_links_db.ts";
 import { files_updated_by_db_delete_for_node } from "./files_updated_by.ts";
@@ -132,6 +132,7 @@ export async function files_purge_db_drain_node_batch(
 		workspaceId: Id<"organizations_workspaces">;
 		node: Doc<"files_nodes">;
 		runId: Id<"files_archive_runs">;
+		privateIndexWalk?: Doc<"files_subtree_op_nodes">["privateIndexWalk"];
 	},
 ) {
 	const { organizationId, workspaceId, node, runId } = args;
@@ -242,17 +243,23 @@ export async function files_purge_db_drain_node_batch(
 	// New files and folders that someone drafted inside the folder. Discard one leaf at a time, like
 	// draft expiry does, so the children of a drafted folder go first.
 	if (node.kind === "folder") {
-		let draft = await ctx.db
-			.query("files_pending_nodes")
-			.withIndex("by_org_ws_parent_state_name", (q) =>
-				q
-					.eq("organizationId", organizationId)
-					.eq("workspaceId", workspaceId)
-					.eq("parent.kind", "saved")
-					.eq("parent.id", nodeId)
-					.eq("state", "active"),
-			)
-			.first();
+		const childOf = (parent: Doc<"files_pending_updates">["target"], state: "active" | "discarded") =>
+			ctx.db
+				.query("files_pending_nodes")
+				.withIndex("by_org_ws_parent_state_name", (q) =>
+					q
+						.eq("organizationId", organizationId)
+						.eq("workspaceId", workspaceId)
+						.eq("parent.kind", parent.kind)
+						.eq("parent.id", parent.id)
+						.eq("state", state),
+				)
+				.first();
+		const savedParent = { kind: "saved" as const, id: nodeId };
+		const privateParent = node.publishedFromPrivateNodeId
+			? { kind: "private" as const, id: node.publishedFromPrivateNodeId }
+			: null;
+		let draft = (await childOf(savedParent, "active")) ?? (privateParent && (await childOf(privateParent, "active")));
 		// The path length limit bounds the depth.
 		while (draft?.kind === "folder") {
 			const parent: Doc<"files_pending_nodes"> = draft;
@@ -289,7 +296,19 @@ export async function files_purge_db_drain_node_batch(
 			});
 			return { kind: discarded._nay ? ("busy" as const) : ("more" as const) };
 		}
+		if (args.privateIndexWalk?.length) return { kind: "private_children" as const };
+		if (
+			!args.privateIndexWalk &&
+			((await childOf(savedParent, "discarded")) || (privateParent && (await childOf(privateParent, "discarded"))))
+		)
+			return { kind: "private_children" as const };
 	}
+
+	if (
+		node.publishedFromPrivateNodeId &&
+		(await files_pending_nodes_db_drain_private_index(ctx, args, node.publishedFromPrivateNodeId))
+	)
+		return { kind: "more" as const };
 
 	const lastSequences = await ctx.db
 		.query("files_pending_updates_last_sequence_saved")
@@ -383,6 +402,33 @@ export async function files_purge_db_drain_node_batch(
 	for (const id of plainTextChunkIds) await ctx.db.delete("files_plain_text_chunks", id);
 	for (const id of textChunkIds) await ctx.db.delete("files_text_chunks", id);
 	if (metadataDocIds.size + plainTextChunkIds.size + textChunkIds.size > 0) return { kind: "more" as const };
+
+	// Discard can remove the proposal while its other copy still belongs to this file.
+	const copyFields = await ctx.db
+		.query("files_pending_metadata_docs")
+		.withIndex("by_organization_workspace_target_fieldPath", (q) =>
+			q
+				.eq("organizationId", organizationId)
+				.eq("workspaceId", workspaceId)
+				.eq("target.kind", "saved")
+				.eq("target.id", nodeId),
+		)
+		.take(DRAIN_BATCH_SIZE);
+	for (const doc of copyFields) await ctx.db.delete("files_pending_metadata_docs", doc._id);
+	if (copyFields.length > 0) return { kind: "more" as const };
+
+	const copyText = await ctx.db
+		.query("files_pending_plain_text_chunks")
+		.withIndex("by_organization_workspace_target_chunkIndex", (q) =>
+			q
+				.eq("organizationId", organizationId)
+				.eq("workspaceId", workspaceId)
+				.eq("target.kind", "saved")
+				.eq("target.id", nodeId),
+		)
+		.take(DRAIN_BATCH_SIZE);
+	for (const doc of copyText) await ctx.db.delete("files_pending_plain_text_chunks", doc._id);
+	if (copyText.length > 0) return { kind: "more" as const };
 
 	const yjsUpdates = await ctx.db
 		.query("files_yjs_updates")

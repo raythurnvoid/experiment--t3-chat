@@ -86,6 +86,11 @@ export const advance = internalMutation({
 	args: { opId: v.id("files_subtree_ops"), step: v.number() },
 	returns: v.null(),
 	handler: async (ctx, args) => {
+		const split = await ctx.db.query("files_draft_split_runs").unique();
+		if (split && split.phase !== "prepare") {
+			await ctx.scheduler.runAfter(5_000, internal.files_subtree_ops.advance, args);
+			return null;
+		}
 		const op = await ctx.db.get("files_subtree_ops", args.opId);
 		if (!op || op.status !== "running") {
 			return null;

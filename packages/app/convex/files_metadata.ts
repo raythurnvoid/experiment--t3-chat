@@ -1565,6 +1565,9 @@ export const update_entries_by_path = internalMutation({
 		}
 
 		if (entry.kind === "private") {
+			const split = await ctx.db.query("files_draft_split_runs").unique();
+			if (split && split.phase !== "prepare")
+				return Result({ _nay: { message: "Draft edits are briefly paused. Try again in a moment." } });
 			const revision = entry.pendingUpdate.revision + 1;
 			const updatedAt = Date.now();
 			await files_db_patch_pending_update({

@@ -33,6 +33,31 @@ async function seed_scope(t: ReturnType<typeof test_convex>) {
 	return t.run((ctx) => test_mocks_fill_db_with.membership(ctx));
 }
 
+test("the write pause waits for an ingestion receipt and new preparation can retry", async () => {
+	const t = test_convex(),
+		scope = await seed_scope(t);
+	const id = await t.mutation(internal.files_draft_split.begin, {});
+	await t.run((ctx) => ctx.db.patch("files_draft_split_runs", id, { step: 8, auditVersion: 0 }));
+	const prepared = await prepare_stored({ t, scope });
+	await expect(t.mutation(internal.files_draft_split.pause, { id })).rejects.toThrow(
+		"Wait for in-flight file ingestions",
+	);
+	await t.mutation(internal.files_ingestion.abort_file, {
+		userId: scope.userId,
+		organizationId: scope.organizationId,
+		workspaceId: scope.workspaceId,
+		receiptId: prepared.receiptId,
+		attemptId: output.attemptId,
+	});
+	await t.mutation(internal.files_draft_split.pause, { id });
+	const args = { ...scope, ...output, requestId: "retry-output" };
+	expect(await t.mutation(internal.files_ingestion.prepare_file, args)).toMatchObject({
+		_nay: { message: "Draft edits are briefly paused. Try again in a moment." },
+	});
+	await t.mutation(internal.files_draft_split.reopen, { id });
+	expect((await t.mutation(internal.files_ingestion.prepare_file, args))._yay?.kind).toBe("stored");
+});
+
 async function prepare_stored(args: {
 	t: ReturnType<typeof test_convex>;
 	scope: Awaited<ReturnType<typeof seed_scope>>;

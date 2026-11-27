@@ -1,4 +1,5 @@
 import { v } from "convex/values";
+import { files_draft_split_paused } from "../server/files-draft-split-pause.ts";
 import { Workpool } from "@convex-dev/workpool";
 import type { RegisteredMutation } from "convex/server";
 import { components, internal } from "./_generated/api.js";
@@ -21,6 +22,7 @@ import {
 import { organizations_membership_lifetimes_db_record } from "./organizations_membership_lifetimes.ts";
 import { channels_db_drain_member_batch, channels_db_purge_workspace_batch } from "./channels.ts";
 import { files_media_validation_db_advance_version } from "./files_media_validation.ts";
+import { files_pending_nodes_db_drain_private_index } from "./files_pending_nodes.ts";
 import { internalAction, internalQuery, type ActionCtx, type MutationCtx } from "./_generated/server.js";
 import { internalMutation } from "./functions.ts";
 import {
@@ -335,6 +337,8 @@ async function db_drain_private_node_identities_batch(
 			return 1;
 		}
 
+		const removed = await files_pending_nodes_db_drain_private_index(ctx, node, node._id);
+		if (removed) return removed;
 		await ctx.db.delete("files_pending_nodes", node._id);
 		return 1;
 	}
@@ -1419,6 +1423,27 @@ async function db_purge_organization_workspace_content_batch(
 	if (plainTextChunks.length > 0) {
 		await Promise.all(plainTextChunks.map((doc) => ctx.db.delete("files_plain_text_chunks", doc._id)));
 		return { done: false, deletedCount: plainTextChunks.length };
+	}
+	const pendingMetadata = await ctx.db
+		.query("files_pending_metadata_docs")
+		.withIndex("by_organization_workspace_target_fieldPath", (q) =>
+			q.eq("organizationId", organizationId).eq("workspaceId", workspaceId),
+		)
+		.take(batchSize);
+	if (pendingMetadata.length > 0) {
+		await Promise.all(pendingMetadata.map((doc) => ctx.db.delete("files_pending_metadata_docs", doc._id)));
+		return { done: false, deletedCount: pendingMetadata.length };
+	}
+
+	const pendingPlain = await ctx.db
+		.query("files_pending_plain_text_chunks")
+		.withIndex("by_organization_workspace_target_chunkIndex", (q) =>
+			q.eq("organizationId", organizationId).eq("workspaceId", workspaceId),
+		)
+		.take(batchSize);
+	if (pendingPlain.length > 0) {
+		await Promise.all(pendingPlain.map((doc) => ctx.db.delete("files_pending_plain_text_chunks", doc._id)));
+		return { done: false, deletedCount: pendingPlain.length };
 	}
 
 	const textChunks = await ctx.db
@@ -2770,6 +2795,11 @@ export const drain_deleting_thread = internalMutation({
 	handler: async (ctx, args) => {
 		const thread = await ctx.db.get("ai_chat_threads", args.threadId);
 		if (!thread || thread.deletingAt === undefined) return { done: true, deletedCount: 0 };
+		if (await files_draft_split_paused(ctx)) {
+			if (!args._test_disableReschedule)
+				await ctx.scheduler.runAfter(DELETE_CHAT_WAIT_MS, internal.data_deletion.drain_deleting_thread, args);
+			return { done: false, deletedCount: 0 };
+		}
 		const now = args._test_now ?? Date.now();
 
 		const step =
@@ -3095,6 +3125,23 @@ async function db_drain_user_pending_updates_batch(ctx: MutationCtx, args: { use
 		return { done: false, deletedCount: metadataDocs.length };
 	}
 
+	// The old families are empty. Preparation can no longer copy this proposal back.
+	const copiedText = await ctx.db
+		.query("files_pending_plain_text_chunks")
+		.withIndex("by_pendingUpdate_chunkIndex", (q) => q.eq("pendingUpdateId", pendingUpdate._id))
+		.take(args.batchSize);
+	if (copiedText.length) {
+		await Promise.all(copiedText.map((doc) => ctx.db.delete("files_pending_plain_text_chunks", doc._id)));
+		return { done: false, deletedCount: copiedText.length };
+	}
+	const copiedMetadata = await ctx.db
+		.query("files_pending_metadata_docs")
+		.withIndex("by_pendingUpdate", (q) => q.eq("pendingUpdateId", pendingUpdate._id))
+		.take(args.batchSize);
+	if (copiedMetadata.length) {
+		await Promise.all(copiedMetadata.map((doc) => ctx.db.delete("files_pending_metadata_docs", doc._id)));
+		return { done: false, deletedCount: copiedMetadata.length };
+	}
 	const assetIds = new Set<Id<"files_r2_assets">>();
 	if (pendingUpdate.createIntent?.kind === "stored") assetIds.add(pendingUpdate.createIntent.assetId);
 	if (pendingUpdate.pendingReplacement) assetIds.add(pendingUpdate.pendingReplacement.assetId);
@@ -3363,7 +3410,11 @@ async function db_drain_user_finalization_batch(
 		.query("ai_chat_threads")
 		.withIndex("by_createdBy", (q) => q.eq("createdBy", args.userId))
 		.first();
-	if (!thread) return { done: true, deletedCount: 0 };
+	if (!thread) {
+		// A discarded proposal can still have a second copy. Retirement wakes the queue.
+		const overlap = await ctx.db.query("files_draft_split_runs").first();
+		return { done: overlap === null, deletedCount: 0 };
+	}
 	const drained = await db_drain_thread_batch(ctx, { thread, batchSize: args.batchSize, now: args.now });
 	return { done: false, deletedCount: drained.deletedCount };
 }
@@ -3664,6 +3715,7 @@ export const process_user_deletion_request = internalMutation({
 	returns: v.object({
 		done: v.boolean(),
 		deletedCount: v.number(),
+		paused: v.optional(v.literal(true)),
 	}),
 	handler: async (ctx, args) => {
 		const now = args._test_now ?? Date.now();
@@ -3675,6 +3727,7 @@ export const process_user_deletion_request = internalMutation({
 		}
 
 		// This mutation only owns user-scope requests.
+		if (await files_draft_split_paused(ctx)) return { done: false, deletedCount: 0, paused: true as const };
 		if (request.scope !== "user") {
 			return { done: true, deletedCount: 0 };
 		}
@@ -3835,6 +3888,7 @@ export const process_organization_deletion_request = internalMutation({
 	returns: v.object({
 		done: v.boolean(),
 		deletedCount: v.number(),
+		paused: v.optional(v.literal(true)),
 	}),
 	handler: async (ctx, args) => {
 		const request = await ctx.db.get("data_deletion_requests", args.requestId);
@@ -3845,6 +3899,7 @@ export const process_organization_deletion_request = internalMutation({
 		}
 
 		// This mutation only owns organization-scope requests.
+		if (await files_draft_split_paused(ctx)) return { done: false, deletedCount: 0, paused: true as const };
 		if (request.scope !== "organization") {
 			return { done: true, deletedCount: 0 };
 		}
@@ -3906,6 +3961,7 @@ export const process_workspace_deletion_request = internalMutation({
 	returns: v.object({
 		done: v.boolean(),
 		deletedCount: v.number(),
+		paused: v.optional(v.literal(true)),
 	}),
 	handler: async (ctx, args) => {
 		const request = await ctx.db.get("data_deletion_requests", args.requestId);
@@ -3915,6 +3971,7 @@ export const process_workspace_deletion_request = internalMutation({
 		}
 
 		// This mutation only owns workspace-scope requests.
+		if (await files_draft_split_paused(ctx)) return { done: false, deletedCount: 0, paused: true as const };
 		if (request.scope !== "workspace") {
 			return { done: true, deletedCount: 0 };
 		}
@@ -3987,6 +4044,7 @@ export const hard_delete_user_data = internalMutation({
 			// The local user doc is already gone, so there is no account to reset.
 			return { done: true, deletedCount: 0 };
 		}
+		if (await files_draft_split_paused(ctx)) return { done: false, deletedCount: 0 };
 
 		const now = Date.now();
 
@@ -4523,6 +4581,7 @@ export const prepare_user_for_hard_deletion = internalMutation({
 		}
 
 		const now = Date.now();
+		if (await files_draft_split_paused(ctx)) return false;
 		if (user.deletedAt == null) {
 			await db_prepare_user_for_deletion(ctx, {
 				user,
@@ -4621,6 +4680,7 @@ export const finalize_user_deletion_data = internalMutation({
 
 		const now = Date.now();
 		// Finalization is idempotent, so direct admin callers may pass either a live or tombstoned user.
+		if (await files_draft_split_paused(ctx)) return false;
 		await db_prepare_user_for_deletion(ctx, {
 			user,
 			now,
@@ -4739,6 +4799,7 @@ async function run_deletion_request_batches(
 					_test_now: test_now,
 					_test_batchSize: args._test_batchSize,
 				})) as process_user_deletion_request_Result;
+				if ("paused" in result && result.paused) return { steps: steps + 1, shouldReschedule: true };
 				madeProgress ||= result.deletedCount > 0 || result.done;
 				shouldReschedule ||= !result.done;
 			} catch (error) {
@@ -4782,6 +4843,7 @@ async function run_deletion_request_batches(
 					requestId,
 					_test_batchSize: args._test_batchSize,
 				})) as process_organization_deletion_request_Result;
+				if ("paused" in result && result.paused) return { steps: steps + 1, shouldReschedule: true };
 				madeProgress ||= result.deletedCount > 0 || result.done;
 				shouldReschedule ||= !result.done;
 			} catch (error) {
@@ -4825,6 +4887,7 @@ async function run_deletion_request_batches(
 					requestId,
 					_test_batchSize: args._test_batchSize,
 				})) as process_workspace_deletion_request_Result;
+				if ("paused" in result && result.paused) return { steps: steps + 1, shouldReschedule: true };
 				madeProgress ||= result.deletedCount > 0 || result.done;
 				shouldReschedule ||= !result.done;
 			} catch (error) {
@@ -4884,6 +4947,12 @@ export const process_deletion_requests = internalAction({
 		steps: v.number(),
 	}),
 	handler: async (ctx, args) => {
+		const split = await ctx.runQuery(internal.files_draft_split.status, {});
+		if (split && split.phase !== "prepare") {
+			if (!args._test_disableReschedule)
+				await ctx.scheduler.runAfter(5_000, internal.data_deletion.enqueue_deletion_requests_processing, args);
+			return { shouldReschedule: true, steps: 0 };
+		}
 		const result = await run_deletion_request_batches(ctx, args);
 
 		if (result.shouldReschedule && !args._test_disableReschedule) {

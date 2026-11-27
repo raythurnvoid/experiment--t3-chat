@@ -2,6 +2,7 @@ import { R2 } from "@convex-dev/r2";
 import { getFunctionName, type FunctionReference } from "convex/server";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { Result } from "common/errors-as-values-utils.ts";
+import * as asyncUtils from "../shared/async-utils.ts";
 import type { ActionCtx } from "../convex/_generated/server.js";
 import type { Id } from "../convex/_generated/dataModel.js";
 import { files_ingestion_decode_base64, files_ingestion_write } from "./files-ingestion.ts";
@@ -58,6 +59,19 @@ describe("files_ingestion_write", () => {
 	afterEach(() => {
 		vi.restoreAllMocks();
 		vi.unstubAllGlobals();
+	});
+
+	test("a paused ingestion keeps its bytes and retry identity", async () => {
+		const { ctx, producer, runMutation } = makeWriter();
+		producer.prepare.mockResolvedValueOnce(
+			Result({ _nay: { message: "Draft edits are briefly paused. Try again in a moment." } }),
+		);
+		vi.spyOn(asyncUtils, "delay").mockResolvedValue(undefined);
+		expect(await files_ingestion_write({ ctx, files: [binary], producer })).toEqual([{ status: "succeeded", file }]);
+		expect(producer.prepare.mock.calls[1]).toEqual(producer.prepare.mock.calls[0]);
+		expect(runMutation.mock.calls.map(([ref]) => getFunctionName(ref as FunctionReference<"mutation">))).not.toContain(
+			"files_ingestion:abort_file",
+		);
 	});
 
 	test("binds exact bytes, MIME, digest, and retry identity before PUT", async () => {

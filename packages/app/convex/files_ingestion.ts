@@ -3,6 +3,7 @@
 // Completed receipts only deduplicate retries; the file owns its own lifetime after commit.
 
 import { Result } from "common/errors-as-values-utils.ts";
+import { files_draft_split_message, files_draft_split_paused } from "../server/files-draft-split-pause.ts";
 import { v, type Infer } from "convex/values";
 import { doc } from "convex-helpers/validators";
 import type { Doc, Id } from "./_generated/dataModel.js";
@@ -368,6 +369,7 @@ export async function files_ingestion_db_prepare_file(
 		if (checked._nay) return Result({ _nay: checked._nay });
 	}
 
+	if (await files_draft_split_paused(ctx)) return Result({ _nay: { message: files_draft_split_message } });
 	const planned = await files_nodes_db_plan_private_node_by_path(ctx, { ...args, kind: "file", uniqueName: true });
 	if (planned._nay) return planned;
 

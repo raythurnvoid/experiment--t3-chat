@@ -5838,8 +5838,11 @@ export async function files_nodes_content_db_finalize_pending_replacement(args: 
 		return Result({ _nay: { message: "Stale save" } });
 	}
 
-	// Another save landed after the copy was proposed. Refuse instead of overwriting content
-	// the reviewer never saw.
+	const split = await ctx.db.query("files_draft_split_runs").unique();
+	if (split && split.phase !== "prepare")
+		return Result({ _nay: { message: "Draft edits are briefly paused. Try again in a moment." } });
+
+	// Check the saved base before consuming the proposal.
 	if (
 		fileNode.assetId !== replacement.baseAssetId ||
 		fileNode.pendingContentVersion !== args.expectedPendingContentVersion ||
