@@ -750,13 +750,22 @@ describe("saved placement foundation", () => {
 			"files_pending_node_publish_receipts",
 			"files_share_links",
 		]);
+		const markedTables = new Set(["files_metadata_docs", "files_plain_text_chunks", "files_text_chunks"]);
 		for (const table of schema.tables) {
 			const plannedView = plannedExtra.has(table.tableName);
+			const usesMarks = markedTables.has(table.tableName);
+			const hasViewIndex = table.indexes.some((index) => index.indexDescriptor === "by_move_view");
+			if (usesMarks) expect(hasViewIndex, table.tableName).toBe(false);
+			if (table.tableName === "files_view_marks")
+				expect(table.indexes.map((index) => [index.indexDescriptor, index.fields])).toEqual([
+					["by_cohort_table", ["cohortId", "rowTable", "view"]],
+					["by_row", ["rowId"]],
+				]);
 			const count =
 				table.indexes.length +
 				table.searchIndexes.length +
 				table.vectorIndexes.length +
-				(plannedView && !table.indexes.some((index) => index.indexDescriptor === "by_move_view") ? 1 : 0);
+				(plannedView && !usesMarks && !hasViewIndex ? 1 : 0);
 			expect(count, table.tableName).toBeLessThanOrEqual(32);
 			for (const index of table.searchIndexes) {
 				const extraFields = plannedView && !index.filterFields.includes("moveView.cohortId") ? 2 : 0;

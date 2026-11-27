@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { getDocumentSize } from "convex/values";
 import {
 	files_content_heads_db_note_untagged_metadata,
 	files_content_heads_db_wrap,
 } from "../server/files-content-heads.ts";
 import { test_create_saved_placement_fixture } from "../server/files-saved-placement.test-fixtures.ts";
+import { files_STORED_PATH_MAX_LENGTH } from "../shared/files.ts";
 import { api, internal } from "./_generated/api.js";
 import { mock_nodes_content_storage } from "./files_nodes_content.setup.test.ts";
 import { test_finish_file_index } from "./setup.test.ts";
@@ -17,6 +19,76 @@ afterEach(() => {
 	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
 	vi.useRealTimers();
+});
+
+test("Move cleanup pages count source bytes for long stored paths", async ({ task }) => {
+	const f = await test_create_saved_placement_fixture({
+		transactionLimits: true,
+		beforeMove: async ({ t, db, nodeId }) => {
+			const user = t.withIdentity({ issuer: "https://clerk.test", external_id: db.userId });
+			const saved = await user.mutation(api.files_metadata.set_entries, {
+				membershipId: db.membershipId,
+				fileNodeId: nodeId,
+				metadataYaml: "mark: value",
+			});
+			if (saved._nay) throw Error(saved._nay.message);
+			await test_finish_file_index(t, nodeId);
+		},
+	});
+	// Old paths may still be 4,096 units long. A metadata row carries both path and treePath.
+	const path = ("/" + "界".repeat(239)).repeat(18).slice(0, files_STORED_PATH_MAX_LENGTH);
+	const tag = { cohortId: f.cohortId, view: "before" } as const;
+	await f.t.run(async (ctx) => {
+		const { db } = files_content_heads_db_wrap(ctx);
+		const original = (await db.query("files_metadata_docs").first())!;
+		const { _id, _creationTime, ...fields } = original;
+		for (let i = 0; i < 64; i++)
+			await db.insert("files_metadata_docs", {
+				...fields,
+				path,
+				treePath: path,
+				fieldPath: "metadata.field" + i,
+				moveView: tag,
+			});
+	});
+	let total = 0;
+	let peakRead = 0;
+	let pages = 0;
+	for (;;) {
+		const result = await f.t.run(async (ctx) => {
+			const page = await ctx.runQuery(internal.files_move_pages.side_cleanup, {
+				...tag,
+				family: "files_metadata_docs",
+				cursor: null,
+			});
+			const bytes = page.page.reduce((size, row) => size + getDocumentSize(row), 0);
+			const { db } = files_content_heads_db_wrap(ctx);
+			for (const row of page.page) {
+				const id = db.normalizeId("files_metadata_docs", row._id)!;
+				await db.delete("files_metadata_docs", id);
+			}
+			return {
+				count: page.page.length,
+				done: page.isDone,
+				bytes,
+				read: (await ctx.meta.getTransactionMetrics()).bytesRead.used,
+			};
+		});
+		pages++;
+		peakRead = Math.max(peakRead, result.read);
+		total += result.count;
+		if (pages === 1) {
+			expect(result.done, "more source bytes remain behind the first mark page").toBe(false);
+			expect(result.bytes).toBeGreaterThanOrEqual(1024 * 1024);
+			expect(result.bytes).toBeLessThan(1024 * 1024 + 32 * 1024);
+		}
+		if (result.done) break;
+		expect(result.count).toBeGreaterThan(0);
+	}
+	expect(total).toBe(64);
+	expect(pages).toBe(2);
+	expect(peakRead).toBeLessThan(4 * 1024 * 1024);
+	Object.assign(task.meta, { pages, peakRead });
 });
 
 test("a stale outer metadata read cannot skip a mark after serial or parallel tag changes", async () => {
@@ -68,7 +140,13 @@ test("a stale outer metadata read cannot skip a mark after serial or parallel ta
 
 test("source insert, clear, replace and delete keep exactly one mark per tagged row", async () => {
 	const f = await test_create_saved_placement_fixture({
-		beforeMove: ({ t, nodeId }) => test_finish_file_index(t, nodeId),
+		beforeMove: async ({ t, nodeId }) => {
+			await test_finish_file_index(t, nodeId);
+			expect(
+				await t.run((ctx) => ctx.db.query("files_view_marks").first()),
+				"a finished index clears its marks",
+			).toBeNull();
+		},
 	});
 	await f.t.run(async (ctx) => {
 		const { db } = files_content_heads_db_wrap(ctx);
@@ -87,6 +165,12 @@ test("source insert, clear, replace and delete keep exactly one mark per tagged 
 		]);
 		await db.patch("files_plain_text_chunks", id, { moveView: undefined });
 		expect(await marks()).toEqual([]);
+		await Promise.all([
+			db.patch("files_plain_text_chunks", id, { moveView: before }),
+			db.patch("files_plain_text_chunks", id, { moveView: after }),
+		]);
+		const tagged = await db.get("files_plain_text_chunks", id);
+		expect(await marks(), "parallel tag changes leave a single matching mark").toMatchObject([tagged!.moveView!]);
 		await db.patch("files_plain_text_chunks", id, { moveView: before });
 		await db.replace("files_plain_text_chunks", id, { ...fields, moveView: after });
 		expect(await marks()).toMatchObject([after]);

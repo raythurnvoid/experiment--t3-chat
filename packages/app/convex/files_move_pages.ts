@@ -7,6 +7,7 @@ import { v } from "convex/values";
 import { doc } from "convex-helpers/validators";
 import { internalQuery } from "./_generated/server.js";
 import app_convex_schema, { files_move_view_validator, files_pending_parent_validator } from "./schema.ts";
+import { files_view_marks_db_drain_page, files_view_marks_is_table } from "../server/files-view-marks.ts";
 
 // Reuse the loaded module between calls. Keep request state inside each query.
 export const experimental_reuseContext = true;
@@ -193,13 +194,22 @@ export const side_cleanup = internalQuery({
 		),
 	),
 	handler: async (ctx, args) => {
+		if (files_view_marks_is_table(args.family))
+			return await files_view_marks_db_drain_page(
+				ctx.db,
+				args.family,
+				args.cohortId,
+				args.view,
+				args.family === "files_metadata_docs" ? METADATA_PAGE_SIZE : PAGE_SIZE,
+				1024 * 1024,
+			);
 		return await ctx.db
 			.query(args.family)
 			.withIndex("by_move_view", (q) => q.eq("moveView.cohortId", args.cohortId).eq("moveView.view", args.view))
 			.paginate({
 				cursor: args.cursor,
 				numItems:
-					args.family === "files_metadata_docs" || args.family === "files_pending_metadata_docs"
+					args.family === "files_pending_metadata_docs"
 						? METADATA_PAGE_SIZE
 						: args.family === "files_yjs_updates"
 							? 1

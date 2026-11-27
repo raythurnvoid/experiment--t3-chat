@@ -29,40 +29,6 @@ function backfill_view_marks(table: files_ViewMarkTable) {
 export const mark_exact = backfill_view_marks("files_text_chunks");
 export const mark_search = backfill_view_marks("files_plain_text_chunks");
 export const mark_metadata = backfill_view_marks("files_metadata_docs");
-
-/**
- * Roll back one batch and report only its cursor and cost.
- */
-export const preview_view_marks = internalMutation({
-	args: { table: files_view_mark_table_validator, cursor: v.union(v.string(), v.null()), attemptId: v.string() },
-	returns: v.null(),
-	handler: async (ctx, { table, cursor, attemptId }) => {
-		const mutation = {
-			files_text_chunks: internal.migrations.mark_exact,
-			files_plain_text_chunks: internal.migrations.mark_search,
-			files_metadata_docs: internal.migrations.mark_metadata,
-		}[table];
-		const page = (await ctx.runMutation(mutation, { cursor, oneBatchOnly: true, batchSize: 4, dryRun: false })) as {
-			processed: number;
-			isDone: boolean;
-			continueCursor: string;
-		};
-		const { bytesRead, bytesWritten, documentsRead, documentsWritten } = await ctx.meta.getTransactionMetrics();
-		throw Error(
-			`Mark preview rolled back [${attemptId} ${table}] ` +
-				JSON.stringify({
-					checked: page.processed,
-					done: page.isDone,
-					cursor: page.continueCursor,
-					bytesRead: bytesRead.used,
-					bytesWritten: bytesWritten.used,
-					docsRead: documentsRead.used,
-					docsWritten: documentsWritten.used,
-				}),
-		);
-	},
-});
-
 export const run_view_marks = app_migrations.runner([
 	internal.migrations.mark_exact,
 	internal.migrations.mark_search,

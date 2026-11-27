@@ -50,14 +50,6 @@ test("the mark backfill reads only tagged sources and audits both directions", a
 			files_plain_text_chunks: internal.migrations.mark_search,
 			files_text_chunks: internal.migrations.mark_exact,
 		}[table];
-		const preview = await f.t
-			.mutation(internal.migrations.preview_view_marks, { table, cursor: null, attemptId: "local-test" })
-			.catch((error: Error) => error.message);
-		expect(
-			await f.t.query(internal.migrations.audit_view_marks, { table, cursor: null }),
-			"the preview must roll back the missing mark it inserted",
-		).toMatchObject({ checked: 1, missing: 1 });
-		expect(preview).toContain(`Mark preview rolled back [local-test ${table}]`);
 		for (let pass = 0; pass < 2; pass++)
 			expect(await f.t.mutation(mutation, { oneBatchOnly: true, dryRun: false, cursor: null })).toMatchObject({
 				processed: 1,

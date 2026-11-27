@@ -415,7 +415,7 @@ Current purge coverage includes:
   remove their map through the mutation wrapper. Tenant purge also drains exact scope leftovers.
   It deletes one map before reading the next and checks the existing transaction reserve. A later
   worker pass continues the same scope. Large maps never need a second pagination call or a full batch read.
-- `files_plain_text_chunks`, `files_pending_plain_text_chunks`, and `files_text_chunks`. Each exact page header owns one `files_text_bodies` doc. The mutation wrapper deletes the body with its header, including tenant, user and volume cleanup.
+- `files_plain_text_chunks`, `files_pending_plain_text_chunks`, and `files_text_chunks`. Each exact page header owns one `files_text_bodies` doc. The mutation wrapper deletes the body with its header, including tenant, user and volume cleanup. It also deletes the mark for each tagged exact page, saved search chunk or saved metadata doc.
 - `files_yjs_snapshots`, `files_yjs_updates`, `files_yjs_docs_last_sequences`
 - `files_snapshots`, `file_stats`
 - `files_saved_content_heads`, after their source docs and before generic assets and nodes.

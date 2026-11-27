@@ -13,6 +13,7 @@ import {
 	files_index_RECOVER_MS as RECOVER_MS,
 } from "../server/files-index.ts";
 import { files_content_heads_db_for_head, files_content_heads_db_flush } from "../server/files-content-heads.ts";
+import { files_view_marks_db_drain_page } from "../server/files-view-marks.ts";
 import { files_metadata_maps_db_read } from "../server/files-metadata-maps.ts";
 import {
 	files_pending_overlay_db_has_saved_scope_job,
@@ -587,10 +588,7 @@ async function cleanup(ctx: MutationCtx, run: Run) {
 	const table = run.phase === "cleanup_text" ? "files_plain_text_chunks" : "files_metadata_docs";
 	// A canceled upload has no selected side left to restore.
 	const kept = (await ctx.db.get("files_nodes", run.fileNodeId)) ? (run.published ? "after" : "before") : null;
-	const page = await ctx.db
-		.query(table)
-		.withIndex("by_move_view", (q) => q.eq("moveView.cohortId", run._id))
-		.paginate({ cursor: null, numItems: PAGE_SIZE, maximumBytesRead: PAGE_BYTES });
+	const page = await files_view_marks_db_drain_page(ctx.db, table, run._id, undefined, PAGE_SIZE, PAGE_BYTES);
 	for (const item of page.page) {
 		if (item.moveView?.view === kept) await ctx.db.patch(table, item._id, { moveView: undefined });
 		else await ctx.db.delete(table, item._id);

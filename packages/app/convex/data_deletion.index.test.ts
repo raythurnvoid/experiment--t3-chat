@@ -52,7 +52,7 @@ test("workspace purge drains saved index work and receipts without touching anot
 			const run = state?.activeRunId ? await t.run((ctx) => ctx.db.get("files_index_runs", state.activeRunId!)) : null;
 			if (!run) throw new Error("Expected the native Save index run");
 			const args = { runId: run._id, step: run.step, generation: run.generation };
-			if (run.phase === "tag_text") {
+			if (run.phase === "publish") {
 				runs.push(run);
 				break;
 			}
@@ -63,6 +63,16 @@ test("workspace purge drains saved index work and receipts without touching anot
 	expect(runs, "both workspaces have admitted index work").toHaveLength(2);
 	const victimRun = runs[0]!;
 	const controlRun = runs[1]!;
+	const marks = (cohortId: typeof victimRun._id) =>
+		t.run((ctx) =>
+			ctx.db
+				.query("files_view_marks")
+				.withIndex("by_cohort_table", (q) => q.eq("cohortId", cohortId))
+				.collect(),
+		);
+	expect((await marks(victimRun._id)).length).toBeGreaterThan(0);
+	const controlMarks = await marks(controlRun._id);
+	expect(controlMarks.length).toBeGreaterThan(0);
 	const controlNode = await t.run((ctx) => ctx.db.get("files_nodes", controlRun.fileNodeId));
 	const requestId = await t.run((ctx) =>
 		data_deletion_db_request(ctx, {
@@ -88,6 +98,8 @@ test("workspace purge drains saved index work and receipts without touching anot
 		});
 	}
 	expect(done, "the workspace purge finishes while stale index callbacks arrive").toBe(true);
+	expect(await marks(victimRun._id), "purge removes every mark of the deleted workspace").toEqual([]);
+	expect(await marks(controlRun._id), "purge keeps other workspaces' marks").toEqual(controlMarks);
 	for (const table of [
 		"files_index_runs",
 		"files_index_states",

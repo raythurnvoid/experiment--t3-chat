@@ -78,6 +78,7 @@ import { files_transfer_source_versions_equal } from "./files_transfer.ts";
 import { files_updated_by_db_sync_node } from "./files_updated_by.ts";
 import { files_share_rows_db_sync_node } from "../server/files-share-rows.ts";
 import { files_content_heads_db_for_head } from "../server/files-content-heads.ts";
+import { files_view_marks_db_range, files_view_marks_is_table } from "../server/files-view-marks.ts";
 import {
 	files_trash_entries_db_insert,
 	files_trash_entries_db_sync,
@@ -2045,13 +2046,14 @@ async function db_cleanup_sides(ctx: MutationCtx, cohort: Doc<"files_move_cohort
 			"files_share_links",
 		] as const
 	).flatMap((table) => (["before", "after"] as const).map((view) => ({ table, view })));
-	const probe = (index: number) =>
-		ctx.db
-			.query(families[index]!.table)
-			.withIndex("by_move_view", (q) =>
-				q.eq("moveView.cohortId", cohort._id).eq("moveView.view", families[index]!.view),
-			)
+	const probe = (index: number) => {
+		const { table, view } = families[index]!;
+		if (files_view_marks_is_table(table)) return files_view_marks_db_range(ctx.db, table, cohort._id, view).first();
+		return ctx.db
+			.query(table)
+			.withIndex("by_move_view", (q) => q.eq("moveView.cohortId", cohort._id).eq("moveView.view", view))
 			.first();
+	};
 	for (let index = 0; index < families.length; index++) {
 		if (!(await probe(index))) continue;
 		// Probe the later families before the page. After the page this step may use only its isDone.
