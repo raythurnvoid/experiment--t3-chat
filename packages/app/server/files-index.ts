@@ -48,6 +48,8 @@ export async function files_index_db_request(
 			...changes,
 			// Source replacement passes its previous owner. Metadata-only work keeps the current one.
 			publishedRevision: 0,
+			publishedInputs: null,
+			nativeSave: null,
 			publishedHeadId: args.previousPublishedHeadId === undefined ? (head?._id ?? null) : args.previousPublishedHeadId,
 			activeRunId: null,
 			movePublication: null,
@@ -93,6 +95,8 @@ export async function files_index_db_prepare_move(
 			...changes,
 			requestedHeadId: head?._id ?? null,
 			publishedRevision: 0,
+			publishedInputs: null,
+			nativeSave: null,
 			publishedHeadId: head?._id ?? null,
 			activeRunId: null,
 		});

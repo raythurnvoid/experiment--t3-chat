@@ -153,6 +153,8 @@ export const start = internalMutation({
 			contentRevision: state.contentRevision,
 			contentHeadId: head?._id ?? null,
 			previousHeadId: null,
+			rebuildText: true,
+			rebuildProperties: true,
 			textKind: head?.textKind ?? null,
 			yjsSequence: lastChunk?.sourceKind === "committed" ? lastChunk.yjsSequence : undefined,
 			placement: placement(node),

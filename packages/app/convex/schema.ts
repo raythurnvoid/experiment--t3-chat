@@ -2403,9 +2403,20 @@ const app_convex_schema = defineSchema({
 		fileNodeId: v.id("files_nodes"),
 		contentRevision: v.number(),
 		requestedRevision: v.number(),
+		nativeSave: v.optional(v.union(v.object({ hash: v.string(), assetId: v.id("files_r2_assets") }), v.null())),
 		requestedHeadId: v.union(v.id("files_saved_content_heads"), v.null()),
 		publishedRevision: v.number(),
 		publishedHeadId: v.union(v.id("files_saved_content_heads"), v.null()),
+		publishedInputs: v.optional(
+			v.union(
+				v.object({
+					contentRevision: v.number(),
+					metadataMapId: v.union(v.id("files_metadata_maps"), v.null()),
+					metadataRevision: v.union(v.number(), v.null()),
+				}),
+				v.null(),
+			),
+		),
 		activeRunId: v.union(v.id("files_index_runs"), v.null()),
 		needsRun: v.boolean(),
 		nextAttemptAt: v.number(),
@@ -2433,6 +2444,8 @@ const app_convex_schema = defineSchema({
 		contentRevision: v.number(),
 		contentHeadId: v.union(v.id("files_saved_content_heads"), v.null()),
 		previousHeadId: v.union(v.id("files_saved_content_heads"), v.null()),
+		rebuildText: v.optional(v.boolean()),
+		rebuildProperties: v.optional(v.boolean()),
 		textKind: files_saved_placement_fields.textKind,
 		yjsSequence: v.optional(v.number()),
 		placement: v.object({
@@ -9520,6 +9533,8 @@ const app_convex_schema = defineSchema({
 			"updatedAt",
 		])
 		.index("by_source_id", ["source.id"])
+		// A queued Move may not have a cohort yet.
+		.index("by_transferKind_status", ["source.transferKind", "status"])
 		.index("by_user_workspace_source_kind_status", ["userId", "workspaceId", "source.kind", "status"])
 		.index("by_user_workspace_source_kind_isRename_status", [
 			"userId",
