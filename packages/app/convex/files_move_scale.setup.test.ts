@@ -261,7 +261,6 @@ export async function expect_moved_markers(
 				expect(metadata, "every moved node keeps both marker docs").toHaveLength(2);
 				for (const doc of metadata) {
 					if (doc.sourceKind !== "committed") throw new Error("Expected saved marker metadata");
-					expect(doc.path, "every metadata doc has its final path").toBe(path);
 					expect(doc.treePath).toBe(node.treePath);
 					expect(doc.fieldPath).toBe("metadata.marker");
 					expect(doc.moveView).toBeUndefined();

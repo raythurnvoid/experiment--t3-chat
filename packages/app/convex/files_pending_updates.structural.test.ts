@@ -1071,7 +1071,6 @@ describe("apply_file_pending_move", () => {
 				workspaceId: seeded.workspaceId,
 				fileNodeId: seeded.nodeId,
 				sourceKind: "committed",
-				path: "/apply-src.md",
 				treePath: "/apply-src.md",
 				restrictedScopeNodeId: null,
 				fieldPath: "meta.topic",
@@ -1160,7 +1159,6 @@ describe("apply_file_pending_move", () => {
 						.eq("fieldPath", "meta.topic"),
 				)
 				.first();
-			expect(metadataDoc?.path).toBe("/apply-dest/renamed.md");
 			expect(metadataDoc?.treePath).toBe("/apply-dest/renamed.md");
 
 			const rowAfterApply = await ctx.db.get("files_pending_updates", pendingRow._id);

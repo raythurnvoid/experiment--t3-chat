@@ -42,3 +42,7 @@ const customization = {
 export const mutation = customMutation(raw_mutation, customization);
 
 export const internalMutation = customMutation(raw_internal_mutation, customization);
+
+// The strip changes only a display path. The native cursor probe rolls back every write.
+// Neither operation should schedule work or change the metadata catalog.
+export const metadataMigrationMutation = raw_internal_mutation;

@@ -841,7 +841,7 @@ const files_pending_index_fields = {
 };
 
 const files_metadata_index_fields = {
-	path: v.string(),
+	path: v.optional(v.string()),
 	treePath: v.string(),
 	archiveOperationId: v.optional(v.string()),
 	fieldPath: v.string(),
@@ -9571,6 +9571,7 @@ const app_convex_schema = defineSchema({
 		])
 		.index("by_source_id", ["source.id"])
 		.index("by_user_workspace_source_kind_status", ["userId", "workspaceId", "source.kind", "status"])
+		.index("by_transferKind_status", ["source.transferKind", "status"])
 		.index("by_user_workspace_source_kind_isRename_status", [
 			"userId",
 			"workspaceId",

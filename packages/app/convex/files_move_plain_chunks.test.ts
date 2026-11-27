@@ -659,7 +659,7 @@ describe("Move unchanged plain chunks", () => {
 			for (const doc of docs) {
 				if (doc.sourceKind !== "committed") throw new Error("Expected saved metadata");
 				expect(doc.moveView).toBeUndefined();
-				expect(doc.path, "cleanup keeps the winning placement").toBe(
+				expect(doc.treePath, "cleanup keeps the winning placement").toBe(
 					published ? "/target/note.txt" : "/source/note.txt",
 				);
 				expect(doc.restrictedScopeNodeId, "cleanup cannot restore the old open metadata scope").toBe(f.nodeId);

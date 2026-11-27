@@ -99,7 +99,6 @@ function metadata_doc(
 		workspaceId: scope.workspaceId,
 		sourceKind: "committed" as const,
 		fileNodeId: nodeId,
-		path: "/node",
 		treePath: "/node",
 		fieldPath: fields.fieldPath,
 		restrictedScopeNodeId: null,
@@ -249,7 +248,7 @@ describe("catalog hook and compactor", () => {
 		const [fieldId] = await insert_docs(t, [metadata_doc(scope, a, { fieldPath: "metadata.status" })]);
 		await test_compact_metadata_catalog(t);
 		await test_run_with_flush(t, async (ctx) => {
-			await ctx.db.patch("files_metadata_docs", fieldId!, { treePath: "/renamed", path: "/renamed" });
+			await ctx.db.patch("files_metadata_docs", fieldId!, { treePath: "/renamed" });
 			// The same field path again: the old and new contributions cancel out.
 			await ctx.db.patch("files_metadata_docs", fieldId!, { fieldPath: "metadata.status" });
 		});
@@ -287,7 +286,6 @@ describe("catalog hook and compactor", () => {
 					userId: db.userId,
 					pendingUpdateId,
 					proposalRevision: 1,
-					path: "/a",
 					treePath: "/a",
 					fieldPath: "metadata.draft",
 					docKind: "field",

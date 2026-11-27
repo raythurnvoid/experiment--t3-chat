@@ -622,7 +622,6 @@ describe("Move owner views", () => {
 					workspaceId: f.db.workspaceId,
 					sourceKind: "committed",
 					fileNodeId: f.nodeId,
-					path: f.saved.path,
 					treePath: f.saved.treePath,
 					restrictedScopeNodeId: f.saved.restrictedScopeNodeId,
 					docKind: "field",

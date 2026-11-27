@@ -267,7 +267,7 @@ describe("forced archive", () => {
 			});
 			for (const doc of await ctx.db.query("files_metadata_docs").collect()) {
 				if (doc.sourceKind === "committed" && doc.fileNodeId === movedId)
-					await ctx.db.patch("files_metadata_docs", doc._id, { path: "/moved.md", treePath: "/moved.md" });
+					await ctx.db.patch("files_metadata_docs", doc._id, { treePath: "/moved.md" });
 			}
 		});
 		// The queue still names it, but its current parent no longer matches the accepted walk.

@@ -629,7 +629,6 @@ describe("saved scope job", () => {
 							workspaceId: db.workspaceId,
 							sourceKind: "committed" as const,
 							fileNodeId: nodeId,
-							path: node.path,
 							treePath: node.treePath,
 							restrictedScopeNodeId: node.restrictedScopeNodeId,
 							fieldPath: prefix + "x".repeat(160 - prefix.length),
@@ -680,7 +679,8 @@ describe("saved scope job", () => {
 				expect(chunks.length).toBeGreaterThan(700);
 				expect(metadata).toHaveLength(896);
 				return [...chunks, ...metadata].filter(
-					(doc) => ("docKind" in doc && doc.path !== node.path) || doc.archiveOperationId !== archiveOperationId,
+					(doc) =>
+						("docKind" in doc && doc.treePath !== node.treePath) || doc.archiveOperationId !== archiveOperationId,
 				).length;
 			});
 
@@ -734,7 +734,6 @@ describe("metadata catalog", () => {
 						workspaceId: db.workspaceId,
 						sourceKind: "committed" as const,
 						fileNodeId: node._id,
-						path: node.path,
 						treePath: node.treePath,
 						fieldPath,
 						restrictedScopeNodeId: null,

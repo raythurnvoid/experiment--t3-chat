@@ -258,7 +258,6 @@ async function create_volume_fixture() {
 				...scope,
 				fileNodeId: nodeId,
 				sourceKind: "committed",
-				path,
 				treePath: path,
 				fieldPath: "metadata.status",
 				docKind,

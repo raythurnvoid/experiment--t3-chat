@@ -1673,9 +1673,8 @@ describe("folder metadata", () => {
 				),
 			);
 			expect(docs).toHaveLength(4);
-			expect([...new Set(docs.map((doc) => doc.path))].sort()).toEqual(paths.slice().sort());
+			expect([...new Set(docs.map((doc) => doc.treePath))].sort()).toEqual(paths.map((path) => path + "/").sort());
 			for (const doc of docs) {
-				expect(doc.treePath).toBe(doc.path + "/");
 				expect(doc.archiveOperationId !== undefined).toBe(archived);
 			}
 			expect((await search()).items.map((item) => item.path).sort()).toEqual(archived ? [] : paths.slice().sort());
@@ -1899,7 +1898,7 @@ describe("folder metadata", () => {
 				),
 			);
 			expect(docs).toHaveLength(2);
-			for (const doc of docs) expect(doc).toMatchObject({ path, treePath: path + "/", sourceKind: "committed" });
+			for (const doc of docs) expect(doc).toMatchObject({ treePath: path + "/", sourceKind: "committed" });
 		}
 		const search = async (folderPath: string) =>
 			new Set(
@@ -2493,7 +2492,7 @@ describe("list_tree_children_sorted", () => {
 				.collect(),
 		}));
 		expect(state.jobs).toEqual([]);
-		expect(state.metadataDocs.map((doc) => [doc.docKind, doc.path, doc.archiveOperationId])).toEqual([
+		expect(state.metadataDocs.map((doc) => [doc.docKind, doc.treePath, doc.archiveOperationId])).toEqual([
 			["field", "/table/a (1).md", undefined],
 			["value", "/table/a (1).md", undefined],
 		]);

@@ -117,7 +117,6 @@ export async function files_metadata_db_insert_committed(
 		fileNodeId: args.nodeId,
 		sourceKind: "committed" as const,
 		...(args.yjsSequence === undefined ? {} : { yjsSequence: args.yjsSequence }),
-		path: fileNode.path,
 		treePath: fileNode.treePath,
 		archiveOperationId: fileNode.archiveOperationId ?? undefined,
 		restrictedScopeNodeId: fileNode.restrictedScopeNodeId,
@@ -178,7 +177,7 @@ async function db_query_metadata_docs(
  * Save the full map first. Workspace search catches up through the shared index publisher.
  * Private proposals and read-only mounts keep their own index writers.
  *
- * Copy `path`, `treePath` and `archiveOperationId` from the node like the frontmatter writers do.
+ * Copy `treePath` and `archiveOperationId` from the node like the frontmatter writers do.
  * Search filters on those fields, so a doc without them would be invisible to a path-scoped or
  * archive-scoped search until the next rename.
  *
@@ -252,7 +251,6 @@ export async function files_metadata_db_write_entries(
 					workspaceId: args.fileNode.workspaceId,
 					fileNodeId: args.fileNode._id,
 					sourceKind: "committed" as const,
-					path: args.fileNode.path,
 					treePath: args.fileNode.treePath,
 					archiveOperationId: args.fileNode.archiveOperationId ?? undefined,
 					restrictedScopeNodeId: args.fileNode.restrictedScopeNodeId,
@@ -266,7 +264,6 @@ export async function files_metadata_db_write_entries(
 					pendingUpdateId: args.privateEntry.pendingUpdate._id,
 					// The chunk docs keep their revision, so the new metadata docs take the same one.
 					proposalRevision: files_pending_update_index_revision(args.privateEntry.pendingUpdate),
-					path: args.privateEntry.path,
 					treePath: args.privateEntry.path,
 				};
 	await Promise.all([

@@ -175,7 +175,6 @@ export function files_metadata_content_stage_docs(args: {
 		fileNodeId: args.node._id,
 		sourceKind: "committed" as const,
 		yjsSequence: args.yjsSequence,
-		path: args.node.path,
 		treePath: args.node.treePath,
 		archiveOperationId: args.node.archiveOperationId ?? undefined,
 		restrictedScopeNodeId: args.node.restrictedScopeNodeId,
@@ -212,7 +211,6 @@ export function files_metadata_content_stage_docs(args: {
 			pendingUpdateId: args.pending.proposalId,
 			proposalRevision: proposal.revision,
 			sourceKind: "pending" as const,
-			path: args.node.path,
 			treePath: args.node.path,
 			archiveOperationId: args.node.archiveOperationId ?? undefined,
 		};
@@ -273,7 +271,6 @@ export async function files_metadata_db_replace_pending(
 		userId: args.userId,
 		pendingUpdateId: args.pendingUpdateId,
 		proposalRevision: args.proposalRevision,
-		path: args.path,
 		treePath: args.path,
 		archiveOperationId: args.archiveOperationId,
 	};

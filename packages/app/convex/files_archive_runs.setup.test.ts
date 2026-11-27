@@ -126,7 +126,6 @@ export async function seed_tree(f: Fixture, args: { name: string; folderCount: n
 					fileNodeId,
 					sourceKind: "committed",
 					yjsSequence: 1,
-					path,
 					treePath: path,
 					restrictedScopeNodeId: null,
 					fieldPath: "frontmatter.tag",
@@ -226,8 +225,9 @@ export async function expect_consistent(f: Fixture) {
 		if (sideDoc.sourceKind !== "committed" || savedScopeNodeIds.has(sideDoc.fileNodeId)) return [];
 		const node = nodeById.get(sideDoc.fileNodeId)!;
 		const archiveOperationId = sideDoc.archiveOperationId ?? null;
-		const metadataPath = "docKind" in sideDoc ? sideDoc.path : undefined;
-		return archiveOperationId === node.archiveOperationId && (metadataPath === undefined || metadataPath === node.path)
+		const metadataPath = "docKind" in sideDoc ? sideDoc.treePath : undefined;
+		return archiveOperationId === node.archiveOperationId &&
+			(metadataPath === undefined || metadataPath === node.treePath)
 			? []
 			: [{ path: node.path, sideDocPath: metadataPath, node: node.archiveOperationId, sideDoc: archiveOperationId }];
 	});

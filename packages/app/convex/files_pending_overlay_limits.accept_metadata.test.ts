@@ -299,11 +299,9 @@ describe("cohort Accept transaction budgets", () => {
 					metadata_fields(originals),
 				);
 			}
-			const paths = new Map(finalNodes.map((node) => [node!._id, node!.path]));
+			const paths = new Map(finalNodes.map((node) => [node!._id, node!.treePath]));
 			expect(
-				metadata.every(
-					(row) => row.moveView === undefined && row.path === paths.get(row.fileNodeId!) && row.treePath === row.path,
-				),
+				metadata.every((row) => row.moveView === undefined && row.treePath === paths.get(row.fileNodeId!)),
 			).toBe(true);
 			expect(finalNodes.every((node) => node?.moveCohortId === undefined)).toBe(true);
 			expect(await t.run((ctx) => ctx.db.get("files_pending_updates", proposal._id))).toEqual(

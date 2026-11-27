@@ -197,7 +197,6 @@ async function seed_generation(
 			workspaceId: args.volumeId,
 			sourceKind: "committed",
 			fileNodeId,
-			path,
 			treePath: `${path}/`,
 			restrictedScopeNodeId: null,
 			fieldPath: "metadata.source",

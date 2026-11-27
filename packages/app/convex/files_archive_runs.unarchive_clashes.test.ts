@@ -396,7 +396,7 @@ describe("unarchive_nodes", () => {
 					const path = `/budget/d0/${node.name}`;
 					await ctx.db.patch("files_nodes", nodeId, { parentId: tree.folderIds[0]!, path, treePath: path });
 					for (const doc of metadataDocs.filter((doc) => doc.sourceKind === "committed" && doc.fileNodeId === nodeId))
-						await ctx.db.patch("files_metadata_docs", doc._id, { path, treePath: path });
+						await ctx.db.patch("files_metadata_docs", doc._id, { treePath: path });
 				}
 			});
 			await expect_consistent(f);

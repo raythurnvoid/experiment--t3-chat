@@ -537,9 +537,7 @@ test("public Move seals unselected pending scope before the switch and keeps eac
 		expect(before.plain.map((doc) => doc._id)).toEqual(originals[index]!.plain.map((doc) => doc._id));
 		expect(after.plain.length).toBe(before.plain.length);
 		expect(after.metadata.length).toBe(before.metadata.length);
-		expect(
-			after.metadata.every((doc) => doc.path === "/target/source.md" && doc.treePath === "/target/source.md"),
-		).toBe(true);
+		expect(after.metadata.every((doc) => doc.treePath === "/target/source.md")).toBe(true);
 		expect(after.plain.map(({ _id, _creationTime, moveView, ...fields }) => fields)).toEqual(
 			before.plain.map(({ _id, _creationTime, moveView, ...fields }) => fields),
 		);

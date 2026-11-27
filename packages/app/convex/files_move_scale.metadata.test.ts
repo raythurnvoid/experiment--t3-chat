@@ -204,8 +204,7 @@ describe("public Move scale", () => {
 				"every upload metadata payload survives the Move",
 			).toEqual(before.map((doc) => JSON.stringify(metadata_payload(doc))).sort());
 			for (const doc of after) {
-				expect(doc.path).toBe(`${target.path}/${name}`);
-				expect(doc.treePath).toBe(doc.path);
+				expect(doc.treePath).toBe(`${target.path}/${name}`);
 				expect(doc.moveView).toBeUndefined();
 			}
 			expect(

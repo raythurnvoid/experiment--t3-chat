@@ -448,11 +448,7 @@ export const measure_paged_move = async (args: { owners: number; keys: number; l
 		expect(metadata_fields(metadata), "Dense Move keeps the metadata captured after Restrict").toEqual(
 			metadata_fields(metadataBeforeMove),
 		);
-		expect(
-			metadata.every(
-				(row) => row.moveView === undefined && row.path === "/target/heavy.md" && row.treePath === row.path,
-			),
-		).toBe(true);
+		expect(metadata.every((row) => row.moveView === undefined && row.treePath === "/target/heavy.md")).toBe(true);
 		expect(metadata.filter((row) => row.docKind === "field").every((row) => row.parentId === seeded.target._id)).toBe(
 			true,
 		);

@@ -528,7 +528,6 @@ describe("reviewed Move graph", () => {
 						sourceKind: "committed",
 						docKind: "field",
 						fieldPath: "metadata.tag",
-						path: node.path,
 						treePath: node.path,
 						restrictedScopeNodeId: node.restrictedScopeNodeId,
 					});
@@ -560,7 +559,7 @@ describe("reviewed Move graph", () => {
 					const docs = await ctx.db.query(table).collect();
 					expect(docs).toHaveLength(2);
 					for (const doc of docs) {
-						if ("docKind" in doc) expect(doc.path).toBe(path);
+						if ("docKind" in doc) expect(doc.treePath).toBe(path);
 						expect(doc.archiveOperationId).toBe(
 							doc.sourceKind === "committed" && doc.fileNodeId === occupant._id
 								? archived.archiveOperationId
@@ -823,7 +822,6 @@ describe("paged folder moves and scope jobs", () => {
 						sourceKind: "committed",
 						docKind: "field",
 						fieldPath: `metadata.key-${index}`,
-						path: node.path,
 						treePath: node.treePath,
 						restrictedScopeNodeId: node.restrictedScopeNodeId,
 						archiveOperationId: node.archiveOperationId ?? undefined,
@@ -881,12 +879,12 @@ describe("paged folder moves and scope jobs", () => {
 			expect(children.filter((node) => node.archiveOperationId !== null).map((node) => node.name)).toEqual([
 				`child-${BIG_FOLDER_CHILDREN - 1}`,
 			]);
-			const paths = new Map(nodes.map((node) => [node._id, node.path]));
+			const paths = new Map(nodes.map((node) => [node._id, node.treePath]));
 			const metadata = await ctx.db.query("files_metadata_docs").collect();
 			expect(metadata).toHaveLength((BIG_FOLDER_CHILDREN + 1) * 3);
-			expect(metadata.every((doc) => doc.sourceKind === "committed" && doc.path === paths.get(doc.fileNodeId))).toBe(
-				true,
-			);
+			expect(
+				metadata.every((doc) => doc.sourceKind === "committed" && doc.treePath === paths.get(doc.fileNodeId)),
+			).toBe(true);
 		});
 		expect(pagedMoves.count, "the folder needs more than one Move page").toBeGreaterThan(1);
 	});
@@ -953,9 +951,9 @@ describe("paged folder moves and scope jobs", () => {
 			`child-${BIG_FOLDER_CHILDREN - 1}`,
 		]);
 		const metadata = await t.run((ctx) => ctx.db.query("files_metadata_docs").collect());
-		const pathById = new Map(nodes.map((node) => [node._id, node.path]));
+		const pathById = new Map(nodes.map((node) => [node._id, node.treePath]));
 		expect(
-			metadata.filter((doc) => doc.sourceKind !== "committed" || doc.path !== pathById.get(doc.fileNodeId)),
+			metadata.filter((doc) => doc.sourceKind !== "committed" || doc.treePath !== pathById.get(doc.fileNodeId)),
 		).toEqual([]);
 		expect(pagedMoves.count, "the folder needs more than one Move page").toBeGreaterThan(1);
 	});

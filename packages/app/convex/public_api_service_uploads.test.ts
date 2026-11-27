@@ -3320,7 +3320,6 @@ describe("service upload delete", () => {
 				fileNodeId: target.nodeId,
 				sourceKind: "committed",
 				yjsSequence: 0,
-				path: target.path,
 				treePath: target.path,
 				restrictedScopeNodeId: null,
 				fieldPath: "service.recording",

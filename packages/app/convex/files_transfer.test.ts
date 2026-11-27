@@ -2909,7 +2909,6 @@ describe("move", () => {
 		expect(metadataDocsAfter.map(({ _id, _creationTime, ...fields }) => fields)).toEqual(
 			metadataDocsBefore.map(({ _id, _creationTime, ...fields }) => ({
 				...fields,
-				path: moved!.path,
 				treePath: moved!.treePath,
 				...(fields.docKind === "field"
 					? {
@@ -2923,7 +2922,7 @@ describe("move", () => {
 		expect(metadataDocsAfter.map((doc) => doc.fieldPath).sort()).toEqual(
 			metadataDocsBefore.map((doc) => doc.fieldPath).sort(),
 		);
-		expect([...new Set(metadataDocsAfter.map((doc) => doc.path))]).toEqual(["/target/notes.md"]);
+		expect([...new Set(metadataDocsAfter.map((doc) => doc.treePath))]).toEqual(["/target/notes.md"]);
 		expect(
 			await asUser.query(api.files_metadata.get_entries, { membershipId: db.membershipId, fileNodeId: sourceId }),
 		).toEqual(entriesBefore);

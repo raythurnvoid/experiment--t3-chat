@@ -2677,7 +2677,6 @@ export async function files_pending_overlay_db_copy_saved_scope(
 	// The overlay wrapper noted the metadata docs when the caller's query returned them.
 	for (const doc of args.metadataDocs) {
 		const scope: Partial<Doc<"files_metadata_docs">> = {
-			path: node.path,
 			treePath: node.treePath,
 			archiveOperationId,
 			restrictedScopeNodeId: node.restrictedScopeNodeId,

@@ -1147,7 +1147,6 @@ describe("files_pending_overlay jobs", () => {
 						userId: scope.userId,
 						pendingUpdateId,
 						proposalRevision: 1,
-						path: x.path,
 						treePath: x.treePath,
 						fieldPath: `frontmatter.${longKey}${index}`,
 						docKind: "field",
@@ -1195,7 +1194,7 @@ describe("files_pending_overlay jobs", () => {
 				.collect(),
 		);
 		expect(metadata).toHaveLength(2 * docCount);
-		expect(metadata.every((doc) => doc.path === "/y.md" && doc.treePath === "/y.md")).toBe(true);
+		expect(metadata.every((doc) => doc.treePath === "/y.md")).toBe(true);
 	});
 
 	test("an owner path job walks a folder that moved behind the place it reached", async () => {

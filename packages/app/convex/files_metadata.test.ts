@@ -609,11 +609,19 @@ describe("get_field_values", () => {
 	});
 
 	test("splits large copied paths without skipping a requested field", async () => {
-		const { scope, asOwner, child, catalog } = await fixture();
+		const { t, scope, asOwner, child, catalog } = await fixture();
 		const fields = Array.from({ length: 7 }, (_, i) => `metadata.field${i}`);
 		const nodeId = await child({
-			name: `${"x".repeat(180_000)}.md`,
+			name: "copied.md",
 			entries: fields.map((field, i) => ({ key: field.slice(9), value: i })),
+		});
+		// Model large copied paths waiting for scope repair. Each row fits, but seven exceed the page budget.
+		const oldTreePath = "/" + "x".repeat(600_000);
+		await t.run(async (ctx) => {
+			for (const row of await ctx.db.query("files_metadata_docs").collect()) {
+				if (row.sourceKind === "committed" && row.fileNodeId === nodeId)
+					await ctx.db.patch("files_metadata_docs", row._id, { treePath: oldTreePath });
+			}
 		});
 		let afterField: string | null = null;
 		const values: Array<{ field: string; value: string | number | boolean | null }> = [];

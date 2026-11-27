@@ -1154,7 +1154,6 @@ describe("review jobs", () => {
 						fileNodeId,
 						sourceKind: "committed",
 						yjsSequence: 1,
-						path: `/big/${name}`,
 						treePath: `/big/${name}`,
 						restrictedScopeNodeId: null,
 						fieldPath: `frontmatter.tag${field}`,
@@ -1317,11 +1316,9 @@ describe("review jobs", () => {
 			metadata.every((row) => row.sourceKind === "committed" && row.yjsSequence === 1 && row.moveView === undefined),
 		).toBe(true);
 		const paths = new Map(saved.map((node) => [node._id, node.path]));
-		expect(
-			metadata.every(
-				(row) => row.sourceKind === "committed" && row.path === paths.get(row.fileNodeId) && row.treePath === row.path,
-			),
-		).toBe(true);
+		expect(metadata.every((row) => row.sourceKind === "committed" && row.treePath === paths.get(row.fileNodeId))).toBe(
+			true,
+		);
 		expect(await f.t.run((ctx) => ctx.db.query("files_pending_updates").collect())).toEqual([]);
 	});
 

@@ -108,7 +108,7 @@ export async function files_nodes_db_rebuild_node(
 	}
 
 	await ctx.db.patch("files_nodes", node._id, fields);
-	// Only metadata docs store the path and area. The archive state did not change.
+	// Only metadata docs store the tree path and area. The archive state did not change.
 	if (node.path !== path || node.restrictedScopeNodeId !== fields.restrictedScopeNodeId)
 		await files_pending_overlay_db_follow_saved_scope(ctx, node, { metadataOnly: true });
 	return true;

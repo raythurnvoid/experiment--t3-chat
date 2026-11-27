@@ -445,7 +445,7 @@ test("Restore before a ready Move keeps complete search fields until its index c
 				.collect(),
 		);
 		const destinationFields = restoredFields.filter(
-			(doc) => doc.path === "/dest/overlap.md" && doc.fieldPath === "frontmatter.phase",
+			(doc) => doc.treePath === "/dest/overlap.md" && doc.fieldPath === "frontmatter.phase",
 		);
 		expect(destinationFields).toHaveLength(2);
 		expect(

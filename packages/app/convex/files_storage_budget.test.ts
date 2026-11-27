@@ -24,9 +24,9 @@ import {
 	test_spy_handler,
 } from "./setup.test.ts";
 
-// Round up the settled corpus measurements. Lower both limits when storage falls.
-const BUDGET_TOTAL = 42.4;
-const BUDGET_PER_BYTE = 5.72;
+// The temporary activity index guards the physical migration against queued Moves.
+const BUDGET_TOTAL = 40.98;
+const BUDGET_PER_BYTE = 5.719;
 
 beforeEach(() => {
 	vi.useFakeTimers({ now: Date.UTC(2026, 10, 27) });
@@ -186,6 +186,7 @@ async function measure_corpus(sizes: number[], bodyCopies = 1, extraKeys = 0, me
 			expect(exact.map((doc) => bodies.get(doc.textId!)).join("")).toBe(text);
 			expect(chunks.map((doc) => doc.plainTextChunk)).toEqual(search._yay.map((chunk) => chunk.plainTextChunk));
 			expect(fields).toHaveLength(extracted._yay.indexDocumentCount);
+			expect(fields.every((doc) => !("path" in doc) && doc.treePath === node.treePath)).toBe(true);
 			for (const fieldPath of extracted._yay.metadata.fields)
 				expect(fields).toContainEqual(expect.objectContaining({ docKind: "field", fieldPath }));
 			for (const value of extracted._yay.metadata.values)

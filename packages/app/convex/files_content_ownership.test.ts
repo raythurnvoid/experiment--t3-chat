@@ -207,7 +207,6 @@ async function probe_owner(
 		workspaceId: node.workspaceId,
 		sourceKind: "committed",
 		fileNodeId: nodeId,
-		path: node.path,
 		treePath: node.treePath,
 		restrictedScopeNodeId: node.restrictedScopeNodeId,
 		fieldPath: "frontmatter.cache_probe",

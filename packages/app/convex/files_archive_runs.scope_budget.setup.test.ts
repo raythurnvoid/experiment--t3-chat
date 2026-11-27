@@ -138,7 +138,7 @@ export async function expect_side_docs_follow(f: Fixture, nodeIds: Array<Id<"fil
 				.filter(
 					(doc) =>
 						(doc.archiveOperationId ?? null) !== node.archiveOperationId ||
-						("docKind" in doc && doc.path !== node.path),
+						("docKind" in doc && doc.treePath !== node.treePath),
 				)
 				.map((doc) => ({
 					table: "fieldPath" in doc ? "metadata" : "chunk",

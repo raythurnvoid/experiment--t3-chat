@@ -38,7 +38,8 @@ private proposal, or immutable Copy capture. Entries keep their order. Each map 
 An empty map has no document. Draft and copy headers never contain the full map.
 
 Saved metadata and Markdown frontmatter use `files_metadata_docs`. Drafts use
-`files_pending_metadata_docs`. Both tables use the same `fieldPath` prefixes.
+`files_pending_metadata_docs`. Both tables keep `treePath` for sorting and folder searches.
+Results get their display path from the visible file or folder. Both tables use the same `fieldPath` prefixes.
 
 | Source | Prefix | Written by |
 | --- | --- | --- |

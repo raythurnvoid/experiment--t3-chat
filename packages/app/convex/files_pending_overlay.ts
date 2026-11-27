@@ -433,13 +433,8 @@ async function job_mark_doc(
 		if ("plainTextChunk" in doc) {
 			if (doc.archiveOperationId !== archiveOperationId)
 				await ctx.db.patch("files_pending_plain_text_chunks", doc._id, { archiveOperationId });
-		} else if (
-			doc.path !== node.path ||
-			doc.treePath !== node.treePath ||
-			doc.archiveOperationId !== archiveOperationId
-		)
+		} else if (doc.treePath !== node.treePath || doc.archiveOperationId !== archiveOperationId)
 			await ctx.db.patch("files_pending_metadata_docs", doc._id, {
-				path: node.path,
 				treePath: node.treePath,
 				archiveOperationId,
 			});

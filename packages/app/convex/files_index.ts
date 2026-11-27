@@ -249,11 +249,12 @@ export const stage_candidates = internalMutation({
 			await progress(ctx, run, { phase: "cleanup_candidates", aborting: true });
 			return null;
 		}
-		for (const [index, value] of args.values.entries())
+		// An action that started before the deploy can still send a metadata path.
+		for (const [index, item] of args.values.entries())
 			await ctx.db.insert("files_index_candidates", {
 				runId: run._id,
 				position: args.position + index,
-				...value,
+				...(item.kind === "metadata" ? { ...item, value: { ...item.value, path: undefined } } : item),
 			});
 		if (args.done)
 			await files_index_db_ticket(ctx, {
@@ -335,7 +336,6 @@ export const prepare_candidates = internalAction({
 				target.set(value.fieldPath, group);
 			}
 		const scope = {
-			path: run.placement.path,
 			treePath: run.placement.treePath,
 			archiveOperationId: run.placement.archiveOperationId ?? undefined,
 		};
@@ -527,6 +527,7 @@ async function install(ctx: MutationCtx, run: Run) {
 			await db.insert("files_metadata_docs", {
 				...scope,
 				...item.value,
+				path: undefined,
 				restrictedScopeNodeId: run.placement.restrictedScopeNodeId,
 			});
 	}

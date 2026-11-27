@@ -470,8 +470,7 @@ Markdown frontmatter metadata docs:
   - `sourceKind: "committed" | "pending"`
   - required `userId`, `pendingUpdateId`, and `proposalRevision` for pending docs
   - optional `yjsSequence` for committed docs
-  - denormalized `path`
-  - denormalized `treePath`
+  - `treePath` for search. The visible node or draft place supplies the display path.
   - optional `archiveOperationId`
   - `fieldPath`, currently `frontmatter.*`
   - optional `valueKind: "string" | "number" | "boolean" | "maybe_date"` for value docs

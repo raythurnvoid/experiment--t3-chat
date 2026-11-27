@@ -109,7 +109,6 @@ function stale_docs({ node, chunks, metadata }: Awaited<ReturnType<typeof read_s
 		...chunks.filter((doc) => doc.archiveOperationId !== archiveOperationId),
 		...metadata.filter(
 			(doc) =>
-				doc.path !== node.path ||
 				doc.treePath !== node.treePath ||
 				doc.archiveOperationId !== archiveOperationId ||
 				(doc.sourceKind === "committed" &&
@@ -267,7 +266,6 @@ test("pending scope pages follow the latest saved path and archive state without
 						continue;
 					if (key === "metadata")
 						expect(fields).toMatchObject({
-							path: "/destination/project/note.md",
 							treePath: "/destination/project/note.md",
 						});
 					const id = (await insert.mock.results[index]!.value) as string;
@@ -317,9 +315,7 @@ test("pending scope pages follow the latest saved path and archive state without
 				original[key].map(({ _id, _creationTime, ...fields }) => ({
 					...fields,
 					moveView: { cohortId: stageCohortId, view: "after" },
-					...(key === "metadata"
-						? { path: "/destination/project/note.md", treePath: "/destination/project/note.md" }
-						: {}),
+					...(key === "metadata" ? { treePath: "/destination/project/note.md" } : {}),
 				})),
 			),
 		);
@@ -331,7 +327,6 @@ test("pending scope pages follow the latest saved path and archive state without
 	expect(moved.metadata.map(({ _id, _creationTime, ...fields }) => fields)).toEqual(
 		original.metadata.map(({ _id, _creationTime, ...fields }) => ({
 			...fields,
-			path: moved.node.path,
 			treePath: moved.node.treePath,
 		})),
 	);
@@ -353,7 +348,7 @@ test("pending scope pages follow the latest saved path and archive state without
 		"the rename keeps the exact source of each pending search hit",
 	).toEqual(original.chunks.map(({ _id, _creationTime, ...fields }) => fields));
 	expect(
-		repaired.metadata.every((doc) => doc.path === repaired.node.path && doc.treePath === repaired.node.treePath),
+		repaired.metadata.every((doc) => doc.treePath === repaired.node.treePath),
 		"all pending metadata docs follow the latest saved path",
 	).toBe(true);
 	expect(repaired.proposal).toEqual(initial.proposal);

@@ -471,10 +471,10 @@ async function db_stage_page(ctx: MutationCtx, args: Context, step: StageStep) {
 				const { _id: _id, _creationTime: _time, ...row } = original;
 				await ctx.db.insert("files_metadata_docs", {
 					...row,
+					path: undefined,
 					sourceKind: "committed",
 					fileNodeId: content.nodeId,
 					moveView: tag,
-					path: node.path,
 					treePath: node.treePath,
 					archiveOperationId: node.archiveOperationId ?? undefined,
 					restrictedScopeNodeId: node.restrictedScopeNodeId,
