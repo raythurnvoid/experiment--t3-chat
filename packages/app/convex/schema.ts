@@ -841,7 +841,6 @@ const files_pending_index_fields = {
 };
 
 const files_metadata_index_fields = {
-	path: v.optional(v.string()),
 	treePath: v.string(),
 	archiveOperationId: v.optional(v.string()),
 	fieldPath: v.string(),
@@ -4935,7 +4934,7 @@ const app_convex_schema = defineSchema({
 	files_metadata_catalog_compactors: defineTable({
 		organizationId: v.id("organizations"),
 		workspaceId: v.id("organizations_workspaces"),
-		phase: v.union(v.literal("clearing"), v.literal("seeding"), v.literal("draining")),
+		phase: v.union(v.literal("clearing"), v.literal("seeding"), v.literal("reading_fields"), v.literal("draining")),
 	}).index("by_org_ws", ["organizationId", "workspaceId"]),
 
 	/**

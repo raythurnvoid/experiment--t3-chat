@@ -349,7 +349,6 @@ describe("search box doors", () => {
 				workspaceId: seeded.db.workspaceId,
 				fileNodeId: seeded.openTaskId,
 				sourceKind: "committed" as const,
-				path: openTask.path,
 				treePath: openTask.treePath,
 				restrictedScopeNodeId: null,
 			};

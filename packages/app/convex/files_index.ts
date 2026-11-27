@@ -249,12 +249,11 @@ export const stage_candidates = internalMutation({
 			await progress(ctx, run, { phase: "cleanup_candidates", aborting: true });
 			return null;
 		}
-		// An action that started before the deploy can still send a metadata path.
-		for (const [index, item] of args.values.entries())
+		for (const [index, value] of args.values.entries())
 			await ctx.db.insert("files_index_candidates", {
 				runId: run._id,
 				position: args.position + index,
-				...(item.kind === "metadata" ? { ...item, value: { ...item.value, path: undefined } } : item),
+				...value,
 			});
 		if (args.done)
 			await files_index_db_ticket(ctx, {
@@ -527,7 +526,6 @@ async function install(ctx: MutationCtx, run: Run) {
 			await db.insert("files_metadata_docs", {
 				...scope,
 				...item.value,
-				path: undefined,
 				restrictedScopeNodeId: run.placement.restrictedScopeNodeId,
 			});
 	}

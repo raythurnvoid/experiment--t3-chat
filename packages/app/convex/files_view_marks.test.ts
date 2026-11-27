@@ -5,6 +5,7 @@ import {
 	files_content_heads_db_wrap,
 } from "../server/files-content-heads.ts";
 import { test_create_saved_placement_fixture } from "../server/files-saved-placement.test-fixtures.ts";
+import { files_view_marks_db_drain_page } from "../server/files-view-marks.ts";
 import { files_STORED_PATH_MAX_LENGTH } from "../shared/files.ts";
 import { api, internal } from "./_generated/api.js";
 import { mock_nodes_content_storage } from "./files_nodes_content.setup.test.ts";
@@ -35,22 +36,27 @@ test("Move cleanup pages count source bytes for long stored paths", async ({ tas
 			await test_finish_file_index(t, nodeId);
 		},
 	});
-	// Old paths may still be 4,096 units long. A metadata row carries both path and treePath.
+	// A metadata row keeps one tree path. All 64 rows on a Move page now fit under 1 MiB.
 	const path = ("/" + "界".repeat(239)).repeat(18).slice(0, files_STORED_PATH_MAX_LENGTH);
 	const tag = { cohortId: f.cohortId, view: "before" } as const;
 	await f.t.run(async (ctx) => {
 		const { db } = files_content_heads_db_wrap(ctx);
 		const original = (await db.query("files_metadata_docs").first())!;
 		const { _id, _creationTime, ...fields } = original;
-		for (let i = 0; i < 64; i++)
+		for (let i = 0; i < 65; i++)
 			await db.insert("files_metadata_docs", {
 				...fields,
-				path,
 				treePath: path,
 				fieldPath: "metadata.field" + i,
 				moveView: tag,
 			});
 	});
+	const small = await f.t.run((ctx) =>
+		files_view_marks_db_drain_page(ctx.db, "files_metadata_docs", f.cohortId, "before", 64, 512 * 1024),
+	);
+	const smallBytes = small.page.reduce((size, row) => size + getDocumentSize(row), 0);
+	expect(smallBytes, "the byte limit counts source rows reached through marks").toBeLessThan(512 * 1024 + 16 * 1024);
+	expect(smallBytes).toBeGreaterThanOrEqual(512 * 1024);
 	let total = 0;
 	let peakRead = 0;
 	let pages = 0;
@@ -78,14 +84,14 @@ test("Move cleanup pages count source bytes for long stored paths", async ({ tas
 		peakRead = Math.max(peakRead, result.read);
 		total += result.count;
 		if (pages === 1) {
-			expect(result.done, "more source bytes remain behind the first mark page").toBe(false);
-			expect(result.bytes).toBeGreaterThanOrEqual(1024 * 1024);
-			expect(result.bytes).toBeLessThan(1024 * 1024 + 32 * 1024);
+			expect(result.done, "one source row remains behind the first mark page").toBe(false);
+			expect(result.count).toBe(64);
+			expect(result.bytes).toBeLessThan(1024 * 1024);
 		}
 		if (result.done) break;
 		expect(result.count).toBeGreaterThan(0);
 	}
-	expect(total).toBe(64);
+	expect(total).toBe(65);
 	expect(pages).toBe(2);
 	expect(peakRead).toBeLessThan(4 * 1024 * 1024);
 	Object.assign(task.meta, { pages, peakRead });

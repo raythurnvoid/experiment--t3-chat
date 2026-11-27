@@ -1905,7 +1905,6 @@ async function db_sides(ctx: MutationCtx, cohort: Doc<"files_move_cohorts">, act
 					await ctx.db.patch("files_metadata_docs", _id, { moveView: beforeTag });
 					await ctx.db.insert("files_metadata_docs", {
 						...fields,
-						path: undefined,
 						moveView: afterTag,
 						treePath: after.treePath,
 						archiveOperationId: after.archiveOperationId ?? undefined,

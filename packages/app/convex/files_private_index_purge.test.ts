@@ -265,7 +265,6 @@ test("purge resumes its folder page after Discard cleanup removes a later child"
 			target: gone,
 			pendingUpdateId: goneProposal._id,
 			proposalRevision: goneProposal.revision,
-			path: "/victim/zy-removed",
 			treePath: "/victim/zy-removed/",
 		};
 		await ctx.db.insert("files_pending_metadata_docs", field);

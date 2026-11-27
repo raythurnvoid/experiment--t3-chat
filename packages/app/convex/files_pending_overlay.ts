@@ -649,7 +649,13 @@ async function db_run_saved_scope_job(
 	}
 
 	const cursor = job.cursor
-		? (JSON.parse(job.cursor) as { phase: number; page: string | null; rerun?: boolean; metadataOnly?: boolean })
+		? (JSON.parse(job.cursor) as {
+				phase: number;
+				page: string | null;
+				rerun?: boolean;
+				metadataOnly?: boolean;
+				fieldIndex?: boolean;
+			})
 		: { phase: 0, page: null };
 	// Index publication changes these ranges. Its finish step wakes this job from a fresh page.
 	if (await files_saved_index_db_is_publishing(ctx.db, node._id)) {
@@ -683,16 +689,21 @@ async function db_run_saved_scope_job(
 		isDone = page.isDone;
 	} else {
 		// The overlay wrapper notes the docs this query returns, for its own reads and the Move guard.
+		if (cursor.page === null) cursor.fieldIndex = true;
 		const page = await ctx.db
 			.query("files_metadata_docs")
-			.withIndex("by_organization_workspace_source_fileNode", (q) =>
-				q
-					.eq("organizationId", node.organizationId)
-					.eq("workspaceId", node.workspaceId)
-					.eq("sourceKind", "committed")
-					.eq("fileNodeId", node._id)
-					.eq("moveView.cohortId", undefined)
-					.eq("moveView.view", undefined),
+			.withIndex(
+				cursor.fieldIndex
+					? "by_organization_workspace_source_fileNode_fieldPath"
+					: "by_organization_workspace_source_fileNode",
+				(q) =>
+					q
+						.eq("organizationId", node.organizationId)
+						.eq("workspaceId", node.workspaceId)
+						.eq("sourceKind", "committed")
+						.eq("fileNodeId", node._id)
+						.eq("moveView.cohortId", undefined)
+						.eq("moveView.view", undefined),
 			)
 			.paginate(paginationOpts);
 		await files_pending_overlay_db_copy_saved_scope(ctx, { node, metadataDocs: page.page, chunks: [] });
@@ -769,16 +780,21 @@ async function db_run_saved_places_job(
 			maximumBytesRead: PLACE_FIELDS_PAGE_BYTES,
 		};
 		if (work.phase === "build" && place) {
+			if (work.page === null) work.fieldIndex = true;
 			const page = await ctx.db
 				.query("files_metadata_docs")
-				.withIndex("by_organization_workspace_source_fileNode", (q) =>
-					q
-						.eq("organizationId", job.organizationId)
-						.eq("workspaceId", job.workspaceId)
-						.eq("sourceKind", "committed")
-						.eq("fileNodeId", job.savedNodeId)
-						.eq("moveView.cohortId", undefined)
-						.eq("moveView.view", undefined),
+				.withIndex(
+					work.fieldIndex
+						? "by_organization_workspace_source_fileNode_fieldPath"
+						: "by_organization_workspace_source_fileNode",
+					(q) =>
+						q
+							.eq("organizationId", job.organizationId)
+							.eq("workspaceId", job.workspaceId)
+							.eq("sourceKind", "committed")
+							.eq("fileNodeId", job.savedNodeId)
+							.eq("moveView.cohortId", undefined)
+							.eq("moveView.view", undefined),
 				)
 				.paginate(paginationOpts);
 			for (const doc of page.page)

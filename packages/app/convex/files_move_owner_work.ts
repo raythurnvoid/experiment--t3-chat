@@ -868,7 +868,6 @@ async function db_stage_pending_scope(
 			if (current && (!item || item.afterProposal))
 				await ctx.db.insert("files_pending_metadata_docs", {
 					...fields,
-					path: undefined,
 					moveView: after,
 					treePath: saved?.treePath ?? path ?? row.treePath,
 					archiveOperationId,

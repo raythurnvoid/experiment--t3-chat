@@ -748,10 +748,10 @@ Their `area_*` counts move to the new area. The `key` and `value` docs
   `convex/files_pending_overlay.ts`). Run them only in a quiet window: every source writer stopped, also
   scheduled jobs, until the check ends. Both refuse while Move or index publication holds the workspace. A rebuild puts
   a new `clearing` marker in place of the old one (older rebuild jobs and compactor runs then stop), deletes
-  100 docs per job, sets the marker to `seeding`, and pages the saved docs on
-  `by_organization_workspace_source_fileNode` (100 docs or 1 MiB per page). A file's key deltas wait for
+  100 docs per job, sets the marker to `reading_fields`, and pages the saved docs on
+  `by_organization_workspace_source_fileNode_fieldPath` (100 docs or 1 MiB per page). A file's key deltas wait for
   its last doc, so no key row shows kinds without its field count between two pages. The compactor runs between pages and
-  keeps a `seeding` marker; the last page sets it to `draining`. Mode `catalog` replaces every row and
+  keeps a `reading_fields` marker. The last page sets it to `draining`. Mode `catalog` replaces every row and
   fixes drift. Mode `check` counts into the shadow families `check_key`, `check_value`,
   `check_parent`, `check_parent_restricted`, `check_area_key` and `check_area_value`; then page
   `check_metadata_catalog` to the end (it

@@ -520,6 +520,7 @@ export const owner_source_metadata = internalQuery({
 		source: v.union(
 			v.object({
 				kind: v.literal("saved"),
+				fieldIndex: v.optional(v.boolean()),
 				organizationId: v.id("organizations"),
 				workspaceId: v.id("organizations_workspaces"),
 				nodeId: v.id("files_nodes"),
@@ -542,15 +543,21 @@ export const owner_source_metadata = internalQuery({
 							.eq("moveView.cohortId", args.cohortId ?? undefined)
 							.eq("moveView.view", args.cohortId === null ? undefined : "after"),
 					)
-				: ctx.db.query("files_metadata_docs").withIndex("by_organization_workspace_source_fileNode", (q) =>
-						q
-							.eq("organizationId", source.organizationId)
-							.eq("workspaceId", source.workspaceId)
-							.eq("sourceKind", "committed")
-							.eq("fileNodeId", source.nodeId)
-							.eq("moveView.cohortId", args.cohortId ?? undefined)
-							.eq("moveView.view", args.cohortId === null ? undefined : "after"),
-					);
+				: ctx.db
+						.query("files_metadata_docs")
+						.withIndex(
+							source.fieldIndex || args.cursor === null
+								? "by_organization_workspace_source_fileNode_fieldPath"
+								: "by_organization_workspace_source_fileNode",
+							(q) =>
+								q
+									.eq("organizationId", source.organizationId)
+									.eq("workspaceId", source.workspaceId)
+									.eq("sourceKind", "committed")
+									.eq("fileNodeId", source.nodeId)
+									.eq("moveView.cohortId", args.cohortId ?? undefined)
+									.eq("moveView.view", args.cohortId === null ? undefined : "after"),
+						);
 		return await query.paginate({ cursor: args.cursor, numItems: PAGE_SIZE, maximumBytesRead: 1024 * 1024 });
 	},
 });

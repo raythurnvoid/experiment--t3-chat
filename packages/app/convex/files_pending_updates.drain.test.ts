@@ -30,7 +30,6 @@ test("a queued metadata drain resumes its range and restarts after a draft revis
 				sourceKind: "pending" as const,
 				proposalRevision: 4,
 				fieldPath: "frontmatter.keep",
-				path: node.path,
 				treePath: node.treePath,
 				docKind: "field" as const,
 			};
