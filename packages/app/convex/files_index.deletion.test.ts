@@ -3,6 +3,7 @@ import { getFunctionName } from "convex/server";
 import { api, internal } from "./_generated/api.js";
 import type { Doc, Id } from "./_generated/dataModel.js";
 import { files_ROOT_ID } from "../shared/files.ts";
+import { files_index_db_request } from "../server/files-index.ts";
 import { mock_nodes_content_storage } from "./files_nodes_content.setup.test.ts";
 import { fixture, type Fixture } from "./files_pending_overlay.setup.test.ts";
 import { test_finish_file_index } from "./setup.test.ts";
@@ -124,6 +125,9 @@ test.each(["prepare_candidates", "tag_text", "install_text", "install_metadata",
 				metadataYaml: Array.from({ length: 40 }, (_, index) => `field${index}: new`).join("\n"),
 			}),
 		).toHaveProperty("_yay");
+		// Only a content change enters the text phases. Upload conversion requests one on this same head.
+		if (phase === "tag_text" || phase === "install_text")
+			await f.t.run((ctx) => files_index_db_request(ctx, { nodeId }));
 		await f.t.mutation(internal.files_index.start, { nodeId });
 		const state = await f.t.run((ctx) =>
 			ctx.db

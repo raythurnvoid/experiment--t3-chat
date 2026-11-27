@@ -5,16 +5,22 @@ import { api, internal } from "./_generated/api.js";
 import type { Doc } from "./_generated/dataModel.js";
 import { fixture } from "./files_pending_overlay.setup.test.ts";
 import { mock_nodes_content_storage, objects } from "./files_nodes_content.setup.test.ts";
+import { test_retire_storage_head } from "./files_storage_budget.setup.test.ts";
 import {
 	test_create_saved_text_file,
 	test_finish_file_index,
 	test_finish_saved_scope_jobs,
+	test_move_nodes,
 	test_max_chunks_markdown,
 	test_spy_handler,
 } from "./setup.test.ts";
-import { seed_billing_snapshot_for_user } from "./files_nodes.setup.test.ts";
+import { search_saved_metadata_all, seed_billing_snapshot_for_user } from "./files_nodes.setup.test.ts";
 import { upsert_file_pending_update_public_for_test } from "./files_pending_updates.setup.test.ts";
 import { files_get_utf8_byte_size } from "../shared/files.ts";
+import { files_index_db_request } from "../server/files-index.ts";
+import { files_move_reservations_db_find_blocker } from "../server/files-move-reservations.ts";
+import { files_ROOT_ID } from "../server/files.ts";
+import * as pending_overlay from "../server/files-pending-overlay.ts";
 import * as markdown_chunks from "../server/files-markdown-chunking-mastra.ts";
 import {
 	files_metadata_MAX_FRONTMATTER_FIELDS,
@@ -832,6 +838,340 @@ test("ready index jobs share the workspace in their ready order", async () => {
 	const next = await index_until(second, "tag_text");
 	expect(next._id, "the next ready file progresses after the first releases its slot").toBe(secondReady._id);
 	await test_finish_file_index(f.t, second.nodeId);
+});
+
+test("Properties and Save keep index rows for inputs that stayed the same", async () => {
+	const f = await create_file();
+	const save = (requestId: string, text: string) =>
+		f.asU.action(api.files_nodes_content.replace_file_content, {
+			membershipId: f.db.membershipId,
+			nodeId: f.nodeId,
+			requestId,
+			text,
+		});
+	const read = () =>
+		f.t.run(async (ctx) => {
+			const properties = await ctx.db.query("files_metadata_docs").collect();
+			return {
+				textIds: (await ctx.db.query("files_plain_text_chunks").collect()).map((doc) => doc._id),
+				properties: properties.filter((doc) => doc.fieldPath.startsWith("metadata.")).map((doc) => doc._id),
+				frontmatter: properties.filter((doc) => doc.fieldPath.startsWith("frontmatter.")).map((doc) => doc._id),
+				node: await ctx.db.get("files_nodes", f.nodeId),
+			};
+		});
+	const initial = "---\ntopic: old\n---\nFirst text\n";
+	expect(await save("initial", initial)).toHaveProperty("_yay");
+	await test_finish_file_index(f.t, f.nodeId);
+	const first = await read();
+	expect(first.textIds.length).toBeGreaterThan(0);
+	expect(first.frontmatter.length).toBeGreaterThan(0);
+	expect(
+		await f.asU.mutation(api.files_metadata.set_entries, {
+			membershipId: f.db.membershipId,
+			fileNodeId: f.nodeId,
+			metadataYaml: "topic: property",
+		}),
+	).toHaveProperty("_yay");
+	await test_finish_file_index(f.t, f.nodeId);
+	const edited = await read();
+	expect(edited.textIds, "Properties leave saved search rows in place").toEqual(first.textIds);
+	expect(edited.frontmatter).toEqual(first.frontmatter);
+	expect(edited.properties.length).toBeGreaterThan(0);
+	const next = "---\ntopic: new\n---\nSecond text\n";
+	const changed = await save("different", next);
+	expect(changed).toHaveProperty("_yay");
+	await test_finish_file_index(f.t, f.nodeId);
+	const replaced = await read();
+	expect(replaced.textIds).not.toEqual(first.textIds);
+	expect(replaced.frontmatter).not.toEqual(first.frontmatter);
+	expect(replaced.properties, "a content Save keeps the unchanged Properties rows").toEqual(edited.properties);
+	const history = await read_history(f);
+	const identical = await save("same", next);
+	expect(identical._yay?.contentRevision).toBeGreaterThan(changed._yay!.contentRevision);
+	const indexed = await f.t.run((ctx) =>
+		ctx.db.query("files_index_states").withIndex("by_fileNode", (q) => q.eq("fileNodeId", f.nodeId)).unique(),
+	);
+	expect(indexed?.publishedRevision, "an idle identical Save completes without queuing an empty index run").toBe(
+		indexed?.requestedRevision,
+	);
+	expect(indexed?.needsRun).toBe(false);
+	await test_finish_file_index(f.t, f.nodeId);
+	const last = await read();
+	expect(last.node?.assetId, "a new Save has its own version").not.toBe(replaced.node?.assetId);
+	expect(last.node?.contentHeadId, "saved-only search keeps the selected source").toBe(replaced.node?.contentHeadId);
+	expect(last.textIds, "identical bytes keep their search rows").toEqual(replaced.textIds);
+	expect(last.properties).toEqual(replaced.properties);
+	expect(last.frontmatter).toEqual(replaced.frontmatter);
+	expect(await read_history(f)).toHaveLength(history.length + 1);
+	expect(await save("same", next)).toEqual(identical);
+	expect(await read_history(f)).toHaveLength(history.length + 1);
+	// Upload finalization can mark content changed without replacing its current head.
+	await f.t.run((ctx) => files_index_db_request(ctx, { nodeId: f.nodeId }));
+	await test_finish_file_index(f.t, f.nodeId);
+	const refreshed = await read();
+	expect(refreshed.node?.contentHeadId).toBe(last.node?.contentHeadId);
+	expect(refreshed.textIds, "changed content on the same head rebuilds search").not.toEqual(last.textIds);
+	expect(refreshed.properties).toEqual(last.properties);
+});
+
+test("a rebuilding source keeps the newer revision of an identical Save", async () => {
+	const f = await create_file();
+	const save = (requestId: string) =>
+		f.asU.action(api.files_nodes_content.replace_file_content, {
+			membershipId: f.db.membershipId,
+			nodeId: f.nodeId,
+			requestId,
+			text: "searchable source",
+		});
+	expect(await save("first-in-flight")).toHaveProperty("_yay");
+	const first = await index_until(f, "publish");
+	const installed = await f.t.run(async (ctx) =>
+		(await ctx.db.query("files_plain_text_chunks").collect())
+			.filter((row) => row.moveView?.cohortId === first._id && row.moveView.view === "after")
+			.map((row) => row._id),
+	);
+	expect(installed.length).toBeGreaterThan(0);
+	expect(await save("second-in-flight")).toHaveProperty("_yay");
+	await test_finish_file_index(f.t, f.nodeId);
+	const visible = await f.t.run(async (ctx) =>
+		(await ctx.db.query("files_plain_text_chunks").collect()).map((row) => row._id),
+	);
+	expect(visible, "the second Save keeps the first run's installed search rows").toEqual(installed);
+	await (
+		await saved_search(f)
+	)(f.path, "searchable source");
+});
+
+test.each([
+	["a queued Properties edit survives an identical Save", false],
+	["a Properties run keeps the newer revision of an identical Save", true],
+] as const)("%s", async (_title, started) => {
+	const f = await create_file();
+	const membershipId = f.db.membershipId;
+	const save = (requestId: string) =>
+		f.asU.action(api.files_nodes_content.replace_file_content, {
+			membershipId,
+			nodeId: f.nodeId,
+			requestId,
+			text: "same",
+		});
+	expect(await save("first")).toHaveProperty("_yay");
+	await test_finish_file_index(f.t, f.nodeId);
+	const ids = () =>
+		f.t.run(async (ctx) => (await ctx.db.query("files_plain_text_chunks").collect()).map((row) => row._id));
+	const before = await ids();
+	expect(before.length).toBeGreaterThan(0);
+	expect(
+		await f.asU.mutation(api.files_metadata.set_entries, {
+			membershipId,
+			fileNodeId: f.nodeId,
+			metadataYaml: "topic: paused",
+		}),
+	).toHaveProperty("_yay");
+	if (started) await index_until(f, "publish");
+	expect(await save("same-during-properties")).toHaveProperty("_yay");
+	await test_finish_file_index(f.t, f.nodeId);
+	const hits = await search_saved_metadata_all({
+		asWho: f.asU,
+		membershipId,
+		plan: { op: "eq", fieldPath: "metadata.topic", value: "paused" },
+	});
+	expect(hits, "the new Properties value reaches saved search").toMatchObject([{ nodeId: f.nodeId }]);
+	expect(await ids(), "Properties publication keeps the newer identical revision without rewriting search").toEqual(
+		before,
+	);
+});
+
+async function saved_search(f: Awaited<ReturnType<typeof create_file>>) {
+	await f.t.run((ctx) => ctx.db.patch("users", f.db.userId, { clerkUserId: "clerk-saved-search" }));
+	const key = await f.asU.mutation(api.public_api.api_credential_create, {
+		membershipId: f.db.membershipId,
+		serviceAccountId: null,
+		name: "Saved search",
+		scopes: ["files:list", "files:read"],
+	});
+	if (key._nay) throw new Error(key._nay.message);
+	return async (path: string, text: string) => {
+		const items: unknown[] = [];
+		let cursor: string | null = null;
+		do {
+			const response = await f.t.fetch("/api/v1/files/search", {
+				method: "POST",
+				headers: { Authorization: `Bearer ${key._yay.credential}`, "Content-Type": "application/json" },
+				body: JSON.stringify({ query: "searchable", cursor: cursor ?? undefined }),
+			});
+			expect(response.status).toBe(200);
+			const page = await response.json();
+			items.push(...page.items);
+			cursor = page.nextCursor;
+		} while (cursor);
+		expect(items).toEqual([{ path, snippet: text, lineStart: 1 }]);
+	};
+}
+
+test.each(["same", "different", "restore"] as const)("an identical upload commits after a %s write", async (kind) => {
+	const f = await create_file();
+	const expectSearch = await saved_search(f);
+	const text = "**searchable** native";
+	const other = "**searchable** restored";
+	const args = { membershipId: f.db.membershipId, nodeId: f.nodeId };
+	const save = (requestId: string, bytes: string) =>
+		f.asU.action(api.files_nodes_content.replace_file_content, { ...args, requestId, text: bytes });
+	expect(await save("old-version", other)).toHaveProperty("_yay");
+	const saved = (await f.t.run((ctx) => ctx.db.get("files_nodes", f.nodeId)))!;
+	const snapshotId = (await read_history(f)).find((row) => row.asset?._id === saved.assetId)!.snapshot._id;
+	expect(await save("original", text)).toHaveProperty("_yay");
+	await test_finish_file_index(f.t, f.nodeId);
+	const before = (await f.t.run((ctx) => ctx.db.get("files_nodes", f.nodeId)))!;
+	const entered = Promise.withResolvers<void>();
+	const resume = Promise.withResolvers<void>();
+	const fetchObject = fetch;
+	let first = true;
+	vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+		if (first && init?.method === "PUT" && init.body === text) {
+			first = false;
+			entered.resolve();
+			await resume.promise;
+		}
+		return fetchObject(input, init);
+	});
+	const slow = save("delayed", text);
+	try {
+		await Promise.race([
+			entered.promise,
+			slow.then(() => {
+				throw new Error("Save stopped before upload");
+			}),
+		]);
+		const content = kind === "same" ? text : other;
+		if (kind === "restore") {
+			const restored = await f.asU.action(api.files_nodes_content.restore_snapshot_r2, {
+				...args,
+				snapshotId,
+				sessionId: "restore-during-upload",
+			});
+			expect(restored).toHaveProperty("_yay");
+		} else expect(await save("faster", content)).toHaveProperty("_yay");
+		await test_finish_file_index(f.t, f.nodeId);
+		await expectSearch(f.path, content);
+		const middle = (await f.t.run((ctx) => ctx.db.get("files_nodes", f.nodeId)))!;
+		if (kind === "same") expect(middle.contentHeadId).toBe(before.contentHeadId);
+		else expect(middle.contentHeadId).not.toBe(before.contentHeadId);
+		resume.resolve();
+		expect(await slow).toHaveProperty("_yay");
+		await test_finish_file_index(f.t, f.nodeId);
+		const after = (await f.t.run((ctx) => ctx.db.get("files_nodes", f.nodeId)))!;
+		expect(after.assetId).not.toBe(middle.assetId);
+		if (kind === "same") expect(after.contentHeadId).toBe(middle.contentHeadId);
+		else expect(after.contentHeadId).not.toBe(middle.contentHeadId);
+		const heads = await f.t.run((ctx) => ctx.db.query("files_saved_content_heads").collect());
+		for (const head of heads) await test_retire_storage_head(f.t, head._id);
+		expect(await f.t.run((ctx) => ctx.db.get("files_saved_content_heads", after.contentHeadId!))).toMatchObject({
+			retired: false,
+		});
+		await expect_saved_text(f, text);
+		await expectSearch(f.path, text);
+	} finally {
+		resume.resolve();
+		await slow;
+	}
+});
+
+test("saved-only search follows Move while Properties and identical Save race with publication", async () => {
+	const f = await create_file("/source/note.md");
+	const membershipId = f.db.membershipId;
+	const text = "**searchable** source";
+	const read = await saved_search(f);
+	const expectSearch = (path: string) => read(path, text);
+	const save = (requestId: string) =>
+		f.asU.action(api.files_nodes_content.replace_file_content, { membershipId, nodeId: f.nodeId, requestId, text });
+	const properties = (metadataYaml: string) =>
+		f.asU.mutation(api.files_metadata.set_entries, { membershipId, fileNodeId: f.nodeId, metadataYaml });
+	expect(await save("initial-move")).toHaveProperty("_yay");
+	await test_finish_file_index(f.t, f.nodeId);
+	expect(await properties("topic: first")).toHaveProperty("_yay");
+	await test_finish_file_index(f.t, f.nodeId);
+	await expectSearch(f.path);
+	const destination = await f.saved(null, "destination", "folder");
+	const parent = await f.t.run(async (ctx) => (await ctx.db.get("files_nodes", f.nodeId))?.parentId);
+	if (!parent || parent === files_ROOT_ID) throw new Error("Expected the source folder");
+	const movedPath = "/destination/source/note.md";
+	// A small Move can finish publication in its first transaction. Exercise its paged path.
+	vi.spyOn(pending_overlay, "files_pending_overlay_db_can_join_step").mockResolvedValue(false);
+	let checkedBefore = false;
+	let checkedAfter = false;
+	const parked: Doc<"files_move_waiters">[] = [];
+	const moved = await test_move_nodes(f.t, f.asU, {
+		membershipId,
+		itemIds: [parent],
+		targetParentId: destination._id,
+		onStep: async () => {
+			if (checkedAfter) return;
+			const cohort = await f.t.run(async (ctx) => {
+				const owner = await files_move_reservations_db_find_blocker(ctx.db, {
+					source: { kind: "saved", id: f.nodeId },
+				});
+				return owner && ctx.db.get("files_move_cohorts", owner);
+			});
+			if (!cohort) return;
+			if (cohort.publishedAt === null) {
+				if (checkedBefore) return;
+				await expectSearch(f.path);
+				expect(await properties("topic: busy")).toMatchObject({ _nay: { name: "move_busy" } });
+				expect(await save("before-publication")).toMatchObject({ _nay: { name: "move_busy" } });
+				await expectSearch(f.path);
+				checkedBefore = true;
+				return;
+			}
+			await expectSearch(movedPath);
+			expect(await properties("topic: still-busy")).toMatchObject({ _nay: { name: "move_busy" } });
+			const previousIds = new Set(
+				await f.t.run(async (ctx) => (await ctx.db.query("files_saved_content_heads").collect()).map((row) => row._id)),
+			);
+			expect(await save("after-publication")).toHaveProperty("_yay");
+			const candidate = await f.t.run(async (ctx) =>
+				(await ctx.db.query("files_saved_content_heads").collect()).find((row) => !previousIds.has(row._id)),
+			);
+			if (!candidate) throw new Error("Expected an unused Save candidate");
+			await expect(
+				f.t.mutation(internal.files_content_saves.retire, { headId: candidate._id }),
+				"retire can run while Move holds the saved node",
+			).resolves.toBeNull();
+			await expect(
+				f.t.mutation(internal.files_content_saves.discard, { headId: candidate._id }),
+				"discard can run while Move holds the saved node",
+			).resolves.toBeNull();
+			const waiter = await f.t.run((ctx) =>
+				ctx.db
+					.query("files_move_waiters")
+					.withIndex("by_worker", (q) => q.eq("worker.kind", "discard_head").eq("worker.id", candidate._id))
+					.unique(),
+			);
+			if (!waiter) throw new Error("The held cleanup must wait for Move");
+			parked.push(waiter);
+			await expectSearch(movedPath);
+			checkedAfter = true;
+		},
+	});
+	expect(moved).toEqual({ _yay: null });
+	expect({ checkedBefore, checkedAfter }).toEqual({ checkedBefore: true, checkedAfter: true });
+	const waiter = parked[0];
+	if (waiter?.worker.kind !== "discard_head") throw new Error("The held cleanup was not captured");
+	const headId = waiter.worker.id;
+	await f.t.mutation(internal.files_move_cohorts.wake_waiters, { cohortId: waiter.cohortId });
+	expect(await f.t.run((ctx) => ctx.db.get("files_move_waiters", waiter._id))).toBeNull();
+	for (let step = 0; step < 6; step++) {
+		await vi.advanceTimersByTimeAsync(1);
+		await f.t.finishInProgressScheduledFunctions();
+	}
+	expect(
+		await f.t.run((ctx) => ctx.db.get("files_saved_content_heads", headId)),
+		"Move wakes cleanup of the unused candidate",
+	).toBeNull();
+	await test_finish_file_index(f.t, f.nodeId);
+	expect(await properties("topic: after")).toHaveProperty("_yay");
+	await test_finish_file_index(f.t, f.nodeId);
+	await expectSearch(movedPath);
 });
 
 test("custom metadata is frozen during a build and catches up after clear and recreate", async () => {

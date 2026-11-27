@@ -404,7 +404,7 @@ describe("files_pending_overlay saved places", () => {
 				return state?.activeRunId ? await ctx.db.get("files_index_runs", state.activeRunId) : null;
 			});
 			if (!run) throw new Error("Expected the active saved index build");
-			if (run.phase === "install_text") {
+			if (run.phase === "install_metadata") {
 				paused = true;
 				break;
 			}

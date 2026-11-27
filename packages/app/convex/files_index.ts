@@ -31,6 +31,8 @@ import { activities_db_get_by_source_id, activities_is_active } from "./activiti
 import { files_metadata_value_doc_payload } from "./files_metadata_db.ts";
 import {
 	files_metadata_extract_entries,
+	files_metadata_FRONTMATTER_FIELD_PREFIX,
+	files_metadata_METADATA_FIELD_PREFIX,
 	files_metadata_preflight_frontmatter,
 	files_metadata_search_values,
 	files_metadata_scalar_preview,
@@ -138,13 +140,21 @@ export const start = internalMutation({
 		if (state.requestedHeadId && (!head || head.fileNodeId !== node._id))
 			throw should_never_happen("Index request lost its source head", { nodeId: node._id });
 		const map = await files_metadata_maps_db_read(ctx.db, { kind: "saved", id: node._id });
-		const lastChunk = head
-			? await ctx.db
-					.query("files_text_chunks")
-					.withIndex("by_contentHead_yjsSeq_chunk", (q) => q.eq("contentHeadId", head._id))
-					.order("desc")
-					.first()
-			: null;
+		const previous = state.publishedInputs;
+		const rebuildText =
+			previous?.contentRevision !== state.contentRevision || state.requestedHeadId !== state.publishedHeadId;
+		const rebuildProperties =
+			!previous ||
+			previous.metadataMapId !== (map?._id ?? null) ||
+			previous.metadataRevision !== (map?.revision ?? null);
+		const lastChunk =
+			rebuildText && head
+				? await ctx.db
+						.query("files_text_chunks")
+						.withIndex("by_contentHead_yjsSeq_chunk", (q) => q.eq("contentHeadId", head._id))
+						.order("desc")
+						.first()
+				: null;
 		const runId = await ctx.db.insert("files_index_runs", {
 			organizationId: state.organizationId,
 			workspaceId: state.workspaceId,
@@ -153,8 +163,8 @@ export const start = internalMutation({
 			contentRevision: state.contentRevision,
 			contentHeadId: head?._id ?? null,
 			previousHeadId: null,
-			rebuildText: true,
-			rebuildProperties: true,
+			rebuildText,
+			rebuildProperties,
 			textKind: head?.textKind ?? null,
 			yjsSequence: lastChunk?.sourceKind === "committed" ? lastChunk.yjsSequence : undefined,
 			placement: placement(node),
@@ -174,7 +184,7 @@ export const start = internalMutation({
 			runId,
 			metadataMapId: map?._id ?? null,
 			metadataRevision: map?.revision ?? null,
-			entries: map?.entries ?? [],
+			entries: rebuildProperties ? (map?.entries ?? []) : [],
 		});
 		await ctx.db.patch("files_index_states", state._id, { activeRunId: runId, needsRun: false });
 		await schedule(ctx, (await ctx.db.get("files_index_runs", runId))!);
@@ -273,7 +283,7 @@ export const prepare_candidates = internalAction({
 		const values = files_metadata_search_values(full);
 		const entryIndexes = new Map(values.fields.map((field, index) => [field, index]));
 		const candidates: Candidate[] = [];
-		if (run.textKind && run.contentHeadId) {
+		if (run.rebuildText && run.textKind && run.contentHeadId) {
 			let cursor: string | null = null;
 			const text: string[] = [];
 			while (true) {
@@ -426,7 +436,7 @@ async function admit(ctx: MutationCtx, run: Run) {
 	else await ctx.db.insert("files_move_workspace_slots", fields);
 	await files_saved_placement_db_bump_search_generation(ctx, run);
 	return await progress(ctx, run, {
-		phase: "tag_text",
+		phase: run.rebuildText ? "tag_text" : run.rebuildProperties ? "tag_metadata" : "publish",
 		admitted: true,
 		previousHeadId: state.publishedHeadId,
 		cursor: null,
@@ -445,6 +455,7 @@ async function slot_for(ctx: MutationCtx, run: Run) {
 
 async function tag_old(ctx: MutationCtx, run: Run) {
 	await slot_for(ctx, run);
+	const prefix = run.rebuildText ? files_metadata_FRONTMATTER_FIELD_PREFIX : files_metadata_METADATA_FIELD_PREFIX;
 	const page =
 		run.phase === "tag_text"
 			? await ctx.db
@@ -461,15 +472,18 @@ async function tag_old(ctx: MutationCtx, run: Run) {
 					.paginate({ cursor: null, numItems: PAGE_SIZE, maximumBytesRead: PAGE_BYTES })
 			: await ctx.db
 					.query("files_metadata_docs")
-					.withIndex("by_organization_workspace_source_fileNode_fieldPath", (q) =>
-						q
+					.withIndex("by_organization_workspace_source_fileNode_fieldPath", (q) => {
+						const rows = q
 							.eq("organizationId", run.organizationId)
 							.eq("workspaceId", run.workspaceId)
 							.eq("sourceKind", "committed")
 							.eq("fileNodeId", run.fileNodeId)
 							.eq("moveView.cohortId", undefined)
-							.eq("moveView.view", undefined),
-					)
+							.eq("moveView.view", undefined);
+						return run.rebuildText && run.rebuildProperties
+							? rows
+							: rows.gte("fieldPath", prefix).lt("fieldPath", prefix.slice(0, -1) + "/");
+					})
 					.paginate({ cursor: null, numItems: PAGE_SIZE, maximumBytesRead: PAGE_BYTES });
 	for (const item of page.page) {
 		const table = "plainTextChunk" in item ? "files_plain_text_chunks" : "files_metadata_docs";
@@ -480,7 +494,12 @@ async function tag_old(ctx: MutationCtx, run: Run) {
 	return await progress(
 		ctx,
 		run,
-		page.isDone ? { phase: run.phase === "tag_text" ? "tag_metadata" : "install_text", cursor: null } : {},
+		page.isDone
+			? {
+					phase: run.phase === "tag_text" ? "tag_metadata" : run.rebuildText ? "install_text" : "install_metadata",
+					cursor: null,
+				}
+			: {},
 	);
 }
 
@@ -536,11 +555,25 @@ async function publish(ctx: MutationCtx, run: Run) {
 		state.publishedRevision < run.indexRevision &&
 		node &&
 		same_placement(node, run.placement);
-	if (valid)
+	if (valid) {
+		const input = await ctx.db
+			.query("files_index_inputs")
+			.withIndex("by_run", (q) => q.eq("runId", run._id))
+			.unique();
+		if (!input) throw should_never_happen("Index publish lost its source metadata", { runId: run._id });
 		await ctx.db.patch("files_index_states", state._id, {
 			publishedRevision: run.indexRevision,
 			publishedHeadId: run.contentHeadId,
+			publishedInputs: {
+				// A Properties run can overlap an identical Save that advanced this source.
+				contentRevision: run.rebuildText
+					? run.contentRevision
+					: (state.publishedInputs?.contentRevision ?? run.contentRevision),
+				metadataMapId: input.metadataMapId,
+				metadataRevision: input.metadataRevision,
+			},
 		});
+	}
 	await ctx.db.patch("files_move_workspace_slots", slot._id, {
 		visibleView: valid ? "after" : "before",
 		migrationDirection: "to_normal",

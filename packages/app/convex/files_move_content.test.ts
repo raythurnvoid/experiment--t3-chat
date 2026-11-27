@@ -285,6 +285,8 @@ test("Move keeps other source versions and cleans an older published index", asy
 			requestedHeadId: sourceHeadId,
 			publishedRevision: 0,
 			publishedHeadId: head._id,
+			publishedInputs: null,
+			nativeSave: null,
 			activeRunId: null,
 			needsRun: true,
 			nextAttemptAt: Date.now(),

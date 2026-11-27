@@ -63,9 +63,11 @@ Existence searches bind both missing fields before seeking the folder path. Priv
 and returned matches keep their separate string, number and boolean fields.
 
 Saved metadata writes commit the full map and request indexing in the same transaction. The full
-map is readable at once. `files_index.ts` captures that map and the source head, then builds text,
-frontmatter and metadata indexes in pages. A later write replaces only the waiting request; the
-active build can finish. Search and metadata table readers keep the last complete published view.
+map is readable at once. `files_index.ts` captures the map and the source head. It rebuilds text
+and frontmatter together when the published head or content revision changed. It rebuilds
+`metadata.*` when the map ID or revision changed. After Move publishes its own index, the next
+run checks both sets of rows. Later writes can queue while a build finishes. Search and metadata
+table readers keep the last complete published view.
 The user sees no indexing status. `plugin-name` selection reads the full map, never the delayed index.
 Upload conversion in `r2.ts` works like Save. It stores the exact text and requests indexing, so the
 worker indexes all of the frontmatter in pages, also over-cap frontmatter.

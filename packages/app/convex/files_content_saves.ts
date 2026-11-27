@@ -18,7 +18,10 @@ import { files_saved_placement_db_get_node } from "../server/files-saved-placeme
 import { files_saved_content_db_get_head } from "../server/files-saved-content-head.ts";
 import { files_nodes_db_require_user_writable } from "../server/files-write-policy.ts";
 import { files_index_db_request } from "../server/files-index.ts";
-import { files_move_reservations_db_enter_save } from "../server/files-move-reservations.ts";
+import {
+	files_move_reservations_db_enter_save,
+	files_move_reservations_db_pause_worker,
+} from "../server/files-move-reservations.ts";
 import { files_get_utf8_byte_size, files_node_has_editable_text_content } from "../server/files.ts";
 import { composite_id, should_never_happen } from "../shared/shared-utils.ts";
 import { billing_event } from "../server/billing.ts";
@@ -335,14 +338,28 @@ export const publish = internalMutation({
 			throw should_never_happen("Save candidate is missing", { saveId: args.saveId });
 		if (head.textKind !== node.textKind || head.contentType !== node.contentType)
 			return Result({ _nay: { message: "The file type changed. Open the file again before saving." } });
-		const reservation = await files_move_reservations_db_enter_save(ctx, { nodeId: node._id, headId: head._id });
+		const index = await ctx.db
+			.query("files_index_states")
+			.withIndex("by_fileNode", (q) => q.eq("fileNodeId", node._id))
+			.unique();
+		// Compare at commit. An overlapping Save can change the selected bytes during upload.
+		const sameText =
+			previousHead !== null &&
+			index?.nativeSave?.hash === request.requestHash &&
+			index.nativeSave.assetId === node.assetId &&
+			index.requestedHeadId === previousHead._id;
+		const selectedHead = sameText ? previousHead : head;
+		const reservation = await files_move_reservations_db_enter_save(ctx, {
+			nodeId: node._id,
+			headId: selectedHead._id,
+		});
 		if (reservation._nay) return reservation;
 		const now = Date.now();
 		const assetId = request.progress.assetId;
 		await ctx.db.patch("files_nodes", node._id, {
-			contentHeadId: head._id,
+			contentHeadId: selectedHead._id,
 			assetId,
-			statsId: head.statsId,
+			statsId: selectedHead.statsId,
 			contentByteSize: request.textByteSize,
 			pendingContentVersion: node.pendingContentVersion,
 			contentTooLargeByteSize: null,
@@ -369,6 +386,7 @@ export const publish = internalMutation({
 		const { contentRevision } = await files_index_db_request(ctx, {
 			nodeId: node._id,
 			previousPublishedHeadId: previousHead?._id,
+			nativeSave: { hash: request.requestHash, assetId, sameText },
 		});
 		await billing_ingest_events(ctx, {
 			billedUserEvents: [
@@ -405,8 +423,8 @@ export const publish = internalMutation({
 			progress: { state: "committed", contentRevision, committedAt: now },
 			expiresAt: null,
 		});
-		if (previousHead)
-			await ctx.scheduler.runAfter(0, internal.files_content_saves.retire, { headId: previousHead._id });
+		const unused = sameText ? head : previousHead;
+		if (unused) await ctx.scheduler.runAfter(0, internal.files_content_saves.retire, { headId: unused._id });
 		return Result({ _yay: { requestId: request.requestId, contentRevision } });
 	},
 });
@@ -466,6 +484,13 @@ export const discard = internalMutation({
 	handler: async (ctx, args) => {
 		const head = await ctx.db.get("files_saved_content_heads", args.headId);
 		if (!head || !head.retired) return;
+		if (
+			await files_move_reservations_db_pause_worker(ctx, {
+				worker: { kind: "discard_head", id: head._id },
+				check: { source: { kind: "saved", id: head.fileNodeId } },
+			})
+		)
+			return;
 		const chunks = await ctx.db
 			.query("files_text_chunks")
 			.withIndex("by_contentHead_yjsSeq_chunk", (q) => q.eq("contentHeadId", head._id))

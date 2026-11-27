@@ -69,7 +69,7 @@ test("agent metadata search keeps complete saved results and private drafts acro
 	await check("old", "source committed");
 	await index_until(f, saved._id, "ready");
 	await check("old", "candidate ready");
-	await index_until(f, saved._id, "install_text");
+	await index_until(f, saved._id, "install_metadata");
 	await check("old", "old rows tagged");
 	const run = await index_until(f, saved._id, "publish");
 	await check("old", "new rows installed");

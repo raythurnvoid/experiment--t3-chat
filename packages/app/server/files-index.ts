@@ -17,6 +17,7 @@ export async function files_index_db_request(
 	args: {
 		nodeId: Id<"files_nodes">;
 		contentChanged?: boolean;
+		nativeSave?: { hash: string; assetId: Id<"files_r2_assets">; sameText: boolean };
 		previousPublishedHeadId?: Id<"files_saved_content_heads"> | null;
 	},
 ) {
@@ -34,11 +35,49 @@ export async function files_index_db_request(
 	const indexRevision = (state?.requestedRevision ?? 0) + 1;
 	const changes = {
 		contentRevision,
+		nativeSave: args.nativeSave
+			? { hash: args.nativeSave.hash, assetId: args.nativeSave.assetId }
+			: args.contentChanged === false
+				? (state?.nativeSave ?? null)
+				: null,
+		...(args.nativeSave?.sameText &&
+		state?.publishedInputs &&
+		state.publishedInputs.contentRevision === state.contentRevision &&
+		state.publishedHeadId === head?._id
+			? { publishedInputs: { ...state.publishedInputs, contentRevision } }
+			: {}),
 		requestedRevision: indexRevision,
 		requestedHeadId: head?._id ?? null,
 		needsRun: !state?.activeRunId && !state?.movePublication,
 		nextAttemptAt: Date.now() + files_index_RECOVER_MS,
 	};
+	if (
+		changes.publishedInputs &&
+		state &&
+		!state.activeRunId &&
+		!state.movePublication &&
+		state.requestedRevision === state.publishedRevision
+	) {
+		// The same head is visible and all Properties requests have published.
+		await ctx.db.patch("files_index_states", state._id, {
+			...changes,
+			publishedRevision: indexRevision,
+			needsRun: false,
+			nextAttemptAt: state.nextAttemptAt,
+		});
+		return { contentRevision, indexRevision };
+	}
+	if (args.nativeSave?.sameText && state?.activeRunId && !changes.publishedInputs) {
+		const run = await ctx.db.get("files_index_runs", state.activeRunId);
+		// The run staged these same bytes. Keep its revision current until it publishes.
+		if (
+			run?.rebuildText &&
+			!run.published &&
+			run.contentHeadId === head?._id &&
+			run.contentRevision === state.contentRevision
+		)
+			await ctx.db.patch("files_index_runs", run._id, { contentRevision });
+	}
 	if (state) await ctx.db.patch("files_index_states", state._id, changes);
 	else
 		await ctx.db.insert("files_index_states", {
@@ -49,7 +88,6 @@ export async function files_index_db_request(
 			// Source replacement passes its previous owner. Metadata-only work keeps the current one.
 			publishedRevision: 0,
 			publishedInputs: null,
-			nativeSave: null,
 			publishedHeadId: args.previousPublishedHeadId === undefined ? (head?._id ?? null) : args.previousPublishedHeadId,
 			activeRunId: null,
 			movePublication: null,
@@ -82,6 +120,7 @@ export async function files_index_db_prepare_move(
 	const changes = {
 		contentRevision,
 		requestedRevision: indexRevision,
+		nativeSave: null,
 		needsRun: false,
 		nextAttemptAt: Date.now() + files_index_RECOVER_MS,
 		movePublication: { cohortId: args.cohortId, indexRevision, contentRevision, headId: args.headId },
@@ -96,7 +135,6 @@ export async function files_index_db_prepare_move(
 			requestedHeadId: head?._id ?? null,
 			publishedRevision: 0,
 			publishedInputs: null,
-			nativeSave: null,
 			publishedHeadId: head?._id ?? null,
 			activeRunId: null,
 		});
@@ -122,7 +160,9 @@ export async function files_index_db_finish_move(
 		needsRun,
 		nextAttemptAt: Date.now() + files_index_RECOVER_MS,
 		...(state.requestedRevision === side.indexRevision ? { requestedHeadId: head?._id ?? null } : {}),
-		...(args.published ? { publishedRevision: side.indexRevision, publishedHeadId: side.headId } : {}),
+		...(args.published
+			? { publishedRevision: side.indexRevision, publishedHeadId: side.headId, publishedInputs: null }
+			: {}),
 	});
 	if (args.published)
 		for (const headId of new Set([state.publishedHeadId, state.requestedHeadId]))

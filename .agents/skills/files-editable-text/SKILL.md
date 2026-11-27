@@ -393,6 +393,13 @@ committed receipt returns the original result without publishing again. Keep thi
 file's lifetime, also after moving to Trash, restore and history cleanup. Last committed Save wins; retrying
 an older completed Save does not overwrite it.
 
+A new request with the same text still gets its own history asset, charge, receipt and revision.
+At commit, Save can reuse the current exact chunks when the last native Save recorded the same
+hash for the selected asset and head. Other content writes clear that hash. Without a match, Save
+selects the staged head. The hash check never replaces the permission or Move checks.
+An index run already building those same bytes can publish them for both Saves. Move wakes the
+cleanup of an unused Save head after it releases the file.
+
 `files_content_saves.ts` stages exact source chunks in separate transactions and selects the ready
 head in one final mutation. Save uploads the version and stages its private source pages together.
 It waits for both tasks, also on failure, before sealing. A ready receipt must always mean the

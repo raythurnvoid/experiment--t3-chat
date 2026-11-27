@@ -3465,6 +3465,9 @@ export const wake_waiters = internalMutation({
 				case "yjs_task":
 					await ctx.scheduler.runAfter(0, internal.files_nodes_content.cleanup_file_yjs_task, { taskId: worker.id });
 					break;
+				case "discard_head":
+					await ctx.scheduler.runAfter(0, internal.files_content_saves.discard, { headId: worker.id });
+					break;
 				case "yjs_covered":
 					await ctx.scheduler.runAfter(0, internal.files_nodes_content.cleanup_file_yjs_covered_rows, {
 						logOwnerId: worker.logOwnerId,
