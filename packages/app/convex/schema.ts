@@ -847,10 +847,10 @@ const files_metadata_index_fields = {
 	valueKind: v.optional(
 		v.union(v.literal("string"), v.literal("number"), v.literal("boolean"), v.literal("maybe_date")),
 	),
+	/**
+	 * Field docs omit the scalar used by value docs.
+	 */
 	searchValue: v.optional(v.union(v.string(), v.number(), v.boolean())),
-	stringValue: v.optional(v.string()),
-	numberValue: v.optional(v.number()),
-	booleanValue: v.optional(v.boolean()),
 };
 
 /**
@@ -4545,9 +4545,9 @@ const app_convex_schema = defineSchema({
 		docKind: files_metadata_index_fields.docKind,
 		fieldPath: files_metadata_index_fields.fieldPath,
 		valueKind: files_metadata_index_fields.valueKind,
-		stringValue: files_metadata_index_fields.stringValue,
-		numberValue: files_metadata_index_fields.numberValue,
-		booleanValue: files_metadata_index_fields.booleanValue,
+		stringValue: v.optional(v.string()),
+		numberValue: v.optional(v.number()),
+		booleanValue: v.optional(v.boolean()),
 		parent: files_pending_parent_validator,
 		ownerTreePath: v.string(),
 		isVisible: v.boolean(),
@@ -9496,8 +9496,6 @@ const app_convex_schema = defineSchema({
 			"updatedAt",
 		])
 		.index("by_source_id", ["source.id"])
-		// The metadata migration must wait for a Move even before its cohort exists.
-		.index("by_transferKind_status", ["source.transferKind", "status"])
 		.index("by_user_workspace_source_kind_status", ["userId", "workspaceId", "source.kind", "status"])
 		.index("by_user_workspace_source_kind_isRename_status", [
 			"userId",

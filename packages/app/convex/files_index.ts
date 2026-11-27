@@ -257,14 +257,7 @@ export const stage_metadata = internalMutation({
 				runId: run._id,
 				kind: "metadata",
 				position: args.position + index,
-				// An action started before the bridge can still send the typed fields.
-				value: {
-					...value,
-					searchValue: value.searchValue ?? value.stringValue ?? value.numberValue ?? value.booleanValue,
-					stringValue: undefined,
-					numberValue: undefined,
-					booleanValue: undefined,
-				},
+				value,
 			});
 		if (args.done)
 			await files_index_db_ticket(ctx, {
@@ -512,10 +505,6 @@ async function install(ctx: MutationCtx, run: Run) {
 			await db.insert("files_metadata_docs", {
 				...scope,
 				...item.value,
-				searchValue: item.value.searchValue,
-				stringValue: undefined,
-				numberValue: undefined,
-				booleanValue: undefined,
 				restrictedScopeNodeId: run.placement.restrictedScopeNodeId,
 			});
 	}

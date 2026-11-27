@@ -25,7 +25,7 @@ import {
 } from "./setup.test.ts";
 
 // Round up the settled corpus measurements. Lower both limits when storage falls.
-const BUDGET_TOTAL = 79;
+const BUDGET_TOTAL = 69;
 const BUDGET_PER_BYTE = 26;
 
 beforeEach(() => {
