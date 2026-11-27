@@ -198,13 +198,6 @@ export const read_input = internalQuery({
 	},
 });
 
-export const read_text = internalQuery({
-	args: { ...guard_args, cursor: v.union(v.string(), v.null()) },
-	returns: v.null(),
-	// A bridge worker discards its partial text on null and asks advance to schedule the same step.
-	handler: () => null,
-});
-
 export const read_source_page = internalQuery({
 	args: { ...guard_args, cursor: v.union(v.string(), v.null()) },
 	returns: v.union(paginationResultValidator(v.object({ textChunk: v.string() })), v.null()),

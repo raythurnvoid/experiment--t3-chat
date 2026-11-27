@@ -91,7 +91,6 @@ export const begin = internalMutation({
 		requestId: doc(schema, "files_content_save_requests").fields.requestId,
 		requestHash: doc(schema, "files_content_save_requests").fields.requestHash,
 		textByteSize: doc(schema, "files_content_save_requests").fields.textByteSize,
-		pageLayout: v.optional(v.literal(true)),
 	},
 	returns: v_result({
 		_yay: v.object({
@@ -126,14 +125,13 @@ export const begin = internalMutation({
 					putMayArriveUntil: Date.now() + r2_UNFINALIZED_ASSET_TTL_MS,
 				});
 			// A lost reply must never turn an old Save into a new write.
-			const head =
-				request.progress.state === "committed"
-					? null
-					: await ctx.db.get("files_saved_content_heads", request.progress.headId);
 			return Result({
 				_yay: {
 					request,
-					head: head && args.pageLayout ? { ...head, pageLayout: args.pageLayout } : head,
+					head:
+						request.progress.state === "committed"
+							? null
+							: await ctx.db.get("files_saved_content_heads", request.progress.headId),
 				},
 			});
 		}
@@ -189,11 +187,10 @@ export const begin = internalMutation({
 			expiresAt,
 		});
 		await ctx.scheduler.runAt(expiresAt, internal.files_content_saves.expire, { saveId });
-		const candidate = (await ctx.db.get("files_saved_content_heads", headId))!;
 		return Result({
 			_yay: {
 				request: (await ctx.db.get("files_content_save_requests", saveId))!,
-				head: args.pageLayout ? { ...candidate, pageLayout: args.pageLayout } : candidate,
+				head: (await ctx.db.get("files_saved_content_heads", headId))!,
 			},
 		});
 	},

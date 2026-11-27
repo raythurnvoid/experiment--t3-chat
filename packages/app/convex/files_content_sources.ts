@@ -29,14 +29,13 @@ export async function files_content_sources_action_prepare(
 ): Promise<
 	{ _yay: Id<"files_saved_content_heads">; _nay?: undefined } | { _nay: { message: string }; _yay?: undefined }
 > {
-	const prepared = await ctx.runMutation(internal.files_content_sources.begin, {
+	const headId = await ctx.runMutation(internal.files_content_sources.begin, {
 		nodeId: args.nodeId,
 		assetId: args.assetId,
 		textByteSize: files_get_utf8_byte_size(args.text),
 		rootKind: args.rootKind,
 	});
-	if (!prepared) return Result({ _nay: { message: "The file changed while preparing its content." } });
-	const headId = typeof prepared === "string" ? prepared : prepared.headId;
+	if (!headId) return Result({ _nay: { message: "The file changed while preparing its content." } });
 	const chunks = files_chunk_exact_text(args.text);
 	const stage = { headId, yjsSequence: args.yjsSequence };
 	for (let start = 0; start < chunks.length;) {
@@ -62,17 +61,9 @@ export const begin = internalMutation({
 		nodeId: v.id("files_nodes"),
 		assetId: v.id("files_r2_assets"),
 		textByteSize: v.number(),
-		pageLayout: v.optional(v.literal(true)),
 		rootKind: v.optional(v.union(v.literal("rich_text"), v.literal("plain_text"))),
 	},
-	returns: v.union(
-		v.id("files_saved_content_heads"),
-		v.object({
-			headId: v.id("files_saved_content_heads"),
-			textKind: v.union(v.literal("plain_text"), v.literal("rich_text")),
-		}),
-		v.null(),
-	),
+	returns: v.union(v.id("files_saved_content_heads"), v.null()),
 	handler: async (ctx, args) => {
 		const previous = await files_saved_content_db_get_head(ctx.db, args.nodeId);
 		const asset = await ctx.db.get("files_r2_assets", args.assetId);
@@ -96,7 +87,7 @@ export const begin = internalMutation({
 			yjsContentHeadId: previous.yjsContentHeadId,
 		});
 		await ctx.scheduler.runAfter(r2_UNFINALIZED_ASSET_TTL_MS, internal.files_content_saves.retire, { headId });
-		return args.pageLayout ? { headId, textKind } : headId;
+		return headId;
 	},
 });
 

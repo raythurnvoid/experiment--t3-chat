@@ -463,9 +463,6 @@ async function db_capture_review(ctx: MutationCtx, proposal: Doc<"files_pending_
 		moveCohortId: _cohortId,
 		// Index bookkeeping, not reviewed content.
 		indexRevision: _indexRevision,
-		pagedTextRevision: _pagedTextRevision,
-		migratedTextRevision: _migratedTextRevision,
-		exactMigration: _exactMigration,
 		...reviewHeader
 	} = proposal;
 	let reviewSource: Doc<"files_pending_update_run_items">["reviewSource"] = null;

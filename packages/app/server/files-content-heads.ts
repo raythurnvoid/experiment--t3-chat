@@ -51,28 +51,6 @@ const HEADER_FIELDS = [
 
 type Head = Doc<"files_saved_content_heads">;
 type Fields = Record<string, unknown>;
-// A Move or Save can copy a header that the field stripper has not reached yet.
-function omit_exact_migration_fields(table: TableNames, fields: Fields): Fields {
-	if (table === "files_move_cohort_items" && fields.afterProposal)
-		return {
-			...fields,
-			afterProposal: omit_exact_migration_fields("files_pending_updates", fields.afterProposal as Fields),
-		};
-	const keys =
-		table === "files_pending_updates"
-			? ["pagedTextRevision", "migratedTextRevision", "exactMigration"]
-			: table === "files_saved_content_heads"
-				? ["pageLayout", "exactMigration"]
-				: table === "files_text_chunks"
-					? ["pageLayout"]
-					: table === "files_text_bodies"
-						? ["auditHeaderId"]
-						: [];
-	if (!keys.some((key) => fields[key] !== undefined)) return fields;
-	const next = { ...fields };
-	for (const key of keys) if (key in next) next[key] = undefined;
-	return next;
-}
 type ContentWrites = {
 	db: MutationCtx["db"];
 	runMutation: MutationCtx["runMutation"];
@@ -445,7 +423,6 @@ export function files_content_heads_db_wrap(ctx: MutationCtx): ContentWrites {
 			if (property === "insert")
 				return async (table: TableNames, value: Fields) => {
 					const changesOwner = OWNER_TABLES.has(table);
-					value = omit_exact_migration_fields(table, value);
 					if (changesOwner) forget_reads();
 					let id: Id<TableNames>;
 					try {
@@ -485,7 +462,6 @@ export function files_content_heads_db_wrap(ctx: MutationCtx): ContentWrites {
 					}
 					const table = args[0] as TableNames;
 					const id = args[1] as Id<TableNames>;
-					if (property !== "delete") args[2] = omit_exact_migration_fields(table, args[2] as Fields);
 					const patch = property === "delete" ? null : (args[2] as Fields);
 					const changesOwner = OWNER_TABLES.has(table);
 					const write = async () => {

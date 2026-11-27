@@ -941,7 +941,6 @@ const files_chunk_position_fields = {
 };
 
 const files_text_chunk_fields = {
-	pageLayout: v.optional(v.union(v.literal(true), v.literal("migration"))),
 	...files_chunk_position_fields,
 	textId: v.id("files_text_bodies"),
 };
@@ -1136,18 +1135,7 @@ export const files_pending_prepared_content_validator = v.union(
 	}),
 );
 
-const exactMigration = v.optional(
-	v.object({
-		token: v.string(),
-		phase: v.union(v.literal("reset"), v.literal("stage"), v.literal("verify")),
-		count: v.number(),
-	}),
-);
-
 export const files_pending_update_header_validator = v.object({
-	exactMigration,
-	pagedTextRevision: v.optional(v.number()),
-	migratedTextRevision: v.optional(v.number()),
 	organizationId: v.id("organizations"),
 	workspaceId: v.id("organizations_workspaces"),
 	userId: v.id("users"),
@@ -5047,8 +5035,6 @@ const app_convex_schema = defineSchema({
 
 	// Current and prepared content owners. Location copies never choose their content fields.
 	files_saved_content_heads: defineTable({
-		exactMigration,
-		pageLayout: v.optional(v.union(v.literal(true), v.literal("migration"))),
 		organizationId: files_committed_index_fields.organizationId,
 		workspaceId: files_committed_index_fields.workspaceId,
 		fileNodeId: v.id("files_nodes"),
@@ -5782,20 +5768,8 @@ const app_convex_schema = defineSchema({
 		.index("by_organization_workspace_node", ["organizationId", "workspaceId", "nodeId"])
 		.index("by_organization_workspace_scope", ["organizationId", "workspaceId", "restrictedScopeNodeId"]),
 
-	files_exact_migration_audit: defineTable({
-		fieldRemovalStartedAt: v.optional(v.number()),
-		bridgePushId: v.string(),
-		pushedAt: v.number(),
-		headers: v.number(),
-		bodies: v.number(),
-		attempt: v.string(),
-		cutoff: v.number(),
-		phase: v.number(),
-		cursor: v.union(v.string(), v.null()),
-		rows: v.number(),
-	}),
 	/** One private body per exact header. Read only by ID. */
-	files_text_bodies: defineTable({ text: v.string(), auditHeaderId: v.optional(v.id("files_text_chunks")) }),
+	files_text_bodies: defineTable({ text: v.string() }),
 	/** Exact text chunks for committed Yjs materializations and per-user pending updates. */
 	files_text_chunks: defineTable(
 		v.union(
