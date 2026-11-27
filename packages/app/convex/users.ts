@@ -1468,11 +1468,6 @@ export const hard_delete_user_now = internalAction({
 		}
 
 		const purgeUserMod = args.purgeUserMod ?? "data";
-		const split = await ctx.runQuery(internal.files_draft_split.status, {});
-		if (split && split.phase !== "prepare") {
-			if (!args._test_disableReschedule) await ctx.scheduler.runAfter(5_000, internal.users.hard_delete_user_now, args);
-			return null;
-		}
 		if (purgeUserMod === "data") {
 			// Treat data mode as a live account reset; keep it out of the account-deletion billing/auth cleanup below.
 			for (let step = 0; step < 25; step += 1) {

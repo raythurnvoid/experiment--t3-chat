@@ -279,7 +279,7 @@ describe("catalog hook and compactor", () => {
 				),
 			});
 			if (pendingUpdateId)
-				await ctx.db.insert("files_metadata_docs", {
+				await ctx.db.insert("files_pending_metadata_docs", {
 					organizationId: db.organizationId,
 					workspaceId: db.workspaceId,
 					sourceKind: "pending",

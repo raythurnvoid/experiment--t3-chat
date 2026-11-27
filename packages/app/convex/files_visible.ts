@@ -3312,7 +3312,7 @@ export const internal_search_metadata_pending = internalQuery({
 					await Promise.all(
 						tags.map((tag) =>
 							ctx.db
-								.query("files_metadata_docs")
+								.query("files_pending_metadata_docs")
 								.withIndex("by_pendingUpdate_fieldPath", (q) =>
 									q
 										.eq("pendingUpdateId", proposal._id)

@@ -3865,8 +3865,7 @@ const app_convex_schema = defineSchema({
 		.index("by_expiresAt", ["expiresAt"])
 		.index("by_user", ["userId"])
 		.index("by_organization_workspace", ["organizationId", "workspaceId"])
-		.index("by_thread_state", ["threadId", "state.kind"])
-		.index("by_split_state", ["state.kind"]),
+		.index("by_thread_state", ["threadId", "state.kind"]),
 
 	files_pending_nodes: defineTable({
 		organizationId: v.id("organizations"),
@@ -5035,7 +5034,8 @@ const app_convex_schema = defineSchema({
 		]),
 
 	files_draft_split_runs: defineTable({
-		phase: v.union(v.literal("prepare"), v.literal("paused"), v.literal("audited")),
+		// A bridge timeout reopens edits and invalidates a switch still being deployed.
+		phase: v.literal("audited"),
 		lastPause: v.optional(
 			v.object({ startedAt: v.number(), auditedAt: v.union(v.number(), v.null()), endedAt: v.number() }),
 		),

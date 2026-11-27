@@ -446,17 +446,17 @@ test("unselected pending content follows its exact source reservation without ac
 			for (let old = 1; old <= 16; old++) {
 				const proposalRevision = fields.proposalRevision - old;
 				await files_content_heads_db_insert_text_page(ctx.db, { ...fields, proposalRevision, textChunk: "old!" });
-				await ctx.db.insert("files_plain_text_chunks", { ...plain, proposalRevision });
+				await ctx.db.insert("files_pending_plain_text_chunks", { ...plain, proposalRevision });
 			}
 			// The owner worker changes scope rows. The exact body stays normal and unchanged.
 			beforeIds.push(
-				await ctx.db.insert("files_plain_text_chunks", {
+				await ctx.db.insert("files_pending_plain_text_chunks", {
 					...plain,
 					moveView: index === 1 ? { cohortId: f.cohortId, view: "before" } : undefined,
 				}),
 			);
 			afterIds.push(
-				await ctx.db.insert("files_plain_text_chunks", {
+				await ctx.db.insert("files_pending_plain_text_chunks", {
 					...plain,
 					moveView: { cohortId: f.cohortId, view: "after" },
 				}),
@@ -511,10 +511,10 @@ test("unselected pending content follows its exact source reservation without ac
 	});
 	await f.t.run(async (ctx) => {
 		for (const id of chunks.beforeIds)
-			await ctx.db.patch("files_plain_text_chunks", id, { moveView: { cohortId: f.cohortId, view: "before" } });
+			await ctx.db.patch("files_pending_plain_text_chunks", id, { moveView: { cohortId: f.cohortId, view: "before" } });
 	});
 	await f.publish();
-	await f.t.run((ctx) => ctx.db.patch("files_plain_text_chunks", chunks.afterIds[0]!, { moveView: undefined }));
+	await f.t.run((ctx) => ctx.db.patch("files_pending_plain_text_chunks", chunks.afterIds[0]!, { moveView: undefined }));
 	expect(await read(), "unselected content keeps every selected scope row during cleanup").toEqual({
 		ids: chunks.afterIds,
 		text: "row0row1row2",

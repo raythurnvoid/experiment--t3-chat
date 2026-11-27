@@ -31,7 +31,6 @@
 // first. It deletes each node for good and keeps a folder while anything inside it stays.
 
 import { v } from "convex/values";
-import { files_draft_split_message, files_draft_split_paused } from "../server/files-draft-split-pause.ts";
 import { doc } from "convex-helpers/validators";
 import { paginationOptsValidator, paginationResultValidator, type WithoutSystemFields } from "convex/server";
 import { Result } from "common/errors-as-values-utils.ts";
@@ -3577,7 +3576,6 @@ export async function files_archive_runs_db_start(
 	},
 ) {
 	const force = args.force ?? false;
-	if (await files_draft_split_paused(ctx)) return Result({ _nay: { message: files_draft_split_message } });
 	// A plugin job checks its pins now, like every later step does. For a forced job this also asks for
 	// Read-only management in the installation's current capabilities.
 	const pluginCheck =
@@ -3880,7 +3878,6 @@ export async function files_archive_runs_db_start_purge(
 	const { organizationId, workspaceId } = args.membership;
 
 	const liveLimit = await files_subtree_ops_db_check_live_limit(ctx, { organizationId, workspaceId, count: 1 });
-	if (await files_draft_split_paused(ctx)) return Result({ _nay: { message: files_draft_split_message } });
 	if (liveLimit) return Result({ _nay: liveLimit });
 
 	// A restore or another purge of these paths waits for this job, and this job waits for them.

@@ -7,7 +7,6 @@ import type { MutationCtx } from "./_generated/server.js";
 import { internalMutation } from "./functions.ts";
 import { should_never_happen } from "../shared/shared-utils.ts";
 import { files_check_name_and_path_length } from "../shared/files.ts";
-import { files_draft_split_message, files_draft_split_paused } from "../server/files-draft-split-pause.ts";
 import {
 	files_private_storage_db_release,
 	files_private_storage_db_release_deleted_resource,
@@ -112,8 +111,6 @@ export async function files_pending_nodes_db_create(
 		preparation?: Doc<"files_pending_updates">["preparation"];
 	},
 ) {
-	if (await files_draft_split_paused(ctx))
-		return Result({ _nay: { name: "busy", message: files_draft_split_message } });
 	if (args.parent.kind === "private") {
 		const ancestry = await files_pending_nodes_db_get_ancestry(ctx, { ...args, privateNodeId: args.parent.id });
 		if (ancestry._nay) return ancestry;
@@ -483,10 +480,6 @@ export const cleanup_discarded_node = internalMutation({
 			.unique();
 		// A purge deleted the task, or a newer job now owns it.
 		if (!task || task.nextAttemptAt > now) return null;
-		if (await files_draft_split_paused(ctx)) {
-			await db_schedule_cleanup({ ctx, task, runAt: now + 5_000 });
-			return null;
-		}
 
 		const node = await ctx.db.get("files_pending_nodes", task.privateNodeId);
 		if (!node) {

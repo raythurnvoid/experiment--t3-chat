@@ -1114,7 +1114,7 @@ export function test_spy_move_ranges() {
 				rows.push(
 					...saved.filter((row) => row.moveView?.cohortId === tag?.cohortId && row.moveView?.view === tag?.view),
 					...(await ctx.db
-						.query(table)
+						.query(table === "files_plain_text_chunks" ? "files_pending_plain_text_chunks" : table)
 						.withIndex("by_pendingUpdate_chunkIndex", (q) =>
 							q
 								.eq("pendingUpdateId", content.pendingUpdateId)
@@ -1149,7 +1149,7 @@ export function test_spy_move_ranges() {
 					)
 					.collect()),
 				...(await ctx.db
-					.query("files_metadata_docs")
+					.query("files_pending_metadata_docs")
 					.withIndex("by_pendingUpdate_fieldPath", (q) =>
 						q
 							.eq("pendingUpdateId", content.pendingUpdateId)

@@ -106,6 +106,7 @@ const SOURCE_TABLES = new Set<string>([
 	"files_pending_nodes",
 	"files_pending_node_publish_receipts",
 	"files_metadata_docs",
+	"files_pending_metadata_docs",
 	"access_control_permission_grants",
 ]);
 
@@ -178,6 +179,7 @@ const SOURCE_FIELDS: Record<string, string[]> = {
 		"valueKind",
 		"searchValue",
 	],
+	files_pending_metadata_docs: ["target", "userId", "pendingUpdateId", ...files_metadata_catalog_SOURCE_FIELDS],
 };
 
 /**
@@ -400,7 +402,7 @@ type FlushMarks = {
 	 * Written proposals and metadata docs with no known owner. The flush reads them.
 	 */
 	unknownProposalIds: Set<Id<"files_pending_updates">>;
-	unknownMetadataIds: Set<Id<"files_metadata_docs">>;
+	unknownMetadataIds: Set<Id<"files_metadata_docs" | "files_pending_metadata_docs">>;
 	/**
 	 * Saved nodes whose committed metadata changed.
 	 */
@@ -747,7 +749,7 @@ function mark_source_write(
 	const doc = next ?? old;
 	if (!doc) return;
 	const scope = { organizationId: doc.organizationId, workspaceId: doc.workspaceId, userId: doc.userId };
-	if (table !== "files_metadata_docs")
+	if (table !== "files_metadata_docs" && table !== "files_pending_metadata_docs")
 		state.factScopes.set(`${scope.organizationId}:${scope.workspaceId}`, {
 			organizationId: scope.organizationId,
 			workspaceId: scope.workspaceId,
@@ -930,7 +932,7 @@ export function files_pending_overlay_db_wrap(ctx: MutationCtx) {
 				return async (table: TableNames, value: SourceFields) => {
 					const id = await target.insert(table, value as never);
 					// The catalog counts tagged Move docs too, in their own view.
-					if (table === "files_metadata_docs") {
+					if (table === "files_metadata_docs" || table === "files_pending_metadata_docs") {
 						const next = pick_source_fields(table, value);
 						state.lastKnown.set(id, next);
 						files_metadata_catalog_add_write(state.catalogChanges, null, next);
@@ -1005,7 +1007,7 @@ export function files_pending_overlay_db_wrap(ctx: MutationCtx) {
 
 					// The catalog counts every metadata doc write, also the tagged Move and materializing
 					// writes that change no normal overlay doc, so metadata docs take this branch first.
-					if (table === "files_metadata_docs") {
+					if (table === "files_metadata_docs" || table === "files_pending_metadata_docs") {
 						const valueChanged = property !== "patch" || METADATA_VALUE_FIELDS.some((field) => field in value!);
 						const overlay =
 							!value?.moveView &&
@@ -1019,7 +1021,8 @@ export function files_pending_overlay_db_wrap(ctx: MutationCtx) {
 							!files_metadata_catalog_SOURCE_FIELDS.some((field) => field in value!)
 						) {
 							await Reflect.apply(write, target, args);
-							if (overlay && valueChanged) state.unknownMetadataIds.add(id as Id<"files_metadata_docs">);
+							if (overlay && valueChanged)
+								state.unknownMetadataIds.add(id as Id<"files_metadata_docs" | "files_pending_metadata_docs">);
 							return;
 						}
 						const old = await read_old(table, id);
@@ -2303,7 +2306,7 @@ export async function files_pending_overlay_db_stage_owner_fields(
 			const source = () =>
 				place.target.kind === "private"
 					? ctx.db
-							.query("files_metadata_docs")
+							.query("files_pending_metadata_docs")
 							.withIndex("by_pendingUpdate", (q) =>
 								q
 									.eq("pendingUpdateId", place.pendingUpdateId)
@@ -2320,7 +2323,7 @@ export async function files_pending_overlay_db_stage_owner_fields(
 								.eq("moveView.view", tag?.view),
 						);
 			// Source docs stay in place. These identity-only indexes keep the stored cursor short.
-			const page: PaginationResult<Doc<"files_metadata_docs">> | null =
+			const page: PaginationResult<Doc<"files_metadata_docs" | "files_pending_metadata_docs">> | null =
 				cursor.page === null && !(await source().first())
 					? null
 					: await ctx.runQuery(internal.files_move_pages.owner_source_metadata, {
@@ -2949,7 +2952,7 @@ async function db_flush_saved_node(
 		hides.length > 0 || places.length > 0 || proposal || claimant
 			? null
 			: await ctx.db
-					.query("files_plain_text_chunks")
+					.query("files_pending_plain_text_chunks")
 					.withIndex("by_organization_workspace_target_chunkIndex", (q) =>
 						q
 							.eq("organizationId", organizationId)
@@ -2964,7 +2967,7 @@ async function db_flush_saved_node(
 		hides.length > 0 || places.length > 0 || proposal || claimant || pendingChunk
 			? null
 			: await ctx.db
-					.query("files_metadata_docs")
+					.query("files_pending_metadata_docs")
 					.withIndex("by_organization_workspace_target_fieldPath", (q) =>
 						q
 							.eq("organizationId", organizationId)
@@ -3247,8 +3250,11 @@ export async function files_pending_overlay_db_flush(ctx: MutationCtx) {
 			if (doc) mark_source_write(state, "files_pending_updates", id, null, doc);
 		}
 		for (const id of unknownMetadataIds) {
-			const doc = await ctx.db.get("files_metadata_docs", id);
-			if (doc) mark_source_write(state, "files_metadata_docs", id, null, doc);
+			const table = ctx.db.normalizeId("files_pending_metadata_docs", id)
+				? "files_pending_metadata_docs"
+				: "files_metadata_docs";
+			const doc = await ctx.db.get(table, id);
+			if (doc) mark_source_write(state, table, id, null, doc);
 		}
 		for (const [key, mark] of state.targets) {
 			targets.set(key, mark);

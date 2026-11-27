@@ -384,9 +384,11 @@ export function files_move_reservations_db_note_source(
 
 const SIDE_TABLES = new Set([
 	"files_metadata_docs",
+	"files_pending_metadata_docs",
 	"files_metadata_maps",
 	"files_text_chunks",
 	"files_plain_text_chunks",
+	"files_pending_plain_text_chunks",
 	"files_yjs_snapshots",
 	"files_yjs_updates",
 	"files_yjs_docs_last_sequences",

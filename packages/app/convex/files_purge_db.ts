@@ -348,7 +348,7 @@ export async function files_purge_db_drain_node_batch(
 				)
 				.take(DRAIN_BATCH_SIZE),
 			ctx.db
-				.query("files_metadata_docs")
+				.query("files_pending_metadata_docs")
 				.withIndex("by_organization_workspace_target_fieldPath", (q) =>
 					q
 						.eq("organizationId", organizationId)
@@ -368,7 +368,7 @@ export async function files_purge_db_drain_node_batch(
 				)
 				.take(DRAIN_BATCH_SIZE),
 			ctx.db
-				.query("files_plain_text_chunks")
+				.query("files_pending_plain_text_chunks")
 				.withIndex("by_organization_workspace_target_chunkIndex", (q) =>
 					q
 						.eq("organizationId", organizationId)
@@ -394,18 +394,27 @@ export async function files_purge_db_drain_node_batch(
 				)
 				.take(DRAIN_LARGE_BATCH_SIZE),
 		]);
-	// One doc can be in both ranges of its table, so delete each id once.
-	const metadataDocIds = new Set([...metadataDocs, ...metadataTargetDocs].map((doc) => doc._id));
-	const plainTextChunkIds = new Set([...plainTextChunks, ...plainTextTargetChunks].map((doc) => doc._id));
+	// Exact chunks can still appear in both ranges.
+
 	const textChunkIds = new Set([...textChunks, ...textTargetChunks].map((doc) => doc._id));
-	for (const id of metadataDocIds) await ctx.db.delete("files_metadata_docs", id);
-	for (const id of plainTextChunkIds) await ctx.db.delete("files_plain_text_chunks", id);
+	for (const doc of metadataDocs) await ctx.db.delete("files_metadata_docs", doc._id);
+	for (const doc of metadataTargetDocs) await ctx.db.delete("files_pending_metadata_docs", doc._id);
+	for (const doc of plainTextChunks) await ctx.db.delete("files_plain_text_chunks", doc._id);
+	for (const doc of plainTextTargetChunks) await ctx.db.delete("files_pending_plain_text_chunks", doc._id);
 	for (const id of textChunkIds) await ctx.db.delete("files_text_chunks", id);
-	if (metadataDocIds.size + plainTextChunkIds.size + textChunkIds.size > 0) return { kind: "more" as const };
+	if (
+		metadataDocs.length +
+			metadataTargetDocs.length +
+			plainTextChunks.length +
+			plainTextTargetChunks.length +
+			textChunkIds.size >
+		0
+	)
+		return { kind: "more" as const };
 
 	// Discard can remove the proposal while its other copy still belongs to this file.
 	const copyFields = await ctx.db
-		.query("files_pending_metadata_docs")
+		.query("files_metadata_docs")
 		.withIndex("by_organization_workspace_target_fieldPath", (q) =>
 			q
 				.eq("organizationId", organizationId)
@@ -414,11 +423,11 @@ export async function files_purge_db_drain_node_batch(
 				.eq("target.id", nodeId),
 		)
 		.take(DRAIN_BATCH_SIZE);
-	for (const doc of copyFields) await ctx.db.delete("files_pending_metadata_docs", doc._id);
+	for (const doc of copyFields) await ctx.db.delete("files_metadata_docs", doc._id);
 	if (copyFields.length > 0) return { kind: "more" as const };
 
 	const copyText = await ctx.db
-		.query("files_pending_plain_text_chunks")
+		.query("files_plain_text_chunks")
 		.withIndex("by_organization_workspace_target_chunkIndex", (q) =>
 			q
 				.eq("organizationId", organizationId)
@@ -427,7 +436,7 @@ export async function files_purge_db_drain_node_batch(
 				.eq("target.id", nodeId),
 		)
 		.take(DRAIN_BATCH_SIZE);
-	for (const doc of copyText) await ctx.db.delete("files_pending_plain_text_chunks", doc._id);
+	for (const doc of copyText) await ctx.db.delete("files_plain_text_chunks", doc._id);
 	if (copyText.length > 0) return { kind: "more" as const };
 
 	const yjsUpdates = await ctx.db

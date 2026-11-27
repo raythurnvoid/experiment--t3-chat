@@ -221,7 +221,7 @@ async function db_stage_page(ctx: MutationCtx, args: Context, step: StageStep) {
 						q.eq("contentHeadId", logOwnerId).eq("moveView.cohortId", undefined).eq("moveView.view", undefined),
 					)
 			: null;
-	const pending_chunks = (table: "files_text_chunks" | "files_plain_text_chunks") =>
+	const pending_chunks = (table: "files_text_chunks" | "files_pending_plain_text_chunks") =>
 		ctx.db
 			.query(table)
 			.withIndex("by_pendingUpdate_chunkIndex", (q) =>
@@ -241,7 +241,7 @@ async function db_stage_page(ctx: MutationCtx, args: Context, step: StageStep) {
 							.eq("moveView.view", undefined),
 					)
 			: ctx.db
-					.query("files_metadata_docs")
+					.query("files_pending_metadata_docs")
 					.withIndex("by_pendingUpdate_fieldPath", (q) =>
 						q.eq("pendingUpdateId", proposal._id).eq("moveView.cohortId", undefined).eq("moveView.view", undefined),
 					);
@@ -260,7 +260,7 @@ async function db_stage_page(ctx: MutationCtx, args: Context, step: StageStep) {
 		// Only a saved Yjs edit copies updates.
 		else if (phase === "updates" && prepared.kind !== "saved_yjs") phase = "pending_text";
 		else if ((phase === "pending_text" || phase === "pending_plain_text") && part < 2) {
-			if (await pending_chunks(part === 0 ? "files_text_chunks" : "files_plain_text_chunks").first()) break;
+			if (await pending_chunks(part === 0 ? "files_text_chunks" : "files_pending_plain_text_chunks").first()) break;
 			part++;
 		} else if (
 			(phase === "pending_text" || phase === "pending_plain_text") &&
@@ -384,7 +384,7 @@ async function db_stage_page(ctx: MutationCtx, args: Context, step: StageStep) {
 	}
 	if (phase === "pending_text" || phase === "pending_plain_text") {
 		if (part < 2) {
-			const table = part === 0 ? "files_text_chunks" : "files_plain_text_chunks";
+			const table = part === 0 ? "files_text_chunks" : "files_pending_plain_text_chunks";
 			// Tagging removes each chunk from the untagged range, also for later reads in this mutation.
 			const rows = await pending_chunks(table).take(PAGE_SIZE);
 			for (const row of rows) await ctx.db.patch(table, row._id, { moveView: beforeTag });
@@ -428,7 +428,7 @@ async function db_stage_page(ctx: MutationCtx, args: Context, step: StageStep) {
 					chunkFlags: chunk.chunkFlags,
 					moveView: tag,
 				};
-				await ctx.db.insert("files_plain_text_chunks", {
+				await ctx.db.insert("files_pending_plain_text_chunks", {
 					...shared,
 					plainTextChunk: chunk.plainTextChunk,
 					archiveOperationId: node.archiveOperationId ?? undefined,
@@ -459,7 +459,11 @@ async function db_stage_page(ctx: MutationCtx, args: Context, step: StageStep) {
 				maximumBytesRead: 1024 * 1024,
 			});
 			for (const original of page.page) {
-				await ctx.db.patch("files_metadata_docs", original._id, { moveView: beforeTag });
+				await ctx.db.patch(
+					original.sourceKind === "pending" ? "files_pending_metadata_docs" : "files_metadata_docs",
+					original._id,
+					{ moveView: beforeTag },
+				);
 				// Frontmatter is replaced. Metadata is bounded by its per-file write contract.
 				if (
 					original.fieldPath.startsWith(files_metadata_FRONTMATTER_FIELD_PREFIX) ||
@@ -510,7 +514,10 @@ async function db_stage_page(ctx: MutationCtx, args: Context, step: StageStep) {
 			pending: afterProposal ? { proposalId: proposal._id, proposal: afterProposal, text: remainder?.text } : undefined,
 		});
 		for (const row of docs.slice(content.nextChunkIndex, content.nextChunkIndex + PAGE_SIZE))
-			await ctx.db.insert("files_metadata_docs", { ...row, moveView: tag });
+			await ctx.db.insert(row.sourceKind === "pending" ? "files_pending_metadata_docs" : "files_metadata_docs", {
+				...row,
+				moveView: tag,
+			});
 		if (content.nextChunkIndex + PAGE_SIZE < docs.length)
 			return await db_progress(ctx, content, "metadata", part, null, false, content.nextChunkIndex + PAGE_SIZE);
 		await ctx.db.patch("files_move_cohort_items", item._id, { afterProposal });

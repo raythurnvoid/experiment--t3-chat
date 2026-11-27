@@ -61,7 +61,14 @@ export async function files_search_db_create_reader(
 			: null;
 	const entries = new Map<string, files_VisibleEntry | null>();
 
-	async function resolveDocument(document: Doc<"files_metadata_docs"> | Doc<"files_plain_text_chunks">) {
+	async function resolveDocument(
+		document: Doc<
+			| "files_metadata_docs"
+			| "files_pending_metadata_docs"
+			| "files_plain_text_chunks"
+			| "files_pending_plain_text_chunks"
+		>,
+	) {
 		if (!active) return null;
 		// A pending index doc belongs to one owner. Hide it from every other member, and from callers
 		// that read without an owner overlay, such as service accounts and reserved scopes.

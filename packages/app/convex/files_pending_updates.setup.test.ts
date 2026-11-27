@@ -856,7 +856,7 @@ export async function list_pending_update_plain_text_chunks(args: {
 	pendingUpdateId: Id<"files_pending_updates">;
 }) {
 	return await args.ctx.db
-		.query("files_plain_text_chunks")
+		.query("files_pending_plain_text_chunks")
 		.withIndex("by_pendingUpdate_chunkIndex", (q) => q.eq("pendingUpdateId", args.pendingUpdateId))
 		.collect();
 }

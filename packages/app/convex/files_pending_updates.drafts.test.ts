@@ -1350,7 +1350,7 @@ describe("upsert_file_pending_update", () => {
 				throw new Error("Expected the pending update doc to exist");
 			}
 			const metadataDocs = await ctx.db
-				.query("files_metadata_docs")
+				.query("files_pending_metadata_docs")
 				.withIndex("by_pendingUpdate_fieldPath", (q) => q.eq("pendingUpdateId", row._id))
 				.collect();
 			const plainTextChunks = await list_pending_update_plain_text_chunks({ ctx, pendingUpdateId: row._id });
@@ -1403,7 +1403,7 @@ describe("upsert_file_pending_update", () => {
 				throw new Error("Expected the pending update doc to exist");
 			}
 			const metadataDocs = await ctx.db
-				.query("files_metadata_docs")
+				.query("files_pending_metadata_docs")
 				.withIndex("by_pendingUpdate_fieldPath", (q) => q.eq("pendingUpdateId", row._id))
 				.collect();
 			const plainTextChunks = await list_pending_update_plain_text_chunks({ ctx, pendingUpdateId: row._id });
@@ -2042,7 +2042,7 @@ describe("upsert_file_pending_update", () => {
 			]);
 			await Promise.all([
 				...textChunks.map((chunk) => ctx.db.delete("files_text_chunks", chunk._id)),
-				...plainTextChunks.map((chunk) => ctx.db.delete("files_plain_text_chunks", chunk._id)),
+				...plainTextChunks.map((chunk) => ctx.db.delete("files_pending_plain_text_chunks", chunk._id)),
 				ctx.db.delete("files_pending_updates", firstRow._id),
 			]);
 		});
@@ -2152,7 +2152,7 @@ describe("upsert_file_pending_update", () => {
 			]);
 			await Promise.all([
 				...textChunks.map((chunk) => ctx.db.delete("files_text_chunks", chunk._id)),
-				...plainTextChunks.map((chunk) => ctx.db.delete("files_plain_text_chunks", chunk._id)),
+				...plainTextChunks.map((chunk) => ctx.db.delete("files_pending_plain_text_chunks", chunk._id)),
 				ctx.db.delete("files_pending_updates", firstRow._id),
 			]);
 		});

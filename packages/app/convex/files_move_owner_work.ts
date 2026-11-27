@@ -840,17 +840,17 @@ async function db_stage_pending_scope(
 	const query = () =>
 		args.phase === "pending_plain"
 			? ctx.db
-					.query("files_plain_text_chunks")
+					.query("files_pending_plain_text_chunks")
 					.withIndex("by_pendingUpdate_chunkIndex", (q) =>
 						q.eq("pendingUpdateId", proposal._id).eq("moveView.cohortId", undefined).eq("moveView.view", undefined),
 					)
 			: ctx.db
-					.query("files_metadata_docs")
+					.query("files_pending_metadata_docs")
 					.withIndex("by_pendingUpdate_fieldPath", (q) =>
 						q.eq("pendingUpdateId", proposal._id).eq("moveView.cohortId", undefined).eq("moveView.view", undefined),
 					);
 	if (!(await query().first())) return Result({ _yay: { cursor: null, done: true, paged: false, parentPage: false } });
-	const page: PaginationResult<Doc<"files_plain_text_chunks"> | Doc<"files_metadata_docs">> =
+	const page: PaginationResult<Doc<"files_pending_plain_text_chunks"> | Doc<"files_pending_metadata_docs">> =
 		args.phase === "pending_plain"
 			? await ctx.runQuery(internal.files_move_pages.pending_chunks, {
 					pendingUpdateId: proposal._id,
@@ -864,9 +864,9 @@ async function db_stage_pending_scope(
 		const current = row.proposalRevision === files_pending_update_index_revision(proposal);
 		if ("fieldPath" in row) {
 			const { _id: _id, _creationTime: _time, ...fields } = row;
-			await ctx.db.patch("files_metadata_docs", row._id, { moveView: before });
+			await ctx.db.patch("files_pending_metadata_docs", row._id, { moveView: before });
 			if (current && (!item || item.afterProposal))
-				await ctx.db.insert("files_metadata_docs", {
+				await ctx.db.insert("files_pending_metadata_docs", {
 					...fields,
 					moveView: after,
 					path: path ?? row.path,
@@ -875,9 +875,9 @@ async function db_stage_pending_scope(
 				});
 		} else {
 			const { _id: _id, _creationTime: _time, ...fields } = row;
-			await ctx.db.patch("files_plain_text_chunks", row._id, { moveView: before });
+			await ctx.db.patch("files_pending_plain_text_chunks", row._id, { moveView: before });
 			if (current && (!item || item.afterProposal))
-				await ctx.db.insert("files_plain_text_chunks", {
+				await ctx.db.insert("files_pending_plain_text_chunks", {
 					...fields,
 					moveView: after,
 					archiveOperationId,

@@ -223,7 +223,7 @@ export async function files_metadata_db_write_entries(
 					fileNodeId: args.fileNode._id,
 				})
 			: await ctx.db
-					.query("files_metadata_docs")
+					.query("files_pending_metadata_docs")
 					.withIndex("by_pendingUpdate_fieldPath", (q) =>
 						q
 							.eq("pendingUpdateId", args.privateEntry.pendingUpdate._id)
@@ -233,7 +233,11 @@ export async function files_metadata_db_write_entries(
 							.lt("fieldPath", "metadata/"),
 					)
 					.collect();
-	await Promise.all(existingDocs.map((doc) => ctx.db.delete("files_metadata_docs", doc._id)));
+	await Promise.all(
+		existingDocs.map((doc) =>
+			ctx.db.delete(doc.sourceKind === "pending" ? "files_pending_metadata_docs" : "files_metadata_docs", doc._id),
+		),
+	);
 
 	const full = files_metadata_extract_entries(args.entries);
 	const extracted = files_metadata_search_values(full);
@@ -267,7 +271,7 @@ export async function files_metadata_db_write_entries(
 				};
 	await Promise.all([
 		...extracted.fields.map((fieldPath) =>
-			ctx.db.insert("files_metadata_docs", {
+			ctx.db.insert(scope.sourceKind === "pending" ? "files_pending_metadata_docs" : "files_metadata_docs", {
 				...scope,
 				fieldPath,
 				docKind: "field" as const,
@@ -281,7 +285,7 @@ export async function files_metadata_db_write_entries(
 			}),
 		),
 		...extracted.values.map((value) =>
-			ctx.db.insert("files_metadata_docs", {
+			ctx.db.insert(scope.sourceKind === "pending" ? "files_pending_metadata_docs" : "files_metadata_docs", {
 				...scope,
 				fieldPath: value.fieldPath,
 				entryIndex: entryIndexByField.get(value.fieldPath),

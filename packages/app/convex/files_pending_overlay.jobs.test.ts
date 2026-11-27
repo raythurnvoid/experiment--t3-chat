@@ -707,11 +707,12 @@ describe("files_pending_overlay flush", () => {
 		// U's targets job.
 		await test_run_with_flush(f.t, async (ctx) => {
 			const docs = await ctx.db
-				.query("files_metadata_docs")
+				.query("files_pending_metadata_docs")
 				.withIndex("by_pendingUpdate_fieldPath", (q) => q.eq("pendingUpdateId", place.pendingUpdateId))
 				.collect();
 			for (const doc of docs)
-				if (doc.searchValue === "draft") await ctx.db.patch("files_metadata_docs", doc._id, { searchValue: "done" });
+				if (doc.searchValue === "draft")
+					await ctx.db.patch("files_pending_metadata_docs", doc._id, { searchValue: "done" });
 			await ctx.db.insert(
 				"files_pending_updates",
 				proposal_doc(f.v, target(y), { pendingArchive: { fromPath: y.path, area: null, at: Date.now() } }),
@@ -1138,7 +1139,7 @@ describe("files_pending_overlay jobs", () => {
 			for (const scope of [f.u, f.v]) {
 				const pendingUpdateId = await ctx.db.insert("files_pending_updates", proposal_doc(scope, target(x), {}));
 				for (let index = 0; index < docCount; index++)
-					await ctx.db.insert("files_metadata_docs", {
+					await ctx.db.insert("files_pending_metadata_docs", {
 						organizationId: scope.organizationId,
 						workspaceId: scope.workspaceId,
 						sourceKind: "pending",
@@ -1183,7 +1184,7 @@ describe("files_pending_overlay jobs", () => {
 		).toEqual([]);
 		const metadata = await f.t.run((ctx) =>
 			ctx.db
-				.query("files_metadata_docs")
+				.query("files_pending_metadata_docs")
 				.withIndex("by_organization_workspace_target_fieldPath", (q) =>
 					q
 						.eq("organizationId", f.u.organizationId)

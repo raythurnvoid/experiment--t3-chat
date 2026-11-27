@@ -128,7 +128,7 @@ test("storage while a draft is open on the saved file", async () => {
 		const exact = (await ctx.db.query("files_text_chunks").collect())
 			.filter((doc) => doc.sourceKind === "pending")
 			.sort((a, b) => a.chunkIndex - b.chunkIndex);
-		const chunks = (await ctx.db.query("files_plain_text_chunks").collect()).filter(
+		const chunks = (await ctx.db.query("files_pending_plain_text_chunks").collect()).filter(
 			(doc) => doc.sourceKind === "pending",
 		);
 		const bodies = await Promise.all(exact.map((doc) => ctx.db.get("files_text_bodies", doc.textId!)));

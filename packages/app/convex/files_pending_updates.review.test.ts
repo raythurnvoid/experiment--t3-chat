@@ -1484,7 +1484,7 @@ describe("persist_file_pending_update_rebased_state", () => {
 			]);
 			await Promise.all([
 				...textChunks.map((chunk) => ctx.db.delete("files_text_chunks", chunk._id)),
-				...plainTextChunks.map((chunk) => ctx.db.delete("files_plain_text_chunks", chunk._id)),
+				...plainTextChunks.map((chunk) => ctx.db.delete("files_pending_plain_text_chunks", chunk._id)),
 				ctx.db.delete("files_pending_updates", pendingRow._id),
 			]);
 		});
@@ -1589,7 +1589,7 @@ describe("persist_file_pending_update_rebased_state", () => {
 			]);
 			await Promise.all([
 				...textChunks.map((chunk) => ctx.db.delete("files_text_chunks", chunk._id)),
-				...plainTextChunks.map((chunk) => ctx.db.delete("files_plain_text_chunks", chunk._id)),
+				...plainTextChunks.map((chunk) => ctx.db.delete("files_pending_plain_text_chunks", chunk._id)),
 				ctx.db.delete("files_pending_updates", firstRow._id),
 			]);
 		});

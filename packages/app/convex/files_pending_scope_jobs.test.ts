@@ -176,7 +176,7 @@ test("pending scope pages follow the latest saved path and archive state without
 		await t.run(async (ctx) => {
 			const node = (await ctx.db.get("files_nodes", nodeId))!;
 			const chunks = await ctx.db
-				.query("files_plain_text_chunks")
+				.query("files_pending_plain_text_chunks")
 				.withIndex("by_organization_workspace_target_chunkIndex", (q) =>
 					q
 						.eq("organizationId", db.organizationId)
@@ -186,7 +186,7 @@ test("pending scope pages follow the latest saved path and archive state without
 				)
 				.collect();
 			const metadata = await ctx.db
-				.query("files_metadata_docs")
+				.query("files_pending_metadata_docs")
 				.withIndex("by_organization_workspace_target_fieldPath", (q) =>
 					q
 						.eq("organizationId", db.organizationId)
@@ -218,7 +218,9 @@ test("pending scope pages follow the latest saved path and archive state without
 				(args as { pendingUpdateId: Id<"files_pending_updates"> }).pendingUpdateId !== initial.proposal!._id
 			)
 				return result;
-			const page = result as unknown as PaginationResult<Doc<"files_plain_text_chunks"> | Doc<"files_metadata_docs">>;
+			const page = result as unknown as PaginationResult<
+				Doc<"files_pending_plain_text_chunks"> | Doc<"files_pending_metadata_docs">
+			>;
 			expect(page.page.length, `${key} stage in native pages`).toBeLessThanOrEqual(8);
 			if (page.page.length > 0) scopePages[key]++;
 			for (const doc of page.page) {
@@ -247,8 +249,14 @@ test("pending scope pages follow the latest saved path and archive state without
 				if (!recordPages) return result;
 				for (const [index, call] of insert.mock.calls.entries()) {
 					const key =
-						call[0] === "files_plain_text_chunks" ? "chunks" : call[0] === "files_metadata_docs" ? "metadata" : null;
-					const fields = call[1] as Partial<Doc<"files_plain_text_chunks"> | Doc<"files_metadata_docs">>;
+						call[0] === "files_pending_plain_text_chunks"
+							? "chunks"
+							: call[0] === "files_pending_metadata_docs"
+								? "metadata"
+								: null;
+					const fields = call[1] as Partial<
+						Doc<"files_pending_plain_text_chunks"> | Doc<"files_pending_metadata_docs">
+					>;
 					if (
 						!key ||
 						fields.sourceKind !== "pending" ||

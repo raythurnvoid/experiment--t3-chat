@@ -1,4 +1,3 @@
-import { files_draft_split_paused } from "../server/files-draft-split-pause.ts";
 import { Result } from "common/errors-as-values-utils.ts";
 import type { PaginationResult, WithoutSystemFields } from "convex/server";
 import { v } from "convex/values";
@@ -269,8 +268,6 @@ async function db_begin(
 			return Result({ _yay: current._id });
 	}
 	// A repair may start after Review planning. Its paths must settle before a view is selected.
-	if (await files_draft_split_paused(ctx))
-		return Result({ _nay: { name: "repair_busy", message: "Draft edits are briefly paused. This Move will wait." } });
 	if (args.origin.kind === "review" && (await files_subtree_ops_db_find_repair(ctx, args)))
 		return Result({ _nay: { name: "repair_busy", message: "Files are still being updated. This review will wait." } });
 	const ticket = await files_index_db_ticket(ctx, {
@@ -2038,8 +2035,10 @@ async function db_cleanup_sides(ctx: MutationCtx, cohort: Doc<"files_move_cohort
 	const families = (
 		[
 			"files_metadata_docs",
+			"files_pending_metadata_docs",
 			"files_text_chunks",
 			"files_plain_text_chunks",
+			"files_pending_plain_text_chunks",
 			"files_yjs_updates",
 			"files_updated_by_docs",
 			"files_share_rows",

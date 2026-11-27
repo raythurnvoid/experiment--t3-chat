@@ -353,7 +353,7 @@ async function pending_scope_docs(
 ) {
 	return await f.t.run(async (ctx) => ({
 		plain: await ctx.db
-			.query("files_plain_text_chunks")
+			.query("files_pending_plain_text_chunks")
 			.withIndex("by_pendingUpdate_chunkIndex", (q) =>
 				q
 					.eq("pendingUpdateId", proposal._id)
@@ -362,7 +362,7 @@ async function pending_scope_docs(
 			)
 			.collect(),
 		metadata: await ctx.db
-			.query("files_metadata_docs")
+			.query("files_pending_metadata_docs")
 			.withIndex("by_pendingUpdate_fieldPath", (q) =>
 				q
 					.eq("pendingUpdateId", proposal._id)
@@ -492,7 +492,7 @@ test("public Move joins empty owner phases in one step", async () => {
 test("public Move seals unselected pending scope before the switch and keeps each branch", async () => {
 	const f = await native_pending_scope({ pauseBeforeInitialStep: true });
 	const originals = await Promise.all(f.proposals.map((proposal) => pending_scope_docs(f, proposal)));
-	const selectedChunks = new Map<Id<"files_pending_updates">, Id<"files_plain_text_chunks">[]>();
+	const selectedChunks = new Map<Id<"files_pending_updates">, Id<"files_pending_plain_text_chunks">[]>();
 	expect(
 		originals.every((docs) => docs.plain.length > 8 && docs.metadata.length > 8),
 		"native branches need several scope pages",
@@ -673,12 +673,15 @@ test("public Move tags an old pending chunk without copying it, and the drain wa
 	// An edit of a big draft leaves its old chunks for a background drain. Make one by hand.
 	const oldChunkId = await f.t.run(async (ctx) => {
 		const chunk = await ctx.db
-			.query("files_plain_text_chunks")
+			.query("files_pending_plain_text_chunks")
 			.withIndex("by_pendingUpdate_chunkIndex", (q) => q.eq("pendingUpdateId", proposal._id))
 			.first();
 		if (chunk?.sourceKind !== "pending") throw new Error("Expected a pending chunk");
 		const { _id: _id, _creationTime: _time, ...fields } = chunk;
-		return await ctx.db.insert("files_plain_text_chunks", { ...fields, proposalRevision: fields.proposalRevision - 1 });
+		return await ctx.db.insert("files_pending_plain_text_chunks", {
+			...fields,
+			proposalRevision: fields.proposalRevision - 1,
+		});
 	});
 	for (let pass = 0; pass < 1000; pass++) {
 		const cohort = (await f.t.run((ctx) => ctx.db.get("files_move_cohorts", f.cohortId)))!;
@@ -696,7 +699,7 @@ test("public Move tags an old pending chunk without copying it, and the drain wa
 		});
 		if (pass === 999) throw new Error("Pending scope did not start");
 	}
-	const read_old_chunk = () => f.t.run((ctx) => ctx.db.get("files_plain_text_chunks", oldChunkId));
+	const read_old_chunk = () => f.t.run((ctx) => ctx.db.get("files_pending_plain_text_chunks", oldChunkId));
 	expect((await read_old_chunk())?.moveView, "the Move tags the old chunk").toEqual({
 		cohortId: f.cohortId,
 		view: "before",
@@ -786,7 +789,7 @@ test("an edit of a big draft drains its old chunks while a Move holds another fi
 			)
 			.unique())!;
 		const chunks = [];
-		for (const table of ["files_text_chunks", "files_plain_text_chunks"] as const)
+		for (const table of ["files_text_chunks", "files_pending_plain_text_chunks"] as const)
 			chunks.push(
 				...(await ctx.db
 					.query(table)
@@ -967,13 +970,15 @@ test("draft expiry waits for a draft another user's Move holds only through its 
 async function insert_old_pending_docs(
 	f: Awaited<ReturnType<typeof native_pending_scope>>,
 	pendingUpdateId: Id<"files_pending_updates">,
-	counts: Partial<Record<"files_text_chunks" | "files_plain_text_chunks" | "files_metadata_docs", number>>,
+	counts: Partial<
+		Record<"files_text_chunks" | "files_pending_plain_text_chunks" | "files_pending_metadata_docs", number>
+	>,
 ) {
 	return await f.t.run(async (ctx) => {
 		const ids: string[] = [];
 		for (const [table, count] of Object.entries(counts) as [keyof typeof counts, number][]) {
 			const doc =
-				table === "files_metadata_docs"
+				table === "files_pending_metadata_docs"
 					? await ctx.db
 							.query(table)
 							.withIndex("by_pendingUpdate", (q) => q.eq("pendingUpdateId", pendingUpdateId))
@@ -1006,15 +1011,15 @@ async function read_old_pending_docs(
 	return await f.t.run(async (ctx) => {
 		const proposal = await ctx.db.get("files_pending_updates", pendingUpdateId);
 		const current = proposal && files_pending_update_index_revision(proposal);
-		const docs: Doc<"files_metadata_docs" | "files_text_chunks" | "files_plain_text_chunks">[] = [
+		const docs: Doc<"files_pending_metadata_docs" | "files_text_chunks" | "files_pending_plain_text_chunks">[] = [
 			...(await ctx.db
-				.query("files_metadata_docs")
+				.query("files_pending_metadata_docs")
 				.withIndex("by_pendingUpdate", (q) =>
 					q.eq("pendingUpdateId", pendingUpdateId).eq("moveView.cohortId", undefined).eq("moveView.view", undefined),
 				)
 				.collect()),
 		];
-		for (const table of ["files_text_chunks", "files_plain_text_chunks"] as const)
+		for (const table of ["files_text_chunks", "files_pending_plain_text_chunks"] as const)
 			docs.push(
 				...(await ctx.db
 					.query(table)
@@ -1060,7 +1065,7 @@ test("the drain removes old metadata docs of a draft while a Move holds another 
 			)
 			.unique(),
 	))!;
-	await insert_old_pending_docs(f, proposal._id, { files_metadata_docs: 3 });
+	await insert_old_pending_docs(f, proposal._id, { files_pending_metadata_docs: 3 });
 	expect(await read_old_pending_docs(f, proposal._id)).toHaveLength(3);
 
 	await f.t.mutation(internal.files_pending_updates.drain_pending_update_docs, {
@@ -1084,8 +1089,8 @@ test("after a Stop, the drain removes many old docs of a proposal the Move held"
 	// More old plain chunks than one drain page, and old docs in the tables before and after it.
 	const ids = await insert_old_pending_docs(f, proposal._id, {
 		files_text_chunks: 2,
-		files_plain_text_chunks: 600,
-		files_metadata_docs: 1,
+		files_pending_plain_text_chunks: 600,
+		files_pending_metadata_docs: 1,
 	});
 	await f.t.run((ctx) =>
 		ctx.db.patch("files_text_chunks", ids[1] as Id<"files_text_chunks">, { proposalRevision: proposal.revision + 1 }),
@@ -1261,7 +1266,7 @@ test("public Move leaves unrelated drafts under an unchanged anchor in place", a
 				metadata:
 					target.kind === "private"
 						? await ctx.db
-								.query("files_metadata_docs")
+								.query("files_pending_metadata_docs")
 								.withIndex("by_pendingUpdate_fieldPath", (q) =>
 									q
 										.eq("pendingUpdateId", proposal._id)
@@ -1783,7 +1788,7 @@ test.each([8, 9, 13])(
 				if (staged?.status === "staged") break;
 			}
 			if (cohort) {
-				expect(cohort.errorCode).toBeNull();
+				expect(cohort.errorCode, cohort.errorMessage ?? undefined).toBeNull();
 				await t.action(internal.files_move_run.run, {
 					cohortId: cohort._id,
 					step: cohort.step,

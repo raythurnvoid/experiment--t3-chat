@@ -1,6 +1,4 @@
 import type { FunctionArgs, FunctionReturnType } from "convex/server";
-import { files_draft_split_message } from "./files-draft-split-pause.ts";
-import { delay } from "../shared/async-utils.ts";
 import { internal } from "../convex/_generated/api.js";
 import type { ActionCtx } from "../convex/_generated/server.js";
 import type { Id } from "../convex/_generated/dataModel.js";
@@ -218,12 +216,7 @@ export async function files_ingestion_write(args: {
 					content.kind === "text" ? { kind: "text" as const, textKind: content.textKind } : { kind: "stored" as const },
 			};
 			// Only retry a lost reply, with the same request and attempt identity.
-			let prepared = await producer.prepare(prepareArgs).catch(() => producer.prepare(prepareArgs));
-			while (prepared._nay?.message === files_draft_split_message) {
-				await delay(5_000);
-				abortSignal?.throwIfAborted();
-				prepared = await producer.prepare(prepareArgs).catch(() => producer.prepare(prepareArgs));
-			}
+			const prepared = await producer.prepare(prepareArgs).catch(() => producer.prepare(prepareArgs));
 			if (prepared._nay) throw new Error(prepared._nay.message);
 			if (prepared._yay.kind === "completed") {
 				results.push({ status: "succeeded", file: prepared._yay.file });

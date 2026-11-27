@@ -78,6 +78,102 @@ async function run_overlay_jobs(t: ReturnType<typeof test_convex>) {
 }
 
 describe("private search", () => {
+	test("each search gets 1,024 candidates and only saved matches set searchedTop", async () => {
+		const f = await fixture();
+		const { organizationId, workspaceId, userId } = f.db;
+		const query = "windowfixture";
+		const fileNodeId = await test_run_with_flush(f.t, async (ctx) => {
+			const fileNodeId = await ctx.db.insert("files_nodes", {
+				...test_mocks.files.base(),
+				organizationId,
+				workspaceId,
+				createdBy: userId,
+				updatedBy: userId,
+				name: "saved.md",
+				kind: "file",
+				path: "/saved.md",
+				treePath: "/saved.md",
+				pathDepth: 1,
+				contentType: "text/plain",
+				textKind: "plain_text",
+				collaborationEnabled: false,
+			});
+			const saved = await db_insert_file_text_content(ctx, {
+				organizationId,
+				workspaceId,
+				nodeId: fileNodeId,
+				rootKind: "plain_text",
+				textContent: "original",
+			});
+			if (saved._nay) throw new Error(saved._nay.message);
+			return fileNodeId;
+		});
+		await f.t.run(async (ctx) => {
+			const original = await ctx.db.query("files_pending_plain_text_chunks").first();
+			const committed = await ctx.db.query("files_plain_text_chunks").first();
+			if (!original || !committed || committed.sourceKind !== "committed") throw new Error("Missing search chunks");
+			const { _id, _creationTime, ...draft } = original;
+			for (let chunkIndex = 0; chunkIndex < 1024; chunkIndex++) {
+				const fields = {
+					organizationId,
+					workspaceId,
+					chunkIndex,
+					plainTextChunk: query,
+					startIndex: 0,
+					endIndex: query.length,
+					lineStart: 1,
+					lineEnd: 1,
+					chunkFlags: 0,
+					hasChunkAbove: false,
+					hasChunkBelow: false,
+				};
+				await ctx.db.insert("files_pending_plain_text_chunks", { ...draft, ...fields });
+				await ctx.db.insert("files_plain_text_chunks", {
+					...fields,
+					sourceKind: "committed",
+					fileNodeId,
+					contentHeadId: committed.contentHeadId,
+				});
+			}
+		});
+		let cursor: string | null = null;
+		let draftFinished = false;
+		const visibleDrafts = new Set<number>();
+		for (let page = 0; page < 30; page++) {
+			const result: FunctionReturnType<typeof internal.files_nodes.text_search_files> = await f.t.query(
+				internal.files_nodes.text_search_files,
+				{
+					organizationId,
+					workspaceId,
+					userId,
+					subject: { kind: "user", userId, plugin: null },
+					query,
+					pathPrefix: "/draft",
+					cursor,
+					numItems: 100,
+				},
+			);
+			for (const hit of result.items) {
+				expect(hit.path).toBe("/draft/note.md");
+				visibleDrafts.add(hit.chunkIndex);
+			}
+			if (result.isDone) {
+				expect(draftFinished, "draft and saved windows run separately").toBe(true);
+				expect(visibleDrafts.size, "the owner sees every draft match").toBe(1024);
+				expect(result.searchedTop, "saved candidates set the top flag").toBe(true);
+				return;
+			}
+			expect(result.retrySmaller).toBe(false);
+			expect(result.searchedTop, "draft candidates never set the top flag").toBe(false);
+			cursor = result.continueCursor;
+			const position = JSON.parse(cursor);
+			if (position.sourceIndex === 1 && position.cursor === null) {
+				expect(position.read, "the saved window starts at zero").toBe(0);
+				draftFinished = true;
+			}
+		}
+		throw new Error("Search did not finish both windows");
+	});
 	test("the agent finds ready content, frontmatter, and captured metadata through private targets", async () => {
 		const f = await fixture();
 		const scope = { organizationId: f.db.organizationId, workspaceId: f.db.workspaceId, userId: f.db.userId };
@@ -237,7 +333,7 @@ describe("private search", () => {
 	test("ignores stale indexed revisions and refuses content reads before preparation finishes", async () => {
 		const f = await fixture();
 		await f.t.run(async (ctx) => {
-			for (const table of ["files_plain_text_chunks", "files_metadata_docs"] as const) {
+			for (const table of ["files_pending_plain_text_chunks", "files_pending_metadata_docs"] as const) {
 				const docs = await ctx.db.query(table).collect();
 				for (const document of docs)
 					if (document.sourceKind === "pending") {

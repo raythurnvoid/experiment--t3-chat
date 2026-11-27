@@ -95,11 +95,11 @@ test.each(["file", "workspace"] as const)(
 		const controlBefore = await read_copies(other, control);
 		const runId = await f.t.run((ctx) =>
 			ctx.db.insert("files_draft_split_runs", {
-				phase: "prepare",
-				pausedAt: null,
-				auditedAt: null,
+				phase: "audited",
+				pausedAt: 1,
+				auditedAt: 2,
 				startedAt: 1,
-				step: 4,
+				step: 10,
 				cursor: null,
 				rows: 0,
 				version: 0,
@@ -114,7 +114,7 @@ test.each(["file", "workspace"] as const)(
 		});
 		if (result._nay) throw Error(result._nay.message);
 		expect(await f.t.run((ctx) => ctx.db.get("files_pending_updates", draft.pendingUpdateId))).toBeNull();
-		expect((await read_copies(f, draft)).map(Boolean)).toEqual([false, false, true, true]);
+		expect((await read_copies(f, draft)).map(Boolean)).toEqual([true, true, false, false]);
 		if (scope === "workspace") {
 			const requestId = await f.t.run((ctx) =>
 				data_deletion_db_request(ctx, {
@@ -153,6 +153,6 @@ test.each(["file", "workspace"] as const)(
 			null,
 		]);
 		expect(await read_copies(other, control), "the other file keeps both copies").toEqual(controlBefore);
-		expect((await f.t.run((ctx) => ctx.db.get("files_draft_split_runs", runId)))?.step).toBe(4);
+		expect((await f.t.run((ctx) => ctx.db.get("files_draft_split_runs", runId)))?.step).toBe(10);
 	},
 );

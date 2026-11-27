@@ -15,7 +15,6 @@ import { files_pending_overlay_db_flush, files_pending_overlay_db_wrap } from ".
 import { files_move_reservations_db_wrap } from "../server/files-move-reservations.ts";
 import { files_access_version_db_wrap } from "../server/files-access-version.ts";
 import { files_content_heads_db_wrap } from "../server/files-content-heads.ts";
-import { files_draft_split_db } from "../server/files-draft-split-pause.ts";
 
 /**
  * One customization for both builders. It captures writes to the pending overlay's source tables
@@ -24,7 +23,7 @@ import { files_draft_split_db } from "../server/files-draft-split-pause.ts";
 const customization = {
 	args: {},
 	input: async (ctx: MutationCtx) => {
-		const content = files_content_heads_db_wrap({ ...ctx, db: files_draft_split_db(ctx) });
+		const content = files_content_heads_db_wrap(ctx);
 		const access = files_access_version_db_wrap({ ...ctx, db: content.db });
 		const guarded = files_move_reservations_db_wrap({ ...ctx, runMutation: content.runMutation, db: access.db });
 		const wrapped = files_pending_overlay_db_wrap({ ...ctx, ...guarded });
@@ -43,3 +42,6 @@ const customization = {
 export const mutation = customMutation(raw_mutation, customization);
 
 export const internalMutation = customMutation(raw_internal_mutation, customization);
+
+// Retiring unserved copies must not schedule overlay jobs or change the saved catalog.
+export const retireDraftCopiesMutation = raw_internal_mutation;

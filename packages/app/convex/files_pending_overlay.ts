@@ -1,5 +1,4 @@
 import { files_metadata_typed_fields } from "../server/files-metadata-index.ts";
-import { files_draft_split_paused } from "../server/files-draft-split-pause.ts";
 // Jobs of the pending overlay (`server/files-pending-overlay.ts`): the work a flush cannot do in
 // the writer's transaction. Each job has one task doc per (kind, key) in
 // `files_pending_overlay_jobs`. A job reads its cursor from the doc, recomputes a page of targets
@@ -199,8 +198,8 @@ function job_phases(job: PagedJob) {
 				"files_pending_hides",
 				"files_pending_places",
 				"files_pending_places",
-				"files_plain_text_chunks",
-				"files_metadata_docs",
+				"files_pending_plain_text_chunks",
+				"files_pending_metadata_docs",
 				"files_pending_type_entries",
 			] as const;
 		case "parent":
@@ -233,7 +232,7 @@ async function db_job_page(ctx: MutationCtx, job: PagedJob, cursor: JobCursor) {
 				.paginate(paginationOpts);
 		if (cursor.phase === 4)
 			return await ctx.db
-				.query("files_plain_text_chunks")
+				.query("files_pending_plain_text_chunks")
 				.withIndex("by_organization_workspace_target_chunkIndex", (q) =>
 					q
 						.eq("organizationId", job.organizationId)
@@ -261,7 +260,7 @@ async function db_job_page(ctx: MutationCtx, job: PagedJob, cursor: JobCursor) {
 				return { page: [], continueCursor: null, isDone: proposals.isDone && !cursor.proposalId };
 			}
 			const page = await ctx.db
-				.query("files_metadata_docs")
+				.query("files_pending_metadata_docs")
 				.withIndex("by_pendingUpdate", (q) =>
 					q.eq("pendingUpdateId", proposalId).eq("moveView.cohortId", undefined).eq("moveView.view", undefined),
 				)
@@ -421,8 +420,8 @@ async function job_mark_doc(
 		| Doc<"files_pending_places">
 		| Doc<"files_pending_type_entries">
 		| Doc<"files_pending_nodes">
-		| Doc<"files_plain_text_chunks">
-		| Doc<"files_metadata_docs">,
+		| Doc<"files_pending_plain_text_chunks">
+		| Doc<"files_pending_metadata_docs">,
 ) {
 	if (doc.organizationId !== job.organizationId || doc.workspaceId !== job.workspaceId) return;
 	if ("plainTextChunk" in doc || "fieldPath" in doc) {
@@ -433,13 +432,13 @@ async function job_mark_doc(
 		// Scope is not part of either source index, so these patches keep the page cursor valid.
 		if ("plainTextChunk" in doc) {
 			if (doc.archiveOperationId !== archiveOperationId)
-				await ctx.db.patch("files_plain_text_chunks", doc._id, { archiveOperationId });
+				await ctx.db.patch("files_pending_plain_text_chunks", doc._id, { archiveOperationId });
 		} else if (
 			doc.path !== node.path ||
 			doc.treePath !== node.treePath ||
 			doc.archiveOperationId !== archiveOperationId
 		)
-			await ctx.db.patch("files_metadata_docs", doc._id, {
+			await ctx.db.patch("files_pending_metadata_docs", doc._id, {
 				path: node.path,
 				treePath: node.treePath,
 				archiveOperationId,
@@ -475,7 +474,7 @@ async function db_pending_metadata_docs(db: QueryCtx["db"], pendingUpdateId: Id<
 	const pendingUpdate = await db.get("files_pending_updates", pendingUpdateId);
 	if (!pendingUpdate) return [];
 	const docs = await db
-		.query("files_metadata_docs")
+		.query("files_pending_metadata_docs")
 		.withIndex("by_pendingUpdate_fieldPath", (q) =>
 			q.eq("pendingUpdateId", pendingUpdateId).eq("moveView.cohortId", undefined).eq("moveView.view", undefined),
 		)
@@ -887,15 +886,6 @@ export const run_job = internalMutation({
 		// same; then both runs go on, which is safe because all writes are diffed.
 		if (!job || job.blockedByCohortId || job.nextAttemptAt > Date.now() || args.nextAttemptAt !== job.nextAttemptAt)
 			return null;
-		if (await files_draft_split_paused(ctx)) {
-			const nextAttemptAt = Date.now() + 5_000;
-			const scheduledFunctionId = await ctx.scheduler.runAt(nextAttemptAt, internal.files_pending_overlay.run_job, {
-				...args,
-				nextAttemptAt,
-			});
-			await ctx.db.patch("files_pending_overlay_jobs", job._id, { nextAttemptAt, scheduledFunctionId });
-			return null;
-		}
 		if (job.kind === "saved_scope") {
 			await db_run_saved_scope_job(ctx, job);
 			return null;
@@ -1035,9 +1025,7 @@ export const run_job = internalMutation({
 									? { kind: "private" as const, id: doc._id }
 									: "target" in doc
 										? doc.target
-										: "fileNodeId" in doc
-											? { kind: "saved" as const, id: doc.fileNodeId }
-											: null;
+										: null;
 					if (!target) throw should_never_happen("Overlay job doc has no target", { jobId: job._id, docId: doc._id });
 					blockedByCohortId = await target_cohort(target);
 					if (blockedByCohortId) break;

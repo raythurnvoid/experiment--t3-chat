@@ -1179,14 +1179,8 @@ describe("restore_snapshot_r2", () => {
 							.query("files_text_chunks")
 							.filter((q) => q.neq(q.field("pendingUpdateId"), undefined))
 							.collect(),
-						ctx.db
-							.query("files_plain_text_chunks")
-							.filter((q) => q.neq(q.field("pendingUpdateId"), undefined))
-							.collect(),
-						ctx.db
-							.query("files_metadata_docs")
-							.filter((q) => q.eq(q.field("sourceKind"), "pending"))
-							.collect(),
+						ctx.db.query("files_pending_plain_text_chunks").collect(),
+						ctx.db.query("files_pending_metadata_docs").collect(),
 					]);
 					return { pending, states, pages, expiryChecks, chunks, searchChunks, metadata };
 				});
@@ -1825,11 +1819,11 @@ describe("accept_file_pending_replacement", () => {
 							.withIndex("by_pendingUpdate_chunkIndex", (q) => q.eq("pendingUpdateId", pending._id))
 							.collect(),
 						searchChunks: await ctx.db
-							.query("files_plain_text_chunks")
+							.query("files_pending_plain_text_chunks")
 							.withIndex("by_pendingUpdate_chunkIndex", (q) => q.eq("pendingUpdateId", pending._id))
 							.collect(),
 						metadata: await ctx.db
-							.query("files_metadata_docs")
+							.query("files_pending_metadata_docs")
 							.withIndex("by_pendingUpdate", (q) => q.eq("pendingUpdateId", pending._id))
 							.collect(),
 						expiryChecks: await ctx.db

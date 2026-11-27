@@ -30,8 +30,8 @@ Use these source examples:
 
 Schema comments should name the concrete docs and why the table exists:
 
-- `files_plain_text_chunks` docs support full-text search and pending/committed overlay; `files_search_chunks` no longer exists.
-- `files_text_chunks` docs support exact text reads and regex scans for both committed and pending content; the old pending-only chunk table no longer exists.
+- Full-text search and single-file `textgrep` use `files_plain_text_chunks` for saved files and `files_pending_plain_text_chunks` for drafts.
+- Exact text reads and `grep` use `files_text_chunks` and its bodies for both saved files and drafts.
 - `files_metadata_docs` field docs support field-existence search.
 - `files_metadata_docs` value docs support primitive value search.
 
@@ -47,7 +47,7 @@ Convex rejects values close to 1 MiB, so large binary state never travels or sto
 
 ## Search Chunks
 
-- Full-text search reads offsets from `files_plain_text_chunks`. Check access and visibility before loading the original Markdown.
+- Read saved search offsets from `files_plain_text_chunks` and draft search offsets from `files_pending_plain_text_chunks`. Check access and visibility before loading the original Markdown.
 - Seek into `files_text_chunks` and read the bodies through `textId`. A snippet can span pages.
 - For a saved hit, use its content head. For a draft, bind its proposal, effective revision and Move view.
 - Keep invariant error metadata structured and never log chunk text or document bodies.

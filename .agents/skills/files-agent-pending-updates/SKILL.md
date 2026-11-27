@@ -424,7 +424,7 @@ The digest is two FNV-1a 32-bit passes joined as hex (`files_pending_update_yjs_
 
 Unified exact text chunk table:
 
-All three index tables below use strict committed/pending variants. Committed docs require a real `fileNodeId` and may carry `yjsSequence`. Pending docs require real tenant IDs, `target`, `userId`, `pendingUpdateId`, and `proposalRevision`; they have no saved `fileNodeId`. Saved move and cleanup helpers query both the committed file index and the pending target index. Retained draft indexes stay visible to their owner under current access and the current proposal index revision. Review replaces them when it prepares the draft.
+Five tables serve these reads. Saved files and drafts share `files_text_chunks` for exact text. Each has a separate table for full-text search and a separate table for metadata. Saved docs require `fileNodeId` and may carry `yjsSequence`. Draft docs require tenant IDs, `target`, `userId`, `pendingUpdateId`, and `proposalRevision`. Move and cleanup helpers use the saved file index and the draft target index. The caller can read retained draft entries while access and the indexed revision still match. Review replaces those entries when it prepares the draft.
 
 - `files_text_chunks`
   - `organizationId`
@@ -438,9 +438,9 @@ All three index tables below use strict committed/pending variants. Committed do
   - `startIndex` / `endIndex` / `lineStart` / `lineEnd` / `chunkFlags`
   - committed yjs-sequence indexes and pending-update indexes for exact reads and regex scans
 
-Unified full-text search table:
+Saved and draft full-text search tables:
 
-- `files_plain_text_chunks`
+- `files_plain_text_chunks` for saved rows and `files_pending_plain_text_chunks` for draft rows
   - `organizationId`
   - `workspaceId`
   - committed `fileNodeId` or pending `target`
@@ -452,15 +452,16 @@ Unified full-text search table:
   - `plainTextChunk`
   - `startIndex` / `endIndex` / `lineStart` / `lineEnd` / `chunkFlags`
   - `hasChunkAbove` / `hasChunkBelow`
-  - search index `search_by_plainTextChunk` (filter fields `organizationId`, `workspaceId`, `archiveOperationId`, `sourceKind`, `userId`; committed chunks have no `userId`)
+  - each search index filters by tenant, Move view and archive state. Draft search also filters by user.
   - committed replacement, pending replacement, and scope patching indexes
 
-Full-text search checks access and visibility first. It gets the path from the file or draft. It reads the original Markdown between the hit's start and end offsets, including text on the next page when needed. Saved hits use their saved content head. Draft hits use the proposal, its effective revision and the visible Move view. Plain-text regex search reads line numbers from `files_plain_text_chunks`.
+Saved and draft searches each rank their own rows. Each keeps its 1,024-hit window. Exact relevance order can change. Search checks access and visibility first. It gets the path from the file or draft. It reads the original Markdown between the hit's start and end offsets, including text on the next page when needed. Saved hits use their saved content head. Draft hits use the proposal, its effective revision and the visible Move view. Plain-text regex search reads line numbers from its saved or draft search table.
 
-Unified Markdown frontmatter metadata docs:
+**Known limit.** After an edit to a draft over about 150 KB, stale rows can fill the draft search window and hide a current hit for a few seconds while cleanup runs.
 
-- `files_metadata_docs`
-  - one table for committed and pending indexed metadata docs
+Markdown frontmatter metadata docs:
+
+- `files_metadata_docs` for saved fields and `files_pending_metadata_docs` for draft fields
   - field docs use `docKind: "field"` and support existence search, including fields whose value is an object, array, unsupported value, or otherwise only searchable by existence
   - value docs use `docKind: "value"` and support one searchable primitive value per field value
   - `organizationId`
@@ -825,7 +826,7 @@ The pending overlay is a set of derived tables. They copy what each user's draft
 - `files_pending_overlay_jobs`: one task doc per job, with one scheduled run. A 15-minute cron restarts late tasks.
 - `files_pending_overlay_resolve_work`: unfinished resolver frames for one target and owner view. The existing counted job owns this work until it resolves and clears its frames. It never stores a copy of an owner's saved files.
 
-**The flush rule.** Every mutation imports `mutation` or `internalMutation` from `convex/functions.ts`. That wrapper captures writes to the source tables (`files_nodes`, `files_pending_updates`, `files_pending_nodes`, `files_pending_node_publish_receipts`, `files_metadata_docs`, `access_control_permission_grants`) and flushes once at the end, in the same transaction. The same flush keeps the share rows (`files_share_rows`) true: only file grants and scope roots (restricted or extended) change them (see "Share rows" in `../access-control/SKILL.md`). Every flush call also inserts the metadata catalog's deltas for the committed metadata writes since the last call, tagged Move docs included, and clears them (see "Catalog" in `../file-metadata/SKILL.md`). Derived writes are diffed, so an unchanged doc is not written. The flush, its jobs, data deletion and fenced cohort staging write derived tables. Cohort workers build both owner views before publication. Owner path work uses a bounded inline step and jobs; job-updated docs can lag a few seconds. In tests, `t.run` is raw: seed drafts with `test_run_with_flush` from `convex/setup.test.ts`.
+**The flush rule.** Every mutation imports `mutation` or `internalMutation` from `convex/functions.ts`. That wrapper captures writes to the source tables (`files_nodes`, `files_pending_updates`, `files_pending_nodes`, `files_pending_node_publish_receipts`, `files_metadata_docs`, `files_pending_metadata_docs`, `access_control_permission_grants`) and flushes once at the end, in the same transaction. The same flush keeps the share rows (`files_share_rows`) true: only file grants and scope roots (restricted or extended) change them (see "Share rows" in `../access-control/SKILL.md`). Every flush call also inserts the metadata catalog's deltas for the committed metadata writes since the last call, tagged Move docs included, and clears them (see "Catalog" in `../file-metadata/SKILL.md`). Derived writes are diffed, so an unchanged doc is not written. The flush, its jobs, data deletion and fenced cohort staging write derived tables. Cohort workers build both owner views before publication. Owner path work uses a bounded inline step and jobs; job-updated docs can lag a few seconds. In tests, `t.run` is raw: seed drafts with `test_run_with_flush` from `convex/setup.test.ts`.
 
 **Saved place refresh.** Content-only Save, version Restore and saved metadata writes queue one `saved_places` job per saved file. They do not collect or invalidate every owner's private place. Copied dates used by the moving user's agent `ls -t`, `ls -l` and `find -mmin` / `-mtime`, and copied values used by metadata search, may lag until that job runs. The normal Files directory's Modified sort reads saved docs directly.
 
@@ -965,7 +966,7 @@ replay require that root to stay active; cleanup moves it to Trash before deleti
 - Use the shape-aware dispatchers (`files_yjs_doc_get_text` / `files_yjs_doc_update_from_text`). Read retained branches with `content.rootKind`, then write in the current node shape. ProseMirror-specific work belongs inside the rich-text dispatcher.
 - AI reads use the current user's retained `unstaged` branch, even after Save, Restore, replacement, or a history change makes its base stale. Reads use its own `content.rootKind` and do not prepare it. Current file access still applies. Review or the next agent write must prepare it before stale content can be saved.
 - Only content-bearing docs own pending exact-text chunks, plain-text search chunks, and metadata docs. Content insert, `unstaged` text replacement, deletion, save, and expiry keep those docs in sync with the pending update doc; staged-only changes reuse them.
-- Bash `search` (`text_search_files`) uses one Convex full-text search query against `files_plain_text_chunks` with Convex native cursor pagination, and renders directly from those docs without hydrating linked exact-text chunks. It filters pending chunks to the acting user and current proposal index revision. A ready content draft hides saved text for that owner, even when its base is stale. Other users' drafts stay private. Pending-first ordering is not an invariant.
+- Bash `search` (`text_search_files`) pages the saved and draft full-text indexes separately. It checks file access and draft visibility before reading the exact text for each snippet. Draft hits must belong to the acting user and the current proposal revision. A ready content draft hides saved text for that owner, even when its base is stale. Relevance order can change.
 - Bash `meta search` runs `files_pending_overlay_list` in its metadata mode. It merges several indexed streams into one page: saved metadata docs, the user's draft places, the frontmatter of the user's text drafts, and, under a folder, folders moved in by a draft. It filters pending metadata to the acting user. A ready content draft supplies that owner's frontmatter even when stale; user-written `metadata.*` stays saved. Multi-predicate AND/OR is intentionally outside the command and should be composed by shell tools over path output.
   `exists` and `eq` merge by the owner's path. Before seeking a saved range, turn that path back into
   the saved folder's path. Keep the later matches visible while a Move owns the workspace view.

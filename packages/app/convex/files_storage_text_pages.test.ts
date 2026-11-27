@@ -48,9 +48,11 @@ test("a draft snippet reads only its current revision", async () => {
 	});
 	if (pending._nay) throw new Error(pending._nay.message);
 	const hit = await t.run(async (ctx) => {
-		const row = (await ctx.db.query("files_plain_text_chunks").collect()).find((row) => row.sourceKind === "pending");
+		const row = (await ctx.db.query("files_pending_plain_text_chunks").collect()).find(
+			(row) => row.sourceKind === "pending",
+		);
 		if (row?.sourceKind !== "pending") throw new Error("Expected a draft hit");
-		await ctx.db.patch("files_plain_text_chunks", row._id, { startIndex: 2, endIndex: 8 });
+		await ctx.db.patch("files_pending_plain_text_chunks", row._id, { startIndex: 2, endIndex: 8 });
 		return row;
 	});
 	const raw = "**ol\r\nd**";
@@ -176,14 +178,13 @@ test("a draft drain bounds the bodies behind its headers across stale revisions"
 				});
 			if (revision === 1) {
 				const original = (await ctx.db
-					.query("files_plain_text_chunks")
+					.query("files_pending_plain_text_chunks")
 					.withIndex("by_pendingUpdate_chunkIndex", (q) => q.eq("pendingUpdateId", draft._id))
 					.unique())!;
-				if (original.sourceKind !== "pending") throw Error("Expected a draft search hit");
 				const { _id, _creationTime, ...fields } = original;
 				// Together with the current hit, search has exactly one inline page and needs no job.
 				for (const { textChunk, ...chunk } of files_chunk_plain_text(old).slice(0, 127))
-					await ctx.db.insert("files_plain_text_chunks", { ...fields, ...chunk, proposalRevision: revision });
+					await ctx.db.insert("files_pending_plain_text_chunks", { ...fields, ...chunk, proposalRevision: revision });
 			}
 		});
 	let editRead = 0;

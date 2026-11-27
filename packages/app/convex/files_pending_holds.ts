@@ -9,11 +9,6 @@ import schema from "./schema.ts";
 import { activities_db_require_by_source_id, activities_is_active } from "./activities_db.ts";
 import { should_never_happen } from "../shared/shared-utils.ts";
 import { files_move_reservations_db_pause_worker } from "../server/files-move-reservations.ts";
-import {
-	files_draft_split_db_reopen,
-	files_draft_split_paused,
-	files_draft_split_PAUSE_MS,
-} from "../server/files-draft-split-pause.ts";
 
 const HOLD_BATCH_SIZE = 32;
 const SOURCE_HOLD_READ_LIMIT = 8;
@@ -361,10 +356,6 @@ export const release_producer = internalMutation({
 	args: { producer: doc(schema, "files_pending_holds").fields.producer },
 	returns: v.null(),
 	handler: async (ctx, args) => {
-		if (await files_draft_split_paused(ctx)) {
-			await ctx.scheduler.runAfter(5_000, internal.files_pending_holds.release_producer, args);
-			return null;
-		}
 		const producer = await db_get_producer(ctx, args.producer);
 		if (producer && activities_is_active(producer.activity.status)) return null;
 		const released = await files_pending_holds_db_release_producer_batch(ctx, args);
@@ -381,15 +372,6 @@ export const recover = internalMutation({
 	args: { cursor: v.optional(v.union(v.string(), v.null())) },
 	returns: v.null(),
 	handler: async (ctx, args) => {
-		const run = await ctx.db.query("files_draft_split_runs").unique();
-		if (run && run.phase !== "prepare") {
-			if (run.pausedAt !== null && Date.now() >= run.pausedAt + files_draft_split_PAUSE_MS) {
-				await files_draft_split_db_reopen(ctx, run);
-				return null;
-			}
-			await ctx.scheduler.runAfter(5_000, internal.files_pending_holds.recover, args);
-			return null;
-		}
 		const page = await ctx.db
 			.query("files_pending_holds")
 			.paginate({ cursor: args.cursor ?? null, numItems: HOLD_BATCH_SIZE });

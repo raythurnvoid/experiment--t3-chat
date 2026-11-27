@@ -498,7 +498,7 @@ test("text_search_files searches pending unstaged content instead of stale commi
 			.first();
 		if (!pendingDoc) throw new Error("Expected pending doc");
 		const plainTextChunk = await ctx.db
-			.query("files_plain_text_chunks")
+			.query("files_pending_plain_text_chunks")
 			.withIndex("by_pendingUpdate_chunkIndex", (q) =>
 				q
 					.eq("pendingUpdateId", pendingDoc._id)

@@ -46,13 +46,13 @@ async function read_sibling(
 			)
 			.unique(),
 		plain: await ctx.db
-			.query("files_plain_text_chunks")
+			.query("files_pending_plain_text_chunks")
 			.withIndex("by_pendingUpdate_chunkIndex", (q) =>
 				q.eq("pendingUpdateId", proposal._id).eq("moveView.cohortId", view?.cohortId).eq("moveView.view", view?.view),
 			)
 			.collect(),
 		metadata: await ctx.db
-			.query("files_metadata_docs")
+			.query("files_pending_metadata_docs")
 			.withIndex("by_pendingUpdate_fieldPath", (q) =>
 				q.eq("pendingUpdateId", proposal._id).eq("moveView.cohortId", view?.cohortId).eq("moveView.view", view?.view),
 			)
@@ -60,7 +60,10 @@ async function read_sibling(
 	};
 }
 
-function side_payload(rows: Array<Doc<"files_plain_text_chunks"> | Doc<"files_metadata_docs">>, path?: string) {
+function side_payload(
+	rows: Array<Doc<"files_pending_plain_text_chunks"> | Doc<"files_pending_metadata_docs">>,
+	path?: string,
+) {
 	// Save updates metadata paths while keeping the same pending content and values.
 	return rows.map(({ _id: _id, _creationTime: _created, moveView: _view, ...row }) =>
 		path === undefined || !("treePath" in row) ? row : { ...row, path, treePath: path },

@@ -63,11 +63,11 @@ test.each([false, true])("account deletion erases the private copies (already di
 		const run = discarded
 			? await t.run((ctx) =>
 					ctx.db.insert("files_draft_split_runs", {
-						phase: "prepare",
-						pausedAt: null,
-						auditedAt: null,
+						phase: "audited",
+						pausedAt: 1,
+						auditedAt: 2,
 						startedAt: 1,
-						step: 4,
+						step: 10,
 						cursor: null,
 						rows: 0,
 						version: 0,
@@ -85,7 +85,7 @@ test.each([false, true])("account deletion erases the private copies (already di
 			});
 			if (result._nay) throw Error(result._nay.message);
 			expect(await t.run((ctx) => ctx.db.get("files_pending_updates", f.pendingUpdateId))).toBeNull();
-			expect(await t.run((ctx) => ctx.db.get("files_pending_plain_text_chunks", f.newText))).not.toBeNull();
+			expect(await t.run((ctx) => ctx.db.get("files_plain_text_chunks", f.oldText))).not.toBeNull();
 		}
 		const requestId = await t.mutation(internal.data_deletion.init_user_deletion, { userId: f.userId });
 		if (!requestId) throw Error("Missing account deletion request");
@@ -118,7 +118,7 @@ test.each([false, true])("account deletion erases the private copies (already di
 			expect(done, "a discarded proposal keeps account deletion queued until retirement").toBe(false);
 			expect(await t.run((ctx) => ctx.db.get("data_deletion_requests", requestId))).not.toBeNull();
 			for (let i = 0; i < 20; i++) {
-				const page = await t.mutation(internal.files_draft_split.discard_stage, { id: run });
+				const page = await t.mutation(internal.files_draft_split_cleanup.strip, { id: run });
 				if (page.done) break;
 			}
 			expect(await t.run((ctx) => ctx.db.get("files_draft_split_runs", run))).toBeNull();

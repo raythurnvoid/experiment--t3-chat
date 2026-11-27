@@ -32,19 +32,21 @@ async function draft(f: Fixture, path: string) {
 	);
 	await f.t.run(async (ctx) => {
 		const text = await ctx.db
-			.query("files_plain_text_chunks")
+			.query("files_pending_plain_text_chunks")
 			.withIndex("by_pendingUpdate_chunkIndex", (q) => q.eq("pendingUpdateId", made.pendingUpdateId))
 			.first();
 		const field = await ctx.db
-			.query("files_metadata_docs")
+			.query("files_pending_metadata_docs")
 			.withIndex("by_pendingUpdate", (q) => q.eq("pendingUpdateId", made.pendingUpdateId))
 			.first();
 		if (text?.sourceKind !== "pending" || field?.sourceKind !== "pending")
 			throw Error("Missing private text or metadata");
 		const { _id: textId, _creationTime: textCreated, ...body } = text;
 		const { _id: fieldId, _creationTime: fieldCreated, ...meta } = field;
-		await ctx.db.insert("files_pending_plain_text_chunks", { ...body, legacyId: textId });
-		await ctx.db.insert("files_pending_metadata_docs", { ...meta, legacyId: fieldId });
+		const { legacyId: textSource, ...plain } = body;
+		const { legacyId: fieldSource, ...value } = meta;
+		await ctx.db.insert("files_plain_text_chunks", plain);
+		await ctx.db.insert("files_metadata_docs", value);
 		// Publish can leave older revisions for its background drain.
 		const exact = await ctx.db
 			.query("files_text_chunks")
@@ -61,8 +63,12 @@ async function draft(f: Fixture, path: string) {
 			});
 		}
 		for (let i = 1; i <= 132; i++) {
-			await ctx.db.insert("files_plain_text_chunks", { ...body, chunkIndex: i, proposalRevision: 0 });
-			await ctx.db.insert("files_metadata_docs", { ...meta, fieldPath: "frontmatter.old" + i, proposalRevision: 0 });
+			await ctx.db.insert("files_pending_plain_text_chunks", { ...body, chunkIndex: i, proposalRevision: 0 });
+			await ctx.db.insert("files_pending_metadata_docs", {
+				...meta,
+				fieldPath: "frontmatter.old" + i,
+				proposalRevision: 0,
+			});
 		}
 	});
 	return made;
@@ -252,11 +258,11 @@ test("purge resumes its folder page after Discard cleanup removes a later child"
 	if (!goneProposal) throw Error("Expected a folder proposal");
 	await f.t.run(async (ctx) => {
 		const row = await ctx.db
-			.query("files_metadata_docs")
+			.query("files_pending_metadata_docs")
 			.withIndex("by_pendingUpdate", (q) => q.eq("pendingUpdateId", kept.pendingUpdateId))
 			.first();
 		if (!row || row.sourceKind !== "pending") throw Error("Expected private properties");
-		const { _id, _creationTime, ...value } = row;
+		const { _id, _creationTime, legacyId, ...value } = row;
 		const field = {
 			...value,
 			target: gone,
@@ -311,34 +317,4 @@ test("purge resumes its folder page after Discard cleanup removes a later child"
 		false,
 	);
 	expect(await remaining(f, kept.pendingUpdateId)).toEqual(keptBefore);
-});
-
-test("the bridge waits for an older private drain after its parent identity is gone", async () => {
-	const f = await fixture();
-	const item = await create_private_text_for_test(
-		{ path: "/legacy.md", staged: "private bytes" },
-		{ t: f.t, membershipId: f.db.membershipId },
-	);
-	const closed = await f.asOwner.mutation(api.files_pending_updates.discard_file_pending_update, {
-		membershipId: f.db.membershipId,
-		target: item.target,
-		pendingUpdateId: item.pendingUpdateId,
-		reviewedRevision: item.proposal.revision,
-	});
-	if (closed._nay) throw Error(closed._nay.message);
-	// The earlier worker could reclaim this identity before its queued index drain ran.
-	await f.t.run((ctx) => ctx.db.delete("files_pending_nodes", item.target.id));
-	const id = await f.t.mutation(internal.files_draft_split.begin, {});
-	await expect(f.t.mutation(internal.files_draft_split.page, { id, step: 0, cursor: null })).rejects.toThrow(
-		"Wait for the old draft index cleanup",
-	);
-	expect(await f.t.run((ctx) => ctx.db.query("files_pending_plain_text_chunks").first())).toBeNull();
-	expect(
-		await f.t.run((ctx) =>
-			ctx.db
-				.query("files_plain_text_chunks")
-				.withIndex("by_pendingUpdate_chunkIndex", (q) => q.eq("pendingUpdateId", item.pendingUpdateId))
-				.first(),
-		),
-	).toBeTruthy();
 });

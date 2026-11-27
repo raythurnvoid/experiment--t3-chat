@@ -1472,7 +1472,7 @@ describe("resolve_conflicts", () => {
 			pages: before.pages,
 		});
 		await t.run(async (ctx) => {
-			for (const table of ["files_text_chunks", "files_plain_text_chunks"] as const) {
+			for (const table of ["files_text_chunks", "files_pending_plain_text_chunks"] as const) {
 				expect(
 					await ctx.db
 						.query(table)

@@ -22,6 +22,10 @@ import type { files_pending_updates_CohortContentContext } from "./files_pending
  * An expiry batch can remove eight drafts. Keep room for the exact bodies, search rows and metadata.
  */
 const INLINE_EXACT_DELETE_LIMIT = 8;
+/**
+ * TODO: Above about 150 KB, stale rows can fill the 1,024-match window and hide a current hit
+ * until cleanup finishes. Test transaction limits before deleting all search rows during an edit.
+ */
 const INLINE_CHUNK_DELETE_LIMIT = 128;
 
 /**
@@ -40,7 +44,7 @@ export async function files_pending_update_db_delete_chunks(
 			)
 			.take(INLINE_EXACT_DELETE_LIMIT + 1),
 		ctx.db
-			.query("files_plain_text_chunks")
+			.query("files_pending_plain_text_chunks")
 			.withIndex("by_pendingUpdate_chunkIndex", (q) =>
 				q.eq("pendingUpdateId", args.pendingUpdateId).eq("moveView.cohortId", undefined).eq("moveView.view", undefined),
 			)
@@ -49,13 +53,13 @@ export async function files_pending_update_db_delete_chunks(
 	// The Move guard would read each doc again before its delete.
 	for (const [table, docs] of [
 		["files_text_chunks", textChunks],
-		["files_plain_text_chunks", plainTextChunks],
+		["files_pending_plain_text_chunks", plainTextChunks],
 	] as const)
 		for (const doc of docs) files_move_reservations_db_note_source(ctx.db, { table, id: doc._id, old: doc });
 	await Promise.all([
 		...plainTextChunks
 			.slice(0, INLINE_CHUNK_DELETE_LIMIT)
-			.map((chunk) => ctx.db.delete("files_plain_text_chunks", chunk._id)),
+			.map((chunk) => ctx.db.delete("files_pending_plain_text_chunks", chunk._id)),
 		...textChunks.slice(0, INLINE_EXACT_DELETE_LIMIT).map((chunk) => ctx.db.delete("files_text_chunks", chunk._id)),
 		// Metadata docs are bounded by the per-file metadata caps, so they all go here.
 		files_metadata_db_delete_pending(ctx, args),

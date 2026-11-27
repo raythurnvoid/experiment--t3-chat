@@ -399,14 +399,16 @@ async function db_cleanup_part_page(
 	const kind = Math.floor(part / 2);
 	const view = part % 2 === 0 ? "before" : "after";
 	const remove = mode === "finish" ? view === "before" : view === "after";
-	const table =
-		kind === 0 || kind === 4
-			? "files_text_chunks"
-			: kind === 1 || kind === 5
-				? "files_plain_text_chunks"
-				: kind === 2
-					? "files_yjs_updates"
-					: "files_metadata_docs";
+	const tables = [
+		"files_text_chunks",
+		"files_plain_text_chunks",
+		"files_yjs_updates",
+		"files_metadata_docs",
+		"files_text_chunks",
+		"files_pending_plain_text_chunks",
+		"files_pending_metadata_docs",
+	] as const;
+	const table = tables[kind]!;
 	const query =
 		kind === 0 || kind === 1
 			? files_move_content_db_saved_chunks(
@@ -441,7 +443,7 @@ async function db_cleanup_part_page(
 							)
 					: kind === 4 || kind === 5
 						? ctx.db
-								.query(table as "files_text_chunks" | "files_plain_text_chunks")
+								.query(table as "files_text_chunks" | "files_pending_plain_text_chunks")
 								.withIndex("by_pendingUpdate_chunkIndex", (q) =>
 									q
 										.eq("pendingUpdateId", content.pendingUpdateId)
@@ -449,7 +451,7 @@ async function db_cleanup_part_page(
 										.eq("moveView.view", view),
 								)
 						: ctx.db
-								.query("files_metadata_docs")
+								.query("files_pending_metadata_docs")
 								.withIndex("by_pendingUpdate_fieldPath", (q) =>
 									q
 										.eq("pendingUpdateId", content.pendingUpdateId)

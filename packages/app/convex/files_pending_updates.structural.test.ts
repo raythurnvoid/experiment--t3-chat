@@ -6578,7 +6578,7 @@ describe("create_file_pending_update_operation_batch", () => {
 			text: await list_pending_update_text_chunks({ ctx, pendingUpdateId: before._id }),
 			plain: await list_pending_update_plain_text_chunks({ ctx, pendingUpdateId: before._id }),
 			metadata: await ctx.db
-				.query("files_metadata_docs")
+				.query("files_pending_metadata_docs")
 				.withIndex("by_pendingUpdate_fieldPath", (q) => q.eq("pendingUpdateId", before._id))
 				.collect(),
 		}));
@@ -6616,7 +6616,7 @@ describe("create_file_pending_update_operation_batch", () => {
 			);
 			expect(
 				await ctx.db
-					.query("files_metadata_docs")
+					.query("files_pending_metadata_docs")
 					.withIndex("by_pendingUpdate_fieldPath", (q) => q.eq("pendingUpdateId", before._id))
 					.collect(),
 			).toEqual(beforeIndexes.metadata);

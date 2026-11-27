@@ -1226,9 +1226,6 @@ export async function files_nodes_db_create_private_node_by_path(
 		return Result({ _yay: { ...existing, createdNodeIds: [] as Id<"files_pending_nodes">[], path: args.path } });
 	}
 	const { path, segments, missingFrom, now } = planned._yay;
-	const split = await ctx.db.query("files_draft_split_runs").unique();
-	if (split && split.phase !== "prepare")
-		return Result({ _nay: { message: "Draft edits are briefly paused. Try again in a moment." } });
 	let parent = planned._yay.parent;
 	const createdNodeIds: Id<"files_pending_nodes">[] = [];
 
@@ -1351,6 +1348,8 @@ export async function files_nodes_db_delete_subtree_batch(
 		batchSize: number;
 	},
 ) {
+	const draftOrg = ctx.db.normalizeId("organizations", args.organizationId);
+	const draftWorkspace = ctx.db.normalizeId("organizations_workspaces", args.workspaceId);
 	const lower = args.treePathPrefix;
 	const upper = path_tree_prefix_upper_bound(lower);
 
@@ -1373,7 +1372,7 @@ export async function files_nodes_db_delete_subtree_batch(
 		}
 
 		const remainingPlainTextChunks = args.batchSize - deletedCount;
-		let plainTextChunks = await ctx.db
+		let plainTextChunks: Doc<"files_plain_text_chunks" | "files_pending_plain_text_chunks">[] = await ctx.db
 			.query("files_plain_text_chunks")
 			.withIndex("by_organization_workspace_source_fileNode_yjsSequence_chunkIndex", (q) =>
 				q
@@ -1383,20 +1382,23 @@ export async function files_nodes_db_delete_subtree_batch(
 					.eq("fileNodeId", node._id),
 			)
 			.take(remainingPlainTextChunks);
-		if (plainTextChunks.length === 0) {
+		if (plainTextChunks.length === 0 && draftOrg && draftWorkspace) {
 			plainTextChunks = await ctx.db
-				.query("files_plain_text_chunks")
+				.query("files_pending_plain_text_chunks")
 				.withIndex("by_organization_workspace_target_chunkIndex", (q) =>
 					q
-						.eq("organizationId", args.organizationId)
-						.eq("workspaceId", args.workspaceId)
+						.eq("organizationId", draftOrg)
+						.eq("workspaceId", draftWorkspace)
 						.eq("target.kind", "saved")
 						.eq("target.id", node._id),
 				)
 				.take(remainingPlainTextChunks);
 		}
 		for (const chunk of plainTextChunks) {
-			await ctx.db.delete("files_plain_text_chunks", chunk._id);
+			await ctx.db.delete(
+				chunk.sourceKind === "pending" ? "files_pending_plain_text_chunks" : "files_plain_text_chunks",
+				chunk._id,
+			);
 			deletedCount++;
 		}
 		if (plainTextChunks.length > 0) {
@@ -1447,7 +1449,7 @@ export async function files_nodes_db_delete_subtree_batch(
 		}
 
 		const remainingMetadataDocs = args.batchSize - deletedCount;
-		let metadataDocs = await ctx.db
+		let metadataDocs: Doc<"files_metadata_docs" | "files_pending_metadata_docs">[] = await ctx.db
 			.query("files_metadata_docs")
 			.withIndex("by_organization_workspace_source_fileNode_fieldPath", (q) =>
 				q
@@ -1457,20 +1459,23 @@ export async function files_nodes_db_delete_subtree_batch(
 					.eq("fileNodeId", node._id),
 			)
 			.take(remainingMetadataDocs);
-		if (metadataDocs.length === 0) {
+		if (metadataDocs.length === 0 && draftOrg && draftWorkspace) {
 			metadataDocs = await ctx.db
-				.query("files_metadata_docs")
+				.query("files_pending_metadata_docs")
 				.withIndex("by_organization_workspace_target_fieldPath", (q) =>
 					q
-						.eq("organizationId", args.organizationId)
-						.eq("workspaceId", args.workspaceId)
+						.eq("organizationId", draftOrg)
+						.eq("workspaceId", draftWorkspace)
 						.eq("target.kind", "saved")
 						.eq("target.id", node._id),
 				)
 				.take(remainingMetadataDocs);
 		}
 		for (const metadataDoc of metadataDocs) {
-			await ctx.db.delete("files_metadata_docs", metadataDoc._id);
+			await ctx.db.delete(
+				metadataDoc.sourceKind === "pending" ? "files_pending_metadata_docs" : "files_metadata_docs",
+				metadataDoc._id,
+			);
 			deletedCount++;
 		}
 		if (metadataDocs.length > 0) {
@@ -1596,7 +1601,7 @@ export async function files_nodes_db_hard_delete_node(
 				)
 				.collect(),
 			ctx.db
-				.query("files_plain_text_chunks")
+				.query("files_pending_plain_text_chunks")
 				.withIndex("by_organization_workspace_target_chunkIndex", (q) =>
 					q
 						.eq("organizationId", args.organizationId)
@@ -1642,7 +1647,7 @@ export async function files_nodes_db_hard_delete_node(
 				)
 				.collect(),
 			ctx.db
-				.query("files_metadata_docs")
+				.query("files_pending_metadata_docs")
 				.withIndex("by_organization_workspace_target_fieldPath", (q) =>
 					q
 						.eq("organizationId", args.organizationId)
@@ -1770,10 +1775,20 @@ export async function files_nodes_db_hard_delete_node(
 	);
 
 	await Promise.all([
-		...plainTextChunks.map((chunk) => ctx.db.delete("files_plain_text_chunks", chunk._id)),
+		...plainTextChunks.map((chunk) =>
+			ctx.db.delete(
+				chunk.sourceKind === "pending" ? "files_pending_plain_text_chunks" : "files_plain_text_chunks",
+				chunk._id,
+			),
+		),
 		...textChunks.map((chunk) => ctx.db.delete("files_text_chunks", chunk._id)),
 		...fileStats.map((stats) => ctx.db.delete("file_stats", stats._id)),
-		...metadataDocs.map((metadataDoc) => ctx.db.delete("files_metadata_docs", metadataDoc._id)),
+		...metadataDocs.map((metadataDoc) =>
+			ctx.db.delete(
+				metadataDoc.sourceKind === "pending" ? "files_pending_metadata_docs" : "files_metadata_docs",
+				metadataDoc._id,
+			),
+		),
 		...yjsSnapshots.map((yjsSnapshot) => ctx.db.delete("files_yjs_snapshots", yjsSnapshot._id)),
 		...yjsUpdates.map((yjsUpdate) => ctx.db.delete("files_yjs_updates", yjsUpdate._id)),
 		...yjsLastSequences.map((lastSequence) => ctx.db.delete("files_yjs_docs_last_sequences", lastSequence._id)),
@@ -6193,7 +6208,9 @@ async function match_plain_text_chunks_list(
 	};
 }
 
-async function* db_plain_text_chunks_with_lines(chunks: AsyncIterable<Doc<"files_plain_text_chunks">>) {
+async function* db_plain_text_chunks_with_lines(
+	chunks: AsyncIterable<Doc<"files_plain_text_chunks" | "files_pending_plain_text_chunks">>,
+) {
 	for await (const chunk of chunks) {
 		yield {
 			chunkIndex: chunk.chunkIndex,
@@ -6552,7 +6569,10 @@ export type files_nodes_match_plain_text_file_lines_Result =
 function db_search_snippet_reader(ctx: QueryCtx, savedOnly = false) {
 	const bodies = new Map<Id<"files_text_bodies">, Promise<string>>();
 	const heads = new Map<Id<"files_saved_content_heads">, Promise<Doc<"files_saved_content_heads"> | null>>();
-	return async (chunk: Doc<"files_plain_text_chunks">, proposal?: Doc<"files_pending_updates"> | null) => {
+	return async (
+		chunk: Doc<"files_plain_text_chunks" | "files_pending_plain_text_chunks">,
+		proposal?: Doc<"files_pending_updates"> | null,
+	) => {
 		let head: Doc<"files_saved_content_heads"> | null = null;
 		if (chunk.sourceKind === "committed" && chunk.contentHeadId) {
 			let read = heads.get(chunk.contentHeadId);
@@ -6625,34 +6645,51 @@ function db_text_search_filtered_query(
 		tag?: files_saved_index_ViewTag;
 	},
 ) {
-	let searchQuery = ctx.db.query("files_plain_text_chunks").withSearchIndex("search_by_plainTextChunk", (q) => {
-		const base = q
-			.search("plainTextChunk", args.query)
-			.eq("organizationId", args.organizationId)
-			.eq("workspaceId", args.workspaceId)
-			.eq("moveView.cohortId", args.tag?.cohortId)
-			.eq("moveView.view", args.tag?.view)
-			.eq("archiveOperationId", undefined);
-		// Committed chunks have no `userId`. Pending chunks are only the caller's own.
-		return args.sourceKind === "committed"
-			? base.eq("sourceKind", "committed")
-			: base.eq("sourceKind", "pending").eq("userId", args.userId);
-	});
-	if (args.targets !== undefined) {
-		const targets = args.targets;
-		searchQuery = searchQuery.filter((q) =>
+	// Current paths, proposal revisions, and access are checked on the bounded page below.
+	const targets = args.targets;
+	if (args.sourceKind === "pending") {
+		const organizationId = ctx.db.normalizeId("organizations", args.organizationId);
+		const workspaceId = ctx.db.normalizeId("organizations_workspaces", args.workspaceId);
+		const cohortId = args.tag && ctx.db.normalizeId("files_move_cohorts", args.tag.cohortId);
+		if (!organizationId || !workspaceId)
+			throw should_never_happen("Draft search requires a workspace", { workspaceId: args.workspaceId });
+		const query = ctx.db.query("files_pending_plain_text_chunks").withSearchIndex("search_by_plainTextChunk", (q) =>
+			q
+				.search("plainTextChunk", args.query)
+				.eq("organizationId", organizationId)
+				.eq("workspaceId", workspaceId)
+				.eq("moveView.cohortId", cohortId ?? undefined)
+				.eq("moveView.view", args.tag?.view)
+				.eq("archiveOperationId", undefined)
+				.eq("userId", args.userId),
+		);
+		if (!targets) return query;
+		return query.filter((q) =>
 			q.or(
 				...targets.map((target) =>
-					q.or(
-						...(target.kind === "saved" ? [q.eq(q.field("fileNodeId"), target.id)] : []),
-						q.and(q.eq(q.field("target.kind"), target.kind), q.eq(q.field("target.id"), target.id)),
-					),
+					q.and(q.eq(q.field("target.kind"), target.kind), q.eq(q.field("target.id"), target.id)),
 				),
 			),
 		);
 	}
-	// Current paths, proposal revisions, and access are checked on the bounded page below.
-	return searchQuery;
+	const query = ctx.db
+		.query("files_plain_text_chunks")
+		.withSearchIndex("search_by_plainTextChunk", (q) =>
+			q
+				.search("plainTextChunk", args.query)
+				.eq("sourceKind", "committed")
+				.eq("organizationId", args.organizationId)
+				.eq("workspaceId", args.workspaceId)
+				.eq("moveView.cohortId", args.tag?.cohortId)
+				.eq("moveView.view", args.tag?.view)
+				.eq("archiveOperationId", undefined),
+		);
+	if (!targets) return query;
+	return query.filter((q) =>
+		q.or(
+			...targets.filter((target) => target.kind === "saved").map((target) => q.eq(q.field("fileNodeId"), target.id)),
+		),
+	);
 }
 
 /**
@@ -6788,6 +6825,7 @@ export const text_search_files = internalQuery({
 			(sourceKind) => tags.map((tag) => ({ sourceKind, tag })),
 		);
 		const cursorScope = JSON.stringify({
+			draftTable: "files_pending_plain_text_chunks",
 			organizationId: args.organizationId,
 			workspaceId: args.workspaceId,
 			userId: args.userId,
@@ -7153,10 +7191,10 @@ export const search_saved = query({
 				.withSearchIndex("search_by_plainTextChunk", (q) =>
 					q
 						.search("plainTextChunk", text)
+						.eq("sourceKind", "committed")
 						.eq("organizationId", membership.organizationId)
 						.eq("workspaceId", membership.workspaceId)
 						.eq("archiveOperationId", undefined)
-						.eq("sourceKind", "committed")
 						.eq("moveView.cohortId", index?.tag?.cohortId)
 						.eq("moveView.view", index?.tag?.view),
 				)

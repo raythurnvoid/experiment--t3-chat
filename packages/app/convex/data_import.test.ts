@@ -888,7 +888,7 @@ describe("data_import.verify_metadata", () => {
 				updatedAt: Date.now(),
 				expiresAt: Date.now() + 4 * 60 * 60 * 1000,
 			});
-			await ctx.db.insert("files_metadata_docs", {
+			await ctx.db.insert("files_pending_metadata_docs", {
 				organizationId: db.organizationId,
 				workspaceId: db.workspaceId,
 				sourceKind: "pending",

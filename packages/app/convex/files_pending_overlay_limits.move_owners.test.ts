@@ -82,7 +82,7 @@ describe("paged Move transaction budgets", () => {
 		}
 		const read_pending_chunks = async (ctx: MutationCtx) =>
 			await ctx.db
-				.query("files_plain_text_chunks")
+				.query("files_pending_plain_text_chunks")
 				.withIndex("by_organization_workspace_target_chunkIndex", (q) =>
 					q
 						.eq("organizationId", db.organizationId)

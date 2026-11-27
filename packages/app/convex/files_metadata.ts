@@ -129,12 +129,12 @@ export async function files_metadata_db_delete_pending(
 	args: { pendingUpdateId: Id<"files_pending_updates"> },
 ) {
 	const docs = await ctx.db
-		.query("files_metadata_docs")
+		.query("files_pending_metadata_docs")
 		.withIndex("by_pendingUpdate_fieldPath", (q) =>
 			q.eq("pendingUpdateId", args.pendingUpdateId).eq("moveView.cohortId", undefined).eq("moveView.view", undefined),
 		)
 		.collect();
-	await Promise.all(docs.map((doc) => ctx.db.delete("files_metadata_docs", doc._id)));
+	await Promise.all(docs.map((doc) => ctx.db.delete("files_pending_metadata_docs", doc._id)));
 }
 
 /**
@@ -152,7 +152,7 @@ export function files_metadata_content_stage_docs(args: {
 		metadata?: files_metadata_Entry[];
 	};
 }) {
-	const docs: WithoutSystemFields<Doc<"files_metadata_docs">>[] = [];
+	const docs: WithoutSystemFields<Doc<"files_metadata_docs" | "files_pending_metadata_docs">>[] = [];
 	const build = (text: string | undefined, createMetadata: files_metadata_Entry[] = []) => {
 		const fullMetadata = files_metadata_extract_entries(createMetadata);
 		const metadata = files_metadata_search_values(fullMetadata);
@@ -279,14 +279,14 @@ export async function files_metadata_db_replace_pending(
 	};
 	await Promise.all([
 		...metadata.fields.map((fieldPath) =>
-			ctx.db.insert("files_metadata_docs", {
+			ctx.db.insert("files_pending_metadata_docs", {
 				...scope,
 				fieldPath,
 				docKind: "field" as const,
 			}),
 		),
 		...metadata.values.map((value) =>
-			ctx.db.insert("files_metadata_docs", {
+			ctx.db.insert("files_pending_metadata_docs", {
 				...scope,
 				fieldPath: value.fieldPath,
 				entryIndex: entryIndexByField.get(value.fieldPath),
@@ -1145,7 +1145,7 @@ export const get_field_read_source = internalQuery({
 	},
 });
 
-function format_get_by_path_value(doc: Doc<"files_metadata_docs">) {
+function format_get_by_path_value(doc: Doc<"files_metadata_docs" | "files_pending_metadata_docs">) {
 	const typed = files_metadata_typed_fields(doc);
 	switch (doc.valueKind) {
 		case "string":
@@ -1254,7 +1254,7 @@ export const get_index_values_by_path = internalQuery({
 					await Promise.all(
 						pendingTags.map((tag) =>
 							ctx.db
-								.query("files_metadata_docs")
+								.query("files_pending_metadata_docs")
 								.withIndex("by_pendingUpdate_fieldPath", (q) =>
 									q
 										.eq("pendingUpdateId", pendingUpdate._id)
@@ -1565,9 +1565,6 @@ export const update_entries_by_path = internalMutation({
 		}
 
 		if (entry.kind === "private") {
-			const split = await ctx.db.query("files_draft_split_runs").unique();
-			if (split && split.phase !== "prepare")
-				return Result({ _nay: { message: "Draft edits are briefly paused. Try again in a moment." } });
 			const revision = entry.pendingUpdate.revision + 1;
 			const updatedAt = Date.now();
 			await files_db_patch_pending_update({

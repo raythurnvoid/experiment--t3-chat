@@ -224,7 +224,7 @@ export async function* files_saved_content_db_text_chunks(db: QueryCtx["db"], ar
 export async function* files_saved_content_db_plain_text_chunks(
 	db: QueryCtx["db"],
 	args: Scope & Source & { fixedView?: files_saved_placement_FixedView },
-): AsyncGenerator<Doc<"files_plain_text_chunks">> {
+): AsyncGenerator<Doc<"files_plain_text_chunks" | "files_pending_plain_text_chunks">> {
 	if (args.nodeId !== undefined) {
 		const node = await db.get("files_nodes", args.nodeId);
 		if (!node || node.organizationId !== args.organizationId || node.workspaceId !== args.workspaceId) return;
@@ -257,7 +257,7 @@ export async function* files_saved_content_db_plain_text_chunks(
 	});
 	const sources = tags.map((tag) =>
 		db
-			.query("files_plain_text_chunks")
+			.query("files_pending_plain_text_chunks")
 			.withIndex("by_pendingUpdate_chunkIndex", (q) =>
 				q
 					.eq("pendingUpdateId", args.pendingUpdateId)

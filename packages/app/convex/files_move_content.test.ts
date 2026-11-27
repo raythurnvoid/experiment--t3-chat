@@ -629,7 +629,10 @@ test("pages a long text from one chunking, also after a page loses the kept boun
 					.filter(after)
 					.map((row) => files_saved_content_db_hydrate_text_chunk(ctx.db, row)),
 			),
-			plain: (await ctx.db.query("files_plain_text_chunks").collect()).filter(after),
+			plain: [
+				...(await ctx.db.query("files_plain_text_chunks").collect()),
+				...(await ctx.db.query("files_pending_plain_text_chunks").collect()),
+			].filter(after),
 		};
 	});
 	expect(content.chunkBounds, "the bounds go away with their phase").toBeUndefined();
@@ -777,7 +780,7 @@ test("a 700 KB Save stages and repairs in few steps, and no step nears a limit",
 		f.t.run(async (ctx) =>
 			(
 				await Promise.all(
-					(["files_text_chunks", "files_plain_text_chunks"] as const).map((table) =>
+					(["files_text_chunks", "files_pending_plain_text_chunks"] as const).map((table) =>
 						ctx.db
 							.query(table)
 							.withIndex("by_pendingUpdate_chunkIndex", (q) =>

@@ -167,8 +167,10 @@ export const side_cleanup = internalQuery({
 		cohortId: v.id("files_move_cohorts"),
 		family: v.union(
 			v.literal("files_metadata_docs"),
+			v.literal("files_pending_metadata_docs"),
 			v.literal("files_text_chunks"),
 			v.literal("files_plain_text_chunks"),
+			v.literal("files_pending_plain_text_chunks"),
 			v.literal("files_yjs_updates"),
 			v.literal("files_updated_by_docs"),
 			v.literal("files_share_rows"),
@@ -180,8 +182,10 @@ export const side_cleanup = internalQuery({
 	returns: paginationResultValidator(
 		v.union(
 			doc(app_convex_schema, "files_metadata_docs"),
+			doc(app_convex_schema, "files_pending_metadata_docs"),
 			doc(app_convex_schema, "files_text_chunks"),
 			doc(app_convex_schema, "files_plain_text_chunks"),
+			doc(app_convex_schema, "files_pending_plain_text_chunks"),
 			doc(app_convex_schema, "files_yjs_updates"),
 			doc(app_convex_schema, "files_updated_by_docs"),
 			doc(app_convex_schema, "files_share_rows"),
@@ -195,7 +199,7 @@ export const side_cleanup = internalQuery({
 			.paginate({
 				cursor: args.cursor,
 				numItems:
-					args.family === "files_metadata_docs"
+					args.family === "files_metadata_docs" || args.family === "files_pending_metadata_docs"
 						? METADATA_PAGE_SIZE
 						: args.family === "files_yjs_updates"
 							? 1
@@ -451,10 +455,10 @@ export const owner_prefix_types = internalQuery({
 
 export const pending_chunks = internalQuery({
 	args: { pendingUpdateId: v.id("files_pending_updates"), cursor: v.null() },
-	returns: paginationResultValidator(doc(app_convex_schema, "files_plain_text_chunks")),
+	returns: paginationResultValidator(doc(app_convex_schema, "files_pending_plain_text_chunks")),
 	handler: async (ctx, args) => {
 		return await ctx.db
-			.query("files_plain_text_chunks")
+			.query("files_pending_plain_text_chunks")
 			.withIndex("by_pendingUpdate_chunkIndex", (q) =>
 				q.eq("pendingUpdateId", args.pendingUpdateId).eq("moveView.cohortId", undefined).eq("moveView.view", undefined),
 			)
@@ -464,10 +468,10 @@ export const pending_chunks = internalQuery({
 
 export const pending_metadata = internalQuery({
 	args: { pendingUpdateId: v.id("files_pending_updates"), cursor: v.null() },
-	returns: paginationResultValidator(doc(app_convex_schema, "files_metadata_docs")),
+	returns: paginationResultValidator(doc(app_convex_schema, "files_pending_metadata_docs")),
 	handler: async (ctx, args) => {
 		return await ctx.db
-			.query("files_metadata_docs")
+			.query("files_pending_metadata_docs")
 			.withIndex("by_pendingUpdate_fieldPath", (q) =>
 				q.eq("pendingUpdateId", args.pendingUpdateId).eq("moveView.cohortId", undefined).eq("moveView.view", undefined),
 			)
@@ -515,12 +519,14 @@ export const owner_source_metadata = internalQuery({
 		cohortId: v.union(v.id("files_move_cohorts"), v.null()),
 		cursor: v.union(v.string(), v.null()),
 	},
-	returns: paginationResultValidator(doc(app_convex_schema, "files_metadata_docs")),
+	returns: paginationResultValidator(
+		v.union(doc(app_convex_schema, "files_metadata_docs"), doc(app_convex_schema, "files_pending_metadata_docs")),
+	),
 	handler: async (ctx, args) => {
 		const source = args.source;
 		const query =
 			source.kind === "pending"
-				? ctx.db.query("files_metadata_docs").withIndex("by_pendingUpdate", (q) =>
+				? ctx.db.query("files_pending_metadata_docs").withIndex("by_pendingUpdate", (q) =>
 						q
 							.eq("pendingUpdateId", source.pendingUpdateId)
 							.eq("moveView.cohortId", args.cohortId ?? undefined)

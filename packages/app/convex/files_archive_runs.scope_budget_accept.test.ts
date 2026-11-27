@@ -202,10 +202,10 @@ describe("scope change budgets with 3,000-chunk files at the longest path", () =
 			const revision = files_pending_update_index_revision(proposal);
 			const counts = {
 				proposal,
-				current: { files_text_chunks: 0, files_plain_text_chunks: 0 },
-				old: { files_text_chunks: 0, files_plain_text_chunks: 0 },
+				current: { files_text_chunks: 0, files_pending_plain_text_chunks: 0 },
+				old: { files_text_chunks: 0, files_pending_plain_text_chunks: 0 },
 			};
-			for (const table of ["files_text_chunks", "files_plain_text_chunks"] as const) {
+			for (const table of ["files_text_chunks", "files_pending_plain_text_chunks"] as const) {
 				let cursor: string | null = null;
 				for (;;) {
 					const page = await f.t.run((ctx) =>
@@ -256,9 +256,9 @@ describe("scope change budgets with 3,000-chunk files at the longest path", () =
 		expect(await save_draft(text.replaceAll("lorem", "dolor"))).toEqual({ _yay: null });
 		const edited = await read_chunk_revisions();
 		const exactCount = files_chunk_exact_text(text).length;
-		expect(edited.current).toEqual({ files_text_chunks: exactCount, files_plain_text_chunks: 2_985 });
+		expect(edited.current).toEqual({ files_text_chunks: exactCount, files_pending_plain_text_chunks: 2_985 });
 		// Most old chunks wait for the drain. Readers already skip them.
-		expect(edited.old).toEqual({ files_text_chunks: 0, files_plain_text_chunks: 2_985 - 128 });
+		expect(edited.old).toEqual({ files_text_chunks: 0, files_pending_plain_text_chunks: 2_985 - 128 });
 		expect(await grep("lorem")).toBe(0);
 		expect(await grep("dolor")).toBeGreaterThan(0);
 		expect(await search("lorem")).toBe(0);
@@ -266,7 +266,7 @@ describe("scope change budgets with 3,000-chunk files at the longest path", () =
 		await run_due_jobs();
 		expect(await read_chunk_revisions()).toMatchObject({
 			current: edited.current,
-			old: { files_text_chunks: 0, files_plain_text_chunks: 0 },
+			old: { files_text_chunks: 0, files_pending_plain_text_chunks: 0 },
 		});
 
 		// Discard, like expiry, deletes the proposal and leaves the big rest to the drain.
@@ -282,7 +282,9 @@ describe("scope change budgets with 3,000-chunk files at the longest path", () =
 		expect(
 			await f.t.run(async (ctx) => [
 				...(await ctx.db.query("files_text_chunks").collect()).filter((chunk) => chunk.sourceKind === "pending"),
-				...(await ctx.db.query("files_plain_text_chunks").collect()).filter((chunk) => chunk.sourceKind === "pending"),
+				...(await ctx.db.query("files_pending_plain_text_chunks").collect()).filter(
+					(chunk) => chunk.sourceKind === "pending",
+				),
 			]),
 		).toEqual([]);
 	}, 300_000);

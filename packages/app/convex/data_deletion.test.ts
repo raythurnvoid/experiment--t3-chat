@@ -891,7 +891,7 @@ async function data_deletion_test_seed_workspace_content_bulk(
 				lineEnd: 1,
 				chunkFlags: 0,
 			});
-			await ctx.db.insert("files_plain_text_chunks", {
+			await ctx.db.insert("files_pending_plain_text_chunks", {
 				organizationId: args.organizationId,
 				workspaceId: args.workspaceId,
 				target: { kind: "saved", id: fileNodeId },
@@ -910,7 +910,7 @@ async function data_deletion_test_seed_workspace_content_bulk(
 				hasChunkBelow: false,
 			});
 			await Promise.all([
-				ctx.db.insert("files_metadata_docs", {
+				ctx.db.insert("files_pending_metadata_docs", {
 					organizationId: args.organizationId,
 					workspaceId: args.workspaceId,
 					target: { kind: "saved", id: fileNodeId },
@@ -923,7 +923,7 @@ async function data_deletion_test_seed_workspace_content_bulk(
 					fieldPath: "frontmatter.cleanup",
 					docKind: "field",
 				}),
-				ctx.db.insert("files_metadata_docs", {
+				ctx.db.insert("files_pending_metadata_docs", {
 					organizationId: args.organizationId,
 					workspaceId: args.workspaceId,
 					target: { kind: "saved", id: fileNodeId },
