@@ -118,7 +118,6 @@ export async function seed_tree(f: Fixture, args: { name: string; folderCount: n
 					lineStart: 1,
 					lineEnd: 1,
 					chunkFlags: 0,
-					hasChunkAbove: false,
 					hasChunkBelow: false,
 				});
 				await ctx.db.insert("files_metadata_docs", {

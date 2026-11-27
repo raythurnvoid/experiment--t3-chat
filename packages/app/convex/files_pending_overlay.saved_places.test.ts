@@ -90,56 +90,6 @@ async function metadata_fixture(count = 2) {
 }
 
 describe("files_pending_overlay saved places", () => {
-	test("a queued field refresh continues during a search-only publication", async ({ task }) => {
-		const f = await fixture(true);
-		const nodeId = await test_create_saved_text_file(f.t, {
-			membershipId: f.db.membershipId,
-			path: "/s9-places.md",
-			textContent: "# Searchable",
-		});
-		await test_finish_file_index(f.t, nodeId);
-		const target = { kind: "saved" as const, id: nodeId };
-		await f.draft_move(target, { kind: "root" }, "private-name.md", f.v);
-		await f.settle();
-		await f.set_metadata("/s9-places.md", [{ key: "status", value: "updated" }]);
-		await test_finish_file_index(f.t, nodeId);
-		const queued = await saved_job(f, nodeId);
-		expect(queued?.kind).toBe("saved_places");
-		await f.t.run(async (ctx) => {
-			const row = await ctx.db.query("files_plain_text_chunks").first();
-			if (!row || row.fileNodeId !== nodeId) throw Error("Missing saved search row");
-			await ctx.db.patch("files_plain_text_chunks", row._id, { hasChunkAbove: false });
-		});
-		const { hash } = await f.t.query(internal.migrations.s9_saved_before, { nodeId });
-		await f.t.mutation(internal.migrations.s9_saved, { nodeId, hash });
-		let ran = false;
-		await test_finish_file_index(f.t, nodeId, async (phase) => {
-			if (phase !== "install_text" || ran) return;
-			ran = true;
-			const refresh = await f.t.run(async (ctx) => {
-				await ctx.runMutation(internal.files_pending_overlay.run_job, {
-					kind: "saved_places",
-					key: nodeId,
-					nextAttemptAt: queued!.nextAttemptAt,
-				});
-				return await ctx.meta.getTransactionMetrics();
-			});
-			Object.assign(task.meta, { refresh });
-			expect(refresh.documentsRead.used).toBeGreaterThan(0);
-			const next = await saved_job(f, nodeId);
-			expect(next?.scheduledFunctionId, "search-only publication cannot strand the queued field refresh").not.toBe(
-				queued!.scheduledFunctionId,
-			);
-		});
-		expect(ran).toBe(true);
-		await f.settle();
-		expect(await saved_job(f, nodeId)).toBeNull();
-		expect(
-			(
-				await test_meta_search(f.t, { ...f.v, plan: { op: "eq", fieldPath: "metadata.status", value: "updated" } })
-			).items.map((item) => item.path),
-		).toEqual(["/private-name.md"]);
-	});
 	test("Save and version Restore keep other drafts exact and refresh copied dates later", async () => {
 		const f = await fixture(true);
 		const nodeId = await test_create_saved_text_file(f.t, {

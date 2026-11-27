@@ -89,17 +89,12 @@ async function db_progress(
  * whole text and returns the bounds of every chunk, and the step keeps them on the content doc. Later pages
  * read their bounds there, so a big text is chunked once and not once per page.
  */
-async function chunk_page(
-	content: Doc<"files_move_cohort_content">,
-	text: string,
-	rootKind: files_YjsRootKind,
-	legacyBounds: () => Promise<boolean>,
-) {
+async function chunk_page(content: Doc<"files_move_cohort_content">, text: string, rootKind: files_YjsRootKind) {
 	let bounds = content.chunkBounds ? new Uint32Array(content.chunkBounds) : null;
 	if (!bounds) {
 		const chunks =
 			rootKind === "rich_text"
-				? await files_chunk_markdown_bounds(text, { packAdjacent: !content.nextChunkIndex || !(await legacyBounds()) })
+				? await files_chunk_markdown_bounds(text)
 				: Result({ _yay: files_chunk_plain_text(text) });
 		if (chunks._nay) return chunks;
 		// Five 32-bit numbers per chunk. The dense 900 KB Markdown fixture needs about 28 KiB.
@@ -316,25 +311,7 @@ async function db_stage_page(ctx: MutationCtx, args: Context, step: StageStep) {
 					? await db_progress(ctx, content, "text", 0, null, false, content.nextChunkIndex + pages.length)
 					: await db_progress(ctx, content, "plain_text", 0, null, false);
 			}
-			const chunks = await chunk_page(content, staged.text, shape.rootKind, async () => {
-				// With no cached bounds, resume in the format of the first staged chunk.
-				const first = await ctx.db
-					.query("files_plain_text_chunks")
-					.withIndex("by_organization_workspace_source_fileNode_yjsSequence_chunkIndex", (q) =>
-						q
-							.eq("organizationId", scope.organizationId)
-							.eq("workspaceId", scope.workspaceId)
-							.eq("sourceKind", "committed")
-							.eq("fileNodeId", content.nodeId)
-							.eq("moveView.cohortId", tag.cohortId)
-							.eq("moveView.view", tag.view)
-							.eq("yjsSequence", shape.collaborationEnabled ? nextSequence : undefined)
-							.eq("chunkIndex", 0),
-					)
-					.unique();
-				if (!first) throw should_never_happen("Move lost its first saved search chunk", { contentId: content._id });
-				return first.hasChunkAbove !== undefined;
-			});
+			const chunks = await chunk_page(content, staged.text, shape.rootKind);
 			if (chunks._nay) return chunks;
 			const page = chunks._yay.chunks;
 			await files_nodes_db_insert_committed_text_chunks(ctx, {
@@ -432,21 +409,7 @@ async function db_stage_page(ctx: MutationCtx, args: Context, step: StageStep) {
 					? await db_progress(ctx, content, "pending_text", part, null, false, content.nextChunkIndex + pages.length)
 					: await db_progress(ctx, content, "pending_plain_text", part, null, false);
 			}
-			const chunks = await chunk_page(content, unstaged.text, shape.rootKind, async () => {
-				const first = await ctx.db
-					.query("files_pending_plain_text_chunks")
-					.withIndex("by_pendingUpdate_chunkIndex", (q) =>
-						q
-							.eq("pendingUpdateId", proposal._id)
-							.eq("moveView.cohortId", tag.cohortId)
-							.eq("moveView.view", tag.view)
-							.eq("proposalRevision", proposal.revision + 1)
-							.eq("chunkIndex", 0),
-					)
-					.unique();
-				if (!first) throw should_never_happen("Move lost its first draft search chunk", { contentId: content._id });
-				return first.hasChunkAbove !== undefined;
-			});
+			const chunks = await chunk_page(content, unstaged.text, shape.rootKind);
 			if (chunks._nay) return chunks;
 			for (const chunk of chunks._yay.chunks) {
 				const shared = {

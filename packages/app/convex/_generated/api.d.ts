@@ -137,8 +137,6 @@ import type * as github_mounts_inventory from "../github_mounts_inventory.js";
 import type * as http from "../http.js";
 import type * as mcp_custom_servers from "../mcp_custom_servers.js";
 import type * as migrations from "../migrations.js";
-import type * as migrations_s9_db from "../migrations_s9_db.js";
-import type * as migrations_s9_mount from "../migrations_s9_mount.js";
 import type * as notifications from "../notifications.js";
 import type * as organizations from "../organizations.js";
 import type * as organizations_create_db from "../organizations_create_db.js";
@@ -359,8 +357,6 @@ declare const fullApi: ApiFromModules<{
   http: typeof http;
   mcp_custom_servers: typeof mcp_custom_servers;
   migrations: typeof migrations;
-  migrations_s9_db: typeof migrations_s9_db;
-  migrations_s9_mount: typeof migrations_s9_mount;
   notifications: typeof notifications;
   organizations: typeof organizations;
   organizations_create_db: typeof organizations_create_db;

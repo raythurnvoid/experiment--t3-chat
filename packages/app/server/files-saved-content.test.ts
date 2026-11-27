@@ -137,7 +137,6 @@ async function content_fixture() {
 			const plainChunkId = await ctx.db.insert("files_plain_text_chunks", {
 				...fields,
 				plainTextChunk: text,
-				hasChunkAbove: index > 0,
 				hasChunkBelow: index < 2,
 			});
 			return { textChunkId, plainChunkId };
@@ -439,7 +438,6 @@ test("unselected pending content follows its exact source reservation without ac
 			const plain = {
 				...fields,
 				plainTextChunk: text,
-				hasChunkAbove: index > 0,
 				hasChunkBelow: index < 2,
 			};
 			// Old revisions overlap the same line and offset ranges while their drain is queued.

@@ -955,7 +955,6 @@ const files_plain_text_chunk_fields = {
 	...files_chunk_position_fields,
 	archiveOperationId: v.optional(v.string()),
 	plainTextChunk: v.string(),
-	hasChunkAbove: v.optional(v.boolean()),
 	hasChunkBelow: v.boolean(),
 };
 
@@ -2452,7 +2451,6 @@ const app_convex_schema = defineSchema({
 		previousHeadId: v.union(v.id("files_saved_content_heads"), v.null()),
 		rebuildText: v.boolean(),
 		rebuildProperties: v.boolean(),
-		s9SearchOnly: v.optional(v.literal(true)),
 		textKind: files_saved_placement_fields.textKind,
 		yjsSequence: v.optional(v.number()),
 		placement: v.object({
@@ -3958,34 +3956,6 @@ const app_convex_schema = defineSchema({
 		.index("by_nextAttemptAt", ["nextAttemptAt"])
 		.index("by_user", ["userId"])
 		.index("by_organization_workspace", ["organizationId", "workspaceId"]),
-
-	// Temporary S9 receipts. Neither table holds searchable text.
-	files_s9_draft_rebuilds: defineTable({
-		proposalId: v.id("files_pending_updates"),
-		organizationId: v.id("organizations"),
-		workspaceId: v.id("organizations_workspaces"),
-		userId: v.id("users"),
-		target: files_pending_target_validator,
-		replacementId: v.optional(v.id("files_s9_draft_rebuilds")),
-		ownerHash: v.string(),
-		sourceHash: v.string(),
-		headerHash: v.string(),
-		sourceUnits: v.number(),
-		searchGeneration: v.number(),
-		cursor: v.union(v.string(), v.null()),
-		pageIds: v.array(v.id("files_s9_draft_pages")),
-		count: v.number(),
-		end: v.number(),
-		phase: v.union(v.literal("prepare"), v.literal("ready"), v.literal("published"), v.literal("audited")),
-	})
-		.index("by_proposal", ["proposalId"])
-		.index("by_user", ["userId"])
-		.index("by_organization_workspace_target", ["organizationId", "workspaceId", "target.kind", "target.id"]),
-	files_s9_draft_pages: defineTable({
-		workId: v.id("files_s9_draft_rebuilds"),
-		start: v.number(),
-		ids: v.array(v.id("files_pending_plain_text_chunks")),
-	}),
 
 	files_pending_updates: defineTable({
 		...files_pending_update_header_validator.fields,
@@ -9601,7 +9571,6 @@ const app_convex_schema = defineSchema({
 		])
 		.index("by_source_id", ["source.id"])
 		.index("by_user_workspace_source_kind_status", ["userId", "workspaceId", "source.kind", "status"])
-		.index("by_transferKind_status", ["source.transferKind", "status"])
 		.index("by_user_workspace_source_kind_isRename_status", [
 			"userId",
 			"workspaceId",

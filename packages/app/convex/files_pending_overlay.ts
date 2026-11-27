@@ -739,8 +739,8 @@ async function db_run_saved_places_job(
 		await ctx.db.patch("files_pending_overlay_jobs", job._id, { blockedByCohortId: cohortId });
 		return;
 	}
-	// Search-only publication leaves saved fields in place. A metadata publisher wakes this job on cleanup.
-	if (await files_saved_index_db_is_publishing(ctx.db, job.savedNodeId, "metadata")) return;
+	// Index cleanup wakes this job with a new revision. Keep its cursor so it can clear staged fields.
+	if (await files_saved_index_db_is_publishing(ctx.db, job.savedNodeId)) return;
 	if (!cursor) {
 		const last = await ctx.db
 			.query("files_pending_places")

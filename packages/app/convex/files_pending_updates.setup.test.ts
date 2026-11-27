@@ -328,7 +328,6 @@ export async function seed_committed_chunks_for_file(args: {
 		lineStart: 1,
 		lineEnd: args.markdown.split("\n").length,
 		chunkFlags: 0,
-		hasChunkAbove: false,
 		hasChunkBelow: false,
 	});
 

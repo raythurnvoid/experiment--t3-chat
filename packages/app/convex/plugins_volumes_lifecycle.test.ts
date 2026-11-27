@@ -190,7 +190,6 @@ async function seed_generation(
 		await ctx.db.insert("files_plain_text_chunks", {
 			...chunks,
 			plainTextChunk: "{}",
-			hasChunkAbove: false,
 			hasChunkBelow: false,
 		});
 		await ctx.db.insert("files_metadata_docs", {

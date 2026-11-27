@@ -186,10 +186,7 @@ function set_chunk_bitmask_flags(args: {
 /**
  * Chunk Markdown without the plain text. Indexes, lines and flags describe the whole file.
  */
-export async function files_chunk_markdown_bounds(
-	markdown: string,
-	options?: { maxChunkSize?: number; packAdjacent?: boolean },
-) {
+export async function files_chunk_markdown_bounds(markdown: string, options?: { maxChunkSize?: number }) {
 	if (markdown.length === 0) {
 		return Result({ _yay: [] });
 	}
@@ -250,12 +247,7 @@ export async function files_chunk_markdown_bounds(
 
 		const endIndex = startIndex + textChunk.length;
 		const previous = chunks.at(-1);
-		if (
-			options?.packAdjacent !== false &&
-			previous &&
-			previous.endIndex === startIndex &&
-			endIndex - previous.startIndex <= maxSize
-		) {
+		if (previous && previous.endIndex === startIndex && endIndex - previous.startIndex <= maxSize) {
 			chunks.pop();
 			startIndex = previous.startIndex;
 			textChunk = previous.textChunk + textChunk;
@@ -311,10 +303,7 @@ export function files_chunk_markdown_add_plain_text<T extends { textChunk: strin
 	return Result({ _yay: chunks.map((chunk, index) => ({ ...chunk, plainTextChunk: plainTexts._yay[index]! })) });
 }
 
-export async function files_chunk_markdown(
-	markdown: string,
-	options?: { maxChunkSize?: number; packAdjacent?: boolean },
-) {
+export async function files_chunk_markdown(markdown: string, options?: { maxChunkSize?: number }) {
 	const chunks = await files_chunk_markdown_bounds(markdown, options);
 	if (chunks._nay) return chunks;
 	return files_chunk_markdown_add_plain_text(chunks._yay);

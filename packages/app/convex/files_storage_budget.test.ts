@@ -24,8 +24,8 @@ import {
 	test_spy_handler,
 } from "./setup.test.ts";
 
-// The migration briefly adds one activity index to catch queued Moves.
-const BUDGET_TOTAL = 42.5;
+// Round up the settled corpus measurements. Lower both limits when storage falls.
+const BUDGET_TOTAL = 42.4;
 const BUDGET_PER_BYTE = 5.72;
 
 beforeEach(() => {

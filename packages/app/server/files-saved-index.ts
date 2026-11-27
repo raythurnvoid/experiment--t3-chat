@@ -13,17 +13,13 @@ export type files_saved_index_ViewTag = {
 /**
  * Scope jobs wait until this file's index docs stop changing views.
  */
-export async function files_saved_index_db_is_publishing(
-	db: QueryCtx["db"],
-	nodeId: Id<"files_nodes">,
-	family: "metadata" | "all" = "all",
-) {
+export async function files_saved_index_db_is_publishing(db: QueryCtx["db"], nodeId: Id<"files_nodes">) {
 	const state = await db
 		.query("files_index_states")
 		.withIndex("by_fileNode", (q) => q.eq("fileNodeId", nodeId))
 		.unique();
 	const run = state?.activeRunId ? await db.get("files_index_runs", state.activeRunId) : null;
-	return Boolean(run?.admitted && !(family === "metadata" && run.s9SearchOnly));
+	return run?.admitted ?? false;
 }
 
 /**

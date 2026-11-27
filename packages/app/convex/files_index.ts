@@ -117,7 +117,7 @@ async function forget_deleted_file(ctx: MutationCtx, state: Doc<"files_index_sta
 }
 
 export const start = internalMutation({
-	args: { nodeId: v.id("files_nodes"), s9SearchOnly: v.optional(v.literal(true)) },
+	args: { nodeId: v.id("files_nodes") },
 	returns: v.null(),
 	handler: async (ctx, args) => {
 		const state = await ctx.db
@@ -140,17 +140,14 @@ export const start = internalMutation({
 		const head = state.requestedHeadId ? await ctx.db.get("files_saved_content_heads", state.requestedHeadId) : null;
 		if (state.requestedHeadId && (!head || head.fileNodeId !== node._id))
 			throw should_never_happen("Index request lost its source head", { nodeId: node._id });
-		const map = args.s9SearchOnly ? null : await files_metadata_maps_db_read(ctx.db, { kind: "saved", id: node._id });
+		const map = await files_metadata_maps_db_read(ctx.db, { kind: "saved", id: node._id });
 		const previous = state.publishedInputs;
 		const rebuildText =
-			!!args.s9SearchOnly ||
-			previous?.contentRevision !== state.contentRevision ||
-			state.requestedHeadId !== state.publishedHeadId;
+			previous?.contentRevision !== state.contentRevision || state.requestedHeadId !== state.publishedHeadId;
 		const rebuildProperties =
-			!args.s9SearchOnly &&
-			(!previous ||
-				previous.metadataMapId !== (map?._id ?? null) ||
-				previous.metadataRevision !== (map?.revision ?? null));
+			!previous ||
+			previous.metadataMapId !== (map?._id ?? null) ||
+			previous.metadataRevision !== (map?.revision ?? null);
 		const lastChunk =
 			rebuildText && head
 				? await ctx.db
@@ -169,7 +166,6 @@ export const start = internalMutation({
 			previousHeadId: null,
 			rebuildText,
 			rebuildProperties,
-			s9SearchOnly: args.s9SearchOnly,
 			textKind: head?.textKind ?? null,
 			yjsSequence: lastChunk?.sourceKind === "committed" ? lastChunk.yjsSequence : undefined,
 			placement: placement(node),
@@ -200,11 +196,7 @@ export const start = internalMutation({
 export const read_input = internalQuery({
 	args: guard_args,
 	returns: v.union(
-		v.object({
-			run: doc(app_convex_schema, "files_index_runs"),
-			entries: files_metadata_entries_validator,
-			legacyText: v.boolean(),
-		}),
+		v.object({ run: doc(app_convex_schema, "files_index_runs"), entries: files_metadata_entries_validator }),
 		v.null(),
 	),
 	handler: async (ctx, args) => {
@@ -215,19 +207,7 @@ export const read_input = internalQuery({
 			.withIndex("by_run", (q) => q.eq("runId", run._id))
 			.unique();
 		if (!input) throw should_never_happen("Index run lost its custom metadata", { runId: run._id });
-		// An old action may have staged a prefix using the old chunk numbers.
-		const first =
-			run.nextPosition && run.rebuildText
-				? await ctx.db
-						.query("files_index_candidates")
-						.withIndex("by_run_kind_position", (q) => q.eq("runId", run._id).eq("kind", "text").eq("position", 0))
-						.unique()
-				: null;
-		return {
-			run,
-			entries: input.entries,
-			legacyText: first?.kind === "text" && first.value.hasChunkAbove !== undefined,
-		};
+		return { run, entries: input.entries };
 	},
 });
 
@@ -321,8 +301,7 @@ export const prepare_candidates = internalAction({
 				cursor = page.continueCursor;
 			}
 			const source = text.join("");
-			const markdown =
-				run.textKind === "rich_text" ? await files_chunk_markdown(source, { packAdjacent: !input.legacyText }) : null;
+			const markdown = run.textKind === "rich_text" ? await files_chunk_markdown(source) : null;
 			if (markdown?._nay) throw should_never_happen("Saved Markdown could not be indexed", { runId: run._id });
 			const chunks = markdown?._yay ?? files_chunk_plain_text(source);
 			for (const { textChunk: _raw, ...chunk } of chunks) {
@@ -331,13 +310,11 @@ export const prepare_candidates = internalAction({
 					value: {
 						...chunk,
 						archiveOperationId: run.placement.archiveOperationId ?? undefined,
-						hasChunkAbove: input.legacyText ? chunk.chunkIndex > 0 : undefined,
 						hasChunkBelow: chunk.chunkIndex < chunks.length - 1,
 					},
 				});
 			}
-			const frontmatter =
-				!run.s9SearchOnly && run.textKind === "rich_text" ? files_metadata_preflight_frontmatter(source) : null;
+			const frontmatter = run.textKind === "rich_text" ? files_metadata_preflight_frontmatter(source) : null;
 			if (frontmatter?._yay) {
 				full.fields.push(...frontmatter._yay.fullMetadata.fields);
 				full.values.push(...frontmatter._yay.fullMetadata.values);
@@ -519,12 +496,7 @@ async function tag_old(ctx: MutationCtx, run: Run) {
 		run,
 		page.isDone
 			? {
-					phase:
-						run.phase === "tag_text" && !run.s9SearchOnly
-							? "tag_metadata"
-							: run.rebuildText
-								? "install_text"
-								: "install_metadata",
+					phase: run.phase === "tag_text" ? "tag_metadata" : run.rebuildText ? "install_text" : "install_metadata",
 					cursor: null,
 				}
 			: {},
@@ -564,7 +536,7 @@ async function install(ctx: MutationCtx, run: Run) {
 		ctx,
 		run,
 		page.isDone
-			? { phase: kind === "text" && !run.s9SearchOnly ? "install_metadata" : "publish", cursor: null }
+			? { phase: kind === "text" ? "install_metadata" : "publish", cursor: null }
 			: { cursor: page.continueCursor },
 	);
 }
@@ -592,16 +564,14 @@ async function publish(ctx: MutationCtx, run: Run) {
 		await ctx.db.patch("files_index_states", state._id, {
 			publishedRevision: run.indexRevision,
 			publishedHeadId: run.contentHeadId,
-			publishedInputs: run.s9SearchOnly
-				? state.publishedInputs
-				: {
-						// A Properties run can overlap an identical Save that advanced this source.
-						contentRevision: run.rebuildText
-							? run.contentRevision
-							: (state.publishedInputs?.contentRevision ?? run.contentRevision),
-						metadataMapId: input.metadataMapId,
-						metadataRevision: input.metadataRevision,
-					},
+			publishedInputs: {
+				// A Properties run can overlap an identical Save that advanced this source.
+				contentRevision: run.rebuildText
+					? run.contentRevision
+					: (state.publishedInputs?.contentRevision ?? run.contentRevision),
+				metadataMapId: input.metadataMapId,
+				metadataRevision: input.metadataRevision,
+			},
 		});
 	}
 	await ctx.db.patch("files_move_workspace_slots", slot._id, {
@@ -662,7 +632,7 @@ async function finish(ctx: MutationCtx, run: Run) {
 	});
 	await ctx.db.delete("files_index_runs", run._id);
 	const node = await ctx.db.get("files_nodes", run.fileNodeId);
-	if (node && publishing && !run.s9SearchOnly)
+	if (node && publishing)
 		await files_pending_overlay_db_schedule_saved_places(
 			ctx,
 			{

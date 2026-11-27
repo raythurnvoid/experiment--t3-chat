@@ -814,7 +814,6 @@ async function data_deletion_test_seed_workspace_content_bulk(
 				lineStart: 1,
 				lineEnd: 1,
 				chunkFlags: 0,
-				hasChunkAbove: false,
 				hasChunkBelow: false,
 			}),
 			ctx.db.insert("files_metadata_docs", {
@@ -906,7 +905,6 @@ async function data_deletion_test_seed_workspace_content_bulk(
 				lineStart: 1,
 				lineEnd: 1,
 				chunkFlags: 0,
-				hasChunkAbove: false,
 				hasChunkBelow: false,
 			});
 			await Promise.all([

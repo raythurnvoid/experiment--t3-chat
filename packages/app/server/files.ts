@@ -301,13 +301,6 @@ export async function files_db_delete_pending_update(args: {
 	// Paged cleanup follows the root's logical Discard, which already changed this clock.
 	if (!options?.reviewAlreadyFenced) await files_db_advance_pending_review_version(ctx, proposal);
 	await ctx.db.delete("files_pending_updates", pendingUpdateId);
-	if (
-		await ctx.db
-			.query("files_s9_draft_rebuilds")
-			.withIndex("by_proposal", (q) => q.eq("proposalId", pendingUpdateId))
-			.first()
-	)
-		await ctx.scheduler.runAfter(0, internal.migrations.s9_cleanup_deleted, { proposalId: pendingUpdateId });
 }
 
 /**
