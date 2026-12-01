@@ -36,6 +36,14 @@ keyboard: `await page.evaluate(...)` calls `button.focus()` and checks `document
 Notifications popover timed out while a hit test found the button on top; focus plus Enter opened
 the job dialog.
 
+A timed-out key press can still land. On 2026-12-01, in owned background tabs on the hosted app,
+`locator.press("Enter")` and an awaited `page.keyboard.press("Enter")` both timed out, but the search
+hit opened, the sort applied, and the chat message was sent. Read the URL or the DOM before you press
+again, or you send the action twice. After such a timeout, later `locator.focus()` and `locator.click()`
+calls in the same session can wait on `waiting for getByRole(...)` while the element is in the DOM.
+`page.evaluate` reads still work. So focus the control from page code, start the key press without
+`await` (`page.keyboard.press("Enter").catch(...)`), end the call, and read the result in the next call.
+
 Before the first attempt at a new interaction type (upload, download, screenshot, toast, tooltip, hovercard, dialog, navigation, sign-in), search this file for that word — the recipe often already exists, and finding it before the attempt is much cheaper than after the failure. Routing hints:
 
 - **File upload / folder import** — try `setInputFiles` under a Windows relay first; use the fallback under Playwriter Availability only after an actual failure.
