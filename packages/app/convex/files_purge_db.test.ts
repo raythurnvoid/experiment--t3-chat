@@ -4,6 +4,7 @@ import type { Doc, Id } from "./_generated/dataModel.js";
 import { add_member } from "./files_archive_runs.setup.test.ts";
 import { insert_tree_node } from "./files_nodes.setup.test.ts";
 import { mock_nodes_content_storage } from "./files_nodes_content.setup.test.ts";
+import { files_pending_nodes_db_drain_private_index } from "./files_pending_nodes.ts";
 import { files_purge_db_delete_asset, files_purge_db_drain_node_batch } from "./files_purge_db.ts";
 import { insert_installation } from "./files_share_links.setup.test.ts";
 import { quotas_db_ensure } from "./quotas.ts";
@@ -56,17 +57,32 @@ async function fixture() {
 			refusedItems: [],
 		}),
 	);
-	const drain = (nodeId: Id<"files_nodes">) =>
+	const drain = (nodeId: Id<"files_nodes">, privateIndexWalk?: []) =>
 		test_run_with_flush(t, async (ctx) => {
 			const node = (await ctx.db.get("files_nodes", nodeId))!;
-			return (await files_purge_db_drain_node_batch(ctx, { ...scope, node, runId })).kind;
+			return (await files_purge_db_drain_node_batch(ctx, { ...scope, node, runId, privateIndexWalk })).kind;
 		});
 	// Call the drain until it stops, like the purge run does.
 	const drain_until_done = async (nodeId: Id<"files_nodes">) => {
 		const kinds = [];
+		let privateIndexWalk: [] | undefined;
 		for (let call = 0; call < 200; call++) {
-			const kind = await drain(nodeId);
+			const kind = await drain(nodeId, privateIndexWalk);
 			kinds.push(kind);
+			// The purge run then empties the index of each discarded draft in the folder
+			// (`files_archive_runs.ts`), and calls the drain again with the finished walk.
+			if (kind === "private_children") {
+				await t.run(async (ctx) => {
+					for (const draft of await ctx.db.query("files_pending_nodes").collect()) {
+						if (draft.state !== "discarded") continue;
+						for (let removed = 1; removed > 0;) {
+							removed = await files_pending_nodes_db_drain_private_index(ctx, scope, draft._id);
+						}
+					}
+				});
+				privateIndexWalk = [];
+				continue;
+			}
 			if (kind !== "more") return kinds;
 		}
 		throw new Error("The drain did not finish");

@@ -672,7 +672,7 @@ describe("private pending text", () => {
 			unstaged: "---\nstatus: proposed\n---\nBody\n",
 			metadata: [{ key: "status", value: "captured" }],
 		});
-		const docs = await draft.t.run((ctx) => ctx.db.query("files_metadata_docs").collect());
+		const docs = await draft.t.run((ctx) => ctx.db.query("files_pending_metadata_docs").collect());
 		const values = docs.filter((doc) => doc.docKind === "value");
 		expect(values.map((doc) => ({ fieldPath: doc.fieldPath, stringValue: doc.searchValue }))).toEqual(
 			path.endsWith(".md")
