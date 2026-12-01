@@ -560,6 +560,25 @@ test("unchanged saved Markdown rebuilds through the normal index worker and audi
 		digest: metadata.digest,
 		count: metadata.count,
 	});
+	const originalMetadata = await f.t.run((ctx) => ctx.db.query("files_metadata_docs").collect());
+	const patchMetadata = (fields: { treePath: string; path: string } | { searchValue: string }) =>
+		f.t.run(async (ctx) => {
+			for (const row of await ctx.db.query("files_metadata_docs").collect())
+				await ctx.db.patch("files_metadata_docs", row._id, fields);
+		});
+	await patchMetadata({ treePath: "/moved/", path: "/moved/file.md" });
+	expect(
+		await f.t.action(internal.migrations.s9_metadata_digest, { ...digestArgs, cutoff: metadata.cutoff }),
+		"a share, Trash or rename patches place fields in place and must not stop S9",
+	).toMatchObject({ done: true, digest: metadata.digest });
+	await patchMetadata({ searchValue: "changed" });
+	expect(
+		(await f.t.action(internal.migrations.s9_metadata_digest, { ...digestArgs, cutoff: metadata.cutoff })).digest,
+	).not.toBe(metadata.digest);
+	await f.t.run(async (ctx) => {
+		for (const { _id, _creationTime, ...fields } of originalMetadata)
+			await ctx.db.replace("files_metadata_docs", _id, fields);
+	});
 	const published = await f.t.run((ctx) => ctx.db.get("files_index_states", state!._id));
 	expect(published?.publishedInputs).toEqual(state?.publishedInputs);
 	expect(await f.t.mutation(internal.migrations.s9_saved, args)).toEqual({

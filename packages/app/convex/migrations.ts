@@ -143,7 +143,25 @@ export const s9_metadata_page = internalQuery({
 		const cutoff = args.cutoff ?? (await rows(null).order("desc").first())?._creationTime ?? 0;
 		const page = await rows(cutoff).paginate({ cursor: args.cursor, numItems: 128, maximumBytesRead: 192 * 1024 });
 		let digest = args.digest;
-		for (const row of page.page) digest = await crypto_sha256_hex(JSON.stringify([digest, convexToJson(row)]));
+		// Hash only the fields that S9 could change. Sharing, Trash, restore and renames patch the place
+		// and access copies on these rows in place. Those normal writes must not stop S9 for good.
+		for (const row of page.page) {
+			const content = {
+				_id: row._id,
+				_creationTime: row._creationTime,
+				contentHeadId: row.contentHeadId,
+				yjsSequence: row.yjsSequence,
+				fieldPath: row.fieldPath,
+				entryIndex: row.entryIndex,
+				docKind: row.docKind,
+				valueKind: row.valueKind,
+				searchValue: row.searchValue,
+				sortValue: row.sortValue,
+				sortDisplayValue: row.sortDisplayValue,
+				sortDisplayValueIsPreview: row.sortDisplayValueIsPreview,
+			};
+			digest = await crypto_sha256_hex(JSON.stringify([digest, convexToJson(content)]));
+		}
 		if (page.isDone && (await rows(cutoff, true).first())) throw new Error("File metadata changed after its cutoff");
 		return { cutoff, cursor: page.continueCursor, digest, count: page.page.length, done: page.isDone };
 	},
