@@ -4,7 +4,7 @@ import type { FunctionArgs } from "convex/server";
 import { api } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
 import { access_control_db_ensure_role_assignment } from "./access_control.ts";
-import { channels_db_purge_channel_batch } from "./channels.ts";
+import { channels_db_purge_channel_batch } from "./files_purge_db.ts";
 import { r2_create_asset_key } from "./r2_assets.ts";
 import { test_convex, test_mocks, test_mocks_fill_db_with, test_run_with_flush } from "./setup.test.ts";
 

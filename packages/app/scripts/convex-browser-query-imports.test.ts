@@ -9,6 +9,7 @@ const esbuild: {
 
 const modules = [
 	"ai_chat_thread_list",
+	"channels",
 	"files_browser_availability",
 	"files_browser_preferences",
 	"files_pending_update_runs_recovery",
