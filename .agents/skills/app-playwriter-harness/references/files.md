@@ -231,6 +231,8 @@ with a one-cent minimum. Repeated events and recovery must not count or charge a
 
 Use a QA folder in `chitchat-qa`, where uploads do not start the user's upload plugins.
 Drive `.FilesSidebar input[type=file]:not([webkitdirectory])` with one absolute file path per call.
+In an empty workspace with no selected row, that input took the file but started no upload and showed
+no error (seen 2026-12-02). The toolbar `More options` > `Upload file` chooser worked there.
 Keep fixtures in the personal task folder. A large `setInputFiles` can exceed five seconds after it
 has started the upload. The sidebar resizes a PNG, JPEG or WebP over 2048 px to fit 2048 px before
 upload (`files-image-compression.ts`), so the stored file can be much smaller than the one you sent.

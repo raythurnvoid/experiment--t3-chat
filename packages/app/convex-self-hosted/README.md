@@ -92,6 +92,19 @@ secrets are in the secrets file: `CLOUDFLARE_EVENTS_SECRET` (finalizer `EVENTS_S
 `CONVEX_HTTP_URL` set to the tunnel site URL), `LOCAL_MEDIA_TRANSFORMER_SECRET` (transformer
 `MEDIA_TRANSFORMER_SECRET`), `PLUGIN_RUNNER_SECRET` and `PLUGIN_RUNNER_HOST_SECRET` (runner).
 
+## Check the pipelines
+
+- **Uploads.** After an upload, `docker logs bonobo-senate-convex-backend-1` shows
+  `POST /api/r2/event` with 204 from the tunnel, and the `files_r2_assets` doc gets `etag` and
+  `storedFileBytes`. On 2026-12-02 R2 sent no event for the first browser upload into the new bucket.
+  Later uploads worked. If an asset stays without `etag`, put the same bytes again at the same key in
+  `bonobo-senate-local-files` (`wrangler r2 object get`, then `put`). That sends a new event, and the
+  ETag does not change. Without it, the hourly cleanup retries the upload only after 24 hours.
+- **Polar webhooks.** The backend's Polar token cannot read webhook deliveries. To send a test event,
+  create a sandbox customer through the API and delete it again. Each step sends two events to both
+  endpoints, and both backends ignore a customer with no external id. Expect `POST /polar/events` with
+  202 in the backend logs.
+
 ## Upgrade
 
 Keep the backend and dashboard images on the same revision. Change both tags in `docker-compose.yml`,
