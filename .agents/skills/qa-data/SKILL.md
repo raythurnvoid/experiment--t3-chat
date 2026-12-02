@@ -10,7 +10,7 @@ images, video, audio, Office files, large folders, deep folders, and files with 
 kept making new ones for every check, and new data costs money. So the goal is simple: **find a
 file that already exists and test with it.** Create new data only when nothing fits.
 
-The catalog is [references/inventory.md](references/inventory.md). It lists the workspaces, the
+The catalog is [references/inventory.md](references/inventory.md). It describes the cloud deployment `dev:grand-finch-267`. The self-hosted backend started as a copy of it (export of 2026-12-02), so the same files exist there, but data made on one side never reaches the other. It lists the workspaces, the
 accounts, and a "what do you need" table that points to real files.
 
 # Rules

@@ -24,4 +24,29 @@
 	"observability": {
 		"enabled": true,
 	},
+	"env": {
+		// The self-hosted dev backend (packages/app/convex-self-hosted/README.md). Its own bucket, queue
+		// and Worker, so local uploads never reach the cloud deployment. Deploy with `--env local`.
+		"local": {
+			"name": "bonobo-senate-local-r2-upload-finalizer",
+			"vars": {
+				"R2_FILES_BUCKET": "bonobo-senate-local-files",
+				"R2_UPLOAD_PREFIX": "organizations/",
+			},
+			"secrets": {
+				"required": ["CONVEX_HTTP_URL", "EVENTS_SECRET"],
+			},
+			"queues": {
+				"consumers": [
+					{
+						"queue": "bonobo-senate-local-r2-upload-events",
+						"max_batch_size": 10,
+						"max_batch_timeout": 5,
+						"max_retries": 5,
+						"dead_letter_queue": "bonobo-senate-local-r2-upload-events-dlq",
+					},
+				],
+			},
+		},
+	},
 }

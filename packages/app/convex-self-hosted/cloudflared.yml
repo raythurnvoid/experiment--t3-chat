@@ -1,0 +1,8 @@
+# Ingress for the Cloudflare tunnel bonobo-senate-dev. The DNS records point both hosts at the tunnel.
+# "backend" is the compose service name in docker-compose.yml.
+ingress:
+  - hostname: dev-api.bonobo-senate.com
+    service: http://backend:3210
+  - hostname: dev-site.bonobo-senate.com
+    service: http://backend:3211
+  - service: http_status:404

@@ -21,4 +21,24 @@
 	"observability": {
 		"enabled": true,
 	},
+	"env": {
+		// The self-hosted dev backend (packages/app/convex-self-hosted/README.md). Reads plugin artifacts
+		// from its own bucket. Deploy with `--env local`.
+		"local": {
+			"name": "bonobo-senate-local-plugin-runner",
+			"vars": {
+				"PLUGIN_RUNNER_ARTIFACT_PREFIX": "plugins/",
+			},
+			"secrets": {
+				"required": ["PLUGIN_RUNNER_SECRET", "PLUGIN_RUNNER_HOST_SECRET"],
+			},
+			"worker_loaders": [{ "binding": "LOADER" }],
+			"r2_buckets": [
+				{
+					"binding": "PLUGIN_ARTIFACTS",
+					"bucket_name": "bonobo-senate-local-files",
+				},
+			],
+		},
+	},
 }

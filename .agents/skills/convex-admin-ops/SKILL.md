@@ -13,6 +13,7 @@ Before a live Convex operation, load the domain skill that owns the behavior bei
    - In this repo, deployment env lives under `packages/app`.
    - Read only `CONVEX_DEPLOYMENT`, `VITE_CONVEX_URL`, and `VITE_CONVEX_HTTP_URL` from `packages/app/.env.local`. Never print the whole file; it also contains secrets.
    - Treat every command example below as targeting the dev deployment configured in `packages/app/.env.local`.
+   - The self-hosted backend in Docker is a second deployment. A command reaches it only with `--env-file .env.self-hosted.local` (run from `packages/app`). Say which of the two a write targets. Its runbook is [packages/app/convex-self-hosted/README.md](../../../packages/app/convex-self-hosted/README.md).
    - If the user explicitly requests another deployment, confirm its exact identifier and check the installed CLI's help for that command before proceeding. Current commands that support an explicit deployment use `--deployment <deployment-name>`, not `--deployment-name` or `--preview-name`. Do not infer a production or preview target from memory.
 2. Confirm the function signature from source before constructing args.
    - Prefer `rg` first, then read the function registration and nearby tests.

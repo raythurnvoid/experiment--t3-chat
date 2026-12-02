@@ -6,6 +6,8 @@
 	"type": "module",
 	"scripts": {
 		"dev": "vite",
+		"dev:self-hosted": "vite --mode self-hosted",
+		"convex:self-hosted": "convex dev --typecheck disable --env-file .env.self-hosted.local",
 		"build": "vite build",
 		"lint": "pnpm lint:tsc && pnpm lint:oxlint && pnpm check:plugin-sdk-types && pnpm check:builtin-skills",
 		"lint:tsc": "tsx scripts/typecheck.ts tsconfig.lint.json",

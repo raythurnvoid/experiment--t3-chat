@@ -22,4 +22,26 @@
 	"observability": {
 		"enabled": true,
 	},
+	"env": {
+		// The self-hosted dev backend (packages/app/convex-self-hosted/README.md). Reads its own bucket.
+		// Deploy with `--env local`.
+		"local": {
+			"name": "bonobo-senate-local-r2-media-transformer",
+			"vars": {
+				"R2_UPLOAD_PREFIX": "organizations/",
+			},
+			"secrets": {
+				"required": ["MEDIA_TRANSFORMER_SECRET"],
+			},
+			"r2_buckets": [
+				{
+					"binding": "FILES_BUCKET",
+					"bucket_name": "bonobo-senate-local-files",
+				},
+			],
+			"media": {
+				"binding": "MEDIA",
+			},
+		},
+	},
 }

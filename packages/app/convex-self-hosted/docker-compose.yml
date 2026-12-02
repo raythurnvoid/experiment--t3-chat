@@ -1,0 +1,62 @@
+# Self-hosted Convex backend for local development, plus its dashboard and Cloudflare tunnel.
+# Runbook: ./README.md. Start from packages/app:
+#   docker compose -f convex-self-hosted/docker-compose.yml --env-file .env.self-hosted.local up -d
+# Based on references-submodules/convex-backend/self-hosted/docker/docker-compose.yml.
+name: bonobo-senate-convex
+
+services:
+  backend:
+    # Keep the backend and dashboard on the same revision. Upgrade both together (see the runbook).
+    image: ghcr.io/convex/convex-backend:3d585751a2de8c9066dc3fc5ac18340c1ef48810
+    stop_grace_period: 10s
+    stop_signal: SIGINT
+    # Bind to 127.0.0.1 only. Other machines reach the backend through the tunnel.
+    ports:
+      - "127.0.0.1:3210:3210"
+      - "127.0.0.1:3211:3211"
+    volumes:
+      - data:/convex/data
+    environment:
+      - INSTANCE_NAME=${INSTANCE_NAME:?set INSTANCE_NAME in .env.self-hosted.local}
+      # Required: the backend is public through the tunnel, and the built-in default secret is publicly known.
+      - INSTANCE_SECRET=${INSTANCE_SECRET:?set INSTANCE_SECRET in .env.self-hosted.local}
+      # Public URLs. Functions see them as CONVEX_CLOUD_URL and CONVEX_SITE_URL.
+      - CONVEX_CLOUD_ORIGIN=https://dev-api.bonobo-senate.com
+      - CONVEX_SITE_ORIGIN=https://dev-site.bonobo-senate.com
+      - DISABLE_BEACON=true
+      - DOCUMENT_RETENTION_DELAY=172800
+      - RUST_LOG=info
+    healthcheck:
+      test: curl -f http://localhost:3210/version
+      interval: 5s
+      start_period: 10s
+
+  dashboard:
+    image: ghcr.io/convex/convex-dashboard:3d585751a2de8c9066dc3fc5ac18340c1ef48810
+    stop_grace_period: 10s
+    stop_signal: SIGINT
+    ports:
+      - "127.0.0.1:6791:6791"
+    environment:
+      # The dashboard runs in the browser on this PC, so it talks to the backend directly.
+      - NEXT_PUBLIC_DEPLOYMENT_URL=http://127.0.0.1:3210
+    depends_on:
+      backend:
+        condition: service_healthy
+
+  tunnel:
+    image: cloudflare/cloudflared:2026.11.2
+    # The ingress rules are in cloudflared.yml. The token picks the tunnel (bonobo-senate-dev).
+    command: tunnel --no-autoupdate --config /etc/cloudflared/config.yml run
+    environment:
+      - TUNNEL_TOKEN=${TUNNEL_TOKEN:?set TUNNEL_TOKEN in .env.self-hosted.local}
+    volumes:
+      - ./cloudflared.yml:/etc/cloudflared/config.yml:ro
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+
+volumes:
+  data:
+    name: bonobo-senate-convex-data

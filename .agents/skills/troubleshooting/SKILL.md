@@ -34,6 +34,8 @@ For any command against a live Convex deployment, also load `.agents/skills/conv
 
 Replace every `<...>` token in the command examples before running it. Raw placeholders are documentation syntax, not valid PowerShell arguments.
 
+The examples target the cloud deployment. For the self-hosted backend, add `--env-file .env.self-hosted.local` to each `convex` command. Its server logs (startup, imports, cron and database errors) are in `docker logs bonobo-senate-convex-backend-1`. See [packages/app/convex-self-hosted/README.md](../../../packages/app/convex-self-hosted/README.md).
+
 Run the repo-pinned Convex CLI with an explicit app package directory:
 
 ```powershell
