@@ -55,8 +55,9 @@ vi.mock("convex/react", () => ({
 
 vi.mock("@/lib/app-convex-client.ts", () => ({
 	app_convex_api: {
-		organizations: {
-			get_membership_by_organization_workspace_name: "organizations.get_membership_by_organization_workspace_name",
+		organizations_directory: {
+			get_membership_by_organization_workspace_name:
+				"organizations_directory.get_membership_by_organization_workspace_name",
 		},
 		files_tree: { get_file_node_for_membership: "files_tree.get_file_node_for_membership" },
 	},

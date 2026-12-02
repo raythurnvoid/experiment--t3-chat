@@ -5665,7 +5665,7 @@ export {
 	get_installation_schedule,
 	get_installation_health,
 	get_installation_mounts,
-} from "./plugins_installation_queries.ts";
+} from "./plugins_installation_details.ts";
 
 // #endregion runs
 

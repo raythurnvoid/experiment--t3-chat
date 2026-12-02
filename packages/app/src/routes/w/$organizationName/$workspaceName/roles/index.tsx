@@ -504,7 +504,7 @@ function RouteRoles() {
 
 	const auth = AppAuthProvider.useAuth();
 
-	const organizationList = useQuery(app_convex_api.organizations.list);
+	const organizationList = useQuery(app_convex_api.organizations_directory.list);
 	const organization = organizationList?.organizations.find((candidate) => candidate._id === organizationId);
 	const roles = useQuery(app_convex_api.access_control.list_roles, { organizationId });
 
@@ -538,7 +538,7 @@ function RouteRoles() {
 	const createButtonRef = useRef<HTMLButtonElement>(null);
 
 	// The ceiling: nobody can put a permission on a role that they do not hold themselves. The server
-	// measures it at the default workspace for role editing, and `organizations.list` fills this dict
+	// measures it at the default workspace for role editing, and `organizations_directory.list` fills this dict
 	// with the same helper and the same arguments, so this is the same set the server compares against.
 	// The react compiler cannot memoize a value built from a hook result, so this one is by hand.
 	const defaultWorkspaceId = organization?.defaultWorkspaceId;

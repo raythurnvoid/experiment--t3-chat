@@ -21,7 +21,7 @@ vi.mock("convex/react", async (importOriginal) => ({
 	useQuery: (query: FunctionReference<"query">, args: Record<string, string> | "skip") =>
 		args === "skip"
 			? undefined
-			: getFunctionName(query) === "organizations:list"
+			: getFunctionName(query) === "organizations_directory:list"
 				? { workspaceIdsPermissionsDict: { "test-workspace": test_catalog.permissions } }
 				: getFunctionName(query) === "files_tree:get_workspace_move_view" ||
 					  getFunctionName(query) === "files_metadata:get_workspace_index_view"
@@ -83,7 +83,7 @@ const test_catalog = {
 	error: null as Error | null,
 	loadMore: vi.fn(),
 	requests: [] as Array<Record<string, string>>,
-	/** The caller's permissions in the workspace, from `organizations.list`. */
+	/** The caller's permissions in the workspace, from `organizations_directory.list`. */
 	permissions: "all" as "all" | string[],
 };
 

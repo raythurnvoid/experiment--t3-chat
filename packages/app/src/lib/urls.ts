@@ -166,7 +166,7 @@ export function app_tenant_primary_workspace_for_organization<Workspace extends 
 }
 
 /**
- * Pick a navigable default workspace for one organization using the same rules as `organizations.list`-based routing.
+ * Pick a navigable default workspace for one organization using the same rules as `organizations_directory.list`-based routing.
  */
 export function app_tenant_default_workspace_for_organization(args: {
 	organization: OrganizationFields;
@@ -177,7 +177,7 @@ export function app_tenant_default_workspace_for_organization(args: {
 }
 
 /**
- * Resolve default organization + workspace from `organizations.list` (same flags as server-side defaults).
+ * Resolve default organization + workspace from `organizations_directory.list` (same flags as server-side defaults).
  */
 export function app_tenant_defaults_from_organization_list(args: {
 	organizations: OrganizationFields[];

@@ -49,7 +49,7 @@ type MainAppHeaderOrganizationControls_LocalDraft = {
 };
 
 /**
- * Whether the user has one permission in a workspace, read from the map that `organizations.list`
+ * Whether the user has one permission in a workspace, read from the map that `organizations_directory.list`
  * sends.
  *
  * The map only holds workspaces where the caller is an active member, so a workspace that is missing
@@ -127,7 +127,7 @@ export const MainAppHeaderOrganizationControls = memo(function MainAppHeaderOrga
 
 	const { organizationId, organizationName, workspaceId, workspaceName } = AppTenantProvider.useContext();
 
-	const organizationList = useQuery(app_convex_api.organizations.list);
+	const organizationList = useQuery(app_convex_api.organizations_directory.list);
 
 	const [isOpen, setIsOpen] = useState(false);
 	const [localDraft, setLocalDraft] = useState<MainAppHeaderOrganizationControls_LocalDraft | null>(null);
@@ -273,7 +273,7 @@ export const MainAppHeaderOrganizationControls = memo(function MainAppHeaderOrga
 		setIsOpen(false);
 	});
 
-	// Keep the order from `organizations.list`: the personal organization first, then by name. Do not move the
+	// Keep the order from `organizations_directory.list`: the personal organization first, then by name. Do not move the
 	// current organization to the front, so the list stays the same while the user switches.
 	const organizationItems: MainAppHeaderOrganizationSwitcherModal_ListItem[] = (organizations ?? []).map(
 		(organization) => {
@@ -370,7 +370,7 @@ export const MainAppHeaderOrganizationControls = memo(function MainAppHeaderOrga
 										return;
 									}
 
-									await app_convex.query(app_convex_api.organizations.list, {});
+									await app_convex.query(app_convex_api.organizations_directory.list, {});
 
 									if (organization._id === organizationId && organizations && organizationList) {
 										const remaining = organizations.filter((other) => other._id !== organization._id);
@@ -443,7 +443,7 @@ export const MainAppHeaderOrganizationControls = memo(function MainAppHeaderOrga
 		},
 	);
 
-	// Keep the order from `organizations.list`: the default workspace first, then by name.
+	// Keep the order from `organizations_directory.list`: the default workspace first, then by name.
 	const workspaceItems: MainAppHeaderOrganizationSwitcherModal_ListItem[] = (draftWorkspaces ?? []).map((workspace) => {
 		const primaryWorkspace =
 			draftOrganizationRecord && organizationList
@@ -523,7 +523,7 @@ export const MainAppHeaderOrganizationControls = memo(function MainAppHeaderOrga
 									return;
 								}
 
-								await app_convex.query(app_convex_api.organizations.list, {});
+								await app_convex.query(app_convex_api.organizations_directory.list, {});
 
 								if (workspace._id === workspaceId && organizationId && workspaces && organizations) {
 									const currentOrganization = organizations.find((candidate) => candidate._id === organizationId);

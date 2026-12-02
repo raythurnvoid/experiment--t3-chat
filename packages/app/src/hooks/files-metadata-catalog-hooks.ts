@@ -220,7 +220,7 @@ export const files_metadata_catalog_AREA_VALUES_MESSAGE =
  * area, which needs workspace read, so a member without it (a guest) gets empty pages there.
  */
 export function useFilesMetadataHasWorkspaceRead(workspaceId: app_convex_Id<"organizations_workspaces">) {
-	const organizationList = useQuery(app_convex_api.organizations.list);
+	const organizationList = useQuery(app_convex_api.organizations_directory.list);
 	const permissions = organizationList?.workspaceIdsPermissionsDict[workspaceId];
 	return organizationList === undefined
 		? null
@@ -232,6 +232,6 @@ export function useFilesMetadataHasWorkspaceRead(workspaceId: app_convex_Id<"org
  * permission ("all"), and only the owner reads the suggestions of the whole workspace.
  */
 export function useFilesMetadataIsOwner(workspaceId: app_convex_Id<"organizations_workspaces">) {
-	const organizationList = useQuery(app_convex_api.organizations.list);
+	const organizationList = useQuery(app_convex_api.organizations_directory.list);
 	return organizationList === undefined ? null : organizationList.workspaceIdsPermissionsDict[workspaceId] === "all";
 }

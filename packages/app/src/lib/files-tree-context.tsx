@@ -375,7 +375,10 @@ const FilesTreeProvider = Object.assign(
 		// Only the organization owner has every permission ("all"). The owner has no shares, so the
 		// "Shared with you" streams are not read for the owner. Null while it loads, so they are read
 		// until then. Read it only while a folder is shown, like the folders.
-		const organizationList = useQuery(app_convex_api.organizations.list, folderRequests.size > 0 ? {} : "skip");
+		const organizationList = useQuery(
+			app_convex_api.organizations_directory.list,
+			folderRequests.size > 0 ? {} : "skip",
+		);
 		const isOwner =
 			organizationList === undefined ? null : organizationList.workspaceIdsPermissionsDict[workspaceId] === "all";
 

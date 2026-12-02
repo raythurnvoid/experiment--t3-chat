@@ -381,7 +381,7 @@ type RouteUsersInviteModal_ClassNames =
 
 type RouteUsersInviteModal_Props = {
 	workspaces: app_convex_FunctionReturnType<
-		typeof app_convex_api.organizations.list
+		typeof app_convex_api.organizations_directory.list
 	>["organizationIdsWorkspacesDict"][app_convex_Id<"organizations">];
 	inviteButtonDisabled: boolean;
 	inviteButtonDisabledTooltip: string | null;
@@ -389,7 +389,7 @@ type RouteUsersInviteModal_Props = {
 	inviteEmail: string;
 	inviteWorkspaceId: app_convex_Id<"organizations_workspaces">;
 	invitedWorkspace?: app_convex_FunctionReturnType<
-		typeof app_convex_api.organizations.list
+		typeof app_convex_api.organizations_directory.list
 	>["organizationIdsWorkspacesDict"][app_convex_Id<"organizations">][number];
 	inviting: boolean;
 	onInviteModalOpenChange: (open: boolean) => void;
@@ -637,7 +637,7 @@ function RouteUsers() {
 
 	const auth = AppAuthProvider.useAuth();
 
-	const organizationList = useQuery(app_convex_api.organizations.list);
+	const organizationList = useQuery(app_convex_api.organizations_directory.list);
 	const organization = organizationList?.organizations.find((organization) => organization._id === organizationId);
 	const workspaces = organizationList?.organizationIdsWorkspacesDict[organizationId] ?? [];
 	const defaultWorkspace = organization
@@ -745,7 +745,7 @@ function RouteUsers() {
 	const canManageMembers = organizationIsPersonal ? false : organizationMembersManagePermission;
 
 	// The caller's permissions in this workspace. `set_user_role` measures both what the caller may do
-	// and what they may hand out at `args.workspaceId`, and `organizations.list` fills this dict with
+	// and what they may hand out at `args.workspaceId`, and `organizations_directory.list` fills this dict with
 	// the same helper and the same arguments, so this is the same set the server compares against.
 	// The react compiler cannot memoize a value built from a hook result, so this one is by hand.
 	const callerPermissionsValue = organizationList?.workspaceIdsPermissionsDict[workspaceId];

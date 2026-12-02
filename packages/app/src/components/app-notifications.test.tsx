@@ -139,8 +139,8 @@ vi.mock("@/lib/app-convex-client.ts", () => ({
 			archive_notification: "notifications.archive_notification",
 			list_current_notifications: "notifications.list_current_notifications",
 		},
-		organizations: {
-			list: "organizations.list",
+		organizations_directory: {
+			list: "organizations_directory.list",
 		},
 		users: {
 			get_anagraphic: "users.get_anagraphic",
@@ -265,7 +265,7 @@ describe("AppNotifications", () => {
 		);
 		useQueryMock.mockImplementation((query: unknown) => {
 			if (query === "notifications.list_current_notifications") return [];
-			if (query === "organizations.list") return { organizations: [], organizationIdsWorkspacesDict: {} };
+			if (query === "organizations_directory.list") return { organizations: [], organizationIdsWorkspacesDict: {} };
 			return undefined;
 		});
 		usePaginatedQueryMock.mockImplementation((_query: unknown, args: { section: string }) => ({

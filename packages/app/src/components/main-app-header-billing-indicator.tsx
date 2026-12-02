@@ -142,7 +142,7 @@ export const MainAppHeaderBillingIndicator = memo(function MainAppHeaderBillingI
 
 	const shouldQuery = auth.isLoaded && auth.isAuthenticated && convexAuth.isAuthenticated && auth.isAnonymous === false;
 
-	const organizationList = useQuery(app_convex_api.organizations.list, shouldQuery ? {} : "skip");
+	const organizationList = useQuery(app_convex_api.organizations_directory.list, shouldQuery ? {} : "skip");
 	const currentOrganization = organizationList?.organizations.find(
 		(organization) => organization._id === organizationId,
 	);

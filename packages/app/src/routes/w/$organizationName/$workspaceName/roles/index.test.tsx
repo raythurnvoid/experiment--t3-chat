@@ -39,7 +39,7 @@ vi.mock("@/lib/app-convex-client.ts", () => ({
 		mutation: (...args: unknown[]) => mutationMock(...args),
 	},
 	app_convex_api: {
-		organizations: { list: "organizations.list" },
+		organizations_directory: { list: "organizations_directory.list" },
 		access_control: {
 			list_roles: "access_control.list_roles",
 			get_current_user_organization_permission: "access_control.get_current_user_organization_permission",
@@ -164,7 +164,7 @@ function setQueries(args: {
 
 	useQueryMock.mockImplementation((fn: string) => {
 		switch (fn) {
-			case "organizations.list":
+			case "organizations_directory.list":
 				return organizationList;
 			case "access_control.list_roles":
 				return args.roles === undefined ? [] : args.roles;

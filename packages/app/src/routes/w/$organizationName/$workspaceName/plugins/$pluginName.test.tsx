@@ -154,7 +154,7 @@ vi.mock("@/lib/app-convex-client.ts", () => ({
 			get_visible_target_by_path: "get_visible_target_by_path",
 		},
 		users: { get_anagraphic: "get_anagraphic" },
-		organizations: { list: "organizations.list" },
+		organizations_directory: { list: "organizations_directory.list" },
 		plugins_access: {
 			get_workspace_install_access: "plugins_access.get_workspace_install_access",
 			get_installation_access: "plugins_access.get_installation_access",
@@ -164,7 +164,7 @@ vi.mock("@/lib/app-convex-client.ts", () => ({
 			list_eligible_run_users: "plugins_access.list_eligible_run_users",
 			set_scheduled_run_user: "plugins_access.set_scheduled_run_user",
 		},
-		plugins_installation_queries: {
+		plugins_installation_details: {
 			get_installation_health: "plugins.get_installation_health",
 			get_installation_schedule: "plugins.get_installation_schedule",
 			get_installation_mounts: "plugins.get_installation_mounts",
@@ -587,7 +587,7 @@ function setQueries(args: {
 	paramsMock.mockReturnValue({ organizationName: "team", workspaceName: "home", pluginName: plugin.name });
 	useQueryMock.mockImplementation((query: string) => {
 		switch (query) {
-			case "organizations.list":
+			case "organizations_directory.list":
 				return { workspaceIdsPermissionsDict: { workspace_1: ["content.read"] } };
 			case "plugins.list_published_plugins":
 				return [

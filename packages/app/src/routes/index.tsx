@@ -8,7 +8,7 @@ import { url_path_chat, url_path_files, app_tenant_defaults_from_organization_li
 
 const IndexRedirect = memo(function IndexRedirect() {
 	const navigate = Route.useNavigate();
-	const list = useQuery(app_convex_api.organizations.list);
+	const list = useQuery(app_convex_api.organizations_directory.list);
 
 	useEffect(() => {
 		if (list === undefined) {

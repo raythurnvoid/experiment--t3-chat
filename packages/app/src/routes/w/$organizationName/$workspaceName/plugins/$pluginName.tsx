@@ -146,7 +146,7 @@ type RoutePluginsPluginHealth_Props = {
 
 const RoutePluginsPluginHealth = memo(function RoutePluginsPluginHealth(props: RoutePluginsPluginHealth_Props) {
 	const { membershipId, pluginName, onOpenSecrets } = props;
-	const health = useQuery(app_convex_api.plugins_installation_queries.get_installation_health, {
+	const health = useQuery(app_convex_api.plugins_installation_details.get_installation_health, {
 		membershipId,
 		pluginName,
 	});
@@ -1570,7 +1570,7 @@ const RoutePluginsSchedule = memo(function RoutePluginsSchedule(props: {
 	disabled: boolean;
 }) {
 	const { membershipId, installationId, disabled } = props;
-	const schedule = useQuery(app_convex_api.plugins_installation_queries.get_installation_schedule, {
+	const schedule = useQuery(app_convex_api.plugins_installation_details.get_installation_schedule, {
 		membershipId,
 		installationId,
 	});
@@ -1735,7 +1735,7 @@ type RoutePluginsMounts_ClassNames =
 
 const RoutePluginsMounts = memo(function RoutePluginsMounts(props: RoutePluginsInstalledRuns_Props) {
 	const { membershipId, installationId } = props;
-	const mounts = useQuery(app_convex_api.plugins_installation_queries.get_installation_mounts, {
+	const mounts = useQuery(app_convex_api.plugins_installation_details.get_installation_mounts, {
 		membershipId,
 		installationId,
 	});

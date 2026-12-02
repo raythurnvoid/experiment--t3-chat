@@ -70,7 +70,7 @@ vi.mock("convex/react", async (importOriginal) => {
 			if (name === "files_tree:get_workspace_move_view" || name === "files_metadata:get_workspace_index_view") {
 				return { cohortId: null, view: null, generation: 0, searchGeneration: 0 };
 			}
-			if (name === "organizations:list") return { workspaceIdsPermissionsDict: { workspace_1: "all" } };
+			if (name === "organizations_directory:list") return { workspaceIdsPermissionsDict: { workspace_1: "all" } };
 			if (name === "files_metadata:get_search_field") return null;
 			throw new Error(`Unexpected query: ${name}`);
 		},

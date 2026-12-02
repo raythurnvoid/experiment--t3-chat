@@ -145,7 +145,7 @@ function RouteTenantOrganizationWorkspaceLayout() {
 		return () => document.removeEventListener("focusin", handleFocusIn, true);
 	}, []);
 
-	const membership = useQuery(app_convex_api.organizations.get_membership_by_organization_workspace_name, {
+	const membership = useQuery(app_convex_api.organizations_directory.get_membership_by_organization_workspace_name, {
 		organizationName,
 		workspaceName,
 	});

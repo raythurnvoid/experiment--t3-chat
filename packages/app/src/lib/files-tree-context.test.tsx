@@ -710,7 +710,7 @@ describe("FilesTreeProvider.useFolders", () => {
 	});
 
 	test("reads both directory views of each kind for every reader, and Shared with you for a member only", () => {
-		const organizations_key = watch_key(getFunctionName(app_convex_api.organizations.list), {});
+		const organizations_key = watch_key(getFunctionName(app_convex_api.organizations_directory.list), {});
 		const tree_children_name = getFunctionName(app_convex_api.files_tree.list_tree_children);
 		const watched_tree_streams = () =>
 			[...listeners].filter(([key, callbacks]) => callbacks.size > 0 && JSON.parse(key).name === tree_children_name)

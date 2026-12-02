@@ -40,8 +40,8 @@ vi.mock("convex/react", () => ({
 
 vi.mock("@/lib/app-convex-client.ts", () => ({
 	app_convex_api: {
-		organizations: {
-			list: "organizations.list",
+		organizations_directory: {
+			list: "organizations_directory.list",
 		},
 		plugins_ui_installed: {
 			list_ui_pages: "plugins_ui_installed.list_ui_pages",
@@ -275,7 +275,7 @@ function mockQueries(args: {
 	mcpAvailable?: { canUse: boolean; hasSavedData: boolean };
 }) {
 	useQueryMock.mockImplementation((query: unknown, queryArgs: unknown) => {
-		if (query === "organizations.list") {
+		if (query === "organizations_directory.list") {
 			return createOrganizationList({
 				organizationIsDefault: args.organizationIsDefault,
 				canUseBrowser: args.canUseBrowser ?? false,

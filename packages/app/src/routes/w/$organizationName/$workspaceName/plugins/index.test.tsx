@@ -27,7 +27,7 @@ vi.mock("@/lib/app-tenant-context.tsx", () => ({
 
 vi.mock("@/lib/app-convex-client.ts", () => ({
 	app_convex_api: {
-		organizations: { list: "organizations.list" },
+		organizations_directory: { list: "organizations_directory.list" },
 		plugins: {
 			list_installations: "plugins.list_installations",
 			list_published_plugins: "plugins.list_published_plugins",

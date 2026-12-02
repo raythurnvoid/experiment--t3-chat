@@ -1321,7 +1321,7 @@ export const MainAppHeaderOrganizationSwitcherModalCreateModal = memo(
 						return;
 					}
 
-					await app_convex.query(app_convex_api.organizations.list, {});
+					await app_convex.query(app_convex_api.organizations_directory.list, {});
 
 					setOpen(false);
 					onAfterCreateOrganization({
@@ -1352,7 +1352,7 @@ export const MainAppHeaderOrganizationSwitcherModalCreateModal = memo(
 					return;
 				}
 
-				await app_convex.query(app_convex_api.organizations.list, {});
+				await app_convex.query(app_convex_api.organizations_directory.list, {});
 
 				setOpen(false);
 				onAfterCreateWorkspace({
@@ -1578,7 +1578,7 @@ export const MainAppHeaderOrganizationSwitcherModalEditModal = memo(
 						return;
 					}
 
-					await app_convex.query(app_convex_api.organizations.list, {});
+					await app_convex.query(app_convex_api.organizations_directory.list, {});
 
 					setTarget(null);
 					onAfterEdit({
@@ -1615,7 +1615,7 @@ export const MainAppHeaderOrganizationSwitcherModalEditModal = memo(
 					return;
 				}
 
-				await app_convex.query(app_convex_api.organizations.list, {});
+				await app_convex.query(app_convex_api.organizations_directory.list, {});
 
 				setTarget(null);
 				onAfterEdit({
@@ -1868,7 +1868,7 @@ const MainAppHeaderOrganizationSwitcherModalBillingModal = memo(
 					return;
 				}
 
-				await app_convex.query(app_convex_api.organizations.list, {});
+				await app_convex.query(app_convex_api.organizations_directory.list, {});
 				setTarget(null);
 			})()
 				.catch((error) => {

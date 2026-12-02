@@ -44,17 +44,21 @@ type AppNotificationsListItem_ClassNames =
 
 type AppNotificationsListItem_Props = {
 	notification: app_convex_FunctionReturnType<typeof app_convex_api.notifications.list_current_notifications>[number];
-	organization: app_convex_FunctionReturnType<typeof app_convex_api.organizations.list>["organizations"][number];
+	organization: app_convex_FunctionReturnType<
+		typeof app_convex_api.organizations_directory.list
+	>["organizations"][number];
 	workspace: app_convex_FunctionReturnType<
-		typeof app_convex_api.organizations.list
+		typeof app_convex_api.organizations_directory.list
 	>["organizationIdsWorkspacesDict"][app_convex_Id<"organizations">][number];
 	actorName: string;
 	onArchive: (notificationId: app_convex_Id<"notifications">) => void;
 	onOpenWorkspace: (args: {
 		notification: app_convex_FunctionReturnType<typeof app_convex_api.notifications.list_current_notifications>[number];
-		organization: app_convex_FunctionReturnType<typeof app_convex_api.organizations.list>["organizations"][number];
+		organization: app_convex_FunctionReturnType<
+			typeof app_convex_api.organizations_directory.list
+		>["organizations"][number];
 		workspace: app_convex_FunctionReturnType<
-			typeof app_convex_api.organizations.list
+			typeof app_convex_api.organizations_directory.list
 		>["organizationIdsWorkspacesDict"][app_convex_Id<"organizations">][number];
 	}) => void;
 };
@@ -93,7 +97,7 @@ type AppNotificationsList_ClassNames = "AppNotificationsList" | "AppNotification
 type AppNotificationsList_Props = {
 	notifications: app_convex_FunctionReturnType<typeof app_convex_api.notifications.list_current_notifications>;
 	activities: app_convex_FunctionReturnType<typeof app_convex_api.activities_feed.list_page>["page"];
-	organizationList: app_convex_FunctionReturnType<typeof app_convex_api.organizations.list>;
+	organizationList: app_convex_FunctionReturnType<typeof app_convex_api.organizations_directory.list>;
 	actorAnagraphicQueryResults: Record<
 		string,
 		app_convex_FunctionReturnType<typeof app_convex_api.users.get_anagraphic> | Error | undefined
@@ -101,9 +105,11 @@ type AppNotificationsList_Props = {
 	onArchiveNotification: (notificationId: app_convex_Id<"notifications">) => void;
 	onOpenWorkspace: (args: {
 		notification: app_convex_FunctionReturnType<typeof app_convex_api.notifications.list_current_notifications>[number];
-		organization: app_convex_FunctionReturnType<typeof app_convex_api.organizations.list>["organizations"][number];
+		organization: app_convex_FunctionReturnType<
+			typeof app_convex_api.organizations_directory.list
+		>["organizations"][number];
 		workspace: app_convex_FunctionReturnType<
-			typeof app_convex_api.organizations.list
+			typeof app_convex_api.organizations_directory.list
 		>["organizationIdsWorkspacesDict"][app_convex_Id<"organizations">][number];
 	}) => void;
 	onOpenFile: (fileNodeId: app_convex_Id<"files_nodes">) => void;
@@ -621,7 +627,7 @@ export const AppNotifications = memo(function AppNotifications() {
 		{ initialNumItems: 50 },
 	);
 	const activities = [...activeActivities.results, ...activityHistory.results];
-	const organizationList = useQuery(app_convex_api.organizations.list);
+	const organizationList = useQuery(app_convex_api.organizations_directory.list);
 	const actorAnagraphicQueryResults = useQueries(
 		useMemo(
 			() =>
@@ -761,9 +767,11 @@ export const AppNotifications = memo(function AppNotifications() {
 			notification: app_convex_FunctionReturnType<
 				typeof app_convex_api.notifications.list_current_notifications
 			>[number];
-			organization: app_convex_FunctionReturnType<typeof app_convex_api.organizations.list>["organizations"][number];
+			organization: app_convex_FunctionReturnType<
+				typeof app_convex_api.organizations_directory.list
+			>["organizations"][number];
 			workspace: app_convex_FunctionReturnType<
-				typeof app_convex_api.organizations.list
+				typeof app_convex_api.organizations_directory.list
 			>["organizationIdsWorkspacesDict"][app_convex_Id<"organizations">][number];
 		}) => {
 			const { notification, workspace, organization } = args;

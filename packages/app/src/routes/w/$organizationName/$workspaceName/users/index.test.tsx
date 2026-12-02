@@ -44,8 +44,8 @@ vi.mock("@/lib/app-convex-client.ts", () => ({
 		mutation: (...args: unknown[]) => mutationMock(...args),
 	},
 	app_convex_api: {
+		organizations_directory: { list: "organizations_directory.list" },
 		organizations: {
-			list: "organizations.list",
 			invite_user_to_organization_workspace: "organizations.invite_user_to_organization_workspace",
 			remove_user_from_organization: "organizations.remove_user_from_organization",
 		},
@@ -213,7 +213,7 @@ function setQueries(args?: {
 
 	useQueryMock.mockImplementation((fn: string) => {
 		switch (fn) {
-			case "organizations.list":
+			case "organizations_directory.list":
 				return {
 					organizations: [
 						{ _id: ORGANIZATION_ID, name: "qa-perm", default: false, defaultWorkspaceId: DEFAULT_WORKSPACE_ID },

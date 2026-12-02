@@ -440,7 +440,7 @@ let sharedRows: (typeof NODE)[];
 let lockedRows: (typeof NODE)[];
 // What `has_drafts_in_folder` answers.
 let hasDrafts: boolean;
-// The caller's permissions in `workspace_1`, from `organizations.list`.
+// The caller's permissions in `workspace_1`, from `organizations_directory.list`.
 let workspacePermissions: "all" | string[];
 // What `FilesTreeProvider.useIsOwner` answers.
 let isOwner: boolean | null;
@@ -685,7 +685,7 @@ beforeEach(() => {
 				return pendingChildren;
 			case "files_tree:has_drafts_in_folder":
 				return hasDrafts;
-			case "organizations:list":
+			case "organizations_directory:list":
 				return { workspaceIdsPermissionsDict: { workspace_1: workspacePermissions } };
 			case "files_transfer_status:list_current":
 				return [];
