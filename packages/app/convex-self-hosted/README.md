@@ -191,6 +191,29 @@ public URL that returns 200 so the check also proves that allowed fetches work.
   Council's Worker calls show in `docker logs bonobo-senate-convex-backend-1` as
   `/api/v1/plugins/service-grants/*`.
 
+## Check a cold Files load
+
+The local backend uses four active function threads and the default one-second query and mutation
+limit. With 36–37 reconnecting browser connections, two, four, eight and unlimited threads logged
+1, 0, 26 and 0 timed-out completions in one restart each. Four threads also passed ten single-tab
+restarts and three more reconnect tests. The owner could open both Files workspaces and Gmail.
+
+Agree on a restart window with anyone using the local backend. Compare the live module hashes
+with the bundle from the pushed commit before and after each run. A second deploy can change the
+code while the browser is open.
+
+Restart the backend, open Files as the owner and check that file rows appear. For Gmail, check
+the heading inside the plugin frame. Collect function completions from startup through one minute
+after opening the page. A timeout waiting for capacity can have zero user time. Count it even
+if a retry loads the page. Raising the function time limit cannot fix a wait for capacity.
+
+Count live backend WebSockets during the run. A single-tab run needs one connection. For a
+reconnect test, check that the other QA tabs have returned to their saved URLs. Starting their
+navigations can leave some tabs blank while the browser is busy.
+
+If a test changes the Docker settings, restore the normal Compose service in a `finally` block.
+Check both loopback ports and confirm that `https://dev-api.bonobo-senate.com/version` returns 200.
+
 ## Upgrade
 
 Keep the backend and dashboard images on the same revision. Change both tags in `docker-compose.yml`,
