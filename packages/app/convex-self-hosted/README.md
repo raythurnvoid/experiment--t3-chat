@@ -118,7 +118,11 @@ import.
 
 ## Known gaps
 
-- Plugins installed from outside this repo (for example the Council Worker) still call the cloud.
-- Media plugins keep the installation secrets `CLOUDFLARE_MEDIA_TRANSFORMER_URL` and `_SECRET` from the
-  cloud copy. So they call the cloud transformer, which cannot read the local bucket. To test them here,
-  save the local transformer URL and `LOCAL_MEDIA_TRANSFORMER_SECRET` as that installation's secrets.
+- Three plugins have their own backend, and each backend talks to the cloud only: Council (the
+  `bonobo-council-service` Worker), Chitchat and Gmail (their own Convex deployments). Their pages and
+  jobs do not work on the local backend. The other plugins run in the local plugin runner or call
+  outside services only, so they work here.
+- The local data is a copy of the cloud from 2026-12-02 08:50 UTC, taken while the S9 search migration
+  was still running on the cloud. The local backend runs the S9 bridge code, but its S9 data steps
+  stopped at that point. Once S9 finishes on the cloud, re-import the cloud data (see above) before you
+  push the S9 strict code here.
