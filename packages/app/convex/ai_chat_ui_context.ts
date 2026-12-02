@@ -3,7 +3,7 @@ import type { Doc, Id } from "./_generated/dataModel.js";
 import type { MutationCtx, QueryCtx } from "./_generated/server.js";
 import { access_control_db_authorize_node } from "./access_control.ts";
 import { channels_db_get_access } from "./channels.ts";
-import { files_browser_db_get_preferences } from "./files_browser.ts";
+import { files_browser_db_get_preferences } from "./files_browser_preferences.ts";
 import { files_visible_db_create_reader } from "./files_visible_db.ts";
 import { ai_chat_ui_context_validate_parts, type ai_chat_UiContext } from "../shared/ai-chat-ui-context.ts";
 import { browser_web_url_host_matches } from "common/browser-web-url.ts";

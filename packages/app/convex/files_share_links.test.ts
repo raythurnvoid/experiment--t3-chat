@@ -812,7 +812,7 @@ describe("list_workspace_links", () => {
 			}),
 		).toEqual({ _yay: null });
 
-		const ownerList = await f.asOwner.query(api.files_share_links.list_workspace_links, {
+		const ownerList = await f.asOwner.query(api.files_share_links_list.list_workspace_links, {
 			membershipId: f.db.membershipId,
 		});
 		expect(ownerList).toHaveLength(2);
@@ -826,12 +826,14 @@ describe("list_workspace_links", () => {
 
 		// A plain member reads the open file only.
 		expect(
-			await f.asMember.query(api.files_share_links.list_workspace_links, { membershipId: f.memberMembershipId }),
+			await f.asMember.query(api.files_share_links_list.list_workspace_links, { membershipId: f.memberMembershipId }),
 		).toEqual([{ nodeId: f.nodeId, createdBy: f.db.userId, createdAt: openLink.createdAt }]);
 
 		// A member with only a folder grant reads the file in that folder only.
 		expect(
-			await asGrantOnly.query(api.files_share_links.list_workspace_links, { membershipId: grantOnly.membershipId }),
+			await asGrantOnly.query(api.files_share_links_list.list_workspace_links, {
+				membershipId: grantOnly.membershipId,
+			}),
 		).toEqual([{ nodeId: secretId, createdBy: f.db.userId, createdAt: secretLink.createdAt }]);
 	});
 
@@ -840,10 +842,10 @@ describe("list_workspace_links", () => {
 		await link_on(f, f.nodeId);
 
 		expect(
-			await f.asMember.query(api.files_share_links.list_workspace_links, { membershipId: f.db.membershipId }),
+			await f.asMember.query(api.files_share_links_list.list_workspace_links, { membershipId: f.db.membershipId }),
 		).toBe(null);
 		await expect(
-			f.t.query(api.files_share_links.list_workspace_links, { membershipId: f.db.membershipId }),
+			f.t.query(api.files_share_links_list.list_workspace_links, { membershipId: f.db.membershipId }),
 		).rejects.toThrow("Unauthenticated");
 	});
 });

@@ -234,7 +234,7 @@ vi.mock("convex/react", async (importOriginal) => {
 				},
 				() => hookMocks.preferences,
 			);
-			if (getFunctionName(query) === "files_browser:current_browser_preferences") return preferences;
+			if (getFunctionName(query) === "files_browser_preferences:current_browser_preferences") return preferences;
 			if (args === "skip" || hookMocks.messagesStatus === "loading") return undefined;
 			if (hookMocks.messagesStatus === "denied") return null;
 			return getFunctionName(query) === "ai_chat_runs:branch_page"

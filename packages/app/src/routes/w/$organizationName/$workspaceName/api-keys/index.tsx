@@ -68,7 +68,7 @@ import {
 import { app_monaco_THEME_NAME } from "@/lib/app-monaco-config.ts";
 import { AppTenantProvider } from "@/lib/app-tenant-context.tsx";
 import type { AppAgentSnapshot_CustomAttributes, AppClassName } from "@/lib/dom-utils.ts";
-import { app_fetch_main_api_url } from "@/lib/fetch.ts";
+import { app_fetch_main_api_url, app_fetch_public_http_url } from "@/lib/fetch.ts";
 import { cn } from "@/lib/utils.ts";
 import {
 	api_key_setup_format_edits,
@@ -306,7 +306,7 @@ const RouteApiKeysQuickStart = memo(function RouteApiKeysQuickStart() {
 	const tabsId = `RouteApiKeysQuickStart-${useId()}`;
 	const curlTabId = `${tabsId}-curl`;
 	const nodeTabId = `${tabsId}-node`;
-	const apiOrigin = new URL(app_fetch_main_api_url("/api/v1/files/list")).origin;
+	const apiOrigin = new URL(app_fetch_public_http_url).origin;
 	const curlCode = `export T3_API_ORIGIN="${apiOrigin}"
 export T3_API_KEY="pk_..."
 

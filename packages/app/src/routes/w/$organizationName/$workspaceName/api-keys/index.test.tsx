@@ -69,6 +69,7 @@ vi.mock("@/lib/app-convex-client.ts", () => ({
 }));
 
 vi.mock("@/lib/fetch.ts", () => ({
+	app_fetch_public_http_url: "https://public.test",
 	app_fetch_main_api_url: (path: string) => apiUrlMock(path),
 }));
 
@@ -497,6 +498,7 @@ describe("RouteApiKeys", () => {
 		const curl = screen.getByLabelText("curl API example").textContent ?? "";
 		const node = screen.getByLabelText("Node.js API example").textContent ?? "";
 		for (const example of [curl, node]) {
+			expect(example).toContain("https://public.test");
 			expect(example).toContain("T3_API_KEY");
 			expect(example).toContain("/api/v1/files/list");
 			expect(example).toContain("/api/v1/files/read");

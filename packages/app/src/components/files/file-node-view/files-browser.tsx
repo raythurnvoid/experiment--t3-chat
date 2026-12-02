@@ -394,7 +394,7 @@ const FilesBrowser = memo(function FilesBrowser(props: FilesBrowser_Props) {
 
 	const session = useQuery(app_convex_api.files_browser.current_browser_session, { membershipId, mode: "file" });
 	// File mode has the same paid-plan rule as web mode. `paidPlan` is the payer's plan.
-	const available = useQuery(app_convex_api.files_browser.web_browser_available, { membershipId });
+	const available = useQuery(app_convex_api.files_browser_availability.web_browser_available, { membershipId });
 	const mine =
 		session && session.mode === "file" && session.nodeId === nodeId && session.targetKind === targetKind
 			? session

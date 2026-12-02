@@ -46,11 +46,9 @@ vi.mock("@/lib/app-convex-client.ts", () => ({
 		plugins_ui_installed: {
 			list_ui_pages: "plugins_ui_installed.list_ui_pages",
 		},
-		files_browser: {
-			web_browser_available: "files_browser.web_browser_available",
-		},
-		playwriter_browser: {
-			remote_browser_available: "playwriter_browser.remote_browser_available",
+		files_browser_availability: {
+			web_browser_available: "files_browser_availability.web_browser_available",
+			remote_browser_available: "files_browser_availability.remote_browser_available",
 		},
 		plugins_mcp: {
 			mcp_available: "plugins_mcp.mcp_available",
@@ -286,13 +284,13 @@ function mockQueries(args: {
 		if (query === "plugins_ui_installed.list_ui_pages") {
 			return args.pluginPages ?? [];
 		}
-		if (query === "files_browser.web_browser_available" && queryArgs !== "skip") {
+		if (query === "files_browser_availability.web_browser_available" && queryArgs !== "skip") {
 			return { enabled: args.webBrowserEnabled ?? true, paidPlan: false };
 		}
 		if (query === "plugins_mcp.mcp_available") {
 			return args.mcpAvailable;
 		}
-		if (query === "playwriter_browser.remote_browser_available")
+		if (query === "files_browser_availability.remote_browser_available")
 			return args.remoteBrowser ?? { enabled: false, hasSavedConnection: false };
 		return undefined;
 	});
@@ -366,7 +364,7 @@ describe("MainAppSidebar", () => {
 		mockQueries({ organizationIsDefault: false, canUseBrowser: false });
 		const { unmount } = render(<MainAppSidebar />);
 		expect(screen.queryByText("Browser")).toBeNull();
-		expect(useQueryMock).toHaveBeenCalledWith("files_browser.web_browser_available", "skip");
+		expect(useQueryMock).toHaveBeenCalledWith("files_browser_availability.web_browser_available", "skip");
 		unmount();
 
 		mockQueries({ organizationIsDefault: false, canUseBrowser: true, webBrowserEnabled: false });

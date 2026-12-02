@@ -1341,20 +1341,31 @@ describe("deliver", () => {
 		}
 	});
 
-	test("sends nothing to a host the fetch guard refuses", async () => {
+	test("holds a notice while its host is denied and delivers it when allowed again", async () => {
 		vi.useFakeTimers();
-		vi.stubEnv("MCP_DENIED_HOSTS", new URL(EVENTS_URL).hostname);
 		const posts = stub_events_server();
 		try {
 			const t = test_convex();
 			const fixture = await seed_installation({ t });
 			await lease({ t, fixture });
 			await seed_receiver({ t, fixture });
-			await record(t, [{ scope: { kind: "installation", installationId: fixture.installationId }, event: REFRESH }]);
+			const scope = { kind: "installation", installationId: fixture.installationId } as const;
+			await record(t, [{ scope, event: REFRESH }]);
 			await drain_deliveries(t);
+			expect(posts).toHaveLength(1);
+			expect(await receiver_of(t, fixture.installationId)).toMatchObject({ lastStatus: 204, deliveredRevision: 1 });
 
-			expect(posts).toHaveLength(0);
-			expect(await receiver_of(t, fixture.installationId)).toMatchObject({ lastStatus: 0, deliveredRevision: 0 });
+			vi.stubEnv("MCP_DENIED_HOSTS", new URL(EVENTS_URL).hostname);
+			await record(t, [{ scope, event: REFRESH }]);
+			await drain_deliveries(t);
+			expect(posts).toHaveLength(1);
+			expect(await receiver_of(t, fixture.installationId)).toMatchObject({ lastStatus: 0, deliveredRevision: 1 });
+
+			vi.unstubAllEnvs();
+			await events({ t, installationId: fixture.installationId });
+			await drain_deliveries(t);
+			expect(posts).toHaveLength(2);
+			expect(await receiver_of(t, fixture.installationId)).toMatchObject({ lastStatus: 204, deliveredRevision: 2 });
 		} finally {
 			vi.unstubAllEnvs();
 			vi.unstubAllGlobals();

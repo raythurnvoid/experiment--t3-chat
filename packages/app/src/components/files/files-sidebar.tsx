@@ -5354,7 +5354,7 @@ export const FilesSidebar = memo(function FilesSidebar(props: FilesSidebar_Props
 		membershipId,
 		permission: "content.write",
 	});
-	const workspaceLinks = useQuery(app_convex_api.files_share_links.list_workspace_links, { membershipId });
+	const workspaceLinks = useQuery(app_convex_api.files_share_links_list.list_workspace_links, { membershipId });
 	const publicLinkNodeIds = new Set<string>(workspaceLinks?.map((link) => link.nodeId));
 	// Keep manual `useMemo` in this group. Convex `useQueries` re-subscribes with a
 	// render-phase setState whenever the queries object identity changes, and the React

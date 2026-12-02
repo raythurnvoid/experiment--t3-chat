@@ -75,9 +75,9 @@ vi.mock("convex/react", async () => {
 			if (args === "skip") return undefined;
 			mocks.queries.add(getFunctionName(reference));
 			switch (getFunctionName(reference)) {
-				case "files_browser:current_browser_preferences":
+				case "files_browser_preferences:current_browser_preferences":
 					return preferences;
-				case "playwriter_browser:remote_browser_available":
+				case "files_browser_availability:remote_browser_available":
 					return { enabled: true, hasSavedConnection: false };
 				case "playwriter_browser:current_connection":
 					return null;
@@ -85,7 +85,7 @@ vi.mock("convex/react", async () => {
 					return session;
 				case "files_browser:current_browser_profile":
 					return mocks.profile;
-				case "files_browser:web_browser_available":
+				case "files_browser_availability:web_browser_available":
 					return mocks.available;
 				default:
 					return null;

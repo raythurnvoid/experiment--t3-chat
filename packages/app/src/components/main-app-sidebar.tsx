@@ -463,11 +463,13 @@ export const MainAppSidebar = memo(function MainAppSidebar(props: MainAppSidebar
 		workspacePermissions === "all" || workspacePermissions?.includes("workspace.browser.use") === true;
 	// The query also checks the feature flag. Free plans still see the item, so they can find the feature.
 	const webBrowserAvailable = useQuery(
-		app_convex_api.files_browser.web_browser_available,
+		app_convex_api.files_browser_availability.web_browser_available,
 		canUseBrowser ? { membershipId } : "skip",
 	);
 	// A saved remote connection keeps Disconnect reachable after access or the flag changes.
-	const remoteBrowserAvailable = useQuery(app_convex_api.playwriter_browser.remote_browser_available, { membershipId });
+	const remoteBrowserAvailable = useQuery(app_convex_api.files_browser_availability.remote_browser_available, {
+		membershipId,
+	});
 	// Ask for every member, not only those with `workspace.mcp.use`: the query checks that permission
 	// itself (`canUse`). A member who lost it but still has a saved server or sign-in
 	// (`hasSavedData`) must reach the page to delete them.

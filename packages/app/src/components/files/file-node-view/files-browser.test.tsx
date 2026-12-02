@@ -87,7 +87,7 @@ vi.mock("convex/react", () => {
 						idleUntil: Date.now() + 300_000,
 						totalUntil: Date.now() + 1_200_000,
 					};
-				case "files_browser:web_browser_available":
+				case "files_browser_availability:web_browser_available":
 					return { enabled: true, paidPlan: mocks.paidPlan };
 				default:
 					return null;

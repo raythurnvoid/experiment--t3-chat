@@ -334,7 +334,7 @@ const WebBrowserLive = memo(function WebBrowserLive(props: WebBrowserLive_Props)
 	const [remoteControl, setRemoteControl] = useState<files_browser_StreamControlMessage | null>(null);
 	const [takingGen, setTakingGen] = useState<number | null>(null);
 	const [remoteAgentAccess, setRemoteAgentAccess] = useState<boolean | null>(null);
-	const preferences = useQuery(app_convex_api.files_browser.current_browser_preferences, { membershipId });
+	const preferences = useQuery(app_convex_api.files_browser_preferences.current_browser_preferences, { membershipId });
 	const [location, setLocation] = useState<WebBrowserLive_Location | null>(null);
 	const [tabs, setTabs] = useState<Extract<files_browser_StreamWebMessage, { t: "tabs" }> | null>(null);
 	const [tabsPending, setTabsPending] = useState(false);
@@ -1075,7 +1075,7 @@ type CloudWebBrowser_CustomAttributes = {
 const CloudWebBrowser = memo(function CloudWebBrowser() {
 	const { membershipId } = AppTenantProvider.useContext();
 	const session = useQuery(app_convex_api.files_browser.current_browser_session, { membershipId, mode: "web" });
-	const available = useQuery(app_convex_api.files_browser.web_browser_available, { membershipId });
+	const available = useQuery(app_convex_api.files_browser_availability.web_browser_available, { membershipId });
 	const profile = useQuery(app_convex_api.files_browser.current_browser_profile, { membershipId });
 
 	// This owner keeps the dialog, so it stays open when listing saved sites ends the live panel.
@@ -1130,7 +1130,7 @@ type WebBrowser_ClassNames = "WebBrowser" | "WebBrowser-controls";
  */
 export const WebBrowser = memo(function WebBrowser() {
 	const { membershipId } = AppTenantProvider.useContext();
-	const preferences = useQuery(app_convex_api.files_browser.current_browser_preferences, { membershipId });
+	const preferences = useQuery(app_convex_api.files_browser_preferences.current_browser_preferences, { membershipId });
 	const [settingsOpen, setSettingsOpen] = useState(false);
 
 	if (preferences === undefined) return <MySpinner size="16px" aria-label="Loading browser settings" />;

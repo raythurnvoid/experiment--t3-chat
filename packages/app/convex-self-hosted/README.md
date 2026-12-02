@@ -56,6 +56,19 @@ vp env exec pnpm --dir packages/app run dev:self-hosted      # Vite against the 
 vp env exec pnpm --dir packages/app run convex:self-hosted   # watcher that pushes convex/ to it
 ```
 
+For a browser on this PC, set these values in `.env.self-hosted.local`:
+
+```dotenv
+VITE_CONVEX_BROWSER_URL=http://127.0.0.1:3210
+VITE_CONVEX_BROWSER_HTTP_URL=http://127.0.0.1:3211
+```
+
+The app sends Convex queries to port 3210 and HTTP requests such as sign-in and chat to port 3211.
+Omit both overrides when testing from another device. Keep `VITE_CONVEX_URL` and
+`VITE_CONVEX_HTTP_URL` on their public tunnel addresses. Plugin frames use these exact origins for
+their connection policy, session tokens and backend selection. Copied API examples and external
+callbacks also need an address reachable outside this PC.
+
 Every other Convex CLI command needs `--env-file .env.self-hosted.local`, for example
 `vp env exec pnpm --dir packages/app exec convex logs --env-file .env.self-hosted.local`. Without it,
 the CLI reads `.env.local` and talks to the cloud deployment.
@@ -81,7 +94,9 @@ sees:
   both endpoints, so both backends see the same subscription and credit changes.
 - **Modal, AI providers, GitHub, browser and code runners.** Local runs use the same keys and cost the
   same money.
-- **The Gmail OAuth client.** The local Gmail backend uses the cloud's Google OAuth client (see below).
+- **The Gmail OAuth client.** The local Gmail backend uses the cloud's Google OAuth client in project
+  `121632970568`. Its registered local callback is
+  `https://dev-gmail-site.bonobo-senate.com/oauth/google/callback`. Gmail polls locally with push off.
 
 Clerk is not shared. The local backend has its own Clerk development instance, so deleting a local
 account never deletes a cloud user. Each Clerk-backed `users` doc has a user with the same email in the
@@ -181,13 +196,9 @@ import.
 
 ## Known gaps
 
-- **Gmail sign-in.** The local callback `https://dev-gmail-site.bonobo-senate.com/oauth/google/callback`
-  is not yet a redirect URI of the Google OAuth client (project `121632970568`). Google answers
-  `Error 400: redirect_uri_mismatch`. Add it in Google Cloud Console, APIs & Services, Credentials.
-  Gmail push stays off locally, so local Gmail sync polls.
-- **Council meetings need a member who can write the workspace root.** The host seals each meeting's
-  processing grant to `/meetings/<id>` and checks that the acting member can write there. The same rule
-  applies on the cloud.
+- **Council needs permission to write meeting files.** Create the `/meetings` folder in Files, then
+  give Council Edit access to that folder in My file permissions. The host checks the acting member's
+  access when it grants Council permission to process a meeting under `/meetings/<id>`.
 - **The cloud runs older plugin versions.** Council 0.2.19, Chitchat 0.8.16 and Gmail 0.5.2 (the ones with
   `hosts.json`) are published only on the local backend. `resync.mjs plugin-versions` publishes them again
   after each re-sync until the cloud has them.

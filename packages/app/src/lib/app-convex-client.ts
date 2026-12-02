@@ -20,7 +20,9 @@ if (!app_convex_deployment_url) {
 	throw new Error("`VITE_CONVEX_URL` env var is not set");
 }
 
-export const app_convex = new ConvexReactClient(app_convex_deployment_url, {
+// A local browser can reach Docker directly. Plugin frames use the public deployment URL above.
+const browserUrl = import.meta.env?.VITE_CONVEX_BROWSER_URL || app_convex_deployment_url;
+export const app_convex = new ConvexReactClient(browserUrl, {
 	logger: {
 		error: console.error,
 		warn: console.warn,

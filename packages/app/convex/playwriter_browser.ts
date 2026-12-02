@@ -25,7 +25,6 @@ import app_schema, {
 	browser_intent_validator,
 } from "./schema.ts";
 import { convex_error, v_result } from "../server/convex-utils.ts";
-import { server_convex_get_user_fallback_to_anonymous } from "../server/server-utils.ts";
 import {
 	crypto_decrypt_secret_value,
 	crypto_encrypt_secret_value,
@@ -33,13 +32,19 @@ import {
 } from "../server/crypto-utils.ts";
 import { playwriter_runner_call } from "../server/playwriter-browser.ts";
 import { playwriter_parse_share } from "../shared/playwriter-browser.ts";
-import { organizations_db_get_membership } from "./organizations_memberships_db.ts";
 import {
 	organizations_membership_lifetimes_db_ensure,
 	organizations_membership_lifetimes_db_get,
 } from "./organizations_membership_lifetimes.ts";
-import { access_control_db_authorize_membership } from "./access_control.ts";
-import { files_browser_db_get_preferences, files_browser_db_check_agent_intent } from "./files_browser.ts";
+import {
+	playwriter_allowed_versions as allowed_versions,
+	playwriter_current_user as current_user,
+	playwriter_db_member as member,
+	playwriter_enabled as enabled,
+	playwriter_SECRET_KEY_NAME as KEY_NAME,
+} from "./files_browser_availability.ts";
+import { files_browser_db_check_agent_intent } from "./files_browser.ts";
+import { files_browser_db_get_preferences } from "./files_browser_preferences.ts";
 import {
 	ai_chat_files_db_authorize_file_output,
 	ai_chat_files_db_begin_browser_invocation,
@@ -58,7 +63,6 @@ import { rate_limiter_limit_by_key } from "./rate_limiter.ts";
 
 const IDLE_MS = 10 * 60 * 1000;
 const TOTAL_MS = 60 * 60 * 1000;
-const KEY_NAME = "BROWSER_REMOTE_SECRETS_ENCRYPTION_KEY";
 
 const runtime_validator = v.object({
 	generation: v.number(),
@@ -89,53 +93,6 @@ const runtime_validator = v.object({
 const public_target_validator = v.object({ handle: v.string(), title: v.string(), url: v.string() });
 const connection_result_validator = v_result({ _yay: v.object({ connectionId: v.id("playwriter_connections") }) });
 
-function allowed_versions() {
-	return (process.env.BROWSER_PLAYWRITER_ALLOWED_VERSIONS ?? "")
-		.split(",")
-		.map((item) => item.trim())
-		.filter((item) => item.length <= 32 && /^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][a-zA-Z0-9.-]+)?$/.test(item))
-		.slice(0, 16);
-}
-
-function enabled() {
-	return (
-		process.env.AI_CHAT_BROWSER_ENABLED === "true" &&
-		process.env.AI_CHAT_PLAYWRITER_ENABLED === "true" &&
-		Boolean(process.env.BROWSER_RUNNER_URL && process.env.BROWSER_RUNNER_SECRET && process.env[KEY_NAME]) &&
-		allowed_versions().length > 0
-	);
-}
-
-async function member(args: {
-	ctx: QueryCtx | MutationCtx;
-	userId: Id<"users">;
-	membershipId: Id<"organizations_workspaces_users">;
-	use: boolean;
-}) {
-	const { ctx, use, ...previousArgs } = args;
-
-	const user = await ctx.db.get("users", args.userId);
-	if (!user || user.deletedAt !== undefined) return Result({ _nay: { message: "Unauthenticated" } });
-
-	const membership = await organizations_db_get_membership(ctx, previousArgs);
-	if (!membership) return Result({ _nay: { message: "Unauthorized" } });
-
-	const workspace = await ctx.db.get("organizations_workspaces", membership.workspaceId);
-	if (!workspace || workspace.pluginDataPurgeStartedAt !== undefined)
-		return Result({ _nay: { message: "Unauthorized" } });
-
-	if (use) {
-		const allowed = await access_control_db_authorize_membership(ctx, {
-			userAuth: { id: args.userId },
-			membership,
-			permission: "workspace.browser.use",
-		});
-		if (allowed._nay) return allowed;
-	}
-
-	return Result({ _yay: membership });
-}
-
 async function connection_access(args: {
 	ctx: QueryCtx | MutationCtx;
 	connection: Doc<"playwriter_connections">;
@@ -159,12 +116,6 @@ async function connection_access(args: {
 		return Result({ _nay: { message: "Unauthorized" } });
 	}
 	return checked;
-}
-
-async function current_user(ctx: ActionCtx | QueryCtx) {
-	const auth = await server_convex_get_user_fallback_to_anonymous(ctx);
-	if (!auth) throw convex_error({ message: "Unauthenticated" });
-	return auth.id;
 }
 
 function scope(connection: Doc<"playwriter_connections">) {
@@ -196,30 +147,7 @@ function target_url(value: string) {
 	}
 }
 
-export const remote_browser_available = query({
-	args: { membershipId: v.id("organizations_workspaces_users") },
-	returns: v.object({ enabled: v.boolean(), hasSavedConnection: v.boolean() }),
-	handler: async (ctx, args) => {
-		const userId = await current_user(ctx);
-		const checked = await member({ ctx, ...args, userId, use: false });
-		if (checked._nay) {
-			if (checked._nay.message === "Unauthenticated") throw convex_error(checked._nay);
-			return { enabled: false, hasSavedConnection: false };
-		}
-		const saved = await ctx.db
-			.query("playwriter_connections")
-			.withIndex("by_owner_organization_workspace", (q) =>
-				q
-					.eq("ownerId", userId)
-					.eq("organizationId", checked._yay.organizationId)
-					.eq("workspaceId", checked._yay.workspaceId),
-			)
-			.order("desc")
-			.first();
-		const allowed = await member({ ctx, ...args, userId, use: true });
-		return { enabled: enabled() && !allowed._nay, hasSavedConnection: Boolean(saved?.encryptedShareId) };
-	},
-});
+export { remote_browser_available } from "./files_browser_availability.ts";
 
 export const current_connection = query({
 	args: { membershipId: v.id("organizations_workspaces_users") },

@@ -20,7 +20,7 @@ vi.mock("convex/react", () => ({
 	useConvex: () => ({ action: mocks.action }),
 	useQuery: (reference: never) => {
 		switch (getFunctionName(reference)) {
-			case "playwriter_browser:remote_browser_available":
+			case "files_browser_availability:remote_browser_available":
 				return mocks.available;
 			case "playwriter_browser:current_connection":
 				return mocks.connection;

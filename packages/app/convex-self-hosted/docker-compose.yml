@@ -7,7 +7,7 @@ name: bonobo-senate-convex
 services:
   backend:
     # Keep the backend and dashboard on the same revision. Upgrade both together (see the runbook).
-    image: ghcr.io/convex/convex-backend:3d585751a2de8c9066dc3fc5ac18340c1ef48810
+    image: ghcr.io/convex/convex-backend:4133a70fbe1fb3565c51e806a362d3c11a4afed4
     stop_grace_period: 10s
     stop_signal: SIGINT
     # Bind to 127.0.0.1 only. Other machines reach the backend through the tunnel.
@@ -26,13 +26,20 @@ services:
       - DISABLE_BEACON=true
       - DOCUMENT_RETENTION_DELAY=172800
       - RUST_LOG=info
+      # A new function worker must first load its module code, and many modules load about 8 MB of JS.
+      # A page load starts about 30 cold workers at once, and some then pass the 1 s query limit.
+      # Fewer workers running at once share the CPU better (worst cold call 1.0 s -> 0.55 s).
+      - FUNRUN_ISOLATE_ACTIVE_THREADS=8
+      # Keep warm workers for a day instead of 10 minutes, so a page after a pause is not cold again.
+      - ISOLATE_IDLE_TIMEOUT_SECONDS=86400
+      - ISOLATE_MAX_LIFETIME_SECONDS=86400
     healthcheck:
       test: curl -f http://localhost:3210/version
       interval: 5s
       start_period: 10s
 
   dashboard:
-    image: ghcr.io/convex/convex-dashboard:3d585751a2de8c9066dc3fc5ac18340c1ef48810
+    image: ghcr.io/convex/convex-dashboard:4133a70fbe1fb3565c51e806a362d3c11a4afed4
     stop_grace_period: 10s
     stop_signal: SIGINT
     ports:

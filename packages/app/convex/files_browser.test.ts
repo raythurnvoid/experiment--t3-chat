@@ -1142,13 +1142,17 @@ describe("current_browser_preferences", () => {
 			)._nay,
 		).toBeUndefined();
 		expect(
-			await asMember.query(api.files_browser.current_browser_preferences, { membershipId: member.membershipId }),
+			await asMember.query(api.files_browser_preferences.current_browser_preferences, {
+				membershipId: member.membershipId,
+			}),
 		).toMatchObject({
 			webAgentAccess: false,
 			policyRevision: 1,
 		});
 		expect(
-			await asMember.query(api.files_browser.current_browser_preferences, { membershipId: owner.membershipId }),
+			await asMember.query(api.files_browser_preferences.current_browser_preferences, {
+				membershipId: owner.membershipId,
+			}),
 		).toBeNull();
 		expect(
 			(
@@ -1506,7 +1510,7 @@ describe("start_web_browser", () => {
 		expect(runnerCalls).toEqual([]);
 		expect(await t.run((ctx) => ctx.db.query("files_browser_sessions").collect())).toEqual([]);
 
-		const available = await authed(t, fixture.userId).query(api.files_browser.web_browser_available, {
+		const available = await authed(t, fixture.userId).query(api.files_browser_availability.web_browser_available, {
 			membershipId: fixture.membershipId,
 		});
 		expect(available).toEqual({ enabled: true, paidPlan: false });

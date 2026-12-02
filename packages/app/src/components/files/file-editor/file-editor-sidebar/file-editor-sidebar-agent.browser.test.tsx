@@ -58,7 +58,7 @@ vi.mock("convex/react", async (importOriginal) => {
 			);
 			if (args === "skip") return undefined;
 			switch (getFunctionName(query)) {
-				case "files_browser:current_browser_preferences":
+				case "files_browser_preferences:current_browser_preferences":
 					return { policyRevision: 0 };
 				case "ai_chat_runs:branch_page":
 					if (messageStatusByThreadId[args.threadId!] === "denied") return null;

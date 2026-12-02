@@ -197,7 +197,9 @@ describe("remote_browser_available", () => {
 	test("checks flags and a valid version allowlist", async () => {
 		const f = await fixture();
 		expect(
-			await f.asUser.query(api.playwriter_browser.remote_browser_available, { membershipId: f.db.membershipId }),
+			await f.asUser.query(api.files_browser_availability.remote_browser_available, {
+				membershipId: f.db.membershipId,
+			}),
 		).toEqual({ enabled: true, hasSavedConnection: false });
 		vi.stubEnv("BROWSER_PLAYWRITER_ALLOWED_VERSIONS", "not-a-version");
 		expect(

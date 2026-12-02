@@ -4,11 +4,11 @@ import { AppAuthProvider } from "../components/app-auth.tsx";
 import { delay, should_never_happen } from "./utils.ts";
 import { Result } from "common/errors-as-values-utils.ts";
 
-const convex_http_url = import.meta.env
+export const app_fetch_public_http_url = import.meta.env
 	? (import.meta.env.VITE_CONVEX_HTTP_URL as string)
 	: (process.env.VITE_CONVEX_HTTP_URL as string);
 
-if (!convex_http_url) {
+if (!app_fetch_public_http_url) {
 	throw new Error("`VITE_CONVEX_HTTP_URL` env var is not set");
 }
 
@@ -94,7 +94,7 @@ export async function app_fetch_ai_docs_contextual_prompt(
 }
 
 // #region Core
-const base_url_main = convex_http_url;
+const base_url_main = import.meta.env?.VITE_CONVEX_BROWSER_HTTP_URL || app_fetch_public_http_url;
 
 export function app_fetch_main_api_url(
 	path: api_schemas_Main_Path,

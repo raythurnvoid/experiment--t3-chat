@@ -305,7 +305,7 @@ function get_initial_selected_thread_id(
 function ControllerProvider(props: AiChatController_Props) {
 	const { storageKey, pluginPage, initialSelectedThreadId, children } = props;
 	const { membershipId } = AppTenantProvider.useContext();
-	const preferences = useQuery(app_convex_api.files_browser.current_browser_preferences, { membershipId });
+	const preferences = useQuery(app_convex_api.files_browser_preferences.current_browser_preferences, { membershipId });
 	const browserIntent = preferences
 		? ({ policyRevision: preferences.policyRevision } satisfies browser_Intent)
 		: preferences;

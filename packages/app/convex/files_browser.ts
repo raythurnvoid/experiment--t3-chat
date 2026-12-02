@@ -12,6 +12,12 @@ import { convex_error, v_result } from "../server/convex-utils.ts";
 import { server_convex_get_user_fallback_to_anonymous } from "../server/server-utils.ts";
 import { crypto_sha256_hex } from "../server/crypto-utils.ts";
 import { organizations_db_get_membership } from "./organizations_memberships_db.ts";
+import { browser_db_authorize_web_use } from "./files_browser_availability.ts";
+import {
+	browser_preferences_public,
+	browser_preferences_public_validator,
+	files_browser_db_get_preferences,
+} from "./files_browser_preferences.ts";
 import { access_control_db_authorize_membership, access_control_db_authorize_node } from "./access_control.ts";
 import { billing_db_check_paid_plan, billing_ingest_events, billing_pick_billed_user_id } from "./billing_db.ts";
 import { files_stored_uploads_db_admit } from "./files_stored_uploads.ts";
@@ -93,13 +99,6 @@ const BROWSER_HTML_MAX_BYTES = 900_000;
 type BrowserActionResult<Value, ErrorData = never> =
 	| { _yay: Value; _nay?: undefined }
 	| { _yay?: undefined; _nay: { message: string; name?: string; data?: ErrorData } };
-
-const browser_preferences_public_validator = v.object({
-	policyRevision: v.number(),
-	webAgentAccess: v.boolean(),
-	agentBlockedHosts: v.array(v.string()),
-	syncPending: v.boolean(),
-});
 
 const BROWSER_SESSION_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -594,48 +593,6 @@ type authorize_browser_source_Result =
 
 function live_session_control(control: string) {
 	return control === "starting" || control === "ready" || control === "human" || control === "pausing";
-}
-
-/**
- * Check that web mode is on and that the member may use the web browser in this workspace.
- * Web sessions have no file, so this permission is their whole access check.
- */
-async function browser_db_authorize_web_use(
-	ctx: QueryCtx | MutationCtx,
-	args: { userId: Id<"users">; membership: Doc<"organizations_workspaces_users"> },
-) {
-	if (process.env.AI_CHAT_BROWSER_ENABLED !== "true") {
-		return Result({ _nay: { message: "Browser unavailable" } });
-	}
-	return await access_control_db_authorize_membership(ctx, {
-		userAuth: { id: args.userId },
-		membership: args.membership,
-		permission: "workspace.browser.use",
-	});
-}
-
-export async function files_browser_db_get_preferences(
-	ctx: QueryCtx | MutationCtx,
-	args: { userId: Id<"users">; organizationId: Id<"organizations">; workspaceId: Id<"organizations_workspaces"> },
-) {
-	const saved = await ctx.db
-		.query("files_browser_preferences")
-		.withIndex("by_owner_organization_workspace", (q) =>
-			q.eq("ownerId", args.userId).eq("organizationId", args.organizationId).eq("workspaceId", args.workspaceId),
-		)
-		.first();
-	return (
-		saved ?? {
-			ownerId: args.userId,
-			organizationId: args.organizationId,
-			workspaceId: args.workspaceId,
-			webAgentAccess: true,
-			policyRevision: 0,
-			agentBlockedHosts: [],
-			syncPending: false,
-			updatedAt: 0,
-		}
-	);
 }
 
 /**
@@ -4597,30 +4554,8 @@ export const resume_browser_agent = action({
 	},
 });
 
-function browser_preferences_public(preference: Awaited<ReturnType<typeof files_browser_db_get_preferences>>) {
-	return {
-		policyRevision: preference.policyRevision,
-		webAgentAccess: preference.webAgentAccess,
-		agentBlockedHosts: preference.agentBlockedHosts,
-		syncPending: preference.syncPending,
-	};
-}
-
-export const current_browser_preferences = query({
-	args: { membershipId: v.id("organizations_workspaces_users") },
-	returns: v.union(browser_preferences_public_validator, v.null()),
-	handler: async (ctx, args) => {
-		const userAuth = await server_convex_get_user_fallback_to_anonymous(ctx);
-		const user = userAuth ? await ctx.db.get("users", userAuth.id) : null;
-		if (!user || user.deletedAt !== undefined) throw convex_error({ message: "Unauthenticated" });
-		const membership = await organizations_db_get_membership(ctx, {
-			userId: user._id,
-			membershipId: args.membershipId,
-		});
-		if (!membership) return null;
-		return browser_preferences_public(await files_browser_db_get_preferences(ctx, membership));
-	},
-});
+// Older clients still subscribe through this module.
+export { current_browser_preferences } from "./files_browser_preferences.ts";
 
 export const change_browser_preferences = internalMutation({
 	args: {
@@ -4857,41 +4792,7 @@ export const set_agent_blocked_hosts = action({
 		}),
 });
 
-/**
- * Whether this member can start a web browser here. `enabled` is web mode on plus the
- * `workspace.browser.use` permission. `paidPlan` is the payer's plan: the organization owner in an
- * owner-billed organization, else the member.
- */
-export const web_browser_available = query({
-	args: {
-		membershipId: v.id("organizations_workspaces_users"),
-	},
-	returns: v.object({ enabled: v.boolean(), paidPlan: v.boolean() }),
-	handler: async (ctx, args) => {
-		const userAuth = await server_convex_get_user_fallback_to_anonymous(ctx);
-		const user = userAuth ? await ctx.db.get("users", userAuth.id) : null;
-		if (!user || (userAuth?.kind === "anonymous" && user.deletedAt !== undefined)) {
-			throw convex_error({ message: "Unauthenticated" });
-		}
-
-		const membership = await organizations_db_get_membership(ctx, {
-			userId: user._id,
-			membershipId: args.membershipId,
-		});
-		if (!membership) {
-			return { enabled: false, paidPlan: false };
-		}
-
-		const authorized = await browser_db_authorize_web_use(ctx, { userId: user._id, membership });
-		const organization = await ctx.db.get("organizations", membership.organizationId);
-		if (!organization) {
-			return { enabled: false, paidPlan: false };
-		}
-		const billedUserId = billing_pick_billed_user_id({ userId: user._id, organization });
-		const { hasPaidPlan } = await billing_db_check_paid_plan(ctx, { userId: billedUserId });
-		return { enabled: !authorized._nay && userAuth?.kind !== "anonymous", paidPlan: hasPaidPlan };
-	},
-});
+export { web_browser_available } from "./files_browser_availability.ts";
 
 /**
  * The owner's live browser session for this workspace, if any. Safe metadata only: the runner
