@@ -413,19 +413,7 @@ async function users_db_list_account_deletion_blocking_organizations(ctx: QueryC
 		);
 }
 
-export const get = internalQuery({
-	args: {
-		userId: v.string(),
-	},
-	returns: v.union(doc(app_convex_schema, "users"), v.null()),
-	handler: async (ctx, args) => {
-		const userId = ctx.db.normalizeId("users", args.userId);
-		if (!userId) {
-			return null;
-		}
-		return await ctx.db.get("users", userId);
-	},
-});
+export { get } from "./users_lookup.ts";
 
 export const get_with_anagraphic = internalQuery({
 	args: {
@@ -1275,7 +1263,7 @@ export async function users_http_resolve_user(ctx: ActionCtx, request: Request) 
 	// (first sign-in after a data wipe) must fall through to `resolve_user` so
 	// default-tenant and billing-bootstrap repair runs.
 	if (identity.external_id) {
-		const user = await ctx.runQuery(internal.users.get, {
+		const user = await ctx.runQuery(internal.users_lookup.get, {
 			userId: identity.external_id,
 		});
 		if (user && user.deletedAt == null && user.defaultOrganizationId && user.defaultWorkspaceId) {

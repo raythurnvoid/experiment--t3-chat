@@ -202,6 +202,7 @@ import type * as r2_inventory from "../r2_inventory.js";
 import type * as rate_limiter from "../rate_limiter.js";
 import type * as users from "../users.js";
 import type * as users_http_routes from "../users_http_routes.js";
+import type * as users_lookup from "../users_lookup.js";
 import type * as value_store from "../value_store.js";
 
 import type {
@@ -405,6 +406,7 @@ declare const fullApi: ApiFromModules<{
   rate_limiter: typeof rate_limiter;
   users: typeof users;
   users_http_routes: typeof users_http_routes;
+  users_lookup: typeof users_lookup;
   value_store: typeof value_store;
 }>;
 

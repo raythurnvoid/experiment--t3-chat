@@ -7,7 +7,7 @@ const esbuild: {
 	build(options: object): Promise<{ metafile: { inputs: Record<string, unknown> } }>;
 } = createRequire(createRequire(appRoot + "package.json").resolve("convex/package.json"))("esbuild");
 
-const modules = ["files_browser_availability", "files_browser_preferences", "files_share_links_list"];
+const modules = ["files_browser_availability", "files_browser_preferences", "files_share_links_list", "users_lookup"];
 
 test.each(modules)("%s loads without the runner or editor", async (name) => {
 	const result = await esbuild.build({
