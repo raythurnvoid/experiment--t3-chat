@@ -146,7 +146,10 @@ type RoutePluginsPluginHealth_Props = {
 
 const RoutePluginsPluginHealth = memo(function RoutePluginsPluginHealth(props: RoutePluginsPluginHealth_Props) {
 	const { membershipId, pluginName, onOpenSecrets } = props;
-	const health = useQuery(app_convex_api.plugins.get_installation_health, { membershipId, pluginName });
+	const health = useQuery(app_convex_api.plugins_installation_queries.get_installation_health, {
+		membershipId,
+		pluginName,
+	});
 
 	const handleOpenActivity = () => {
 		const activity = document.getElementById("app_plugin_activity_section" satisfies AppElementId);
@@ -1567,7 +1570,10 @@ const RoutePluginsSchedule = memo(function RoutePluginsSchedule(props: {
 	disabled: boolean;
 }) {
 	const { membershipId, installationId, disabled } = props;
-	const schedule = useQuery(app_convex_api.plugins.get_installation_schedule, { membershipId, installationId });
+	const schedule = useQuery(app_convex_api.plugins_installation_queries.get_installation_schedule, {
+		membershipId,
+		installationId,
+	});
 	const [selectedUser, setSelectedUser] = useState<EligibleRunUser | null>(null);
 	const [selectedUserValid, setSelectedUserValid] = useState(false);
 	const [pending, setPending] = useState<"assign" | "run" | null>(null);
@@ -1729,7 +1735,10 @@ type RoutePluginsMounts_ClassNames =
 
 const RoutePluginsMounts = memo(function RoutePluginsMounts(props: RoutePluginsInstalledRuns_Props) {
 	const { membershipId, installationId } = props;
-	const mounts = useQuery(app_convex_api.plugins.get_installation_mounts, { membershipId, installationId });
+	const mounts = useQuery(app_convex_api.plugins_installation_queries.get_installation_mounts, {
+		membershipId,
+		installationId,
+	});
 	if (mounts === undefined) return <p role="status">Loading Mounts…</p>;
 	if (mounts === null || (mounts.mounts.length === 0 && mounts.volumes.length === 0)) return null;
 	return (

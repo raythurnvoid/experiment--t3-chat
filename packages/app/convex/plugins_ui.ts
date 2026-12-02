@@ -25,7 +25,7 @@
  * - Assets are served publicly under an immutable version id. That is fine because dists carry
  *   no tenant data and are already public: anyone can browse them as source in GLOBAL/PLUGINS.
  */
-import { ConvexError, v } from "convex/values";
+import { v } from "convex/values";
 import type { RegisteredMutation } from "convex/server";
 import { SignJWT } from "jose";
 import { action, internalQuery, type ActionCtx, type QueryCtx } from "./_generated/server.js";
@@ -37,7 +37,6 @@ import { Result } from "common/errors-as-values-utils.ts";
 import { v_result } from "../server/convex-utils.ts";
 import { crypto_random_hex, crypto_sha256_hex } from "../server/crypto-utils.ts";
 import {
-	allowed_origins,
 	PLUGINS_UI_SESSIONS_JWT_ISSUER,
 	server_convex_get_user_fallback_to_anonymous,
 } from "../server/server-utils.ts";
@@ -50,8 +49,7 @@ import {
 	plugins_file_grants_db_validate_pair,
 } from "../server/plugins-file-grants.ts";
 import { rate_limiter_limit_by_key } from "./rate_limiter.ts";
-import { r2, r2_fetch_object_from_bucket } from "./r2_client.ts";
-import { users_ANONYMOUS_JWT_DEFAULT_KID, users_get_anonymous_jwt_private_key } from "./users.ts";
+import { users_ANONYMOUS_JWT_DEFAULT_KID, users_get_anonymous_jwt_private_key } from "./users_signing_key.ts";
 
 // Make Convex reuse the loaded module between calls, so warm calls skip the module load cost.
 // Does NOT work for http actions (see http.ts). No mutable module-level state allowed here.
@@ -87,15 +85,6 @@ async function sign_session_jwt(sessionId: Id<"plugins_ui_sessions">, expiresAt:
 		.setExpirationTime(Math.floor(expiresAt / 1000))
 		.sign(key);
 }
-
-if (!process.env.R2_ENDPOINT) {
-	throw new Error("R2_ENDPOINT is not set in Convex env");
-}
-// Signed download URLs point at the R2 S3 endpoint, and the S3 client may put the bucket in the
-// URL path or in the hostname — so allow exactly those two origins. Allowing all of https:
-// instead would let a page leak data to any server through img/media loads.
-const R2_ENDPOINT_URL = new URL(process.env.R2_ENDPOINT);
-const R2_MEDIA_ORIGINS = `${R2_ENDPOINT_URL.origin} ${R2_ENDPOINT_URL.protocol}//${r2.config.bucket}.${R2_ENDPOINT_URL.host}`;
 
 if (!process.env.VITE_CONVEX_HTTP_URL) {
 	throw new Error("VITE_CONVEX_HTTP_URL is not set in Convex env");
@@ -156,43 +145,6 @@ function dev_exchange_cors_headers(request: Request): Record<string, string> | u
 		"Access-Control-Allow-Methods": "POST",
 		"Access-Control-Allow-Headers": "Content-Type",
 	};
-}
-
-if (!process.env.CONVEX_CLOUD_URL) {
-	throw new Error("CONVEX_CLOUD_URL is not set in Convex env");
-}
-// The SDK runs its own ConvexClient inside the iframe, and that client talks to the deployment's
-// cloud origin over a WebSocket. `https:` in connect-src never authorizes `wss:`, so the CSP must
-// list both schemes. The other way round works under CSP3: a `wss:` source also allows `https:` to the
-// same host. So a plugin's `wss://` entry in `uiOutboundOrigins` also opens `https://` on that host.
-const CONVEX_CLOUD_ORIGIN = new URL(process.env.CONVEX_CLOUD_URL).origin;
-const CONVEX_CLOUD_WS_ORIGIN = CONVEX_CLOUD_ORIGIN.replace(/^https:/, "wss:");
-
-/**
- * The frame keeps this asset origin so its public API calls stay same-origin and skip CORS
- * preflights. The host app has a different origin and remains outside the sandbox. The Convex
- * cloud origins let the frame's own ConvexClient connect (https for the client's HTTP calls,
- * wss for the sync WebSocket).
- *
- * `uiOutboundOrigins` are the extra destinations the plugin version declared and the workspace
- * accepted at install. They widen `connect-src` only. A validated wildcard like `https://*.example.com`
- * is already a valid CSP host source, so every entry goes in unchanged. An asset request carries a
- * plugin version and a path and nothing else, so the response cannot know which installation is
- * looking at it — which is why the list lives on the immutable version and not on the installation.
- */
-function plugin_page_csp(uiOutboundOrigins: readonly string[]) {
-	return [
-		"default-src 'none'",
-		"script-src 'self'",
-		"style-src 'self' 'unsafe-inline'",
-		`img-src ${R2_MEDIA_ORIGINS} data: blob:`,
-		`media-src ${R2_MEDIA_ORIGINS} blob:`,
-		`connect-src ${["'self'", CONVEX_CLOUD_ORIGIN, CONVEX_CLOUD_WS_ORIGIN, ...uiOutboundOrigins].join(" ")}`,
-		"font-src 'self'",
-		"base-uri 'none'",
-		"form-action 'none'",
-		`frame-ancestors ${allowed_origins().join(" ")}`,
-	].join("; ");
 }
 
 /**
@@ -838,96 +790,6 @@ export const cleanup_expired_ui_sessions = internalMutation({
 	},
 });
 
-/**
- * Serves published plugin dist files to the iframe. Registered on the plain router because asset
- * GETs are navigations/subresources that need no CORS, and the CORS wrapper must not touch their
- * headers.
- */
-export async function plugins_ui_http_handle_request(args: {
-	ctx: ActionCtx;
-	request: Request;
-	pathPrefix: "/plugins-ui/";
-}) {
-	const { ctx, request, pathPrefix } = args;
-
-	const pathname = new URL(request.url).pathname;
-	const rest = pathname.slice(pathPrefix.length);
-	const slashIndex = rest.indexOf("/");
-	if (slashIndex <= 0) {
-		return Response.json({ message: "Not found" }, { status: 404 });
-	}
-	const pluginVersionId = rest.slice(0, slashIndex);
-	let filePath: string;
-	try {
-		filePath = decodeURIComponent(rest.slice(slashIndex + 1));
-	} catch {
-		// Malformed percent-encoding is a caller error, not an internal one.
-		return Response.json({ message: "Not found" }, { status: 404 });
-	}
-	// Paths were validated at publish; re-check cheaply before matching anyway.
-	if (
-		!filePath.startsWith("dist/") ||
-		filePath.split("/").some((segment) => !segment || segment === "." || segment === "..")
-	) {
-		return Response.json({ message: "Not found" }, { status: 404 });
-	}
-
-	const asset = await ctx.runQuery(internal.plugins_ui.get_ui_asset, { pluginVersionId, path: filePath });
-	if (!asset) {
-		return Response.json({ message: "Not found" }, { status: 404 });
-	}
-
-	// Only the object fetch gets a try/catch: the path checks and get_ui_asset misses above
-	// already return clean 404s, and anything else that throws here is a bug that should
-	// surface.
-	let object: Response;
-	try {
-		object = await r2_fetch_object_from_bucket({ key: asset.r2Key });
-	} catch (error) {
-		// ConvexError's constructor stringifies the whole data payload into .message, and
-		// r2_fetch_object_from_bucket puts the R2 key in data.cause — log only the short
-		// data.message, never the full error or its cause. Plain errors (network-level fetch
-		// failures) can embed the signed R2 URL in .message, so log only their name.
-		const sanitizedMessage =
-			error instanceof ConvexError
-				? typeof error.data === "object" &&
-					error.data !== null &&
-					"message" in error.data &&
-					typeof error.data.message === "string"
-					? error.data.message
-					: "ConvexError"
-				: error instanceof Error
-					? error.name
-					: String(error);
-		console.error("Failed to fetch plugin ui asset object", {
-			pluginVersionId,
-			path: filePath,
-			errorName: error instanceof Error ? error.name : "Error",
-			errorMessage: sanitizedMessage,
-		});
-		// no-store stops Cloudflare from caching this outage response under the immutable
-		// version URL. The 200 path below is cached forever, so a cached 502 would never go
-		// away.
-		return Response.json(
-			{ message: "Temporarily unavailable" },
-			{ status: 502, headers: { "Cache-Control": "no-store", "Retry-After": "3" } },
-		);
-	}
-	const headers = new Headers({
-		"Content-Type": asset.contentType,
-		"X-Content-Type-Options": "nosniff",
-		// The URL embeds the immutable version id, so content never changes under it.
-		"Cache-Control": "public, max-age=31536000, immutable",
-		"Cross-Origin-Resource-Policy": "cross-origin",
-	});
-	// CSP only matters when a resource is rendered as a document, so setting it on every
-	// response costs nothing for subresources and makes sure no document slips through
-	// without a policy. Without it, a "text/html;charset=..." content type or a scriptable
-	// type like SVG would render with no policy when opened directly.
-	headers.set("Content-Security-Policy", plugin_page_csp(asset.uiOutboundOrigins));
-	return new Response(object.body, { status: 200, headers });
-}
-
 export type plugins_ui_http_session_jwt_Body = { token?: string };
 
 /**
@@ -967,7 +829,9 @@ export async function plugins_ui_http_session_jwt(ctx: ActionCtx, request: Reque
 		} as const;
 	}
 
-	const principalResult = await ctx.runQuery(internal.public_api.resolve_principal, { presented: body.token });
+	const principalResult = await ctx.runQuery(internal.public_api_principal.resolve_principal, {
+		presented: body.token,
+	});
 	if (principalResult._nay || principalResult._yay.kind !== "plugin_ui") {
 		return { status: 401, body: Result({ _nay: { message: "Unauthenticated" } }), headers: devCorsHeaders } as const;
 	}

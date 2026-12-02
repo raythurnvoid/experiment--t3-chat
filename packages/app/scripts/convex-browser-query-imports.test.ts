@@ -7,7 +7,20 @@ const esbuild: {
 	build(options: object): Promise<{ metafile: { inputs: Record<string, unknown> } }>;
 } = createRequire(createRequire(appRoot + "package.json").resolve("convex/package.json"))("esbuild");
 
-const modules = ["files_browser_availability", "files_browser_preferences", "files_share_links_list", "users_lookup"];
+const modules = [
+	"ai_chat_thread_list",
+	"files_browser_availability",
+	"files_browser_preferences",
+	"files_pending_update_runs_recovery",
+	"files_share_links_list",
+	"organizations_create_db",
+	"plugins_installation_queries",
+	"plugins_ui",
+	"public_api_principal",
+	"users",
+	"users_lookup",
+	"users_signing_key",
+];
 
 test.each(modules)("%s loads without the runner or editor", async (name) => {
 	const result = await esbuild.build({
@@ -24,6 +37,6 @@ test.each(modules)("%s loads without the runner or editor", async (name) => {
 
 	const paths = Object.keys(result.metafile.inputs).map((path) => path.replaceAll("\\", "/"));
 	const heavyModules =
-		/(?:^|\/)(?:convex\/(?:files_browser|playwriter_browser)|server\/files-browser|shared\/files-tiptap)\.ts$/;
+		/(?:^|\/)(?:convex\/(?:ai_chat|files_browser|playwriter_browser|plugins|public_api|r2_client)|server\/(?:files-browser|mcp-client)|shared\/files-tiptap)\.ts$/;
 	expect(paths.filter((path) => heavyModules.test(path))).toEqual([]);
 });

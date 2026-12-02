@@ -110,9 +110,12 @@ async function authorize_service_request<Body>(args: {
 	if (!token || !args.tokenRegex.test(token)) {
 		return Result({ _nay: { message: "Unauthorized" } });
 	}
-	const resolved: public_api_resolve_principal_Result = await ctx.runQuery(internal.public_api.resolve_principal, {
-		presented: token,
-	});
+	const resolved: public_api_resolve_principal_Result = await ctx.runQuery(
+		internal.public_api_principal.resolve_principal,
+		{
+			presented: token,
+		},
+	);
 	if (resolved._nay) {
 		return Result({ _nay: { message: "Unauthorized" } });
 	}

@@ -139,9 +139,12 @@ export async function public_api_resolve_live_principal(
 		requiredScope: RequiredScope;
 	},
 ) {
-	const resolved: public_api_resolve_principal_Result = await ctx.runQuery(internal.public_api.resolve_principal, {
-		presented: args.presented,
-	});
+	const resolved: public_api_resolve_principal_Result = await ctx.runQuery(
+		internal.public_api_principal.resolve_principal,
+		{
+			presented: args.presented,
+		},
+	);
 	if (resolved._nay) {
 		return resolved;
 	}
@@ -216,9 +219,12 @@ export async function public_api_authorize_key_inspection(args: { ctx: ActionCtx
 		return await rateLimitAuthFailure();
 	}
 
-	const resolved: public_api_resolve_principal_Result = await ctx.runQuery(internal.public_api.resolve_principal, {
-		presented: token,
-	});
+	const resolved: public_api_resolve_principal_Result = await ctx.runQuery(
+		internal.public_api_principal.resolve_principal,
+		{
+			presented: token,
+		},
+	);
 	if (resolved._nay) {
 		return await rateLimitAuthFailure();
 	}

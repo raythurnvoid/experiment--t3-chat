@@ -9,7 +9,7 @@ import {
 } from "./_generated/server.js";
 import { internalMutation } from "./functions.ts";
 import { v } from "convex/values";
-import { exportJWK, importPKCS8, importSPKI, SignJWT } from "jose";
+import { exportJWK, importSPKI, SignJWT } from "jose";
 import { internal } from "./_generated/api.js";
 import { organizations_membership_lifetimes_db_record } from "./organizations_membership_lifetimes.ts";
 import { type RegisteredMutation } from "convex/server";
@@ -29,7 +29,7 @@ import {
 	PLUGINS_UI_SESSIONS_JWT_ISSUER,
 	server_convex_get_user_fallback_to_anonymous,
 } from "../server/server-utils.ts";
-import { organizations_db_ensure_default_organization_and_workspace_for_user } from "./organizations.ts";
+import { organizations_db_ensure_default_organization_and_workspace_for_user } from "./organizations_create_db.ts";
 import {
 	billing_action_delete_polar_customer_by_user_id,
 	billing_action_revoke_polar_subscription,
@@ -40,17 +40,17 @@ import {
 } from "./billing.ts";
 import { billing_polar } from "./billing_polar.ts";
 import { rate_limiter_http_client_key, rate_limiter_limit_by_key } from "./rate_limiter.ts";
+import {
+	ANONYMOUS_USERS_JWT_KID_LIST,
+	users_ANONYMOUS_JWT_DEFAULT_KID,
+	users_get_anonymous_jwt_private_key,
+} from "./users_signing_key.ts";
 
 // Make Convex reuse the loaded module between calls, so warm calls skip the module load cost.
 // Does NOT work for http actions (see http.ts). Do not keep request state in module-level values.
 export const experimental_reuseContext = true;
 
-if (!process.env.ANONYMOUS_USERS_JWT_PRIVATE_KEY_PEM) {
-	throw convex_error({ message: "ANONYMOUS_USERS_JWT_PRIVATE_KEY_PEM is not set in Convex env" });
-}
-
-/** Private key for signing anonymous users JWT */
-const ANONYMOUS_USERS_JWT_PRIVATE_KEY_PEM = process.env.ANONYMOUS_USERS_JWT_PRIVATE_KEY_PEM;
+export { users_ANONYMOUS_JWT_DEFAULT_KID, users_get_anonymous_jwt_private_key } from "./users_signing_key.ts";
 
 if (!process.env.ANONYMOUS_USERS_JWT_PUBLIC_KEY_PEM) {
 	throw convex_error({ message: "ANONYMOUS_USERS_JWT_PUBLIC_KEY_PEM is not set in Convex env" });
@@ -71,19 +71,6 @@ if (!process.env.CLERK_SECRET_KEY) {
 }
 
 const CLERK_SECRET_KEY = process.env.CLERK_SECRET_KEY;
-
-/**
- * List of kids for the anonymous users JWT.
- *
- * The first kid is the default kid (most recent).
- **/
-const ANONYMOUS_USERS_JWT_KID_LIST = ["anonymous-user-jwt-2025-12"];
-
-/**
- * Default (most recent) kid. Also used by the plugin-session JWT signer in plugins_ui.ts: both
- * custom providers sign with the same key pair and publish the same JWKS; only the issuer differs.
- */
-export const users_ANONYMOUS_JWT_DEFAULT_KID = ANONYMOUS_USERS_JWT_KID_LIST[0];
 
 /**
  * Rotate the stored refresh JWT once it is 7 days away from expiry.
@@ -135,21 +122,6 @@ const get_anonymous_users_jwt_public_xy = ((/* iife */) => {
 	let cache: ReturnType<typeof value> | undefined;
 
 	return function get_anonymous_users_jwt_public_xy() {
-		return (cache ??= value());
-	};
-})();
-
-/**
- * Also used by the plugin-session JWT signer in plugins_ui.ts (see the kid comment above).
- */
-export const users_get_anonymous_jwt_private_key = ((/* iife */) => {
-	function value() {
-		return importPKCS8(ANONYMOUS_USERS_JWT_PRIVATE_KEY_PEM, "ES256");
-	}
-
-	let cache: ReturnType<typeof value> | undefined;
-
-	return function anon_jwt_private_key() {
 		return (cache ??= value());
 	};
 })();

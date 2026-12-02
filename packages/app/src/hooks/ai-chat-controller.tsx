@@ -1255,13 +1255,13 @@ const useThreadList = (props?: useThreadList_Props) => {
 	);
 
 	const threads = usePaginatedQuery(
-		app_convex_api.ai_chat.threads_list,
+		app_convex_api.ai_chat_thread_list.threads_list,
 		{ membershipId, archived: false },
 		{ initialNumItems: 100 },
 	);
 
 	const archivedThreads = usePaginatedQuery(
-		app_convex_api.ai_chat.threads_list,
+		app_convex_api.ai_chat_thread_list.threads_list,
 		includeArchived ? { membershipId, archived: true } : "skip",
 		{ initialNumItems: 100 },
 	);
