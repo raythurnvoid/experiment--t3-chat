@@ -199,6 +199,14 @@ import.
 
 ## Known gaps
 
+- **Media plugin credentials.** Image descriptions and video summaries use the installation's
+  OpenAI key or its publisher's key. Changing the host's provider key does not update either.
+  If a copied publisher key returns 401, restore the local installation key for each affected
+  first-party plugin. Repeat this after a fresh data copy. Video transcription can finish
+  and save its file even when the summary fails.
+- **T3 Code after a data copy.** An imported installation may still point to a QA placeholder.
+  In the owner's Setup page, set the PC's current relay and use Check host to verify its version.
+  Checking the host and pairing with the desktop are separate steps.
 - **Council needs permission to write meeting files.** Create the `/meetings` folder in Files, then
   give Council Edit access to that folder in My file permissions. The host checks the acting member's
   access when it grants Council permission to process a meeting under `/meetings/<id>`.

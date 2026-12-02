@@ -132,6 +132,10 @@ does not have the separate Reply in thread button. Delete replies before their p
   `redirect: "error"` host request is refused, and its promise with no future event fails
   immediately as hung. Version 0.2.1 uses manual redirects with a non-2xx check and a
   cancellable 60-second timer. Browser-side SDK fetches have a different runtime.
+- For an image description or video summary, check the final activity status and the saved
+  Markdown file. Video can save a transcript before the summary fails. If OpenAI returns
+  401, check which installation or publisher key supplied the request. The self-hosted
+  runbook covers restoring a copied installation.
 - Host execution errors use HTTP 500 because the deployed `convex.site` edge replaces
   origin 502 bodies. Native checks confirmed that 500 preserves the message, run ID, and
   `response_too_large` code. Still check the actual page result when this path changes;
