@@ -155,7 +155,7 @@ crons.cron("cleanup expired mcp sign-ins", "0 7 * * *", internal.plugins_mcp_oau
 crons.cron("cleanup expired plugin data", "20 * * * *", internal.plugins_data.cleanup_expired_plugin_data, {});
 
 // Every 5 minutes — resume volume and generation cleanup after an expired drain lease.
-crons.cron("cleanup plugin volumes", "*/5 * * * *", internal.plugins_volumes.gc_expired, {});
+crons.cron("cleanup plugin volumes", "*/5 * * * *", internal.plugins_volumes_recovery.gc_expired, {});
 
 // Once hourly — clean up files uploaded by interrupted publishes whose scheduled cleanup run never happened (crash, failed retry).
 crons.cron(
@@ -170,7 +170,7 @@ crons.cron("recover expired transfer attempts", "*/5 * * * *", internal.files_tr
 
 // Every 5 minutes — resume interrupted review plans and commits.
 crons.cron("recover pending review jobs", "*/5 * * * *", internal.files_pending_update_runs_recovery.recover, {});
-crons.cron("recover Trash requests", "*/5 * * * *", internal.files_trash_requests.recover, {});
+crons.cron("recover Trash requests", "*/5 * * * *", internal.files_trash_requests_recovery.recover, {});
 // Every 10 minutes: each of these two runs pages through many recovery pages.
 crons.cron("recover Move groups", "*/10 * * * *", internal.files_move_cohorts.recover, {});
 crons.cron("recover saved file indexes", "*/10 * * * *", internal.files_index.recover, {});

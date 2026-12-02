@@ -19,7 +19,6 @@ import {
 	channels_db_mark_read,
 	channels_db_get_member_status,
 	channels_member_status_validator,
-	channels_db_reconcile_member_by_channel,
 	channels_db_refresh_direct_members,
 } from "./channels.ts";
 import {
@@ -38,8 +37,6 @@ import { files_saved_placement_db_get_node } from "../server/files-saved-placeme
 import { files_tiptap_markdown_to_plain_text } from "../shared/files-tiptap.ts";
 import {
 	channels_notifications_db_ensure_summary,
-	channels_notifications_db_apply,
-	channels_notifications_db_delete_source,
 	channels_notifications_db_enqueue_sidebar,
 	channels_notifications_db_enqueue_thread,
 	channels_notifications_db_enqueue_inbox,
@@ -53,12 +50,16 @@ import {
 	get_message_context,
 	get_name,
 	get_thread,
-	inbox_unread,
 	shape_file_mentions,
 	shaped_message_validator,
 } from "./channels_inbox.ts";
+import {
+	channels_messages_db_reconcile_follower,
+	channels_messages_db_reconcile_inbox,
+} from "./channels_notifications.ts";
 
 export { channels_messages_db_is_visible } from "./channels_inbox.ts";
+export { channels_messages_db_reconcile_follower, channels_messages_db_reconcile_inbox };
 
 // Make Convex reuse the loaded module between calls. No mutable module state is allowed here.
 export const experimental_reuseContext = true;
@@ -435,63 +436,6 @@ async function reconcile_thread_read(
 	});
 	if (before.pendingRootMention !== after.pendingRootMention)
 		await channels_notifications_db_enqueue_inbox(ctx, { ...scope, lowerExclusive: -1, upperInclusive: 0 });
-}
-
-export async function channels_messages_db_reconcile_follower(
-	ctx: MutationCtx,
-	follower: Doc<"channels_thread_followers">,
-) {
-	const membership = await ctx.db.get("organizations_workspaces_users", follower.workspaceMembershipId);
-	if (!membership?.active || membership.userId !== follower.userId) return;
-	const channel = await ctx.db.get("channels", follower.channelId);
-	if (!channel) {
-		await channels_notifications_db_delete_source(ctx, follower);
-		return;
-	}
-	const access = await channels_db_get_access(ctx, { membership, channel, userAuth: { id: follower.userId } });
-	if (access._nay) {
-		await channels_notifications_db_apply(ctx, follower, false);
-		return;
-	}
-	const thread = await ctx.db.get("channels_threads", follower.threadId);
-	const root = thread ? await ctx.db.get("channels_messages", thread.rootMessageId) : null;
-	if (!thread || !root || !(await channels_messages_db_is_visible(ctx, root, follower.userId))) {
-		await channels_notifications_db_delete_source(ctx, follower);
-		await channels_db_reconcile_member_by_channel(ctx, membership._id, channel._id);
-		return;
-	}
-	const fields = { feedVisible: follower.following, threadLastActivityAt: thread.lastActivityAt };
-	await ctx.db.patch("channels_thread_followers", follower._id, fields);
-	await channels_notifications_db_apply(
-		ctx,
-		{ ...follower, ...fields },
-		follower.following && (follower.pendingRootMention || thread.lastReplySequence > follower.readReplySequence),
-	);
-	await channels_db_reconcile_member_by_channel(ctx, membership._id, channel._id);
-}
-
-export async function channels_messages_db_reconcile_inbox(ctx: MutationCtx, item: Doc<"channels_inbox">) {
-	const membership = await ctx.db.get("organizations_workspaces_users", item.workspaceMembershipId);
-	if (!membership?.active || membership.userId !== item.recipientUserId) return;
-	const channel = await ctx.db.get("channels", item.channelId);
-	if (!channel) {
-		await channels_notifications_db_delete_source(ctx, item);
-		return;
-	}
-	const access = await channels_db_get_access(ctx, { membership, channel, userAuth: { id: item.recipientUserId } });
-	if (access._nay) {
-		await channels_notifications_db_apply(ctx, item, false);
-		return;
-	}
-	const message = item.retired ? null : await ctx.db.get("channels_messages", item.messageId);
-	if (
-		!message ||
-		message.deletedAt !== null ||
-		!(await channels_messages_db_is_visible(ctx, message, item.recipientUserId))
-	)
-		await channels_notifications_db_delete_source(ctx, item);
-	else await channels_notifications_db_apply(ctx, item, await inbox_unread(ctx, item));
-	await channels_db_reconcile_member_by_channel(ctx, membership._id, channel._id);
 }
 
 async function retire_inbox(ctx: MutationCtx, item: Doc<"channels_inbox">) {

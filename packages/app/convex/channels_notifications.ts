@@ -1,7 +1,7 @@
 import { v } from "convex/values";
 import { query, type MutationCtx } from "./_generated/server.js";
 import { internal } from "./_generated/api.js";
-import type { Id } from "./_generated/dataModel.js";
+import type { Doc, Id } from "./_generated/dataModel.js";
 import { internalMutation } from "./functions.ts";
 import { organizations_db_get_membership } from "./organizations_memberships_db.ts";
 import { convex_error } from "../server/convex-utils.ts";
@@ -14,13 +14,76 @@ import {
 	channels_notifications_db_has_sources,
 	channels_notifications_db_advance_member_authority,
 	channels_notifications_db_ensure_summary,
+	channels_notifications_db_apply,
+	channels_notifications_db_delete_source,
 	channels_notifications_db_start_repair,
 } from "../server/channels-notifications.ts";
-import { channels_db_reconcile_member } from "./channels.ts";
-import { channels_messages_db_reconcile_follower, channels_messages_db_reconcile_inbox } from "./channels_messages.ts";
+import {
+	channels_db_get_access,
+	channels_db_reconcile_member,
+	channels_db_reconcile_member_by_channel,
+} from "./channels.ts";
+import { channels_messages_db_is_visible, inbox_unread } from "./channels_inbox.ts";
 
 export const experimental_reuseContext = true;
 const BATCH_SIZE = 50;
+
+export async function channels_messages_db_reconcile_follower(
+	ctx: MutationCtx,
+	follower: Doc<"channels_thread_followers">,
+) {
+	const membership = await ctx.db.get("organizations_workspaces_users", follower.workspaceMembershipId);
+	if (!membership?.active || membership.userId !== follower.userId) return;
+	const channel = await ctx.db.get("channels", follower.channelId);
+	if (!channel) {
+		await channels_notifications_db_delete_source(ctx, follower);
+		return;
+	}
+	const access = await channels_db_get_access(ctx, { membership, channel, userAuth: { id: follower.userId } });
+	if (access._nay) {
+		await channels_notifications_db_apply(ctx, follower, false);
+		return;
+	}
+	const thread = await ctx.db.get("channels_threads", follower.threadId);
+	const root = thread ? await ctx.db.get("channels_messages", thread.rootMessageId) : null;
+	if (!thread || !root || !(await channels_messages_db_is_visible(ctx, root, follower.userId))) {
+		await channels_notifications_db_delete_source(ctx, follower);
+		await channels_db_reconcile_member_by_channel(ctx, membership._id, channel._id);
+		return;
+	}
+	const fields = { feedVisible: follower.following, threadLastActivityAt: thread.lastActivityAt };
+	await ctx.db.patch("channels_thread_followers", follower._id, fields);
+	await channels_notifications_db_apply(
+		ctx,
+		{ ...follower, ...fields },
+		follower.following && (follower.pendingRootMention || thread.lastReplySequence > follower.readReplySequence),
+	);
+	await channels_db_reconcile_member_by_channel(ctx, membership._id, channel._id);
+}
+
+export async function channels_messages_db_reconcile_inbox(ctx: MutationCtx, item: Doc<"channels_inbox">) {
+	const membership = await ctx.db.get("organizations_workspaces_users", item.workspaceMembershipId);
+	if (!membership?.active || membership.userId !== item.recipientUserId) return;
+	const channel = await ctx.db.get("channels", item.channelId);
+	if (!channel) {
+		await channels_notifications_db_delete_source(ctx, item);
+		return;
+	}
+	const access = await channels_db_get_access(ctx, { membership, channel, userAuth: { id: item.recipientUserId } });
+	if (access._nay) {
+		await channels_notifications_db_apply(ctx, item, false);
+		return;
+	}
+	const message = item.retired ? null : await ctx.db.get("channels_messages", item.messageId);
+	if (
+		!message ||
+		message.deletedAt !== null ||
+		!(await channels_messages_db_is_visible(ctx, message, item.recipientUserId))
+	)
+		await channels_notifications_db_delete_source(ctx, item);
+	else await channels_notifications_db_apply(ctx, item, await inbox_unread(ctx, item));
+	await channels_db_reconcile_member_by_channel(ctx, membership._id, channel._id);
+}
 
 export const get_summary = query({
 	args: { membershipId: v.id("organizations_workspaces_users") },
