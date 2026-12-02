@@ -15,6 +15,7 @@ const modules = [
 	"files_share_links_list",
 	"organizations_create_db",
 	"organizations_directory",
+	"plugins_data",
 	"plugins_installation_details",
 	"plugins_ui",
 	"public_api_principal",

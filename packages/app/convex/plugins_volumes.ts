@@ -198,6 +198,21 @@ export async function plugins_volumes_db_drain_batch(
 	return { done: args.volumeId !== null, deletedCount: 1 };
 }
 
+export const drain_uninstalled_installation = internalMutation({
+	args: {
+		organizationId: v.id("organizations"),
+		workspaceId: v.id("organizations_workspaces"),
+		installationId: v.id("plugins_workspace_installations"),
+	},
+	returns: v.object({ done: v.boolean(), deletedCount: v.number() }),
+	handler: async (ctx, args): Promise<{ done: boolean; deletedCount: number }> => {
+		if (await ctx.db.get("plugins_workspace_installations", args.installationId)) {
+			return { done: true, deletedCount: 0 };
+		}
+		return await plugins_volumes_db_drain_batch(ctx, { ...args, volumeId: null, batchSize: DRAIN_BATCH_SIZE });
+	},
+});
+
 export const drain_volume = internalMutation({
 	args: { volumeId: v.id("plugins_volumes"), leaseUntil: v.number() },
 	returns: v.object({ done: v.boolean() }),
