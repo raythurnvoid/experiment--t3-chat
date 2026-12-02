@@ -92,6 +92,11 @@ secrets are in the secrets file: `CLOUDFLARE_EVENTS_SECRET` (finalizer `EVENTS_S
 `CONVEX_HTTP_URL` set to the tunnel site URL), `LOCAL_MEDIA_TRANSFORMER_SECRET` (transformer
 `MEDIA_TRANSFORMER_SECRET`), `PLUGIN_RUNNER_SECRET` and `PLUGIN_RUNNER_HOST_SECRET` (runner).
 
+The shared browser and code runners block `bonobo-senate.com`, which covers `dev-api` and `dev-site`,
+and the local Worker hosts. When you add a local Worker, add its host to `BROWSER_WEB_DENIED_HOSTS` in
+`packages/browser-runner/wrangler.jsonc` (the `dev` env) and `PRESS_DENIED_HOSTS` in
+`packages/code-execution-runner/wrangler.jsonc`.
+
 ## Check the pipelines
 
 - **Uploads.** After an upload, `docker logs bonobo-senate-convex-backend-1` shows
@@ -117,4 +122,3 @@ import.
 - Media plugins keep the installation secrets `CLOUDFLARE_MEDIA_TRANSFORMER_URL` and `_SECRET` from the
   cloud copy. So they call the cloud transformer, which cannot read the local bucket. To test them here,
   save the local transformer URL and `LOCAL_MEDIA_TRANSFORMER_SECRET` as that installation's secrets.
-- The browser and code runners do not list the `dev-api` and `dev-site` hosts in their deny lists.
