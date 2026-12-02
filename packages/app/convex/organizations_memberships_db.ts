@@ -16,3 +16,13 @@ export async function organizations_db_get_membership(
 	}
 	return membership;
 }
+
+export async function organizations_membership_lifetimes_db_get(
+	ctx: QueryCtx | MutationCtx,
+	args: { workspaceId: Id<"organizations_workspaces">; userId: Id<"users"> },
+) {
+	return await ctx.db
+		.query("organizations_membership_lifetimes")
+		.withIndex("by_workspace_user", (q) => q.eq("workspaceId", args.workspaceId).eq("userId", args.userId))
+		.first();
+}

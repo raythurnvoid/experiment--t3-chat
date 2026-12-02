@@ -169,7 +169,7 @@ crons.cron(
 crons.cron("recover expired transfer attempts", "*/5 * * * *", internal.files_transfer.recover_expired_attempts, {});
 
 // Every 5 minutes — resume interrupted review plans and commits.
-crons.cron("recover pending review jobs", "*/5 * * * *", internal.files_pending_update_runs.recover, {});
+crons.cron("recover pending review jobs", "*/5 * * * *", internal.files_pending_update_runs_recovery.recover, {});
 crons.cron("recover Trash requests", "*/5 * * * *", internal.files_trash_requests.recover, {});
 // Every 10 minutes: each of these two runs pages through many recovery pages.
 crons.cron("recover Move groups", "*/10 * * * *", internal.files_move_cohorts.recover, {});

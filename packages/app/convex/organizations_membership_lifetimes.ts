@@ -10,15 +10,7 @@ import { plugins_schedules_db_cancel } from "./plugins_schedules_db.ts";
 
 const DISPLAY_NAME_BATCH_SIZE = 50;
 
-export async function organizations_membership_lifetimes_db_get(
-	ctx: QueryCtx | MutationCtx,
-	args: { workspaceId: Id<"organizations_workspaces">; userId: Id<"users"> },
-) {
-	return await ctx.db
-		.query("organizations_membership_lifetimes")
-		.withIndex("by_workspace_user", (q) => q.eq("workspaceId", args.workspaceId).eq("userId", args.userId))
-		.first();
-}
+export { organizations_membership_lifetimes_db_get } from "./organizations_memberships_db.ts";
 
 export async function organizations_membership_lifetimes_db_member_facts(
 	ctx: QueryCtx | MutationCtx,

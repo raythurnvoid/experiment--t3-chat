@@ -1,6 +1,9 @@
 import { Result } from "common/errors-as-values-utils.ts";
 import {
+	files_pending_update_runs_ATTEMPT_TIMEOUT_MS as ATTEMPT_TIMEOUT_MS,
+	files_pending_update_runs_MAX_ATTEMPTS as MAX_ATTEMPTS,
 	files_pending_update_runs_RUN_TIMEOUT_MS as RUN_TIMEOUT_MS,
+	files_pending_update_runs_db_get_membership as db_get_run_membership,
 	files_pending_update_runs_db_resume_parked,
 } from "./files_pending_update_runs_db.ts";
 import { Workpool } from "@convex-dev/workpool";
@@ -34,10 +37,7 @@ import {
 	activities_db_delete,
 } from "./activities_db.ts";
 import { organizations_db_get_membership } from "./organizations_memberships_db.ts";
-import {
-	organizations_membership_lifetimes_db_ensure,
-	organizations_membership_lifetimes_db_get,
-} from "./organizations_membership_lifetimes.ts";
+import { organizations_membership_lifetimes_db_ensure } from "./organizations_membership_lifetimes.ts";
 import app_convex_schema, { files_pending_target_validator } from "./schema.ts";
 import { files_pending_nodes_db_fence_discard, files_pending_nodes_db_start_cleanup } from "./files_pending_nodes.ts";
 import {
@@ -95,8 +95,6 @@ export const experimental_reuseContext = true;
 const MAX_DISCARD_ITEMS = 10_000;
 // Eight deep private chains stay below the query's index-read limit.
 const PLAN_PAGE_SIZE = 8;
-const ATTEMPT_TIMEOUT_MS = 5 * 60 * 1000;
-const MAX_ATTEMPTS = 3;
 
 // Discard and Copy share the same two preparation slots.
 const files_review_workpool = new Workpool(components.files_transfer_workpool, {
@@ -349,30 +347,6 @@ async function db_get_review_version(
 		)
 		.first();
 	return version?.revision ?? 0;
-}
-
-async function db_get_run_membership(ctx: QueryCtx | MutationCtx, run: Doc<"files_pending_update_runs">) {
-	const activity = await activities_db_require_by_source_id(ctx, run._id);
-	if (!activity.membershipId || activity.membershipLifetime === undefined) return null;
-	const [user, workspace, organization, lifetime] = await Promise.all([
-		ctx.db.get("users", run.userId),
-		ctx.db.get("organizations_workspaces", run.workspaceId),
-		ctx.db.get("organizations", run.organizationId),
-		organizations_membership_lifetimes_db_get(ctx, run),
-	]);
-	if (
-		!user ||
-		user.deletedAt !== undefined ||
-		!organization ||
-		!workspace ||
-		workspace.organizationId !== run.organizationId ||
-		workspace.pluginDataPurgeStartedAt !== undefined ||
-		!lifetime?.active ||
-		lifetime.membershipId !== activity.membershipId ||
-		lifetime.lifetime !== activity.membershipLifetime
-	)
-		return null;
-	return await organizations_db_get_membership(ctx, { userId: run.userId, membershipId: activity.membershipId });
 }
 
 async function db_get_owned_run(
@@ -2953,70 +2927,17 @@ export async function files_pending_update_runs_db_delete_run_batch(
 	return { done: true, deletedCount: removed.deletedCount + 1 };
 }
 
-export const recover = internalMutation({
-	args: {},
+export { recover } from "./files_pending_update_runs_recovery.ts";
+
+export const stop_recovered_run = internalMutation({
+	args: {
+		runId: v.id("files_pending_update_runs"),
+		reason: v.union(v.literal("timeout"), v.literal("permission")),
+		now: v.number(),
+	},
 	returns: v.null(),
-	handler: async (ctx) => {
-		const now = Date.now();
-		for (const step of ["uploading", "planning", "running"] as const) {
-			const runs = await ctx.db
-				.query("files_pending_update_runs")
-				.withIndex("by_step_updatedAt", (q) => q.eq("step", step).lte("updatedAt", now - ATTEMPT_TIMEOUT_MS))
-				.take(32);
-			for (const run of runs) {
-				// A review parked behind a Move has no live step. The Move's release wakes it, and the Activity
-				// sweep keeps its deadline ahead. Resume it here only if the Move left and its wake was lost.
-				const waiter = await ctx.db
-					.query("files_move_waiters")
-					.withIndex("by_worker", (q) => q.eq("worker.kind", "review").eq("worker.id", run._id))
-					.unique();
-				if (waiter?.worker.kind === "review" && waiter.worker.fence === run.fence) {
-					await ctx.db.patch("files_pending_update_runs", run._id, { updatedAt: now });
-					if (
-						!(await files_move_reservations_db_pause_worker(ctx, {
-							worker: waiter.worker,
-							check: { wholeWorkspace: run },
-						}))
-					)
-						await files_pending_update_runs_db_resume_parked(ctx, { runId: run._id, fence: run.fence });
-					continue;
-				}
-				const activity = await activities_db_require_by_source_id(ctx, run._id);
-				if (activity.deadlineAt <= now || !(await db_get_run_membership(ctx, run))) {
-					await files_pending_update_runs_db_request_stop(ctx, {
-						runId: run._id,
-						reason: activity.deadlineAt <= now ? "timeout" : "permission",
-						now,
-					});
-				} else if (step === "uploading" && run.singleSaveInput) {
-					await ctx.scheduler.runAfter(0, internal.files_pending_update_runs.append_single_save_input, {
-						runId: run._id,
-						fence: run.fence,
-						offset: run.itemCount,
-					});
-				} else if (step === "planning") {
-					if (run.planningAttempts < MAX_ATTEMPTS) {
-						await ctx.db.patch("files_pending_update_runs", run._id, {
-							fence: run.fence + 1,
-							planningAttempts: run.planningAttempts + 1,
-							updatedAt: now,
-						});
-						await ctx.scheduler.runAfter(0, internal.files_pending_update_runs.plan, {
-							runId: run._id,
-							fence: run.fence + 1,
-						});
-					} else
-						await ctx.runMutation(internal.files_pending_update_runs.fail_plan, {
-							runId: run._id,
-							fence: run.fence,
-							code: "attempt_expired",
-							message: "Review planning did not finish. Start a new review.",
-							unreviewedIds: [],
-						});
-				} else if (step === "running")
-					await ctx.scheduler.runAfter(0, internal.files_pending_update_runs.advance, { runId: run._id });
-			}
-		}
+	handler: async (ctx, args) => {
+		await files_pending_update_runs_db_request_stop(ctx, args);
 		return null;
 	},
 });

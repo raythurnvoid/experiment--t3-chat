@@ -1,12 +1,45 @@
 // Shared database bodies. Keep editor and action work on their current owners.
 
 import { internal } from "./_generated/api.js";
-import type { Id } from "./_generated/dataModel.js";
-import type { MutationCtx } from "./_generated/server.js";
+import type { Doc, Id } from "./_generated/dataModel.js";
+import type { MutationCtx, QueryCtx } from "./_generated/server.js";
+import {
+	organizations_db_get_membership,
+	organizations_membership_lifetimes_db_get,
+} from "./organizations_memberships_db.ts";
 import { activities_db_require_by_source_id, activities_is_active } from "./activities_db.ts";
 import { should_never_happen } from "../shared/shared-utils.ts";
 
 export const files_pending_update_runs_RUN_TIMEOUT_MS = 30 * 60 * 1000;
+export const files_pending_update_runs_ATTEMPT_TIMEOUT_MS = 5 * 60 * 1000;
+export const files_pending_update_runs_MAX_ATTEMPTS = 3;
+
+export async function files_pending_update_runs_db_get_membership(
+	ctx: QueryCtx | MutationCtx,
+	run: Doc<"files_pending_update_runs">,
+) {
+	const activity = await activities_db_require_by_source_id(ctx, run._id);
+	if (!activity.membershipId || activity.membershipLifetime === undefined) return null;
+	const [user, workspace, organization, lifetime] = await Promise.all([
+		ctx.db.get("users", run.userId),
+		ctx.db.get("organizations_workspaces", run.workspaceId),
+		ctx.db.get("organizations", run.organizationId),
+		organizations_membership_lifetimes_db_get(ctx, run),
+	]);
+	if (
+		!user ||
+		user.deletedAt !== undefined ||
+		!organization ||
+		!workspace ||
+		workspace.organizationId !== run.organizationId ||
+		workspace.pluginDataPurgeStartedAt !== undefined ||
+		!lifetime?.active ||
+		lifetime.membershipId !== activity.membershipId ||
+		lifetime.lifetime !== activity.membershipLifetime
+	)
+		return null;
+	return await organizations_db_get_membership(ctx, { userId: run.userId, membershipId: activity.membershipId });
+}
 
 /**
  * Count publication once. Repair may finish after the parent review stops.

@@ -169,7 +169,10 @@ secrets are in the secrets file: `CLOUDFLARE_EVENTS_SECRET` (finalizer `EVENTS_S
 The shared browser and code runners block `bonobo-senate.com`, which covers `dev-api` and `dev-site`,
 and the local Worker hosts. When you add a local Worker, add its host to `BROWSER_WEB_DENIED_HOSTS` in
 `packages/browser-runner/wrangler.jsonc` (the `dev` env) and `PRESS_DENIED_HOSTS` in
-`packages/code-execution-runner/wrangler.jsonc`.
+`packages/code-execution-runner/wrangler.jsonc`. Deploy the change to both affected runners.
+Check each local hostname through the live runner. For the code runner, require status 403 and
+the body `Blocked outbound request`. A 404 can come from the destination itself. Include a
+public URL that returns 200 so the check also proves that allowed fetches work.
 
 ## Check the pipelines
 
@@ -205,4 +208,6 @@ import.
 - The local data is a copy of the cloud from 2026-12-02 08:50 UTC, taken while the S9 search migration
   was still running on the cloud. The local backend runs the S9 bridge code, but its S9 data steps
   stopped at that point. Once the cloud release chain finishes, re-sync (see above) before you push the
-  later release code here.
+  later release code here. Before exporting, check the migration receipt. Both saved and draft
+  passes must be complete and the final audit must be present. The operator process can exit
+  after a publication conflict with both passes still unfinished.

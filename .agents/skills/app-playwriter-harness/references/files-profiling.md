@@ -5,6 +5,11 @@ personal AI folder for runners, raw samples, logs, and the progress table. Keep 
 
 ## Prepare the run
 
+For a cold self-hosted Files open, record the owner, workspace, connected tabs and backend restart time.
+Keep reading function completions for the full check window, even if the sidebar appears early. Include
+failed requests from other modules and background jobs. A visible sidebar can survive a failed query.
+Record a disabled or signed-out plugin frame separately from a successful page-session query.
+
 1. Check the browser profile and relay CWD. Follow the machine's QA profile rule.
 2. Install the harness on an owned tab. Disable React DevTools before its first navigation.
 3. Wait for the Files UI. Check the account, membership, viewport, and open editor.
