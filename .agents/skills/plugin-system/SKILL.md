@@ -518,6 +518,16 @@ Publication visibility uses the required `sourceStatus` lifecycle only:
 - One final mutation changes the complete version to `ready`, records that ready time, demotes the previous latest version, and promotes the new version in the same transaction. It makes ready time strictly increase even when two mutations share one millisecond. Publisher history and repository cards use this ready time, so retrying an older failed version still makes it the visible current release everywhere.
 - An exact artifact that is already ready is immutable: a later commit returns its stored version and source commit without replacing pointers or uploading another copy.
 
+## One plugin build for the cloud and the self-hosted backend
+
+Our plugins with their own backend (Chitchat, Gmail, Council) run on two Bonobo Senate hosts: the cloud deployment and the self-hosted dev backend. One build serves both. This is a pattern in the plugin repos, not a platform feature, so a third-party plugin may build its own way.
+
+- `src/hosts.json` maps each Bonobo Senate host origin (`client.apiOrigin`) to that host's plugin backend. The page reads it and calls only the backend of the host it runs in. A host missing from the file gets an error and no call, so a page token never reaches another host's backend.
+- `build-manifest.mjs` writes `uiOutboundOrigins` from that file: the union of every host's backend. So each host's consent lists the other host's backend too. That is the cost of one build.
+- `serviceEventsUrl` (Chitchat only today) is one URL and points at the cloud backend. The self-hosted backend lists that host in `MCP_DENIED_HOSTS`, so its notices fail with `lastStatus: 0` and never reach the cloud backend.
+- Publish on the self-hosted backend with `resync.mjs plugin-versions` (runbook: `packages/app/convex-self-hosted/README.md`). Publishing on the cloud is a normal release.
+- Follow-up (stage 2, not built): a manifest profile per host, so each host's consent lists only its own backend and its own `serviceEventsUrl`.
+
 # Durable publish-artifact cleanup
 
 Interrupted publishing must not orphan R2 objects. The lifecycle, all in `packages/app/convex/plugins.ts` plus the `plugins_publish_artifact_cleanup_attempts` table (`schema.ts`, indexed by cleanup deadline and by plugin/deadline):

@@ -13,6 +13,8 @@ Day-to-day development runs on a Convex backend in Docker on this PC. The cloud 
 | Workers             | `bonobo-senate-local-r2-upload-finalizer`, `bonobo-senate-local-r2-media-transformer`, `bonobo-senate-local-plugin-runner` (`--env local` in each `wrangler.jsonc`) |
 | Upload events       | R2 notification on the local bucket, queue `bonobo-senate-local-r2-upload-events`                                                                                   |
 | Polar webhook       | Sandbox endpoint `bs-press-local-self-hosted` to `https://dev-site.bonobo-senate.com/polar/events`                                                                  |
+| Clerk               | Its own development instance "Bonobo Senate local" (not the cloud's instance)                                                                                       |
+| Plugin backends     | Chitchat and Gmail in Docker, Council as the `bonobo-council-local` Worker (see "Plugins with their own backend")                                                   |
 
 ## Secrets
 
@@ -24,8 +26,13 @@ The same file is read by Docker Compose (`--env-file`), the Convex CLI (`--env-f
 
 The backend's Convex env (`convex env list --env-file .env.self-hosted.local`) is a copy of the cloud env
 with these changes: its own `R2_*` keys and bucket, `LIST_CURSOR_SECRET`, `CLOUDFLARE_EVENTS_SECRET`,
-plugin runner and media transformer URLs and secrets, `POLAR_WEBHOOK_SECRET`, `VITE_CONVEX_HTTP_URL`
-(the tunnel site URL) and `APP_BASE_URL` (`http://localhost:5173`). Liveblocks names are left out.
+plugin runner and media transformer URLs and secrets, `POLAR_WEBHOOK_SECRET`, `CLERK_SECRET_KEY` and
+`CLERK_FRONTEND_API_URL` (the local Clerk instance), `MCP_DENIED_HOSTS` (adds the cloud plugin backends),
+`VITE_CONVEX_HTTP_URL` (the tunnel site URL) and `APP_BASE_URL` (`http://localhost:5173`). Liveblocks
+names are left out. `resync.mjs fence` and `resync.mjs live` write this env (see "Re-sync from the cloud").
+
+The Chitchat and Gmail backends keep their secrets in `.env.self-hosted.local` in their own plugin repo,
+because the Convex CLI reads one env file per backend and the names would clash.
 
 ## Start and stop
 
@@ -53,6 +60,12 @@ Every other Convex CLI command needs `--env-file .env.self-hosted.local`, for ex
 `vp env exec pnpm --dir packages/app exec convex logs --env-file .env.self-hosted.local`. Without it,
 the CLI reads `.env.local` and talks to the cloud deployment.
 
+Do not run `convex dev` with `--env-file .env.self-hosted.local` yourself, not even with `--once`. With a
+self-hosted URL the CLI removes `CONVEX_DEPLOYMENT` from `.env.local` and writes the local URL there, so
+plain commands and `pnpm run dev` stop reaching the cloud. `convex:self-hosted` runs
+[convex-dev.mjs](convex-dev.mjs), which puts `.env.local` back. For a one-shot push, use
+`convex deploy --env-file .env.self-hosted.local --typecheck disable -y`; it does not write `.env.local`.
+
 The CLI uses `http://127.0.0.1:3210` on purpose. Cloudflare stops requests over 100 MB and responses
 that take more than 100 seconds, so large pushes, imports and exports must not go through the tunnel.
 
@@ -64,26 +77,72 @@ so run it only while every uncommitted change is yours.
 These services are the same for both deployments. Work on the local backend can change what the cloud
 sees:
 
-- **Clerk** (dev instance). Deleting an account on the local backend deletes the Clerk user, and the
-  cloud loses it too.
 - **Polar sandbox.** Local usage events charge the same sandbox customers. Polar sends every webhook to
   both endpoints, so both backends see the same subscription and credit changes.
 - **Modal, AI providers, GitHub, browser and code runners.** Local runs use the same keys and cost the
   same money.
+- **The Gmail OAuth client.** The local Gmail backend uses the cloud's Google OAuth client (see below).
 
-## Re-import data from the cloud
+Clerk is not shared. The local backend has its own Clerk development instance, so deleting a local
+account never deletes a cloud user. Each Clerk-backed `users` doc has a user with the same email in the
+local instance, with `external_id` set to the `users` id. The `+clerk_test` QA accounts sign in with
+code `424242` there too. A person who signs up only on the local app gets a new local user.
 
-An export is a read-only copy of the cloud. It does not include pending scheduled functions. Check the
-cost first (database reads, about $0.22 per GB) and do not export during a cloud data migration.
+## Re-sync from the cloud
 
-1. `convex export --path <zip>` (cloud, through `.env.local`).
-2. `convex import --replace-all --yes --env-file .env.self-hosted.local <zip>`. Ids stay the same.
-3. Before the backend runs imported work against shared services, check its queues: deletion requests,
-   Polar cancel jobs, the usage event outbox, browser wipes, Workpool `work` and `pendingStart` tables,
-   and plugin schedules.
+[resync.mjs](resync.mjs) replaces all local data with a fresh copy of the cloud and reconnects what must
+stay local. Run it from `packages/app` with `vp env exec node convex-self-hosted/resync.mjs <step>`, one
+step at a time, in this order. Each step prints names, ids and counts, never a secret value.
 
-The local bucket only has the objects that were copied. After a re-import, copy new objects from the
-cloud bucket with a read-only token, and keep their ETags (server-side copies compare them).
+Before you start:
+
+- Check the Convex team spend on the dashboard Usage page. The export reads the whole database
+  (about $0.22 per GB).
+- Do not export while a data migration runs on the cloud. Ask its owner, or read its handoff file.
+- Put the zip outside the repo, for example in your task's personal `+ai` folder.
+
+| Step              | What it does                                                                                                                                                                    |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `export --zip Z`  | Exports the cloud to `Z` and writes `Z.sha256`. Read-only on the cloud. No pending scheduled functions and no file storage.                                                     |
+| `fence`           | Sets the local env with outside credentials replaced (Clerk, Polar, AI providers, runners, GitHub, Modal), so imported queued work cannot act on shared services.               |
+| `import --zip Z`  | `convex import --replace-all`. Ids stay the same.                                                                                                                               |
+| `queue-check`     | Prints queued work: due deletions, Polar cancel jobs, the usage outbox, R2 deletion jobs, chat runs, browser wipes, scheduled functions. Also check the Workpool `work` tables. |
+| `live`            | Sets the local env with real values.                                                                                                                                            |
+| `clerk-relink`    | Creates missing users in the local Clerk instance and points `users.clerkUserId` at them. Run it before anybody signs in: it replaces the `users` table.                        |
+| `registrations`   | Rotates the chitchat, gmail and council service registrations. The import brought the cloud's secret hashes. Writes the new secrets to the env files.                           |
+| `plugin-backends` | Empties the local Chitchat and Gmail backends (`down -v`), sets their env, and deploys them.                                                                                    |
+| `council`         | Sets the new `COUNCIL_SERVICE_EXCHANGE_SECRET` on the local Council Worker.                                                                                                     |
+| `plugin-versions` | Publishes a plugin's HEAD here when its latest version does not list the local host, allows it in custom organizations, and moves every installation to it.                     |
+| `r2`              | Copies new objects from the cloud files bucket and keeps their ETags (multipart ones too).                                                                                      |
+
+The `r2` step needs a read-only token on `bonobo-senate-press-files`. Create an R2 API token in the
+Cloudflare dashboard with "Object Read only" on that bucket and a 24-hour expiry. Add its keys to the
+secrets file as `R2_COPY_SOURCE_ACCESS_KEY_ID` and `R2_COPY_SOURCE_SECRET_ACCESS_KEY`, run the step, then
+remove both lines and delete the token. Never give the copy a token that can write the real bucket.
+
+## Plugins with their own backend
+
+Council, Chitchat and Gmail each have a backend outside the app. Each one has a local copy:
+
+| Plugin   | Local backend                                                                                         | Secrets                                                              |
+| -------- | ----------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| Chitchat | Docker, `dev-chitchat-api` / `dev-chitchat-site.bonobo-senate.com` (ports 3220/3221)                  | `plugins/bonobo-plugin-chitchat/.env.self-hosted.local`              |
+| Gmail    | Docker, `dev-gmail-api` / `dev-gmail-site.bonobo-senate.com` (ports 3230/3231)                        | `plugins/bonobo-plugin-gmail/.env.self-hosted.local`                 |
+| Council  | Worker `bonobo-council-local` at `council-dev.bonobo-senate.com`, its own D1, queues, RealtimeKit app | `packages/app/.env.self-hosted.local` (`COUNCIL_*`, `REALTIMEKIT_*`) |
+
+Each plugin repo's `self-hosted/README.md` explains its backend. Council uses
+`wrangler deploy --env local` in `packages/council`.
+
+The plugin pages pick their backend by the host they run in. Each plugin has `src/hosts.json`, which
+maps a Bonobo Senate HTTP origin to the plugin backend for that host. The manifest's
+`uiOutboundOrigins` is the list of all those backends. A host that is not in the file gets an error page
+and no request. So one published version works on both the cloud and the local backend.
+
+Each manifest has only one `serviceEventsUrl`, and it names the cloud backend. The local backend lists the
+cloud plugin backends in `MCP_DENIED_HOSTS`, so it never sends them access notices (its Chitchat receivers
+show `lastStatus: 0`). Planned next step: a per-host profile in the manifest (`uiOutboundOrigins` and
+`serviceEventsUrl` per host), resolved when the page is served. Do this before the first real user, and
+before you need to test revocation while a plugin page is closed.
 
 ## Workers
 
@@ -109,6 +168,10 @@ and the local Worker hosts. When you add a local Worker, add its host to `BROWSE
   create a sandbox customer through the API and delete it again. Each step sends two events to both
   endpoints, and both backends ignore a customer with no external id. Expect `POST /polar/events` with
   202 in the backend logs.
+- **Plugin backends.** A Chitchat message sent on the local app lands in the local Chitchat backend
+  (`convex data messages --env-file .env.self-hosted.local` in the plugin repo), not in the cloud one.
+  Council's Worker calls show in `docker logs bonobo-senate-convex-backend-1` as
+  `/api/v1/plugins/service-grants/*`.
 
 ## Upgrade
 
@@ -118,11 +181,17 @@ import.
 
 ## Known gaps
 
-- Three plugins have their own backend, and each backend talks to the cloud only: Council (the
-  `bonobo-council-service` Worker), Chitchat and Gmail (their own Convex deployments). Their pages and
-  jobs do not work on the local backend. The other plugins run in the local plugin runner or call
-  outside services only, so they work here.
+- **Gmail sign-in.** The local callback `https://dev-gmail-site.bonobo-senate.com/oauth/google/callback`
+  is not yet a redirect URI of the Google OAuth client (project `121632970568`). Google answers
+  `Error 400: redirect_uri_mismatch`. Add it in Google Cloud Console, APIs & Services, Credentials.
+  Gmail push stays off locally, so local Gmail sync polls.
+- **Council meetings need a member who can write the workspace root.** The host seals each meeting's
+  processing grant to `/meetings/<id>` and checks that the acting member can write there. The same rule
+  applies on the cloud.
+- **The cloud runs older plugin versions.** Council 0.2.19, Chitchat 0.8.16 and Gmail 0.5.2 (the ones with
+  `hosts.json`) are published only on the local backend. `resync.mjs plugin-versions` publishes them again
+  after each re-sync until the cloud has them.
 - The local data is a copy of the cloud from 2026-12-02 08:50 UTC, taken while the S9 search migration
   was still running on the cloud. The local backend runs the S9 bridge code, but its S9 data steps
-  stopped at that point. Once S9 finishes on the cloud, re-import the cloud data (see above) before you
-  push the S9 strict code here.
+  stopped at that point. Once the cloud release chain finishes, re-sync (see above) before you push the
+  later release code here.
