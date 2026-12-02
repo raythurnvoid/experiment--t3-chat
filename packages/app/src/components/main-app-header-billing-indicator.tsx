@@ -155,10 +155,10 @@ export const MainAppHeaderBillingIndicator = memo(function MainAppHeaderBillingI
 	const shouldShowCurrentUserBalance = shouldQuery && currentOrganization !== undefined && !ownerBilledToAnotherUser;
 
 	const billingUsageSnapshot = useQuery(
-		app_convex_api.billing.get_usage_snapshot,
+		app_convex_api.billing_bootstrap.get_usage_snapshot,
 		shouldShowCurrentUserBalance ? {} : "skip",
 	);
-	const products = useQuery(app_convex_api.billing.list_products, shouldShowCurrentUserBalance ? {} : "skip");
+	const products = useQuery(app_convex_api.billing_bootstrap.list_products, shouldShowCurrentUserBalance ? {} : "skip");
 	const organizationOwnerAnagraphic = useQuery(
 		app_convex_api.users.get_anagraphic,
 		shouldQuery && organizationOwnerUserId !== null ? { userId: organizationOwnerUserId } : "skip",

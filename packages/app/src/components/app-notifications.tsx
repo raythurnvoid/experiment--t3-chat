@@ -215,7 +215,7 @@ type AppNotificationsMessages_ClassNames =
 	| "AppNotificationsMessages-list";
 
 type AppNotificationsMessages_Props = {
-	entries: app_convex_FunctionReturnType<typeof app_convex_api.channels_messages.list_my_inbox>["page"];
+	entries: app_convex_FunctionReturnType<typeof app_convex_api.channels_inbox.list_my_inbox>["page"];
 	unreadCount: number | null;
 	onOpen: () => void;
 };
@@ -646,13 +646,13 @@ export const AppNotifications = memo(function AppNotifications() {
 		useMemo(
 			() => ({
 				inbox: {
-					query: app_convex_api.channels_messages.list_my_inbox,
+					query: app_convex_api.channels_inbox.list_my_inbox,
 					args: { membershipId, paginationOpts: { numItems: 5, cursor: null } },
 				},
 			}),
 			[membershipId],
 		),
-	).inbox as app_convex_FunctionReturnType<typeof app_convex_api.channels_messages.list_my_inbox> | Error | undefined;
+	).inbox as app_convex_FunctionReturnType<typeof app_convex_api.channels_inbox.list_my_inbox> | Error | undefined;
 	const inboxEntries = inbox === undefined || inbox instanceof Error ? [] : inbox.page;
 	// Join the ids as text, so a new inbox page with the same channels keeps the same queries object.
 	const inboxChannelIdsText = [

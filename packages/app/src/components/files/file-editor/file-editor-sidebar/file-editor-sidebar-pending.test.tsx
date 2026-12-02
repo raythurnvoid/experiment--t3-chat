@@ -207,9 +207,11 @@ vi.mock("@/lib/app-convex-client.ts", () => ({
 			list_files_pending_sources: "list_files_pending_sources",
 			get_files_pending_updates_summary: "get_files_pending_updates_summary",
 		},
-		files_trash_requests: {
+		files_trash_requests_list: {
 			list_requests: "list_trash_requests",
 			list_sources: "list_trash_sources",
+		},
+		files_trash_requests: {
 			get_request: "get_trash_request",
 			discard: "discard_trash_request",
 			stop: "stop_trash_request",

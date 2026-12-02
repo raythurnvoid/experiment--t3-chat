@@ -90,7 +90,9 @@ function createSubscription() {
 		startedAt: "2026-01-01T00:00:00.000Z",
 		endedAt: null,
 		pendingUpdate: null,
-	} as NonNullable<app_convex_FunctionReturnType<typeof app_convex_api.billing.get_current_user_subscription>>;
+	} as NonNullable<
+		app_convex_FunctionReturnType<typeof app_convex_api.billing_bootstrap.get_current_user_subscription>
+	>;
 }
 
 function createUsageSnapshot(args?: {
@@ -121,12 +123,14 @@ function createUsageSnapshot(args?: {
 						amountDueCents: 0,
 					},
 		lastSyncedAt: Date.parse("2026-01-15T00:00:00.000Z"),
-	} as NonNullable<app_convex_FunctionReturnType<typeof app_convex_api.billing.get_usage_snapshot>>;
+	} as NonNullable<app_convex_FunctionReturnType<typeof app_convex_api.billing_bootstrap.get_usage_snapshot>>;
 }
 
 function mockBillingQueries(args: {
-	subscription: app_convex_FunctionReturnType<typeof app_convex_api.billing.get_current_user_subscription>;
-	billingUsageSnapshot: app_convex_FunctionReturnType<typeof app_convex_api.billing.get_usage_snapshot> | undefined;
+	subscription: app_convex_FunctionReturnType<typeof app_convex_api.billing_bootstrap.get_current_user_subscription>;
+	billingUsageSnapshot:
+		| app_convex_FunctionReturnType<typeof app_convex_api.billing_bootstrap.get_usage_snapshot>
+		| undefined;
 }) {
 	const queryResults = [args.subscription, args.billingUsageSnapshot];
 	let callIndex = 0;

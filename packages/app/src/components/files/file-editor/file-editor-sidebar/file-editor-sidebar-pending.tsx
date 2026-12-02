@@ -1766,7 +1766,7 @@ export const FileEditorSidebarPending = memo(function FileEditorSidebarPending(p
 		{ initialNumItems: 20 },
 	);
 	const requestSources = useFilesPaginatedQuery(
-		app_convex_api.files_trash_requests.list_sources,
+		app_convex_api.files_trash_requests_list.list_sources,
 		{ membershipId },
 		{ initialNumItems: 20 },
 	);
@@ -1775,7 +1775,7 @@ export const FileEditorSidebarPending = memo(function FileEditorSidebarPending(p
 		: [requestSources];
 	const sourceMerge = files_merge_sorted_streams<
 		| FunctionReturnType<typeof app_convex_api.files_pending_list.list_files_pending_sources>["page"][number]
-		| FunctionReturnType<typeof app_convex_api.files_trash_requests.list_sources>["page"][number]
+		| FunctionReturnType<typeof app_convex_api.files_trash_requests_list.list_sources>["page"][number]
 	>({
 		streams: sourceStreams.map((stream) => ({ rows: stream.results, isDone: stream.status === "Exhausted" })),
 		compare: (a, b) =>
@@ -1867,7 +1867,7 @@ export const FileEditorSidebarPending = memo(function FileEditorSidebarPending(p
 		status: requestsStatus,
 		loadMore: loadMoreRequests,
 	} = useFilesPaginatedQuery(
-		app_convex_api.files_trash_requests.list_requests,
+		app_convex_api.files_trash_requests_list.list_requests,
 		{ membershipId, listKey: activeSource },
 		{ initialNumItems: 20 },
 	);

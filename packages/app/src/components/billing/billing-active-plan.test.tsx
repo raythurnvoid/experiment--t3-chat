@@ -62,7 +62,9 @@ function createSubscription(args?: { productId?: string }) {
 		startedAt: "2026-01-01T00:00:00.000Z",
 		endedAt: null,
 		pendingUpdate: null,
-	} as NonNullable<app_convex_FunctionReturnType<typeof app_convex_api.billing.get_current_user_subscription>>;
+	} as NonNullable<
+		app_convex_FunctionReturnType<typeof app_convex_api.billing_bootstrap.get_current_user_subscription>
+	>;
 }
 
 describe("BillingActivePlan", () => {
@@ -94,7 +96,7 @@ describe("BillingActivePlan", () => {
 							amountDueCents: 0,
 						},
 						lastSyncedAt: Date.parse("2026-01-15T00:00:00.000Z"),
-					} as app_convex_FunctionReturnType<typeof app_convex_api.billing.get_usage_snapshot>
+					} as app_convex_FunctionReturnType<typeof app_convex_api.billing_bootstrap.get_usage_snapshot>
 				}
 			/>,
 		);
@@ -124,7 +126,7 @@ describe("BillingActivePlan", () => {
 						},
 						meter: null,
 						lastSyncedAt: Date.parse("2026-01-15T00:00:00.000Z"),
-					} as app_convex_FunctionReturnType<typeof app_convex_api.billing.get_usage_snapshot>
+					} as app_convex_FunctionReturnType<typeof app_convex_api.billing_bootstrap.get_usage_snapshot>
 				}
 			/>,
 		);
@@ -177,7 +179,7 @@ describe("BillingActivePlan", () => {
 								amountDueCents: 0,
 							},
 							lastSyncedAt: Date.parse("2026-01-15T00:00:00.000Z"),
-						} as app_convex_FunctionReturnType<typeof app_convex_api.billing.get_usage_snapshot>
+						} as app_convex_FunctionReturnType<typeof app_convex_api.billing_bootstrap.get_usage_snapshot>
 					}
 				/>,
 			);

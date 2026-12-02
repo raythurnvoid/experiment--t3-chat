@@ -1589,6 +1589,27 @@ describe("toggle_reaction", () => {
 });
 
 describe("list_my_inbox", () => {
+	test("feed cards keep the message content and skip the full reply preview", async () => {
+		const f = await fixture();
+		const channelId = await create(f, "public");
+		const target = { kind: "channel" as const, channelId };
+		const original = await send(f, f.member, target);
+		await send(f, f.other, target, { replyTo: { messageId: original._yay!.messageId, quote: "team" } });
+		const args = { membershipId: f.member.membershipId, paginationOpts: { numItems: 5, cursor: null } };
+		const [full] = (await f.as(f.member).query(api.channels_messages.list_my_inbox, args)).page;
+		const [card] = (await f.as(f.member).query(api.channels_inbox.list_my_inbox, args)).page;
+		if (full?.state !== "readable" || !full.message.message.replyTo) throw Error("expected a readable reply");
+		expect(full.message.replyPreview?.excerpt).toBe("team");
+		expect(card).toEqual({
+			...full,
+			message: {
+				...full.message,
+				message: { ...full.message.message, replyTo: { ...full.message.message.replyTo, quote: null } },
+				replyPreview: null,
+			},
+		});
+	});
+
 	test("broadcasts clear from either read position and normal replies need the thread", async () => {
 		const f = await fixture();
 		const channelId = await create(f, "public");
@@ -1638,7 +1659,7 @@ describe("list_my_inbox", () => {
 		});
 		await send(f, f.member, { kind: "channel", channelId }, { mentionUserIds: [f.other.userId] });
 		const read = () =>
-			f.as(f.other).query(api.channels_messages.list_my_inbox, {
+			f.as(f.other).query(api.channels_inbox.list_my_inbox, {
 				membershipId: f.other.membershipId,
 				paginationOpts: { numItems: 50, cursor: null },
 			});

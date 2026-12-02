@@ -118,9 +118,9 @@ const BillingActivePlanBadge = memo(function BillingActivePlanBadge(props: Billi
 // #region root
 type ProductDoc = app_convex_FunctionReturnType<typeof app_convex_api.billing.list_products>[number];
 type SubscriptionDoc = NonNullable<
-	app_convex_FunctionReturnType<typeof app_convex_api.billing.get_current_user_subscription>
+	app_convex_FunctionReturnType<typeof app_convex_api.billing_bootstrap.get_current_user_subscription>
 >;
-type UsageSnapshotDoc = app_convex_FunctionReturnType<typeof app_convex_api.billing.get_usage_snapshot>;
+type UsageSnapshotDoc = app_convex_FunctionReturnType<typeof app_convex_api.billing_bootstrap.get_usage_snapshot>;
 
 function plan_interval_label(interval: string) {
 	switch (interval) {

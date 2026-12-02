@@ -124,14 +124,13 @@ describe("Trash requests", () => {
 				}),
 			),
 		).toEqual({ count: 1, truncated: false });
-		expect(
-			(
-				await f.asOwner.query(api.files_trash_requests.list_sources, {
-					membershipId: f.db.membershipId,
-					paginationOpts: { numItems: 10, cursor: null },
-				})
-			).page,
-		).toHaveLength(1);
+		const listArgs = { membershipId: f.db.membershipId, paginationOpts: { numItems: 10, cursor: null } };
+		for (const queries of [api.files_trash_requests, api.files_trash_requests_list]) {
+			expect((await f.asOwner.query(queries.list_sources, listArgs)).page).toHaveLength(1);
+			expect((await f.asOwner.query(queries.list_requests, { ...listArgs, listKey: "all" })).page).toMatchObject([
+				{ requestId, status: "waiting" },
+			]);
+		}
 		expect(await f.t.mutation(internal.files_trash_requests.cancel_for_agent, { ...f.common, requestId })).toEqual({
 			_yay: null,
 		});

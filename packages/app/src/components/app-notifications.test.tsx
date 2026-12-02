@@ -145,7 +145,7 @@ vi.mock("@/lib/app-convex-client.ts", () => ({
 		users: {
 			get_anagraphic: "users.get_anagraphic",
 		},
-		channels_messages: { list_my_inbox: "channels_messages.list_my_inbox" },
+		channels_inbox: { list_my_inbox: "channels_inbox.list_my_inbox" },
 		channels: { get_channel: "channels.get_channel" },
 	},
 }));
@@ -259,7 +259,7 @@ describe("AppNotifications", () => {
 			Object.fromEntries(
 				Object.entries(queries).map(([key, { query }]) => [
 					key,
-					query === "channels_messages.list_my_inbox" ? { page: [], isDone: true, continueCursor: "" } : undefined,
+					query === "channels_inbox.list_my_inbox" ? { page: [], isDone: true, continueCursor: "" } : undefined,
 				]),
 			),
 		);
@@ -320,7 +320,7 @@ describe("AppNotifications", () => {
 			Object.fromEntries(
 				Object.entries(queries).map(([key, { query }]) => [
 					key,
-					query === "channels_messages.list_my_inbox"
+					query === "channels_inbox.list_my_inbox"
 						? { page: inboxPage, isDone: true, continueCursor: "" }
 						: query === "channels.get_channel"
 							? channels[key]

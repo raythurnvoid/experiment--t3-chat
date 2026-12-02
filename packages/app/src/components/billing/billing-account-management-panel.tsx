@@ -199,9 +199,12 @@ export const BillingAccountManagementPanel = memo(function BillingAccountManagem
 ) {
 	const { isAnonymous } = props;
 
-	const billingProducts = useQuery(app_convex_api.billing.list_products, isAnonymous ? "skip" : {});
-	const currentSubscription = useQuery(app_convex_api.billing.get_current_user_subscription, isAnonymous ? "skip" : {});
-	const billingUsageSnapshot = useQuery(app_convex_api.billing.get_usage_snapshot, isAnonymous ? "skip" : {});
+	const billingProducts = useQuery(app_convex_api.billing_bootstrap.list_products, isAnonymous ? "skip" : {});
+	const currentSubscription = useQuery(
+		app_convex_api.billing_bootstrap.get_current_user_subscription,
+		isAnonymous ? "skip" : {},
+	);
+	const billingUsageSnapshot = useQuery(app_convex_api.billing_bootstrap.get_usage_snapshot, isAnonymous ? "skip" : {});
 	const convex = useConvex();
 
 	const handleManageSubscription = useFn(() => {

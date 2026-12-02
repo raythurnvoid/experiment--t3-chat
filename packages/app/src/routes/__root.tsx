@@ -57,9 +57,11 @@ const RootRouteNotFound = memo(function RootRouteNotFound() {
 });
 
 type RootLayout_CurrentSubscription = app_convex_FunctionReturnType<
-	typeof app_convex_api.billing.get_current_user_subscription
+	typeof app_convex_api.billing_bootstrap.get_current_user_subscription
 >;
-type RootLayout_UsageSnapshot = app_convex_FunctionReturnType<typeof app_convex_api.billing.get_usage_snapshot>;
+type RootLayout_UsageSnapshot = app_convex_FunctionReturnType<
+	typeof app_convex_api.billing_bootstrap.get_usage_snapshot
+>;
 
 function billing_is_loading(args: {
 	subscription: RootLayout_CurrentSubscription | undefined;
@@ -141,11 +143,11 @@ function RootLayoutPrivate() {
 	const shouldWaitForBillingBootstrap =
 		auth.isLoaded && auth.isAuthenticated && convexAuth.isAuthenticated && auth.isAnonymous === false;
 	const billingSubscription = useQuery(
-		app_convex_api.billing.get_current_user_subscription,
+		app_convex_api.billing_bootstrap.get_current_user_subscription,
 		shouldWaitForBillingBootstrap ? {} : "skip",
 	);
 	const billingUsageSnapshot = useQuery(
-		app_convex_api.billing.get_usage_snapshot,
+		app_convex_api.billing_bootstrap.get_usage_snapshot,
 		shouldWaitForBillingBootstrap ? {} : "skip",
 	);
 	const isBillingBootstrapLoading =

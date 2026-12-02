@@ -2,7 +2,7 @@
 
 import { Result } from "common/errors-as-values-utils.ts";
 import { doc } from "convex-helpers/validators";
-import { paginationOptsValidator, paginationResultValidator, type PaginationOptions } from "convex/server";
+import { paginationOptsValidator, paginationResultValidator } from "convex/server";
 import { v } from "convex/values";
 import { internal } from "./_generated/api.js";
 import type { Doc, Id } from "./_generated/dataModel.js";
@@ -11,7 +11,6 @@ import { internalMutation, mutation } from "./functions.ts";
 import app_convex_schema, { ai_chat_workspaces_source_validator } from "./schema.ts";
 import { convex_error, v_result } from "../server/convex-utils.ts";
 import { crypto_sha256_hex } from "../server/crypto-utils.ts";
-import { server_convex_get_user_fallback_to_anonymous } from "../server/server-utils.ts";
 import { files_DRAFT_IDLE_EXPIRY_MS } from "../server/files.ts";
 import { files_saved_placement_db_get_node } from "../server/files-saved-placement.ts";
 import {
@@ -36,6 +35,13 @@ import {
 import { files_pending_update_runs_db_seal } from "./files_pending_update_runs.ts";
 import { files_subtree_ops_db_check_live_limit } from "./files_subtree_ops_db.ts";
 import { rate_limiter_limit_by_key } from "./rate_limiter.ts";
+import {
+	files_trash_requests_db_get_public_membership,
+	files_trash_requests_db_list,
+	files_trash_requests_list_item_validator,
+} from "./files_trash_requests_list.ts";
+
+export { list_requests, list_sources } from "./files_trash_requests_list.ts";
 
 const PAGE_SIZE = 100;
 const RECOVER_AFTER_MS = 5 * 60 * 1000;
@@ -48,12 +54,6 @@ const agent_args = {
 	agentSource: ai_chat_workspaces_source_validator,
 };
 const request_fields = doc(app_convex_schema, "files_trash_requests").fields;
-const list_item_validator = v.object({
-	requestId: v.id("files_trash_requests"),
-	kind: request_fields.kind,
-	status: request_fields.status,
-	updatedAt: v.number(),
-});
 const view_validator = v.object({
 	requestId: v.id("files_trash_requests"),
 	kind: request_fields.kind,
@@ -68,13 +68,6 @@ const view_validator = v.object({
 	canStop: v.boolean(),
 	canDismiss: v.boolean(),
 });
-
-async function db_get_public_membership(ctx: QueryCtx, membershipId: Id<"organizations_workspaces_users">) {
-	const userAuth = await server_convex_get_user_fallback_to_anonymous(ctx);
-	if (!userAuth) return Result({ _nay: { message: "Unauthenticated" } });
-	const membership = await organizations_db_get_membership(ctx, { userId: userAuth.id, membershipId });
-	return membership ? Result({ _yay: membership }) : Result({ _nay: { message: "Unauthorized" } });
-}
 
 async function db_get_owned_request(
 	ctx: QueryCtx,
@@ -202,46 +195,6 @@ async function db_finish_request(
 	}
 }
 
-async function db_list(
-	ctx: QueryCtx,
-	args: { membership: Doc<"organizations_workspaces_users">; listKey: string; paginationOpts: PaginationOptions },
-) {
-	const { membership } = args;
-	const threadId = ctx.db.normalizeId("ai_chat_threads", args.listKey);
-	if (args.listKey !== "all" && threadId === null) return { page: [], isDone: true, continueCursor: "" };
-	const range =
-		args.listKey === "all"
-			? ctx.db
-					.query("files_trash_requests")
-					.withIndex("by_org_ws_user", (q) =>
-						q
-							.eq("organizationId", membership.organizationId)
-							.eq("workspaceId", membership.workspaceId)
-							.eq("userId", membership.userId),
-					)
-			: ctx.db
-					.query("files_trash_requests")
-					.withIndex("by_org_ws_user_thread", (q) =>
-						q
-							.eq("organizationId", membership.organizationId)
-							.eq("workspaceId", membership.workspaceId)
-							.eq("userId", membership.userId)
-							.eq("threadId", threadId!),
-					);
-	const result = await range
-		.order("desc")
-		.paginate({ ...args.paginationOpts, numItems: Math.min(args.paginationOpts.numItems, 50) });
-	return {
-		...result,
-		page: result.page.map((request) => ({
-			requestId: request._id,
-			kind: request.kind,
-			status: request.status,
-			updatedAt: request.updatedAt,
-		})),
-	};
-}
-
 async function db_get_view(
 	ctx: QueryCtx,
 	request: Doc<"files_trash_requests">,
@@ -295,28 +248,11 @@ async function db_get_view(
 	};
 }
 
-export const list_requests = query({
-	args: {
-		membershipId: v.id("organizations_workspaces_users"),
-		listKey: v.string(),
-		paginationOpts: paginationOptsValidator,
-	},
-	returns: paginationResultValidator(list_item_validator),
-	handler: async (ctx, args) => {
-		const membership = await db_get_public_membership(ctx, args.membershipId);
-		if (membership._nay) {
-			if (membership._nay.message === "Unauthenticated") throw convex_error(membership._nay);
-			return { page: [], isDone: true, continueCursor: "" };
-		}
-		return await db_list(ctx, { ...args, membership: membership._yay });
-	},
-});
-
 export const get_request = query({
 	args: { membershipId: v.id("organizations_workspaces_users"), requestId: v.id("files_trash_requests") },
 	returns: v.union(view_validator, v.null()),
 	handler: async (ctx, args) => {
-		const membership = await db_get_public_membership(ctx, args.membershipId);
+		const membership = await files_trash_requests_db_get_public_membership(ctx, args.membershipId);
 		if (membership._nay) {
 			if (membership._nay.message === "Unauthenticated") throw convex_error(membership._nay);
 			return null;
@@ -326,54 +262,14 @@ export const get_request = query({
 	},
 });
 
-export const list_sources = query({
-	args: { membershipId: v.id("organizations_workspaces_users"), paginationOpts: paginationOptsValidator },
-	returns: paginationResultValidator(
-		v.object({
-			listKey: v.string(),
-			lastUpdatedAt: v.number(),
-			keyCreationTime: v.number(),
-			keyId: v.id("files_trash_request_summaries"),
-		}),
-	),
-	handler: async (ctx, args) => {
-		const authorized = await db_get_public_membership(ctx, args.membershipId);
-		if (authorized._nay) {
-			if (authorized._nay.message === "Unauthenticated") throw convex_error(authorized._nay);
-			return { page: [], isDone: true, continueCursor: "" };
-		}
-		const membership = authorized._yay;
-		const result = await ctx.db
-			.query("files_trash_request_summaries")
-			.withIndex("by_org_ws_user_isSource_lastUpdatedAt", (q) =>
-				q
-					.eq("organizationId", membership.organizationId)
-					.eq("workspaceId", membership.workspaceId)
-					.eq("userId", membership.userId)
-					.eq("isSource", true),
-			)
-			.order("desc")
-			.paginate(args.paginationOpts);
-		return {
-			...result,
-			page: result.page.map((summary) => ({
-				listKey: summary.listKey,
-				lastUpdatedAt: summary.lastUpdatedAt,
-				keyCreationTime: summary._creationTime,
-				keyId: summary._id,
-			})),
-		};
-	},
-});
-
 export const list_for_agent = internalQuery({
 	args: { ...agent_args, paginationOpts: paginationOptsValidator },
-	returns: v_result({ _yay: paginationResultValidator(list_item_validator) }),
+	returns: v_result({ _yay: paginationResultValidator(files_trash_requests_list_item_validator) }),
 	handler: async (ctx, args) => {
 		const reader = await files_trash_agent_db_get_reader(ctx, args);
 		if (reader._nay) return reader;
 		return Result({
-			_yay: await db_list(ctx, {
+			_yay: await files_trash_requests_db_list(ctx, {
 				membership: reader._yay.membership,
 				listKey: "all",
 				paginationOpts: args.paginationOpts,
@@ -499,7 +395,7 @@ export const discard = mutation({
 	args: { membershipId: v.id("organizations_workspaces_users"), requestId: v.id("files_trash_requests") },
 	returns: v_result({ _yay: v.null() }),
 	handler: async (ctx, args) => {
-		const membership = await db_get_public_membership(ctx, args.membershipId);
+		const membership = await files_trash_requests_db_get_public_membership(ctx, args.membershipId);
 		if (membership._nay) return membership;
 		const request = await db_get_owned_request(ctx, { ...args, membership: membership._yay });
 		return request ? await db_cancel(ctx, request) : Result({ _nay: { message: "Not found" } });
@@ -510,7 +406,7 @@ export const dismiss = mutation({
 	args: { membershipId: v.id("organizations_workspaces_users"), requestId: v.id("files_trash_requests") },
 	returns: v_result({ _yay: v.null() }),
 	handler: async (ctx, args) => {
-		const membership = await db_get_public_membership(ctx, args.membershipId);
+		const membership = await files_trash_requests_db_get_public_membership(ctx, args.membershipId);
 		if (membership._nay) return membership;
 		const request = await db_get_owned_request(ctx, { ...args, membership: membership._yay });
 		if (!request) return Result({ _nay: { message: "Not found" } });
@@ -523,7 +419,7 @@ export const stop = mutation({
 	args: { membershipId: v.id("organizations_workspaces_users"), requestId: v.id("files_trash_requests") },
 	returns: v_result({ _yay: v.null() }),
 	handler: async (ctx, args) => {
-		const membership = await db_get_public_membership(ctx, args.membershipId);
+		const membership = await files_trash_requests_db_get_public_membership(ctx, args.membershipId);
 		if (membership._nay) return membership;
 		const request = await db_get_owned_request(ctx, { ...args, membership: membership._yay });
 		if (!request) return Result({ _nay: { message: "Not found" } });
@@ -594,7 +490,7 @@ export const start = mutation({
 	},
 	returns: v_result({ _yay: v.object({ batchId: v.id("files_trash_request_batches") }) }),
 	handler: async (ctx, args) => {
-		const authorized = await db_get_public_membership(ctx, args.membershipId);
+		const authorized = await files_trash_requests_db_get_public_membership(ctx, args.membershipId);
 		if (authorized._nay) return authorized;
 		const membership = authorized._yay;
 
@@ -703,7 +599,7 @@ export const append_items = mutation({
 	},
 	returns: v_result({ _yay: v.null() }),
 	handler: async (ctx, args) => {
-		const membership = await db_get_public_membership(ctx, args.membershipId);
+		const membership = await files_trash_requests_db_get_public_membership(ctx, args.membershipId);
 		if (membership._nay) return membership;
 		const batch = await db_get_owned_batch(ctx, membership._yay, args.batchId);
 		if (!batch || !(await db_get_batch_membership(ctx, batch))) return Result({ _nay: { message: "Not found" } });
@@ -762,7 +658,7 @@ export const seal = mutation({
 	args: { membershipId: v.id("organizations_workspaces_users"), batchId: v.id("files_trash_request_batches") },
 	returns: v_result({ _yay: v.null() }),
 	handler: async (ctx, args) => {
-		const membership = await db_get_public_membership(ctx, args.membershipId);
+		const membership = await files_trash_requests_db_get_public_membership(ctx, args.membershipId);
 		if (membership._nay) return membership;
 		const batch = await db_get_owned_batch(ctx, membership._yay, args.batchId);
 		if (!batch || !(await db_get_batch_membership(ctx, batch))) return Result({ _nay: { message: "Not found" } });

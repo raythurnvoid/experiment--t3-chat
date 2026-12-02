@@ -127,7 +127,7 @@ const ChannelsActivityPage = memo(function ChannelsActivityPage() {
 	const { inboxUnreadCount, status } = AppChannelsProvider.useContext();
 	const { membershipId } = AppTenantProvider.useContext();
 	const inbox = usePaginatedQuery(
-		app_convex_api.channels_messages.list_my_inbox,
+		app_convex_api.channels_inbox.list_my_inbox,
 		{ membershipId },
 		{ initialNumItems: 50 },
 	);

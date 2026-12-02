@@ -11,7 +11,7 @@ const { actionMock } = vi.hoisted(() => ({ actionMock: vi.fn() }));
 vi.mock("@/lib/app-convex-client.ts", () => ({
 	app_convex: { action: (...args: unknown[]) => actionMock(...args) },
 	app_convex_api: {
-		billing: {
+		billing_bootstrap: {
 			get_current_user_subscription: "billing.get_current_user_subscription",
 			get_usage_snapshot: "billing.get_usage_snapshot",
 		},

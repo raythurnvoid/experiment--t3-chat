@@ -9,11 +9,14 @@ const esbuild: {
 
 const modules = [
 	"ai_chat_thread_list",
+	"billing_bootstrap",
 	"channels",
+	"channels_inbox",
 	"files_browser_availability",
 	"files_browser_preferences",
 	"files_pending_update_runs_recovery",
 	"files_share_links_list",
+	"files_trash_requests_list",
 	"organizations_create_db",
 	"organizations_directory",
 	"plugins_data",
@@ -42,4 +45,7 @@ test.each(modules)("%s loads without the runner or editor", async (name) => {
 	const heavyModules =
 		/(?:^|\/)(?:convex\/(?:ai_chat|files_browser|playwriter_browser|plugins|public_api|r2_client)|server\/(?:files-browser|mcp-client)|shared\/files-tiptap)\.ts$/;
 	expect(paths.filter((path) => heavyModules.test(path))).toEqual([]);
+	if (name === "billing_bootstrap") {
+		expect(paths.filter((path) => /(?:^|\/)(?:convex\/billing\.ts$|@polar-sh\/sdk\/)/.test(path))).toEqual([]);
+	}
 });
