@@ -1,4 +1,7 @@
 import { MDocument } from "@mastra/rag";
+import { getSchema } from "@tiptap/core";
+import { DOMParser as ProseMirrorDOMParser } from "@tiptap/pm/model";
+import { DOMParser as LinkedomDOMParser, Element as LinkedomElement } from "linkedom/worker";
 import { describe, expect, test, vi } from "vitest";
 import {
 	files_chunk_has_bitmask_flag,
@@ -6,6 +9,7 @@ import {
 	files_chunk_markdown,
 } from "./files-markdown-chunking-mastra.ts";
 import {
+	files_get_tiptap_shared_extensions,
 	files_tiptap_markdown_list_to_plain_text,
 	files_tiptap_markdown_to_plain_text,
 } from "../shared/files-tiptap.ts";
@@ -271,5 +275,111 @@ describe("files_chunk_markdown_add_plain_text", () => {
 		expect(plainTexts._yay, "One parser for many texts matches one editor per text").toEqual(
 			markdownList.map((markdown) => files_tiptap_markdown_to_plain_text({ markdown })._yay),
 		);
+	});
+
+	test("parses each distinct chunk once and gives repeated chunks the same plain text", async () => {
+		// Mix emphasis into the inline code, so every distinct chunk needs the full parser.
+		const step = "Run `make` then *`test`*, **`lint --fix`** and `ship` with _`--dry-run`_ `a` `b` `c`.";
+		const markdownContent = [...Array.from({ length: 12 }, () => step), "Unique `tail` *end*."].join("\n\n");
+
+		const parse = vi.spyOn(ProseMirrorDOMParser.prototype, "parse");
+		const chunks = await files_chunk_markdown(markdownContent, { maxChunkSize: 100 });
+		const parseCount = parse.mock.calls.length;
+		parse.mockRestore();
+		if (chunks._nay) throw new Error("Expected Markdown chunks", { cause: chunks._nay });
+
+		const distinctTexts = new Set(chunks._yay.map((chunk) => chunk.textChunk));
+		expect([chunks._yay.length, distinctTexts.size]).toEqual([13, 3]);
+		expect(parseCount, "Only distinct chunk texts reach the parser").toBe(distinctTexts.size);
+
+		// Repeated texts keep their own offsets and lines, and get the plain text of one editor per chunk.
+		const repeated = chunks._yay.filter((chunk) => chunk.textChunk === chunks._yay[1]!.textChunk);
+		expect(repeated.length).toBe(11);
+		expect(new Set(repeated.map((chunk) => chunk.startIndex)).size).toBe(repeated.length);
+		expect(new Set(repeated.map((chunk) => chunk.lineStart)).size).toBe(repeated.length);
+		expect(chunks._yay.map((chunk) => chunk.plainTextChunk)).toEqual(
+			chunks._yay.map((chunk) => files_tiptap_markdown_to_plain_text({ markdown: chunk.textChunk })._yay),
+		);
+	});
+
+	test("matches schema tags without the Linkedom selector engine and builds the same document", () => {
+		const markdownList = [
+			"- [ ] task\n- [x] done\n  - [ ] nested\n- plain item\n\n1. ordered",
+			"- bullet\n- list",
+			'<ul data-type="taskList"><li data-type="TASKITEM">wrong case</li></ul>',
+			'<p data-type="taskList">data-type on another tag</p><div data-type="detailsContent">bare content</div>',
+			"<details><summary>Title</summary>\n\nBody\n\n</details>",
+			'<a>no href</a> <A HREF="https://example.com">upper case</A> <image src="x.png"> ![img](https://example.com/y.png)',
+			'<video src="bonobo-file://abc"></video>',
+			'<span data-html-entity="&amp;copy;">©</span> &copy; \\* <span data-markdown-escape>e</span>',
+			'Has <span data-type="comment" data-lb-thread-id="th_1">a comment</span> and [a file](bonobo-file://k57a).',
+			"---\ntitle: Notes\n---\n\n# H1\n\n###### H6 <!-- hidden -->\n\n<div>raw <b>html</b></div>",
+			"Footnote[^1]\n\n[^1]: note",
+			"| a | b |\n| --- | --- |\n| `c` | ==d== |",
+			"**b** _i_ ~~s~~ <u>u</u> <sub>x</sub> <sup>y</sup> <kbd>k</kbd> <del>d</del> <strike>t</strike>  \nbreak\n\n---\n\n> quote",
+		];
+
+		const nativeMatches = vi.spyOn(LinkedomElement.prototype as Element, "matches");
+		const parse = vi.spyOn(ProseMirrorDOMParser.prototype, "parse");
+		const plainTexts = files_tiptap_markdown_list_to_plain_text({ markdownList });
+		const nativeMatchCount = nativeMatches.mock.calls.filter(
+			([selector]) => selector === "p" || selector === "a[href]" || selector === 'ul[data-type="taskList"]',
+		).length;
+		const prototypeMatches = LinkedomElement.prototype.matches;
+		const parsedBodies = parse.mock.calls.map(([body]) => (body as HTMLElement).innerHTML);
+		const parsedDocs = parse.mock.results.map((result) => result.value.toJSON());
+		nativeMatches.mockRestore();
+		parse.mockRestore();
+
+		expect(nativeMatchCount, "Simple schema selectors bypass native matching").toBe(0);
+		expect(prototypeMatches, "Only the parsed elements get the matcher").toBe(nativeMatches);
+
+		// Parse the same HTML with Linkedom's own matches() to get the document of the full selector engine.
+		const parser = ProseMirrorDOMParser.fromSchema(getSchema(Object.values(files_get_tiptap_shared_extensions())));
+		expect(parsedDocs).toEqual(
+			parsedBodies.map((html) => {
+				const body = new LinkedomDOMParser().parseFromString(
+					`<!DOCTYPE html><html><body>${html}</body></html>`,
+					"text/html",
+				).body as unknown as HTMLElement;
+				return parser.parse(body, { preserveWhitespace: "full" }).toJSON();
+			}),
+		);
+		expect(plainTexts._yay).toEqual(
+			markdownList.map((markdown) => files_tiptap_markdown_to_plain_text({ markdown })._yay),
+		);
+	});
+
+	test("reads simple paragraphs and inline code without a DOM", () => {
+		const simpleList = [
+			"",
+			"Plain words.",
+			"Use `a` and `a`, then `b`, `<i>` and `a`.",
+			"First paragraph.\n\nSecond `x`   with  spaces\tand a tab.\nSoft break.",
+			"1 < 2 > 0 & \"double\" 'single' `& < > \" '`",
+			"Windows\r\nline\r\n\r\nendings `c`",
+		];
+		const fallbackList = [
+			"Some **bold** `code`.",
+			"hard break  \nnext",
+			"&copy; and&nbsp;space",
+			"# Heading",
+			"```\nblock\n```",
+			"<span>raw</span> text",
+			"- item",
+		];
+		// Keep the indexed text when a soft break sits between two code spans.
+		const markdownList = [...simpleList, ...fallbackList, "`a`\n`b`"];
+
+		const domParse = vi.spyOn(LinkedomDOMParser.prototype, "parseFromString");
+		const plainTexts = files_tiptap_markdown_list_to_plain_text({ markdownList });
+		const domParseCount = domParse.mock.calls.length;
+		domParse.mockRestore();
+
+		expect(domParseCount, "Only markup beyond paragraphs and inline code needs a DOM").toBe(fallbackList.length);
+		expect(plainTexts._yay).toEqual([
+			...[...simpleList, ...fallbackList].map((markdown) => files_tiptap_markdown_to_plain_text({ markdown })._yay),
+			"ab",
+		]);
 	});
 });

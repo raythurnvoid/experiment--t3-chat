@@ -1591,6 +1591,7 @@ function tiptap_markdown_to_html(args: {
 	} finally {
 		markdown_work = null;
 		markdown_hidden_link_text = null;
+		marker_starts = null;
 	}
 
 	const trailingWhitespaceOnlyLine = markdown.match(TRAILING_WHITESPACE_ONLY_LINE_REGEX)?.[1];
@@ -4252,32 +4253,93 @@ export function files_tiptap_markdown_to_plain_text(args: { markdown: string; bl
 	}
 }
 
+// Read plain paragraphs and inline code without building two trees. Let the full parser handle other HTML.
+function simple_paragraphs_plain_text(html: string) {
+	// oxlint-disable-next-line no-control-regex -- Let the HTML parser handle null characters and carriage returns.
+	const tokens = /<p>|<\/p>|<code>|<\/code>|&(?:lt|gt|amp|quot|#39);|[^<&\r\x00]+/gy;
+	const entities: Record<string, string> = { "&lt;": "<", "&gt;": ">", "&amp;": "&", "&quot;": '"', "&#39;": "'" };
+	let inParagraph = false;
+	let inCode = false;
+	let text = "";
+	while (tokens.lastIndex < html.length) {
+		const match = tokens.exec(html);
+		if (!match) return null;
+		const token = match[0];
+		if (token === "<p>" && !inParagraph) {
+			inParagraph = true;
+			text += "\n\n";
+		} else if (token === "</p>" && inParagraph && !inCode) {
+			inParagraph = false;
+		} else if (token === "<code>" && inParagraph && !inCode) {
+			inCode = true;
+		} else if (token === "</code>" && inCode) {
+			inCode = false;
+		} else if (inParagraph && !token.startsWith("<")) {
+			text += token.startsWith("&") ? entities[token] : token;
+		} else {
+			return null;
+		}
+	}
+	return inParagraph ? null : text.trim();
+}
+
 /**
- * Convert many Markdown texts to plain text. Each result is the same as `files_tiptap_markdown_to_plain_text`
- * on that text.
- *
- * Search splits a file into many chunks. A headless editor per chunk cost about 10 ms, so this builds the
- * schema and parser once and parses each chunk straight into a document. It follows the same steps as
- * `files_tiptap_markdown_to_json`, the server `generateJSON` and `Editor.getText`.
+ * Convert Markdown chunks to searchable text. Reuse the schema and parser across the list.
+ * Keep the search index's whitespace rules when converting each chunk.
  */
 export function files_tiptap_markdown_list_to_plain_text(args: { markdownList: string[] }) {
 	const schema = getSchema(get_tiptap_shared_extensions_list());
 	const parser = ProseMirrorDOMParser.fromSchema(schema);
 	const textSerializers = getTextSerializersFromSchema(schema);
+	// Match simple schema rules directly. Linkedom compiles the selector on every matches() call.
+	const selectors = new Map<string, (element: Element) => boolean>();
+	for (const rule of parser.rules) {
+		if (!rule.tag) continue;
+		const parts = /^([a-z][a-z0-9-]*)(?:\[([a-z][a-z0-9-]*)(?:="([\w-]+)")?\])?$/.exec(rule.tag);
+		if (!parts) continue;
+		const [, tag, attribute, value] = parts;
+		// Compare data attributes literally. Other HTML attributes can have case-insensitive values.
+		if (value !== undefined && !attribute?.startsWith("data-")) continue;
+		selectors.set(rule.tag, (element) => {
+			if (element.localName.toLowerCase() !== tag) return false;
+			if (!attribute) return true;
+			return value === undefined ? element.hasAttribute(attribute) : element.getAttribute(attribute) === value;
+		});
+	}
+
 	const plainTexts: string[] = [];
+	const plainTextByMarkdown = new Map<string, string>();
 	for (const markdown of args.markdownList) {
+		const cached = plainTextByMarkdown.get(markdown);
+		if (cached !== undefined) {
+			plainTexts.push(cached);
+			continue;
+		}
 		const html = tiptap_markdown_to_html({ markdown });
 		if (html._nay) {
 			return html;
 		}
 
 		const normalizedHtml = html._yay.replace(STRUCTURAL_HTML_WHITESPACE_REGEX, "><").trimEnd();
+		const simple = simple_paragraphs_plain_text(normalizedHtml);
+		if (simple !== null) {
+			plainTextByMarkdown.set(markdown, simple);
+			plainTexts.push(simple);
+			continue;
+		}
 		const body = new LinkedomDOMParser().parseFromString(
 			`<!DOCTYPE html><html><body>${normalizedHtml}</body></html>`,
 			"text/html",
 		).body as unknown as HTMLElement;
+		function matches(this: Element, selector: string) {
+			return selectors.get(selector)?.(this) ?? body.matches.call(this, selector);
+		}
+		for (const element of body.querySelectorAll("*")) element.matches = matches as Element["matches"];
+
 		const doc = parser.parse(body, { preserveWhitespace: "full" });
-		plainTexts.push(getText(doc, { blockSeparator: "\n\n", textSerializers }).trim());
+		const plainText = getText(doc, { blockSeparator: "\n\n", textSerializers }).trim();
+		plainTextByMarkdown.set(markdown, plainText);
+		plainTexts.push(plainText);
 	}
 
 	return Result({ _yay: plainTexts });
