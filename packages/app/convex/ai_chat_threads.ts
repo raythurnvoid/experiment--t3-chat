@@ -4,6 +4,7 @@
 
 import { Result } from "common/errors-as-values-utils.ts";
 import { doc } from "convex-helpers/validators";
+import type { RegisteredMutation } from "convex/server";
 import { v } from "convex/values";
 import { query } from "./_generated/server.js";
 import { mutation } from "./functions.ts";
@@ -74,6 +75,11 @@ export const thread_get = query({
 		return thread;
 	},
 });
+
+export type ai_chat_threads_thread_update_Result =
+	typeof thread_update extends RegisteredMutation<infer _Visibility, infer _Args, infer ReturnValue>
+		? Awaited<ReturnValue>
+		: never;
 
 /**
  * Mutation to update thread details

@@ -13,6 +13,10 @@ import { v_result } from "../server/convex-utils.ts";
 import { server_convex_get_user_fallback_to_anonymous } from "../server/server-utils.ts";
 import { ai_chat_tool_output_char_boundary } from "../server/ai-chat-tool-output.ts";
 
+// Make Convex reuse the loaded module between calls, so warm calls skip the module load cost.
+// Does NOT work for http actions (see http.ts). No mutable module-level state allowed here.
+export const experimental_reuseContext = true;
+
 const PAGE_MAX_BYTES = 64 * 1024;
 
 const decoder = new TextDecoder();

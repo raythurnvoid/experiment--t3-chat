@@ -20,7 +20,6 @@ import {
 	paginationOptsValidator,
 	paginationResultValidator,
 	type FunctionReturnType,
-	type RegisteredMutation,
 	type RegisteredQuery,
 } from "convex/server";
 import { doc } from "convex-helpers/validators";
@@ -127,7 +126,7 @@ import {
 	ai_chat_runs_op_key,
 } from "./ai_chat_runs.ts";
 import { ai_chat_runs_db_is_current } from "./ai_chat_runs_db.ts";
-import type { thread_update } from "./ai_chat_threads.ts";
+import type { ai_chat_threads_thread_update_Result } from "./ai_chat_threads.ts";
 import { ai_chat_context_create, type ai_chat_context_Context } from "../server/ai-chat-context.ts";
 import { ai_chat_workspaces_db_resolve, ai_chat_workspaces_SELECTORS } from "./ai_chat_workspaces.ts";
 import { browser_intent_schema, type browser_Intent } from "../shared/browser-intent.ts";
@@ -1825,25 +1824,20 @@ export const thread_branch = action({
 	},
 });
 
-type thread_update_Result =
-	typeof thread_update extends RegisteredMutation<infer _Visibility, infer _Args, infer ReturnValue>
-		? Awaited<ReturnValue>
-		: never;
-
 /**
  * A title from a running model must still belong to the captured membership lifetime.
  */
 export const thread_run_set_title = internalMutation({
 	args: { source: ai_chat_workspaces_source_validator, title: v.string() },
 	returns: v_result({ _yay: v.null() }),
-	handler: async (ctx, args): Promise<thread_update_Result> => {
+	handler: async (ctx, args): Promise<ai_chat_threads_thread_update_Result> => {
 		const allowed = await ai_chat_workspaces_db_resolve(ctx, { source: args.source, workspace: "current" });
 		if (allowed._nay) return Result({ _nay: { message: "Unauthorized" } });
 		return (await ctx.runMutation(api.ai_chat_threads.thread_update, {
 			membershipId: args.source.membershipId,
 			threadId: args.source.threadId,
 			title: args.title,
-		})) as thread_update_Result;
+		})) as ai_chat_threads_thread_update_Result;
 	},
 });
 
