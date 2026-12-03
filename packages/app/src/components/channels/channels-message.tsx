@@ -226,21 +226,21 @@ export const ChannelsMessage = memo(function ChannelsMessage(props: {
 	const { message, authorName, replyPreview, thread } = row;
 	const { membershipId, organizationId, workspaceId } = AppTenantProvider.useContext();
 	const { userId } = AppAuthProvider.useAuthenticated();
-	const profile = useQuery(app_convex_api.users.get_workspace_member_anagraphic, {
+	const profile = useQuery(app_convex_api.users_anagraphics.get_workspace_member_anagraphic, {
 		organizationId,
 		workspaceId,
 		userId: message.authorUserId,
 	});
 	const pastProfile = useQuery(
-		app_convex_api.users.get_anagraphic,
+		app_convex_api.users_anagraphics.get_anagraphic,
 		profile === null ? { userId: message.authorUserId } : "skip",
 	);
-	const reactions = useQuery(app_convex_api.channels_messages.list_message_reactions, {
+	const reactions = useQuery(app_convex_api.channels_messages_view.list_message_reactions, {
 		membershipId,
 		messageId: message._id,
 	});
 	const threadState = useQuery(
-		app_convex_api.channels_messages.get_thread_state,
+		app_convex_api.channels_messages_view.get_thread_state,
 		thread ? { membershipId, rootMessageId: message._id } : "skip",
 	);
 	const [emojiOpen, setEmojiOpen] = useState(false);
@@ -442,7 +442,7 @@ export const ChannelsMessage = memo(function ChannelsMessage(props: {
 type ChannelsMessageReplier_ClassNames = "ChannelsMessageReplier";
 
 const ChannelsMessageReplier = memo(function ChannelsMessageReplier(props: { userId: app_convex_Id<"users"> }) {
-	const profile = useQuery(app_convex_api.users.get_anagraphic, { userId: props.userId });
+	const profile = useQuery(app_convex_api.users_anagraphics.get_anagraphic, { userId: props.userId });
 	return (
 		<MyAvatar
 			className={"ChannelsMessageReplier" satisfies ChannelsMessageReplier_ClassNames}

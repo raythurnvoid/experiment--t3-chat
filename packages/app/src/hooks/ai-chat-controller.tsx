@@ -120,7 +120,7 @@ const DERIVED_CACHE_CLEAR_INTERVAL_MS = 60 * 60 * 1000;
 const QUEUED_USER_MESSAGE_LIMIT = 10;
 const EMPTY_QUEUED_USER_MESSAGES: readonly AiChatQueuedUserMessage[] = [];
 
-type AiChatLiveThreadJob = FunctionReturnType<typeof app_convex_api.ai_chat_files.list_live_thread_jobs>[number];
+type AiChatLiveThreadJob = FunctionReturnType<typeof app_convex_api.ai_chat_files_view.list_live_thread_jobs>[number];
 const EMPTY_LIVE_THREAD_JOBS: readonly AiChatLiveThreadJob[] = [];
 
 type BranchPage = FunctionReturnType<typeof app_convex_api.ai_chat_runs.branch_page>;
@@ -1266,10 +1266,10 @@ const useThreadList = (props?: useThreadList_Props) => {
 		{ initialNumItems: 100 },
 	);
 
-	const updateThread = useMutation(app_convex_api.ai_chat.thread_update);
+	const updateThread = useMutation(app_convex_api.ai_chat_threads.thread_update);
 	const deleteThreadMutation = useMutation(app_convex_api.ai_chat.thread_delete);
 	const branchThread = useAction(app_convex_api.ai_chat.thread_branch);
-	const markThreadReadMutation = useMutation(app_convex_api.ai_chat.thread_mark_read);
+	const markThreadReadMutation = useMutation(app_convex_api.ai_chat_threads.thread_mark_read);
 
 	const selectedModelId = selectedThreadId ? (session?.selectedModelId ?? draftSelectedModelId) : draftSelectedModelId;
 	const selectedModeId = selectedThreadId ? (session?.selectedModeId ?? draftSelectedModeId) : draftSelectedModeId;
@@ -1795,9 +1795,9 @@ const useThreadRuntimeController = () => {
 	const draftSelectedModelId = useStore((state) => state.draftSelectedModelId);
 	const draftSelectedModeId = useStore((state) => state.draftSelectedModeId);
 
-	const updateThread = useMutation(app_convex_api.ai_chat.thread_update);
+	const updateThread = useMutation(app_convex_api.ai_chat_threads.thread_update);
 	const branchThread = useAction(app_convex_api.ai_chat.thread_branch);
-	const markThreadReadMutation = useMutation(app_convex_api.ai_chat.thread_mark_read);
+	const markThreadReadMutation = useMutation(app_convex_api.ai_chat_threads.thread_mark_read);
 	const stopRun = useMutation(app_convex_api.ai_chat_runs.stop);
 
 	const branchAnchorId = useStore((state) =>
@@ -1842,7 +1842,7 @@ const useThreadRuntimeController = () => {
 
 	const liveJobs =
 		useQuery(
-			app_convex_api.ai_chat_files.list_live_thread_jobs,
+			app_convex_api.ai_chat_files_view.list_live_thread_jobs,
 			selectedThreadId && !selectedThreadIsOptimistic
 				? {
 						membershipId,

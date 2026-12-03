@@ -160,7 +160,7 @@ export const MainAppHeaderBillingIndicator = memo(function MainAppHeaderBillingI
 	);
 	const products = useQuery(app_convex_api.billing_bootstrap.list_products, shouldShowCurrentUserBalance ? {} : "skip");
 	const organizationOwnerAnagraphic = useQuery(
-		app_convex_api.users.get_anagraphic,
+		app_convex_api.users_anagraphics.get_anagraphic,
 		shouldQuery && organizationOwnerUserId !== null ? { userId: organizationOwnerUserId } : "skip",
 	);
 

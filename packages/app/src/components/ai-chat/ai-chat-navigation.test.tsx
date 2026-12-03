@@ -35,7 +35,7 @@ vi.mock("convex/react", async (importOriginal) => ({
 			return undefined;
 		}
 		switch (getFunctionName(query)) {
-			case "ai_chat:thread_get":
+			case "ai_chat_threads:thread_get":
 				return queryMocks.loadingThreadIds.has(args.threadId)
 					? undefined
 					: (threads.find((thread) => thread._id === args.threadId) ?? null);

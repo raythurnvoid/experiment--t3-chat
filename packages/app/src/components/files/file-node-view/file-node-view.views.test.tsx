@@ -692,7 +692,7 @@ beforeEach(() => {
 			case "files_transfer_status:get":
 			case "files_pending_update_runs:get":
 				return null;
-			case "users:get_anagraphic":
+			case "users_anagraphics:get_anagraphic":
 				return anagraphic;
 			case "plugins_ui_installed:list_file_views":
 				return plugins;

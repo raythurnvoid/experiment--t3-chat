@@ -570,7 +570,7 @@ describe("AI transcript API", () => {
 	test("separates a large title from whole large message and step bodies", async () => {
 		const f = await fixture();
 		const title = "\u0000".repeat(850_000);
-		await f.asUser.mutation(api.ai_chat.thread_update, {
+		await f.asUser.mutation(api.ai_chat_threads.thread_update, {
 			membershipId: f.db.membershipId,
 			threadId: f.source.threadId,
 			title,
@@ -658,7 +658,7 @@ describe("AI transcript API", () => {
 					await ctx.db.delete("access_control_role_assignments", assignment._id);
 		});
 		expect(
-			await f.asUser.mutation(api.ai_chat.thread_update, {
+			await f.asUser.mutation(api.ai_chat_threads.thread_update, {
 				membershipId: f.db.membershipId,
 				threadId: f.source.threadId,
 				isArchived: true,

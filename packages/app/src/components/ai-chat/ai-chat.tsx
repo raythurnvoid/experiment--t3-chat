@@ -1162,7 +1162,7 @@ const AiChatContent = memo(function AiChatContent(props: AiChat_Props) {
 			? controller.persistedThreadIdByClientGeneratedId.get(urlThreadId)
 			: undefined;
 	const urlThread = useQuery(
-		app_convex_api.ai_chat.thread_get,
+		app_convex_api.ai_chat_threads.thread_get,
 		urlThreadId && !urlThreadIdIsOptimistic ? { membershipId, threadId: urlThreadId } : "skip",
 	);
 	const selectedThreadId = controller.selectedThreadId;

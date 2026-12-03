@@ -53,7 +53,7 @@ vi.mock("@/lib/app-convex-client.ts", () => ({
 		mutation: (...args: unknown[]) => mutationMock(...args),
 	},
 	app_convex_api: {
-		users: { get_anagraphic: "anagraphic" },
+		users_anagraphics: { get_anagraphic: "anagraphic" },
 		access_control: {
 			get_current_user_workspace_permission: "account_permission",
 			list_service_accounts: "list_accounts",

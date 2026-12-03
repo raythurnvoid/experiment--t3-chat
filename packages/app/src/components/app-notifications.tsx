@@ -100,7 +100,7 @@ type AppNotificationsList_Props = {
 	organizationList: app_convex_FunctionReturnType<typeof app_convex_api.organizations_directory.list>;
 	actorAnagraphicQueryResults: Record<
 		string,
-		app_convex_FunctionReturnType<typeof app_convex_api.users.get_anagraphic> | Error | undefined
+		app_convex_FunctionReturnType<typeof app_convex_api.users_anagraphics.get_anagraphic> | Error | undefined
 	>;
 	onArchiveNotification: (notificationId: app_convex_Id<"notifications">) => void;
 	onOpenWorkspace: (args: {
@@ -634,7 +634,7 @@ export const AppNotifications = memo(function AppNotifications() {
 				Object.fromEntries(
 					(notifications ?? []).map((notification) => [
 						notification.actorUserId,
-						{ query: app_convex_api.users.get_anagraphic, args: { userId: notification.actorUserId } },
+						{ query: app_convex_api.users_anagraphics.get_anagraphic, args: { userId: notification.actorUserId } },
 					]),
 				),
 			[notifications],

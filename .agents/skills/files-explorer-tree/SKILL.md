@@ -624,7 +624,7 @@ and `find` also keep raw name order.
   show committed values, also while the owner edits pending text. Lists show the first plain
   value. Only a checked missing value shows `—`. Loading, deferred, and failed reads have real text.
   Retry values belongs in Actions, so it does not open the row link.
-- A `file.updated_by` cell reads `users.get_anagraphic` for the row's updater and shows
+- A `file.updated_by` cell reads `users_anagraphics.get_anagraphic` for the row's updater and shows
   `files_table_updated_by_text`: the name, or "Unknown" when no name is found. It shows
   "Loading…" with the `loading` state until the query answers, never the raw user id.
 - `files_updated_by_docs` keeps one updater sort doc per file node with a real user updater: its

@@ -35,7 +35,7 @@ vi.mock("@/lib/app-convex-client.ts", () => ({
 			unarchive_snapshot: "unarchive_snapshot",
 		},
 		files_nodes_content: { restore_snapshot_r2: "restore_snapshot_r2" },
-		users: { get_anagraphic: "get_anagraphic" },
+		users_anagraphics: { get_anagraphic: "get_anagraphic" },
 	},
 }));
 

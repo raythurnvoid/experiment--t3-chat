@@ -14,13 +14,12 @@ import type { RegisteredQuery } from "convex/server";
 import { Result } from "common/errors-as-values-utils.ts";
 import type { Doc, Id } from "./_generated/dataModel.js";
 import { internal } from "./_generated/api.js";
-import { action, internalQuery, type MutationCtx, type QueryCtx } from "./_generated/server.js";
+import { internalQuery, type MutationCtx, type QueryCtx } from "./_generated/server.js";
 import { internalMutation } from "./functions.ts";
 import { ai_chat_workspaces_source_validator } from "./schema.ts";
 import { access_control_db_authorize_membership } from "./access_control.ts";
 import { ai_chat_files_db_get_invocation_membership } from "./ai_chat_files_db.ts";
 import { organizations_db_get_membership } from "./organizations_memberships_db.ts";
-import { r2_fetch_object_range_from_bucket } from "./r2_client.ts";
 import { r2_enqueue_object_deletion_job } from "./r2_assets.ts";
 import {
 	ai_chat_outputs_storage_db_release,
@@ -28,8 +27,6 @@ import {
 	ai_chat_outputs_storage_db_shrink,
 } from "./ai_chat_outputs_storage.ts";
 import { v_result } from "../server/convex-utils.ts";
-import { server_convex_get_user_fallback_to_anonymous } from "../server/server-utils.ts";
-import { ai_chat_tool_output_char_boundary } from "../server/ai-chat-tool-output.ts";
 import { ai_chat_tool_output_ref_schema } from "../shared/ai-chat-files.ts";
 import { should_never_happen } from "../shared/shared-utils.ts";
 
@@ -47,10 +44,7 @@ const OBJECT_MAX_BYTES = 16 * 1024 * 1024;
  */
 const THREAD_OWNERS_MAX = 10_000;
 const BATCH_SIZE = 50;
-const PAGE_MAX_BYTES = 64 * 1024;
 const BASH_LIST_LIMIT = 100;
-
-const decoder = new TextDecoder();
 
 /**
  * The run must still be running and belong to the tool's source.
@@ -529,7 +523,7 @@ export const fail_expired_uploads = internalMutation({
 
 // #region reads
 
-type get_human_readable_object_Result =
+export type ai_chat_outputs_get_human_readable_object_Result =
 	typeof get_human_readable_object extends RegisteredQuery<infer _Visibility, infer _Args, infer ReturnValue>
 		? Awaited<ReturnValue>
 		: never;
@@ -587,84 +581,6 @@ export const get_human_readable_object = internalQuery({
 		const object = owner?.state === "committed" ? await ctx.db.get("ai_chat_output_objects", owner.objectId) : null;
 		if (object?.state.kind !== "ready" || !object.r2Key || object.byteCount === null) return null;
 		return { r2Key: object.r2Key, byteCount: object.byteCount };
-	},
-});
-
-/**
- * Read one page of a stored output for the chat UI. The bytes are read on the server, and the
- * checks run again after the R2 read, so no URL reaches the browser and access lost during the
- * read returns nothing. A page ends on a whole UTF-8 character.
- */
-export const read_page = action({
-	args: {
-		membershipId: v.id("organizations_workspaces_users"),
-		threadId: v.string(),
-		outputId: v.string(),
-		offset: v.number(),
-		limit: v.number(),
-	},
-	returns: v_result({
-		_yay: v.object({ text: v.string(), offset: v.number(), nextOffset: v.number(), totalBytes: v.number() }),
-	}),
-	handler: async (ctx, args) => {
-		const userAuth = await server_convex_get_user_fallback_to_anonymous(ctx);
-		if (!userAuth) {
-			return Result({ _nay: { message: "Unauthenticated" } });
-		}
-
-		const notFound = Result({ _nay: { message: "Not found" } });
-		const limit = Math.min(Math.max(Math.floor(args.limit), 1), PAGE_MAX_BYTES);
-		const target = {
-			userId: userAuth.id,
-			membershipId: args.membershipId,
-			threadId: args.threadId,
-			outputId: args.outputId,
-		};
-		const readable = (await ctx.runQuery(
-			internal.ai_chat_outputs.get_human_readable_object,
-			target,
-		)) as get_human_readable_object_Result;
-		if (!readable || !Number.isSafeInteger(args.offset) || args.offset < 0 || args.offset > readable.byteCount) {
-			return notFound;
-		}
-		if (args.offset === readable.byteCount) {
-			return Result({
-				_yay: { text: "", offset: args.offset, nextOffset: args.offset, totalBytes: readable.byteCount },
-			});
-		}
-
-		// Read 3 more bytes than the page, so a character split at the page end can be finished.
-		const endInclusive = Math.min(args.offset + limit + 3, readable.byteCount) - 1;
-		const response = await r2_fetch_object_range_from_bucket({
-			key: readable.r2Key,
-			start: args.offset,
-			endInclusive,
-		});
-		const window = new Uint8Array(await response.arrayBuffer());
-		const bytes = response.status === 206 ? window : window.subarray(args.offset, endInclusive + 1);
-
-		// Start on a whole character, then end on one.
-		let start = 0;
-		while (start < bytes.byteLength && (bytes[start]! & 0xc0) === 0x80) start += 1;
-		const end =
-			args.offset + start + limit >= readable.byteCount
-				? bytes.byteLength
-				: ai_chat_tool_output_char_boundary(bytes, start + limit);
-
-		const stillReadable = (await ctx.runQuery(
-			internal.ai_chat_outputs.get_human_readable_object,
-			target,
-		)) as get_human_readable_object_Result;
-		if (!stillReadable) return notFound;
-
-		return Result({
-			_yay: {
-				text: decoder.decode(bytes.subarray(start, end)),
-				offset: args.offset + start,
-				nextOffset: args.offset + end,
-				totalBytes: readable.byteCount,
-			},
-		});
 	},
 });
 

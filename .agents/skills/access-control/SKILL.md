@@ -987,14 +987,14 @@ product decision, so record the answer here before changing the behaviour. An en
   default workspace.
 - `organizations.list` also returns `workspaceIdsPermissionsDict`, so the tenant switcher can gate
   every row without one query per row.
-- `users.get_anagraphic` is not permission-gated — any signed-in caller resolves any `users` id to a
+- `users_anagraphics.get_anagraphic` is not permission-gated — any signed-in caller resolves any `users` id to a
   display name and avatar, because those render next to file edits, snapshots and notifications where
   the caller often shares no tenant with the person named. It carries **one** rule: `email` comes back
   only when you ask for yourself, and is `""` for everyone else. That is not cosmetic. The argument is
   a bare `users` id, and ids are handed out in bulk by presence rosters, so without it anyone who
   could call at all could walk a roster into an address book. `""` is the value anonymous users
   already carry, so every reader already has a no-email branch — do not "fix" one by widening the
-  query. Same-workspace callers use `users.get_workspace_member_anagraphic`, which
+  query. Same-workspace callers use `users_anagraphics.get_workspace_member_anagraphic`, which
   proves both people are active members of that workspace before it returns the address. The Users
   page is the current caller.
 
@@ -2045,11 +2045,11 @@ Be explicit about this when planning work; do not assume the subsystem is comple
   finalize bind the target to its original destination seal, then check its active current path and
   the presenting actor's `content.write` access. This prevents another grant in the installation,
   or a grant whose placeholder was moved or restricted, from extending the signed PUT window.
-- **Nothing proves a shared tenant before naming a user.** `users.get_anagraphic` requires an
+- **Nothing proves a shared tenant before naming a user.** `users_anagraphics.get_anagraphic` requires an
   identity and hides other people's email, but any signed-in caller still turns any `users` id into a
   display name and avatar. Closing that needs a relationship check the query has no argument for
   today, and the same rule would have to reach `presence.listRoom`. Email is already gated:
-  same-workspace callers use `users.get_workspace_member_anagraphic`.
+  same-workspace callers use `users_anagraphics.get_workspace_member_anagraphic`.
 
 # Public access
 

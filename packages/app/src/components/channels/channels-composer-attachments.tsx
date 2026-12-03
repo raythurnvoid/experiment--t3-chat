@@ -369,7 +369,7 @@ export const ChannelsComposerAttachments = memo(function ChannelsComposerAttachm
 								folderRow={null}
 								// An upload whose bytes are not stored yet cannot be attached. The send checks it again.
 								pickableFilesQuery={{
-									query: app_convex_api.channels_messages.get_attachable_files,
+									query: app_convex_api.channels_messages_view.get_attachable_files,
 									reason: "This file cannot be attached",
 								}}
 								onPick={attachFile}

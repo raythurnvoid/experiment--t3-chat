@@ -411,7 +411,7 @@ function RoutePluginsPublisher() {
 		auth.isAnonymous === false ? {} : "skip",
 	);
 	const anagraphic = useQuery(
-		app_convex_api.users.get_anagraphic,
+		app_convex_api.users_anagraphics.get_anagraphic,
 		auth.isAnonymous === false && auth.userId ? { userId: auth.userId } : "skip",
 	);
 

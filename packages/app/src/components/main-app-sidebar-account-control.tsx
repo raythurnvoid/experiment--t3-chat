@@ -263,7 +263,7 @@ export const MainAppSidebarAccountControl = memo(function MainAppSidebarAccountC
 	const [accountManagementOpen, setAccountManagementOpen] = useState(false);
 
 	const anagraphic = useQuery(
-		app_convex_api.users.get_anagraphic,
+		app_convex_api.users_anagraphics.get_anagraphic,
 		auth.isAuthenticated && auth.userId
 			? {
 					userId: auth.userId,

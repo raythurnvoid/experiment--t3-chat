@@ -2752,7 +2752,7 @@ describe("enforcement", () => {
 			});
 			expect.soft(listed.page.map((thread) => thread._id)).toEqual([own._yay!.threadId]);
 			expect.soft(listed.isDone).toBe(true);
-			expect.soft(await asCaller.query(api.ai_chat.thread_get, { membershipId, threadId })).toBeNull();
+			expect.soft(await asCaller.query(api.ai_chat_threads.thread_get, { membershipId, threadId })).toBeNull();
 			expect
 				.soft(
 					await asCaller.query(api.ai_chat_runs.branch_page, {
@@ -2766,7 +2766,7 @@ describe("enforcement", () => {
 				.toBeNull();
 
 			await access_control_test_reset_write_rate_limit(t, callerId);
-			const renamed = await asCaller.mutation(api.ai_chat.thread_update, {
+			const renamed = await asCaller.mutation(api.ai_chat_threads.thread_update, {
 				membershipId,
 				threadId,
 				title: "Changed",
@@ -2777,7 +2777,7 @@ describe("enforcement", () => {
 			expect.soft(renamed._nay?.message).toBe("Unauthorized");
 			expect.soft(archived._nay?.message).toBe("Unauthorized");
 			await access_control_test_reset_write_rate_limit(t, callerId);
-			const marked = await asCaller.mutation(api.ai_chat.thread_mark_read, { membershipId, threadId });
+			const marked = await asCaller.mutation(api.ai_chat_threads.thread_mark_read, { membershipId, threadId });
 			const branched = await asCaller.action(api.ai_chat.thread_branch, { membershipId, threadId });
 			expect.soft(marked._nay?.message).toBe("Unauthorized");
 			expect.soft(branched._nay?.message).toBe("Unauthorized");
@@ -2826,7 +2826,7 @@ describe("enforcement", () => {
 		expect(ownThread._nay).toBeUndefined();
 		expect(otherThread._nay).toBeUndefined();
 
-		const renamedOwn = await fixture.asMember.mutation(api.ai_chat.thread_update, {
+		const renamedOwn = await fixture.asMember.mutation(api.ai_chat_threads.thread_update, {
 			membershipId: fixture.memberMembershipId,
 			threadId: ownThread._yay!.threadId,
 			title: "My own conversation",
@@ -2838,7 +2838,7 @@ describe("enforcement", () => {
 		const before = await t.run((ctx) => ctx.db.get("ai_chat_threads", otherThread._yay!.threadId));
 		// Workspace access never grants access to another creator's chat.
 		const [renamedOther, archivedOther] = await Promise.all([
-			fixture.asMember.mutation(api.ai_chat.thread_update, {
+			fixture.asMember.mutation(api.ai_chat_threads.thread_update, {
 				membershipId: fixture.memberMembershipId,
 				threadId: otherThread._yay!.threadId,
 				title: "Renamed by a viewer",
@@ -2853,7 +2853,7 @@ describe("enforcement", () => {
 
 		await access_control_test_reset_write_rate_limit(t, fixture.memberId);
 
-		const markedOther = await fixture.asMember.mutation(api.ai_chat.thread_mark_read, {
+		const markedOther = await fixture.asMember.mutation(api.ai_chat_threads.thread_mark_read, {
 			membershipId: fixture.memberMembershipId,
 			threadId: otherThread._yay!.threadId,
 		});
@@ -2870,7 +2870,7 @@ describe("enforcement", () => {
 			text: "My notes",
 		});
 		expect(
-			await fixture.asMember.query(api.ai_chat.thread_get, {
+			await fixture.asMember.query(api.ai_chat_threads.thread_get, {
 				membershipId: fixture.memberMembershipId,
 				threadId: ownThreadId,
 			}),
@@ -2885,7 +2885,7 @@ describe("enforcement", () => {
 		expect(ownMessages?.nodes.map((node) => node._id)).toEqual([addedId]);
 
 		await access_control_test_reset_write_rate_limit(t, fixture.memberId);
-		const markedOwn = await fixture.asMember.mutation(api.ai_chat.thread_mark_read, {
+		const markedOwn = await fixture.asMember.mutation(api.ai_chat_threads.thread_mark_read, {
 			membershipId: fixture.memberMembershipId,
 			threadId: ownThreadId,
 		});
@@ -2995,7 +2995,7 @@ describe("enforcement", () => {
 		});
 		expect(first._nay).toBeUndefined();
 		expect(
-			await fixture.asMember.query(api.ai_chat.thread_get, {
+			await fixture.asMember.query(api.ai_chat_threads.thread_get, {
 				membershipId: fixture.memberMembershipId,
 				threadId: first._yay!.threadId,
 			}),
@@ -3039,7 +3039,7 @@ describe("enforcement", () => {
 		});
 		expect(second._nay).toBeUndefined();
 		expect(
-			await fixture.asMember.query(api.ai_chat.thread_get, {
+			await fixture.asMember.query(api.ai_chat_threads.thread_get, {
 				membershipId: fixture.memberMembershipId,
 				threadId: second._yay!.threadId,
 			}),
@@ -3166,7 +3166,7 @@ describe("enforcement", () => {
 			paginationOpts: { numItems: 10, cursor: null },
 		});
 		expect(listed.page).toEqual([]);
-		expect(await fixture.asMember.query(api.ai_chat.thread_get, { membershipId, threadId })).toBeNull();
+		expect(await fixture.asMember.query(api.ai_chat_threads.thread_get, { membershipId, threadId })).toBeNull();
 		expect(
 			await fixture.asMember.query(api.ai_chat_runs.branch_page, {
 				membershipId,
@@ -3177,14 +3177,14 @@ describe("enforcement", () => {
 			}),
 		).toBeNull();
 		await access_control_test_reset_write_rate_limit(t, fixture.memberId);
-		const renamed = await fixture.asMember.mutation(api.ai_chat.thread_update, {
+		const renamed = await fixture.asMember.mutation(api.ai_chat_threads.thread_update, {
 			membershipId,
 			threadId,
 			title: "Changed",
 		});
 		const archived = await fixture.asMember.mutation(api.ai_chat.thread_archive, { membershipId, threadId });
 		await access_control_test_reset_write_rate_limit(t, fixture.memberId);
-		const marked = await fixture.asMember.mutation(api.ai_chat.thread_mark_read, { membershipId, threadId });
+		const marked = await fixture.asMember.mutation(api.ai_chat_threads.thread_mark_read, { membershipId, threadId });
 		const branched = await fixture.asMember.action(api.ai_chat.thread_branch, { membershipId, threadId });
 		for (const refused of [renamed, archived, marked, branched]) {
 			expect(refused._nay?.message).toBe("Unauthorized");

@@ -78,7 +78,7 @@ export const ChannelsDialogs = memo(function ChannelsDialogs(props: {
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState("");
 	const creator = useQuery(
-		app_convex_api.users.get_anagraphic,
+		app_convex_api.users_anagraphics.get_anagraphic,
 		kind === "settings" && channel ? { userId: channel.channel.createdBy } : "skip",
 	);
 	const namedChannel = channel?.channel.kind === "public" || channel?.channel.kind === "private";

@@ -822,13 +822,13 @@ type FilesShareModalServerEntry = NonNullable<
 
 /** A name that has not arrived, or that failed to load, reads the same way the file tree writes it. */
 function read_display_name(
-	value: app_convex_FunctionReturnType<typeof app_convex_api.users.get_anagraphic> | undefined | Error,
+	value: app_convex_FunctionReturnType<typeof app_convex_api.users_anagraphics.get_anagraphic> | undefined | Error,
 ) {
 	return value == null || value instanceof Error ? "Unknown" : value.displayName;
 }
 
 function read_avatar_url(
-	value: app_convex_FunctionReturnType<typeof app_convex_api.users.get_anagraphic> | undefined | Error,
+	value: app_convex_FunctionReturnType<typeof app_convex_api.users_anagraphics.get_anagraphic> | undefined | Error,
 ) {
 	return value == null || value instanceof Error ? undefined : value.avatarUrl;
 }
@@ -928,7 +928,7 @@ export const FilesShareModal = memo(function FilesShareModal(props: FilesShareMo
 						[
 							userId,
 							{
-								query: app_convex_api.users.get_anagraphic,
+								query: app_convex_api.users_anagraphics.get_anagraphic,
 								args: { userId },
 							},
 						] as const,
@@ -939,7 +939,7 @@ export const FilesShareModal = memo(function FilesShareModal(props: FilesShareMo
 
 	const userAnagraphicDict = useQueries(userAnagraphicQueryProps) as Record<
 		app_convex_Id<"users">,
-		app_convex_FunctionReturnType<typeof app_convex_api.users.get_anagraphic> | undefined | Error
+		app_convex_FunctionReturnType<typeof app_convex_api.users_anagraphics.get_anagraphic> | undefined | Error
 	>;
 
 	// The item takes the access of the workspace, or of the restricted folder above, exactly when it is

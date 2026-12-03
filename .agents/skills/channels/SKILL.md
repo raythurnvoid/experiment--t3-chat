@@ -114,8 +114,8 @@ permissions. Private and direct headers disclose the owner read rule. Lists have
 and message ids. Pane headers and neutral surfaces follow Files. There is no extra Messages bar.
 
 People in the UI follow one rule: never load the workspace member list in the browser.
-`channels-people.ts` reads a known id with `users.get_workspace_member_anagraphic`, then with
-`users.get_anagraphic` for someone who is no longer an active member. Direct names add "(left)"
+`channels-people.ts` reads a known id with `users_anagraphics.get_workspace_member_anagraphic`, then with
+`users_anagraphics.get_anagraphic` for someone who is no longer an active member. Direct names add "(left)"
 for that person and show "…" while loading, never an early "(left)". Every place where a user
 picks people ("@", Message someone, add to a private channel, the Person filter) pages through
 `organizations_member_names.search_workspace_members` 20 at a time, with Show more people.

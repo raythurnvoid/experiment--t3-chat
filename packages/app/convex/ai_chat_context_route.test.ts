@@ -963,7 +963,7 @@ describe("/api/chat run access", () => {
 								preparation === "chat"
 									? getFunctionName(query) === getFunctionName(internal.ai_chat_runs.history_page) &&
 										languageModel.doStreamCalls.length === 0
-									: getFunctionName(query) === getFunctionName(api.ai_chat.thread_get) &&
+									: getFunctionName(query) === getFunctionName(api.ai_chat_threads.thread_get) &&
 										languageModel.doStreamCalls.length === 1;
 							if (!prepared && atBoundary) {
 								expect(result).not.toBeNull();

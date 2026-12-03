@@ -85,7 +85,7 @@ export const PluginsManagementAccess = memo(function PluginsManagementAccess(pro
 				namedUserIds.map((userId) => [
 					userId,
 					{
-						query: app_convex_api.users.get_anagraphic,
+						query: app_convex_api.users_anagraphics.get_anagraphic,
 						args: { userId },
 					},
 				]),
@@ -94,7 +94,7 @@ export const PluginsManagementAccess = memo(function PluginsManagementAccess(pro
 	);
 	const names = useQueries(nameQueries) as Record<
 		string,
-		app_convex_FunctionReturnType<typeof app_convex_api.users.get_anagraphic> | undefined | Error
+		app_convex_FunctionReturnType<typeof app_convex_api.users_anagraphics.get_anagraphic> | undefined | Error
 	>;
 	const user_name = (userId: app_convex_Id<"users">) => {
 		const person = names[userId];

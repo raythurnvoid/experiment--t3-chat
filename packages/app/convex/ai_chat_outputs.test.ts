@@ -224,7 +224,7 @@ describe("ai_chat_tool_output_keep", () => {
 		const read = await read_tables(f.t);
 		expect(read.owners).toMatchObject([{ state: "committed", runId: f.runId }]);
 
-		const page = await f.asUser.action(api.ai_chat_outputs.read_page, {
+		const page = await f.asUser.action(api.ai_chat_outputs_read.read_page, {
 			membershipId: f.db.membershipId,
 			threadId: f.source.threadId,
 			outputId: ref.outputId,
@@ -257,7 +257,7 @@ describe("ai_chat_tool_output_keep", () => {
 		});
 		const asOther = f.t.withIdentity({ issuer: "https://clerk.test", external_id: other.userId });
 		expect(
-			await asOther.action(api.ai_chat_outputs.read_page, {
+			await asOther.action(api.ai_chat_outputs_read.read_page, {
 				membershipId: other.membershipId,
 				threadId: f.source.threadId,
 				outputId: ref.outputId,
@@ -439,7 +439,7 @@ describe("ai_chat_outputs_db_copy_owners", () => {
 		await deleteChat(f.source.threadId);
 
 		expect((await read_tables(f.t)).objects).toMatchObject([{ ownerCount: 1, state: { kind: "ready" } }]);
-		const page = await f.asUser.action(api.ai_chat_outputs.read_page, {
+		const page = await f.asUser.action(api.ai_chat_outputs_read.read_page, {
 			membershipId: f.db.membershipId,
 			threadId: branchThreadId,
 			outputId: kept.ref!.outputId,
@@ -487,7 +487,7 @@ describe("ai_chat_outputs_db_copy_owners", () => {
 		const read = await read_tables(f.t);
 		expect(read.owners.map((owner) => owner.threadId)).toEqual([f.source.threadId]);
 		expect(read.objects).toMatchObject([{ ownerCount: 1 }]);
-		const page = await f.asUser.action(api.ai_chat_outputs.read_page, {
+		const page = await f.asUser.action(api.ai_chat_outputs_read.read_page, {
 			membershipId: f.db.membershipId,
 			threadId: branched._yay!.threadId,
 			outputId: kept.ref!.outputId,

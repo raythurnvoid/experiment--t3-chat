@@ -145,7 +145,7 @@ describe("agent file write source", () => {
 		expect(new Set(receipts.map((receipt) => receipt.requestId)).size).toBe(2);
 		for (const receipt of receipts) expect(receipt.agentSource).toEqual(f.agentSource);
 		for (const proposal of proposals) {
-			const output = await f.asUser.query(api.ai_chat_files.get_file_output_target, {
+			const output = await f.asUser.query(api.ai_chat_files_view.get_file_output_target, {
 				membershipId: f.agentSource.membershipId,
 				target: proposal.target,
 			});
@@ -157,7 +157,7 @@ describe("agent file write source", () => {
 				workspaceName: "home",
 			});
 			expect(
-				await f.asOwner.query(api.ai_chat_files.get_file_output_target, {
+				await f.asOwner.query(api.ai_chat_files_view.get_file_output_target, {
 					membershipId: f.owner.membershipId,
 					target: proposal.target,
 				}),
@@ -237,7 +237,7 @@ describe("agent file write source", () => {
 			reviewedRevision: 1,
 		});
 		expect(saved._nay).toBeUndefined();
-		const output = await f.asUser.query(api.ai_chat_files.get_file_output_target, {
+		const output = await f.asUser.query(api.ai_chat_files_view.get_file_output_target, {
 			membershipId: f.agentSource.membershipId,
 			target: created._yay.target,
 		});
@@ -255,7 +255,7 @@ describe("agent file write source", () => {
 			}),
 		).toEqual({ _yay: null });
 		expect(
-			await f.asUser.query(api.ai_chat_files.get_file_output_target, {
+			await f.asUser.query(api.ai_chat_files_view.get_file_output_target, {
 				membershipId: f.agentSource.membershipId,
 				target: created._yay.target,
 			}),
@@ -273,7 +273,7 @@ describe("agent file write source", () => {
 			textContent: "Third workspace",
 		});
 		expect(
-			await f.asUser.query(api.ai_chat_files.get_file_output_target, {
+			await f.asUser.query(api.ai_chat_files_view.get_file_output_target, {
 				membershipId: f.agentSource.membershipId,
 				target: { kind: "saved", id: thirdFile },
 			}),

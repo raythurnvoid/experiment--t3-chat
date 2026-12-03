@@ -131,12 +131,12 @@ const FilesPropertiesModalFacts = memo(function FilesPropertiesModalFacts(props:
 	);
 
 	const createdByAnagraphic = useQuery(
-		app_convex_api.users.get_anagraphic,
+		app_convex_api.users_anagraphics.get_anagraphic,
 		node && node.createdBy !== users_SYSTEM_AUTHOR ? { userId: node.createdBy } : "skip",
 	);
 
 	const updatedByAnagraphic = useQuery(
-		app_convex_api.users.get_anagraphic,
+		app_convex_api.users_anagraphics.get_anagraphic,
 		node && node.updatedBy !== users_SYSTEM_AUTHOR ? { userId: node.updatedBy } : "skip",
 	);
 

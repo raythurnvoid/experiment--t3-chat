@@ -641,7 +641,7 @@ describe("ai_chat_files creator privacy", () => {
 			}),
 		).toMatchObject([{ jobNumber: 1, scriptPreview: "echo private" }]);
 		expect(
-			await f.asCreator.query(api.ai_chat_files.list_live_thread_jobs, {
+			await f.asCreator.query(api.ai_chat_files_view.list_live_thread_jobs, {
 				membershipId: f.creator.membershipId,
 				threadId: f.scope.threadId,
 			}),
@@ -674,7 +674,7 @@ describe("ai_chat_files creator privacy", () => {
 			expect(
 				await f.t
 					.withIdentity({ issuer: "https://clerk.test", external_id: other.userId })
-					.query(api.ai_chat_files.list_live_thread_jobs, {
+					.query(api.ai_chat_files_view.list_live_thread_jobs, {
 						membershipId: other.membershipId,
 						threadId: f.scope.threadId,
 					}),

@@ -469,7 +469,7 @@ type RouteApiKeysListItem_Props = {
 const RouteApiKeysListItem = memo(function RouteApiKeysListItem(props: RouteApiKeysListItem_Props) {
 	const { credential, onRotate, onRevoke } = props;
 	const active = credential.revokedAt === null;
-	const sponsor = useQuery(app_convex_api.users.get_anagraphic, { userId: credential.sponsorUserId });
+	const sponsor = useQuery(app_convex_api.users_anagraphics.get_anagraphic, { userId: credential.sponsorUserId });
 
 	return (
 		<li className={"RouteApiKeysListItem" satisfies RouteApiKeysListItem_ClassNames}>

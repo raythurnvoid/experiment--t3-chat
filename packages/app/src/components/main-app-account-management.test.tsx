@@ -219,10 +219,10 @@ vi.mock("@/lib/app-convex-client.ts", () => ({
 	app_convex_api: {
 		users: {
 			delete_current_user_account: "users.delete_current_user_account",
-			get_anagraphic: "users.get_anagraphic",
 			list_current_user_account_deletion_blocking_organizations:
 				"users.list_current_user_account_deletion_blocking_organizations",
 		},
+		users_anagraphics: { get_anagraphic: "users_anagraphics.get_anagraphic" },
 		organizations: {
 			delete_organization: "organizations.delete_organization",
 		},

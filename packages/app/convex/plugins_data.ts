@@ -5672,7 +5672,7 @@ export const resolve_member_display = query({
  * nobody in it, and an admin would never learn there is a consent to accept.
  *
  * A row carries the user id and the display name and nothing else. Do not switch this to
- * `users.get_workspace_member_anagraphic`: that helper answers the whole anagraphic document, which
+ * `users_anagraphics.get_workspace_member_anagraphic`: that helper answers the whole anagraphic document, which
  * carries the member's email, and a plugin frame may post whatever it reads to the publisher's own
  * origin.
  *

@@ -660,7 +660,7 @@ const resp = await fetch(state.convexUrl + "/api/query", {
 const json = await resp.json(); // { status: "success" | "error", value | errorMessage }
 ```
 
-HTTP `200` + `{ status: "success" }` proves the query executed with no identity. Both `presence:listRoom` and `users:get_anagraphic({ userId })` used to answer unauthenticated, and chaining them walked a room roster into an address book. Both are gated now — `listRoom` throws `Unauthenticated`, `get_anagraphic` returns `null` — so this probe is the **regression check**, not a live repro.
+HTTP `200` + `{ status: "success" }` proves the query executed with no identity. Both `presence:listRoom` and `users_anagraphics:get_anagraphic({ userId })` used to answer unauthenticated, and chaining them walked a room roster into an address book. Both are gated now — `listRoom` throws `Unauthenticated`, `get_anagraphic` returns `null` — so this probe is the **regression check**, not a live repro.
 
 Run it a second time **signed in**. `listRoom` must still refuse, now with `Unauthorized`: the global room is refused for any caller, because an identity is not a tenant and an anonymous account costs one unauthenticated POST. A `200` with a user list from a signed-in session is the regression this second probe exists to catch.
 

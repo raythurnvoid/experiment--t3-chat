@@ -262,13 +262,13 @@ const PeopleMentionList = memo(function PeopleMentionList(
 		const queries: Record<
 			string,
 			{
-				query: typeof app_convex_api.channels_messages.get_mentionable_users;
-				args: app_convex_FunctionArgs<typeof app_convex_api.channels_messages.get_mentionable_users>;
+				query: typeof app_convex_api.channels_messages_view.get_mentionable_users;
+				args: app_convex_FunctionArgs<typeof app_convex_api.channels_messages_view.get_mentionable_users>;
 			}
 		> = {};
 		for (let start = 0; queryTarget && start < userIds.length; start += PEOPLE_PAGE_SIZE) {
 			queries[start] = {
-				query: app_convex_api.channels_messages.get_mentionable_users,
+				query: app_convex_api.channels_messages_view.get_mentionable_users,
 				args: { membershipId, target: queryTarget, userIds: userIds.slice(start, start + PEOPLE_PAGE_SIZE) },
 			};
 		}

@@ -1046,7 +1046,7 @@ describe("ai_chat thread read cursor", () => {
 		const unreadThread = await t.run((ctx) => ctx.db.get("ai_chat_threads", threadId));
 		expect((unreadThread?.lastMessageAt ?? 0) > (unreadThread?.readAt ?? 0)).toBe(true);
 
-		const markedRead = await asUser.mutation(api.ai_chat.thread_mark_read, {
+		const markedRead = await asUser.mutation(api.ai_chat_threads.thread_mark_read, {
 			membershipId: seeded.membershipId,
 			threadId,
 		});
@@ -1073,7 +1073,7 @@ describe("ai_chat thread read cursor", () => {
 		const future = Date.now() + 60_000;
 		await t.run((ctx) => ctx.db.patch("ai_chat_threads", threadId, { lastMessageAt: future }));
 
-		await asUser.mutation(api.ai_chat.thread_mark_read, {
+		await asUser.mutation(api.ai_chat_threads.thread_mark_read, {
 			membershipId: seeded.membershipId,
 			threadId,
 		});

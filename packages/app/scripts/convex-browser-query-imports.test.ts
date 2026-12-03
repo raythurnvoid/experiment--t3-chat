@@ -8,10 +8,14 @@ const esbuild: {
 } = createRequire(createRequire(appRoot + "package.json").resolve("convex/package.json"))("esbuild");
 
 const modules = [
+	"ai_chat_files_view",
+	"ai_chat_runs",
 	"ai_chat_thread_list",
+	"ai_chat_threads",
 	"billing_bootstrap",
 	"channels",
 	"channels_inbox",
+	"channels_messages_view",
 	"channels_notifications",
 	"files_browser_availability",
 	"files_browser_preferences",
@@ -27,6 +31,7 @@ const modules = [
 	"plugins_volumes_recovery",
 	"public_api_principal",
 	"users",
+	"users_anagraphics",
 	"users_lookup",
 	"users_signing_key",
 ];
@@ -48,7 +53,7 @@ test.each(modules)("%s loads without the runner or editor", async (name) => {
 	const heavyModules =
 		/(?:^|\/)(?:convex\/(?:ai_chat|files_browser|playwriter_browser|plugins|public_api|r2_client)|server\/(?:files-browser|mcp-client)|shared\/files-tiptap)\.ts$/;
 	expect(paths.filter((path) => heavyModules.test(path))).toEqual([]);
-	if (name === "billing_bootstrap") {
+	if (name === "billing_bootstrap" || name === "users_anagraphics") {
 		expect(paths.filter((path) => /(?:^|\/)(?:convex\/billing\.ts$|@polar-sh\/sdk\/)/.test(path))).toEqual([]);
 	}
 });

@@ -142,8 +142,8 @@ vi.mock("@/lib/app-convex-client.ts", () => ({
 		organizations_directory: {
 			list: "organizations_directory.list",
 		},
-		users: {
-			get_anagraphic: "users.get_anagraphic",
+		users_anagraphics: {
+			get_anagraphic: "users_anagraphics.get_anagraphic",
 		},
 		channels_inbox: { list_my_inbox: "channels_inbox.list_my_inbox" },
 		channels: { get_channel: "channels.get_channel" },

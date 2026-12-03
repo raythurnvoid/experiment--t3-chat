@@ -3022,7 +3022,7 @@ describe("list_live_thread_jobs", () => {
 			workId: done.workId!,
 			result: job_result({ exitCode: 0 }),
 		});
-		const mine = await f.asUser.query(api.ai_chat_files.list_live_thread_jobs, {
+		const mine = await f.asUser.query(api.ai_chat_files_view.list_live_thread_jobs, {
 			membershipId: f.db.membershipId,
 			threadId: f.scope.threadId,
 		});
@@ -3031,7 +3031,7 @@ describe("list_live_thread_jobs", () => {
 		const other = await add_member(f, "bash-jobs-live");
 		const theirs = await f.t
 			.withIdentity({ issuer: "https://clerk.test", external_id: other.userId })
-			.query(api.ai_chat_files.list_live_thread_jobs, {
+			.query(api.ai_chat_files_view.list_live_thread_jobs, {
 				membershipId: other.membershipId,
 				threadId: f.scope.threadId,
 			});

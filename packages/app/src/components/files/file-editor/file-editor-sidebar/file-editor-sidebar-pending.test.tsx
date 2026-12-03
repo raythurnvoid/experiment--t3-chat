@@ -200,7 +200,7 @@ vi.mock("@/lib/app-tenant-context.tsx", () => ({
 vi.mock("@/lib/app-convex-client.ts", () => ({
 	app_convex: { action: actionMock, mutation: mutationMock },
 	app_convex_api: {
-		users: { get_anagraphic: "get_anagraphic" },
+		users_anagraphics: { get_anagraphic: "get_anagraphic" },
 		files_pending_update_runs: { get: "review_get", list_items: "review_list_items" },
 		files_pending_list: {
 			list_files_pending_updates: "list_files_pending_updates",

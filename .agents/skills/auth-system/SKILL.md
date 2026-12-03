@@ -18,8 +18,8 @@ Prefer reusing existing generic Convex queries instead of creating narrowly tail
 
 - Convex query results are cached client-side and kept consistent via subscriptions.
 - Reusing the same query + args lets multiple UI surfaces share that cache entry.
-- `users.get_anagraphic` requires an authenticated identity — anonymous accounts included — and returns `null` without one. Cross-user calls are fine and deliberate: it accepts any `users` id and returns the display name and avatar, because those render beside file edits, snapshots and notifications where the caller often shares no tenant with the person named.
-- `email` is the exception, and the decision is settled: it comes back only when you ask about yourself, and is `""` for everyone else. `""` is the value anonymous users already carry, so every reader already has a no-email branch. Do not widen the query to "fix" a caller that wants somebody else's address. Same-workspace callers use `users.get_workspace_member_anagraphic({ organizationId, workspaceId, userId })`, which proves both people are active members of that workspace before it returns the address.
+- `users_anagraphics.get_anagraphic` requires an authenticated identity — anonymous accounts included — and returns `null` without one. Cross-user calls are fine and deliberate: it accepts any `users` id and returns the display name and avatar, because those render beside file edits, snapshots and notifications where the caller often shares no tenant with the person named.
+- `email` is the exception, and the decision is settled: it comes back only when you ask about yourself, and is `""` for everyone else. `""` is the value anonymous users already carry, so every reader already has a no-email branch. Do not widen the query to "fix" a caller that wants somebody else's address. Same-workspace callers use `users_anagraphics.get_workspace_member_anagraphic({ organizationId, workspaceId, userId })`, which proves both people are active members of that workspace before it returns the address.
 - Favor generic, composable queries only when their authorization and returned fields are safe for every intended caller.
 
 ## Frictionless onboarding
@@ -254,7 +254,7 @@ Members can sign in to outside MCP servers with OAuth (`convex/plugins_mcp_oauth
 
 ### Profile data in the UI
 
-Signed-in account UI should reuse `users.get_anagraphic({ userId })` with `auth.userId`.
+Signed-in account UI should reuse `users_anagraphics.get_anagraphic({ userId })` with `auth.userId`.
 
 - This is intentional so the sidebar and account modal share the same Convex query cache entry.
 - UI fallbacks stay in the component layer:

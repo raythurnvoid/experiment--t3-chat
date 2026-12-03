@@ -444,7 +444,7 @@ export interface BonoboClient {
 	 *
 	 * The client's authentication is the plugin-session JWT. Only the doors in `api` resolve it to
 	 * a member. Every other function of the app sees no user behind it: a query that needs a
-	 * member throws `Unauthenticated` (a few, like `users:get_anagraphic`, answer `null` instead)
+	 * member throws `Unauthenticated` (a few, like `users_anagraphics:get_anagraphic`, answer `null` instead)
 	 * and a mutation that needs one returns a `_nay` `Unauthenticated`.
 	 */
 	convex: ConvexReactClient;

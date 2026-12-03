@@ -717,7 +717,7 @@ const FileEditorSidebarPendingStoredFileDetails = memo(function FileEditorSideba
 
 	// The row mounts this body only while it is open. So a long list of closed rows keeps no live
 	// queries for the creator name and the chat titles.
-	const creator = useQuery(app_convex_api.users.get_anagraphic, { userId: entry.node.userId });
+	const creator = useQuery(app_convex_api.users_anagraphics.get_anagraphic, { userId: entry.node.userId });
 	const threads = useQueries(
 		useMemo(
 			() =>

@@ -146,7 +146,7 @@ describe("presence", () => {
 
 		// `app_presence_GLOBAL_ROOM_ID` is one fixed room that every logged-in user joins. So an open
 		// member list here listed every user of the whole deployment. And a `users` id is all that
-		// `users.get_anagraphic` needs to turn each of them into a name.
+		// `users_anagraphics.get_anagraphic` needs to turn each of them into a name.
 		await expect(t.query(api.presence.listRoom, { roomId, limit: 104 })).rejects.toThrow("Unauthenticated");
 
 		// The two handlers that take a token reach the same member list. Checking only the handler that

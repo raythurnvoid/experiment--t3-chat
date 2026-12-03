@@ -130,7 +130,7 @@ describe("thread_branch", () => {
 		expect(copied.texts).toEqual(ids.map((_, index) => `m${index}`));
 		// Publish clears the hidden state and deletes the copy doc and its pages.
 		expect(
-			await f.asUser.query(api.ai_chat.thread_get, { membershipId: f.seeded.membershipId, threadId }),
+			await f.asUser.query(api.ai_chat_threads.thread_get, { membershipId: f.seeded.membershipId, threadId }),
 		).toMatchObject({ _id: threadId });
 		expect(await copy_docs(f)).toEqual({ copies: [], pages: [] });
 	}, 120_000);
@@ -161,7 +161,7 @@ describe("step", () => {
 		const { copyId, threadId } = begun._yay!;
 		const target = { membershipId: f.seeded.membershipId, threadId };
 
-		expect(await f.asUser.query(api.ai_chat.thread_get, target)).toBeNull();
+		expect(await f.asUser.query(api.ai_chat_threads.thread_get, target)).toBeNull();
 		expect(
 			await f.asUser.query(api.ai_chat_runs.branch_page, { ...target, anchorId: null, fromId: null, stopId: null }),
 		).toBeNull();
@@ -196,7 +196,7 @@ describe("step", () => {
 			step = await f.t.mutation(internal.ai_chat_thread_copies.step, { copyId });
 		}
 		expect(step).toBe("published");
-		expect(await f.asUser.query(api.ai_chat.thread_get, target)).toMatchObject({ _id: threadId });
+		expect(await f.asUser.query(api.ai_chat_threads.thread_get, target)).toMatchObject({ _id: threadId });
 	});
 
 	test.each([

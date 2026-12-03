@@ -25,7 +25,7 @@ export function useChannelsProfiles(userIds: readonly app_convex_Id<"users">[]) 
 				(userIdsText ? userIdsText.split(",") : []).map((userId) => [
 					userId,
 					{
-						query: app_convex_api.users.get_workspace_member_anagraphic,
+						query: app_convex_api.users_anagraphics.get_workspace_member_anagraphic,
 						args: { organizationId, workspaceId, userId: userId as app_convex_Id<"users"> },
 					},
 				]),
@@ -34,7 +34,9 @@ export function useChannelsProfiles(userIds: readonly app_convex_Id<"users">[]) 
 	);
 	const members = useQueries(memberQueries) as Record<
 		string,
-		app_convex_FunctionReturnType<typeof app_convex_api.users.get_workspace_member_anagraphic> | Error | undefined
+		| app_convex_FunctionReturnType<typeof app_convex_api.users_anagraphics.get_workspace_member_anagraphic>
+		| Error
+		| undefined
 	>;
 
 	// Only people who are not active members need the second query.
@@ -44,14 +46,17 @@ export function useChannelsProfiles(userIds: readonly app_convex_Id<"users">[]) 
 			Object.fromEntries(
 				(leftIdsText ? leftIdsText.split(",") : []).map((userId) => [
 					userId,
-					{ query: app_convex_api.users.get_anagraphic, args: { userId: userId as app_convex_Id<"users"> } },
+					{
+						query: app_convex_api.users_anagraphics.get_anagraphic,
+						args: { userId: userId as app_convex_Id<"users"> },
+					},
 				]),
 			),
 		[leftIdsText],
 	);
 	const past = useQueries(pastQueries) as Record<
 		string,
-		app_convex_FunctionReturnType<typeof app_convex_api.users.get_anagraphic> | Error | undefined
+		app_convex_FunctionReturnType<typeof app_convex_api.users_anagraphics.get_anagraphic> | Error | undefined
 	>;
 
 	return userIds.map((userId): ChannelsProfile | null | undefined => {

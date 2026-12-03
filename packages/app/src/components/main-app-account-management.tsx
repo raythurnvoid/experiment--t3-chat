@@ -900,7 +900,7 @@ const MainAppAccountManagementContent = memo(function MainAppAccountManagementCo
 	const { isLoaded, user } = useUser();
 
 	const anagraphic = useQuery(
-		app_convex_api.users.get_anagraphic,
+		app_convex_api.users_anagraphics.get_anagraphic,
 		auth.isAuthenticated && auth.userId
 			? {
 					userId: auth.userId,

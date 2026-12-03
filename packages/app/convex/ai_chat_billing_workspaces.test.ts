@@ -208,7 +208,7 @@ describe("/api/chat billing across workspaces", () => {
 				}),
 			]);
 			expect(
-				await asUser.query(api.ai_chat_files.get_file_output_target, {
+				await asUser.query(api.ai_chat_files_view.get_file_output_target, {
 					membershipId: membership._id,
 					target: proposals[0]!.target,
 				}),

@@ -846,7 +846,7 @@ export const FileEditorSnapshotsModal = memo(function FileEditorSnapshotsModal(p
 			snapshotUserIds.map((userId) => [
 				userId,
 				{
-					query: app_convex_api.users.get_anagraphic,
+					query: app_convex_api.users_anagraphics.get_anagraphic,
 					args: { userId },
 				},
 			]),

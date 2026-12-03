@@ -2615,7 +2615,10 @@ describe("drain_deleting_thread", () => {
 
 		// Every door treats the chat as gone before any data is deleted.
 		expect(
-			await f.asUser.query(api.ai_chat.thread_get, { membershipId: f.db.membershipId, threadId: f.deletedThreadId }),
+			await f.asUser.query(api.ai_chat_threads.thread_get, {
+				membershipId: f.db.membershipId,
+				threadId: f.deletedThreadId,
+			}),
 		).toBeNull();
 		const listed = await f.asUser.query(api.ai_chat.threads_list, {
 			membershipId: f.db.membershipId,

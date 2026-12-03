@@ -153,7 +153,7 @@ vi.mock("@/lib/app-convex-client.ts", () => ({
 			get_authorized_by_path: "get_authorized_by_path",
 			get_visible_target_by_path: "get_visible_target_by_path",
 		},
-		users: { get_anagraphic: "get_anagraphic" },
+		users_anagraphics: { get_anagraphic: "get_anagraphic" },
 		organizations_directory: { list: "organizations_directory.list" },
 		plugins_access: {
 			get_workspace_install_access: "plugins_access.get_workspace_install_access",

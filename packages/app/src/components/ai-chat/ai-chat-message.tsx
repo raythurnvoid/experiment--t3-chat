@@ -373,7 +373,7 @@ const AiChatMessagePartToolTextAreaSection = memo(function AiChatMessagePartTool
 
 // #region tool output full
 /**
- * The page size of `ai_chat_outputs.read_page`.
+ * The page size of `ai_chat_outputs_read.read_page`.
  */
 const AiChatMessagePartToolOutputFull_PAGE_BYTES = 64 * 1024;
 
@@ -409,7 +409,7 @@ const AiChatMessagePartToolOutputFull = memo(function AiChatMessagePartToolOutpu
 		setIsLoading(true);
 		setIsUnavailable(false);
 		app_convex
-			.action(app_convex_api.ai_chat_outputs.read_page, {
+			.action(app_convex_api.ai_chat_outputs_read.read_page, {
 				membershipId,
 				threadId,
 				outputId: outputRef.outputId,
@@ -880,7 +880,7 @@ const AiChatMessagePartToolFile = memo(function AiChatMessagePartToolFile(props:
 	const { target } = props;
 	const { membershipId } = AppTenantProvider.useContext();
 	// A result can belong to either workspace. Resolve access before showing its path or link.
-	const file = useQuery(app_convex_api.ai_chat_files.get_file_output_target, { membershipId, target });
+	const file = useQuery(app_convex_api.ai_chat_files_view.get_file_output_target, { membershipId, target });
 	// `undefined` means the query is still loading. `null` means this reader may not see the file.
 
 	return (

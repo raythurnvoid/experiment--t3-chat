@@ -49,7 +49,7 @@ vi.mock("@/lib/app-convex-client.ts", () => ({
 			publish_version: "plugins.publish_version",
 			remove_repository: "plugins.remove_repository",
 		},
-		users: { get_anagraphic: "users.get_anagraphic" },
+		users_anagraphics: { get_anagraphic: "users_anagraphics.get_anagraphic" },
 	},
 }));
 
@@ -194,7 +194,7 @@ function makeRepositories(): RepositoryFixture[] {
 
 function setRepositories(repositories: ReturnType<typeof makeRepositories> = makeRepositories()) {
 	useQueryMock.mockImplementation((query: string) => {
-		if (query === "users.get_anagraphic") {
+		if (query === "users_anagraphics.get_anagraphic") {
 			return null;
 		}
 		if (query !== "plugins.list_user_published_repositories") {

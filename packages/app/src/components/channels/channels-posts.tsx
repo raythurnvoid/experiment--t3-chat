@@ -38,12 +38,12 @@ const ChannelsPost = memo(function ChannelsPost(props: {
 }) {
 	const { row, isNew, markMissing, onThread } = props;
 	const { membershipId, organizationId, workspaceId } = AppTenantProvider.useContext();
-	const profile = useQuery(app_convex_api.users.get_workspace_member_anagraphic, {
+	const profile = useQuery(app_convex_api.users_anagraphics.get_workspace_member_anagraphic, {
 		organizationId,
 		workspaceId,
 		userId: row.message.authorUserId,
 	});
-	const state = useQuery(app_convex_api.channels_messages.get_thread_state, {
+	const state = useQuery(app_convex_api.channels_messages_view.get_thread_state, {
 		membershipId,
 		rootMessageId: row.message._id,
 	});

@@ -1444,7 +1444,7 @@ const out = await frame.evaluate(async () => {
 	}
 	const page = await client.convex.query(client.api.plugins_data.list_members, { limit: 5 });
 	// A door outside `api`: a string "file:function" is a valid function reference at run time.
-	const anagraphic = await client.convex.query("users:get_anagraphic", { userId: client.context.userId });
+	const anagraphic = await client.convex.query("users_anagraphics:get_anagraphic", { userId: client.context.userId });
 	return { hasConvex: !!client.convex, members: page?.members?.length, anagraphic };
 });
 ```
@@ -1453,10 +1453,10 @@ const out = await frame.evaluate(async () => {
   only the types are generated. Read a door's name with `ref[Symbol.for("functionName")]`
   (`"plugins_data:list_members"`), not by enumerating.
 - The roster call answers the real members (the QA workspace has one, the anonymous QA user). The
-  `users:get_anagraphic` call answers `null` and `ai_chat:thread_create` answers
+  `users_anagraphics:get_anagraphic` call answers `null` and `ai_chat:thread_create` answers
   `{ _nay: { message: "Unauthenticated" } }`, because the plugin-session JWT resolves to a member only
   inside the doors. Pair every refusal with a positive control from the host tab as the same user:
-  `await state.page.evaluate(async () => (await import("/src/lib/app-convex-client.ts")).app_convex.query("users:get_anagraphic", { userId }))`
+  `await state.page.evaluate(async () => (await import("/src/lib/app-convex-client.ts")).app_convex.query("users_anagraphics:get_anagraphic", { userId }))`
   returned the anagraphic row on 2026-09-02, so the frame's `null` is a refusal and not an absent row.
   Read `ai_chat_threads` back after the mutation attempt (0 rows with the probe title).
 - Gallery is Preact, not React: the `__reactContainer$` key does not exist there. The client is

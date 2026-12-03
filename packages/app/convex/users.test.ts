@@ -1524,11 +1524,11 @@ describe("get_anagraphic", () => {
 
 		// The only argument is a `users` id, and ids are not secret: a presence list hands them out. So
 		// another user gets the name they need to show on screen, and no email address.
-		const strangerView = await asStranger.query(api.users.get_anagraphic, { userId: subject.userId });
+		const strangerView = await asStranger.query(api.users_anagraphics.get_anagraphic, { userId: subject.userId });
 		expect(strangerView?.displayName).toBe("Anagraphic Subject");
 		expect(strangerView?.email).toBe("");
 
-		const selfView = await asSelf.query(api.users.get_anagraphic, { userId: subject.userId });
+		const selfView = await asSelf.query(api.users_anagraphics.get_anagraphic, { userId: subject.userId });
 		expect(selfView?.email).toBe("anagraphic-subject@test.local");
 	});
 
@@ -1542,7 +1542,7 @@ describe("get_anagraphic", () => {
 			}),
 		);
 
-		expect(await t.query(api.users.get_anagraphic, { userId: subject.userId })).toBeNull();
+		expect(await t.query(api.users_anagraphics.get_anagraphic, { userId: subject.userId })).toBeNull();
 	});
 
 	test("still answers an anonymous caller asking about themselves", async () => {
@@ -1562,7 +1562,7 @@ describe("get_anagraphic", () => {
 			subject: anonymous.userId,
 		});
 
-		const ownProfile = await asAnonymous.query(api.users.get_anagraphic, { userId: anonymous.userId });
+		const ownProfile = await asAnonymous.query(api.users_anagraphics.get_anagraphic, { userId: anonymous.userId });
 		expect(ownProfile?.displayName).toBe("Anagraphic Anonymous");
 	});
 
@@ -1583,7 +1583,7 @@ describe("get_anagraphic", () => {
 			subject: user.userId,
 		});
 
-		expect(await asPluginSession.query(api.users.get_anagraphic, { userId: user.userId })).toBeNull();
+		expect(await asPluginSession.query(api.users_anagraphics.get_anagraphic, { userId: user.userId })).toBeNull();
 
 		// The plugin branch must win by issuer alone, not because plugin JWTs happen to carry no
 		// `external_id`. A crafted claim must not upgrade the token to a signed-in member.
@@ -1594,7 +1594,9 @@ describe("get_anagraphic", () => {
 			email: "anagraphic-plugin-session@test.local",
 		});
 
-		expect(await asPluginSessionWithExternalId.query(api.users.get_anagraphic, { userId: user.userId })).toBeNull();
+		expect(
+			await asPluginSessionWithExternalId.query(api.users_anagraphics.get_anagraphic, { userId: user.userId }),
+		).toBeNull();
 	});
 });
 
@@ -1693,22 +1695,22 @@ describe("get_workspace_member_anagraphic", () => {
 			email: "member-anagraphic-stranger@test.local",
 		});
 
-		const memberView = await asMember.query(api.users.get_workspace_member_anagraphic, queryArgs);
+		const memberView = await asMember.query(api.users_anagraphics.get_workspace_member_anagraphic, queryArgs);
 		expect(memberView?.displayName).toBe("Member Anagraphic Owner");
 		expect(memberView?.email).toBe("member-anagraphic-owner@test.local");
 
 		// Same person, same `users` id, but no shared workspace. `get_anagraphic` would still return
 		// the name here; this query must not, because the email would come with it.
-		expect(await asStranger.query(api.users.get_workspace_member_anagraphic, queryArgs)).toBeNull();
+		expect(await asStranger.query(api.users_anagraphics.get_workspace_member_anagraphic, queryArgs)).toBeNull();
 
 		expect(
-			await asMember.query(api.users.get_workspace_member_anagraphic, {
+			await asMember.query(api.users_anagraphics.get_workspace_member_anagraphic, {
 				...queryArgs,
 				userId: stranger.userId,
 			}),
 		).toBeNull();
 
-		expect(await t.query(api.users.get_workspace_member_anagraphic, queryArgs)).toBeNull();
+		expect(await t.query(api.users_anagraphics.get_workspace_member_anagraphic, queryArgs)).toBeNull();
 	});
 });
 

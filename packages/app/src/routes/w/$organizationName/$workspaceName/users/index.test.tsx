@@ -50,7 +50,7 @@ vi.mock("@/lib/app-convex-client.ts", () => ({
 			remove_user_from_organization: "organizations.remove_user_from_organization",
 		},
 		organizations_member_names: { search_workspace_members: "organizations_member_names.search_workspace_members" },
-		users: { get_workspace_member_anagraphic: "users.get_workspace_member_anagraphic" },
+		users_anagraphics: { get_workspace_member_anagraphic: "users_anagraphics.get_workspace_member_anagraphic" },
 		access_control: {
 			list_roles: "access_control.list_roles",
 			get_current_user_role: "access_control.get_current_user_role",
@@ -253,7 +253,7 @@ function setQueries(args?: {
 	useQueriesMock.mockImplementation((props: Record<string, { query: string }>) =>
 		Object.fromEntries(
 			Object.entries(props).map(([userId, entry]) => {
-				if (entry.query === "users.get_workspace_member_anagraphic") {
+				if (entry.query === "users_anagraphics.get_workspace_member_anagraphic") {
 					return [userId, { displayName: userId, email: `${userId}@test.local`, avatarUrl: null }];
 				}
 
@@ -435,7 +435,7 @@ describe("RouteUsers member emails", () => {
 		useQueriesMock.mockImplementation((props: Record<string, { query: string }>) =>
 			Object.fromEntries(
 				Object.entries(props).map(([userId, entry]) => {
-					if (entry.query === "users.get_workspace_member_anagraphic") {
+					if (entry.query === "users_anagraphics.get_workspace_member_anagraphic") {
 						return [
 							userId,
 							{
@@ -477,7 +477,7 @@ describe("RouteUsers member list", () => {
 		useQueriesMock.mockImplementation((props: Record<string, { query: string }>) =>
 			Object.fromEntries(
 				Object.entries(props).map(([userId, entry]) =>
-					entry.query === "users.get_workspace_member_anagraphic"
+					entry.query === "users_anagraphics.get_workspace_member_anagraphic"
 						? [userId, { displayName: userId, email: "", avatarUrl: null }]
 						: [userId, userId === SELF_USER_ID ? undefined : { kind: "system", role: "member" }],
 				),

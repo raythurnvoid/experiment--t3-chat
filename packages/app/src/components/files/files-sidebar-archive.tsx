@@ -134,7 +134,10 @@ const FilesSidebarArchiveRow = memo(function FilesSidebarArchiveRow(props: Files
 	const menuButtonRef = useRef<HTMLButtonElement | null>(null);
 
 	// Convex shares one subscription between the rows that ask for the same person or folder.
-	const updatedBy = useQuery(app_convex_api.users.get_anagraphic, row.locked ? "skip" : { userId: row.updatedBy });
+	const updatedBy = useQuery(
+		app_convex_api.users_anagraphics.get_anagraphic,
+		row.locked ? "skip" : { userId: row.updatedBy },
+	);
 	const updatedByName = updatedBy?.displayName.trim() || null;
 	// A restricted folder listed here is its own area, so deleting it needs Can manage on itself.
 	const isRestrictedRoot = !row.locked && row.restrictedScopeNodeId === row._id;

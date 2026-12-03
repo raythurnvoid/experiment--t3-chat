@@ -2328,12 +2328,12 @@ const FileNodeViewStoredFile = memo(function FileNodeViewStoredFile(props: FileN
 	const { node, asset } = props;
 
 	const createdByAnagraphic = useQuery(
-		app_convex_api.users.get_anagraphic,
+		app_convex_api.users_anagraphics.get_anagraphic,
 		node.createdBy === users_SYSTEM_AUTHOR ? "skip" : { userId: node.createdBy },
 	);
 
 	const updatedByAnagraphic = useQuery(
-		app_convex_api.users.get_anagraphic,
+		app_convex_api.users_anagraphics.get_anagraphic,
 		node.updatedBy === users_SYSTEM_AUTHOR ? "skip" : { userId: node.updatedBy },
 	);
 
@@ -4019,7 +4019,7 @@ const FileNodeViewFolderExplorerColumnCells = memo(function FileNodeViewFolderEx
 	const { row, columns, columnValues } = props;
 	// Convex shares one subscription between rows with the same updater.
 	const updatedByAnagraphic = useQuery(
-		app_convex_api.users.get_anagraphic,
+		app_convex_api.users_anagraphics.get_anagraphic,
 		columns.includes("updated_by") && row.updatedBy !== null ? { userId: row.updatedBy } : "skip",
 	);
 	return columns

@@ -350,7 +350,7 @@ export const ChannelsConversationPane = memo(function ChannelsConversationPane(p
 		enabled: true,
 	});
 	const threadState = useQuery(
-		app_convex_api.channels_messages.get_thread_state,
+		app_convex_api.channels_messages_view.get_thread_state,
 		rootMessageId ? { membershipId, rootMessageId } : "skip",
 	);
 	const jumpTarget = useQuery(

@@ -2936,7 +2936,7 @@ function RoutePluginsPlugin() {
 	const [consenting, setConsenting] = useState(false);
 	const setupAccess = useQuery(app_convex_api.plugins_access.get_workspace_install_access, { membershipId });
 	const owner = useQuery(
-		app_convex_api.users.get_anagraphic,
+		app_convex_api.users_anagraphics.get_anagraphic,
 		setupAccess ? { userId: setupAccess.organizationOwnerUserId } : "skip",
 	);
 	const payerName = owner?.displayName ?? "the workspace owner";

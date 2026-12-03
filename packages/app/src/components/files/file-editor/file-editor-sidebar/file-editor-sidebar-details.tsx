@@ -40,12 +40,12 @@ export const FileEditorSidebarDetails = memo(function FileEditorSidebarDetails(p
 	});
 
 	const createdByAnagraphic = useQuery(
-		app_convex_api.users.get_anagraphic,
+		app_convex_api.users_anagraphics.get_anagraphic,
 		node.createdBy === users_SYSTEM_AUTHOR ? "skip" : { userId: node.createdBy },
 	);
 
 	const updatedByAnagraphic = useQuery(
-		app_convex_api.users.get_anagraphic,
+		app_convex_api.users_anagraphics.get_anagraphic,
 		node.updatedBy === users_SYSTEM_AUTHOR ? "skip" : { userId: node.updatedBy },
 	);
 

@@ -3239,7 +3239,7 @@ describe("guests", () => {
 			step = await runner.t.mutation(internal.ai_chat_thread_copies.step, { copyId: begun._yay!.copyId });
 		expect(step).toBe("published");
 		expect(
-			await runner_as_user(runner).query(api.ai_chat.thread_get, {
+			await runner_as_user(runner).query(api.ai_chat_threads.thread_get, {
 				membershipId: runner.ctxData.membershipId,
 				threadId: begun._yay!.threadId,
 			}),

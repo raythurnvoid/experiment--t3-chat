@@ -290,7 +290,9 @@ type RouteUsersList_Props = {
 	memberUserIds: app_convex_Id<"users">[];
 	userAnagraphicDict: Record<
 		app_convex_Id<"users">,
-		app_convex_FunctionReturnType<typeof app_convex_api.users.get_workspace_member_anagraphic> | undefined | Error
+		| app_convex_FunctionReturnType<typeof app_convex_api.users_anagraphics.get_workspace_member_anagraphic>
+		| undefined
+		| Error
 	>;
 	userRoleDict: Record<app_convex_Id<"users">, access_control_DisplayRole | null | undefined | Error>;
 	assignableRoles: readonly RouteUsersAssignableRole[];
@@ -683,7 +685,7 @@ function RouteUsers() {
 						[
 							userId,
 							{
-								query: app_convex_api.users.get_workspace_member_anagraphic,
+								query: app_convex_api.users_anagraphics.get_workspace_member_anagraphic,
 								args: { organizationId, workspaceId, userId },
 							},
 						] as const,
@@ -694,7 +696,9 @@ function RouteUsers() {
 
 	const userAnagraphicQueryResults = useQueries(userAnagraphicQueryProps) as Record<
 		app_convex_Id<"users">,
-		app_convex_FunctionReturnType<typeof app_convex_api.users.get_workspace_member_anagraphic> | undefined | Error
+		| app_convex_FunctionReturnType<typeof app_convex_api.users_anagraphics.get_workspace_member_anagraphic>
+		| undefined
+		| Error
 	>;
 
 	// The react compiler is unable to memoize code that uses the returned value from a hook

@@ -577,7 +577,7 @@ describe("get_thread_state", () => {
 		const read = () =>
 			f
 				.as(f.other)
-				.query(api.channels_messages.get_thread_state, { membershipId: f.other.membershipId, rootMessageId });
+				.query(api.channels_messages_view.get_thread_state, { membershipId: f.other.membershipId, rootMessageId });
 		expect((await read())?.unreadCount).toBe(1);
 		await f.as(f.other).mutation(api.channels_messages.mark_thread_read, {
 			membershipId: f.other.membershipId,
@@ -763,13 +763,13 @@ describe("get_mentionable_users", () => {
 			userIds: [f.member.userId, f.other.userId],
 		};
 		expect(
-			await f.as(f.member).query(api.channels_messages.get_mentionable_users, args),
+			await f.as(f.member).query(api.channels_messages_view.get_mentionable_users, args),
 			"private suggestions must hide people outside the channel",
 		).toEqual([f.member.userId]);
 		expect(
 			await f
 				.as(f.other)
-				.query(api.channels_messages.get_mentionable_users, { ...args, membershipId: f.other.membershipId }),
+				.query(api.channels_messages_view.get_mentionable_users, { ...args, membershipId: f.other.membershipId }),
 			"a non-reader must not learn candidates",
 		).toEqual([]);
 		await f.as(f.member).mutation(api.channels.add_channel_members, {
@@ -778,9 +778,9 @@ describe("get_mentionable_users", () => {
 			userIds: [f.other.userId],
 			level: "member",
 		});
-		expect(await f.as(f.member).query(api.channels_messages.get_mentionable_users, args)).toEqual(args.userIds);
+		expect(await f.as(f.member).query(api.channels_messages_view.get_mentionable_users, args)).toEqual(args.userIds);
 		expect(
-			await f.as(f.member).query(api.channels_messages.get_mentionable_users, {
+			await f.as(f.member).query(api.channels_messages_view.get_mentionable_users, {
 				...args,
 				userIds: Array.from({ length: 51 }, () => f.member.userId),
 			}),
@@ -807,12 +807,12 @@ describe("get_mentionable_users", () => {
 			target: { fileNodeId },
 			userIds: [f.member.userId, f.other.userId],
 		};
-		expect(await f.as(f.member).query(api.channels_messages.get_mentionable_users, args)).toEqual(args.userIds);
+		expect(await f.as(f.member).query(api.channels_messages_view.get_mentionable_users, args)).toEqual(args.userIds);
 		await f.t.run((ctx) =>
 			ctx.db.patch("files_nodes", fileNodeId, { restrictedScopeNodeId: fileNodeId, isRestrictedScopeRoot: true }),
 		);
 		expect(
-			await f.as(f.owner).query(api.channels_messages.get_mentionable_users, {
+			await f.as(f.owner).query(api.channels_messages_view.get_mentionable_users, {
 				...args,
 				membershipId: f.owner.membershipId,
 				userIds: [f.owner.userId, f.other.userId],
@@ -820,7 +820,7 @@ describe("get_mentionable_users", () => {
 			"file suggestions must hide a person without file access",
 		).toEqual([f.owner.userId]);
 		expect(
-			await f.as(f.member).query(api.channels_messages.get_mentionable_users, args),
+			await f.as(f.member).query(api.channels_messages_view.get_mentionable_users, args),
 			"a hidden file must not reveal candidates",
 		).toEqual([]);
 	});
@@ -1271,7 +1271,7 @@ describe("get_attachable_files", () => {
 			return { ids, assetId };
 		});
 		const read = (fileNodeIds = files.ids) =>
-			f.as(f.other).query(api.channels_messages.get_attachable_files, {
+			f.as(f.other).query(api.channels_messages_view.get_attachable_files, {
 				membershipId: f.other.membershipId,
 				fileNodeIds,
 			});
@@ -1563,7 +1563,7 @@ describe("toggle_reaction", () => {
 		}
 		const reactions = await f
 			.as(f.member)
-			.query(api.channels_messages.list_message_reactions, { membershipId: f.member.membershipId, messageId });
+			.query(api.channels_messages_view.list_message_reactions, { membershipId: f.member.membershipId, messageId });
 		expect(reactions[0]).toMatchObject({ emoji: "👍", count: 2, mine: true });
 		const refused = await f
 			.as(f.viewer)
@@ -1582,7 +1582,7 @@ describe("toggle_reaction", () => {
 			(
 				await f
 					.as(f.member)
-					.query(api.channels_messages.list_message_reactions, { membershipId: f.member.membershipId, messageId })
+					.query(api.channels_messages_view.list_message_reactions, { membershipId: f.member.membershipId, messageId })
 			)[0],
 		).toMatchObject({ count: 1, mine: false });
 	});

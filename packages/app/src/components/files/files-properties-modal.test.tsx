@@ -103,7 +103,7 @@ vi.mock("@/lib/app-convex-client.ts", () => ({
 		files_node_asset: {
 			get_asset_by_file_node_id: "get_asset_by_file_node_id",
 		},
-		users: {
+		users_anagraphics: {
 			get_anagraphic: "get_anagraphic",
 		},
 		organizations_member_names: { search_workspace_members: "search_workspace_members" },
