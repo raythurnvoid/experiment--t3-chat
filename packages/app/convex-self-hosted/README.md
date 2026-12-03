@@ -193,14 +193,45 @@ public URL that returns 200 so the check also proves that allowed fetches work.
 
 ## Check a cold Files load
 
-The local backend uses four active function threads and the default one-second query and mutation
-limit. With 36–37 reconnecting browser connections, two, four, eight and unlimited threads logged
-1, 0, 26 and 0 timed-out completions in one restart each. Four threads also passed ten single-tab
-restarts and three more reconnect tests. The owner could open both Files workspaces and Gmail.
+The local backend uses four active function threads. The thread comparison here ran with the
+cloud's one-second query and mutation limit. With 36–37 reconnecting browser connections, two,
+four, eight and unlimited threads logged 1, 0, 26 and 0 timed-out completions in one restart each.
+Four threads also passed ten single-tab restarts and three more reconnect tests. The owner could
+open both Files workspaces and Gmail.
+
+The local time limit is 2 s (`DATABASE_UDF_USER_TIMEOUT_SECONDS` in `docker-compose.yml`, whole
+seconds). The cloud limit stays 1 s. The first call after a restart or deploy loads the module
+code, and this PC is often busy. On 2026-12-03 nine restarts with a 10 s limit measured first
+calls with the full tab set: chat, a rich text file with the agent sidebar, a Messages thread, a
+plugin page, API keys, and the user's own tabs. Three of them ran next to `lint:tsc:full`. After
+each restart a script posted a message, typed in the file, renamed a file, and opened API keys.
+The slowest first call took 0.68 s, but on a busier PC two first calls passed 1 s and timed out
+(`plugins:list_published_plugins` and the old `ai_chat:thread_get`). 1.01 s plus a 30% margin
+gives 2 s. Warm calls stayed under 30 ms, also under load.
+
+To check that the setting works, run a query that loops for a known time: the error text names
+the live limit (`Function execution timed out (maximum duration: 2s)`). Inside a query
+`Date.now()` does not move, so loop a fixed number of steps instead of until a time.
+
+To tell a cold-load timeout from a slow function, look at the same function's warm calls in the
+logs (`convex logs --env-file .env.self-hosted.local`). A cold load happens once per module after
+a restart or deploy. If a warm call takes more than 1 s, the function is slow and will time out
+in the cloud too. Fix the function, not the limit.
+
+`Too many concurrent requests` and `Timed out waiting for capacity` are not time limits. Right
+after a restart every open tab asks at once, and a call may wait only 200 ms for a free thread
+while the queue is busy. Then the call fails before it starts. The backend retries such queries
+for open pages, but a mutation fails for its caller. `ISOLATE_QUEUE_CONGESTED_TIMEOUT_MS=5000` in
+`docker-compose.yml` lets these calls wait instead. The wait does not count toward the time
+limit: the clock starts when the call gets a thread.
 
 Agree on a restart window with anyone using the local backend. Compare the live module hashes
 with the bundle from the pushed commit before and after each run. A second deploy can change the
 code while the browser is open.
+
+To measure bundle sizes, run `convex deploy --debug-bundle-path <folder>` as its own step. It
+only writes the bundle and does not push, even though it ends with a `Deployed` line. Deploy
+again without the flag. Until then, the browser asks for functions the backend does not have.
 
 Restart the backend, open Files as the owner and check that file rows appear. For Gmail, check
 the heading inside the plugin frame. Collect function completions from startup through one minute

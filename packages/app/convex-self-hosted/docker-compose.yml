@@ -29,6 +29,17 @@ services:
       # Four active threads passed three cold restarts with 37–38 browser connections.
       # The one-second query limit stayed in place. Eight threads had 26 timeouts in the comparison.
       - FUNRUN_ISOLATE_ACTIVE_THREADS=4
+      # Time limit for one query or mutation, in whole seconds. The cloud limit stays 1 s.
+      # The first call after a restart or deploy loads up to 10 MB of module code, and this PC is
+      # often busy. On 2026-12-03 first calls took up to 1.01 s and timed out at 1 s, while warm
+      # calls took under 30 ms. 2 s covers that with a 30% margin. A function that is slow when
+      # warm is still a real problem, because it fails in the cloud too: check its warm time.
+      - DATABASE_UDF_USER_TIMEOUT_SECONDS=2
+      # How long a call may wait in the queue for a free thread while the queue is busy (default
+      # 200 ms). Right after a restart every open tab asks at once. With 200 ms, calls failed with
+      # "Too many concurrent requests" or "Timed out waiting for capacity". The cloud has more
+      # threads. The wait does not count toward the time limit above.
+      - ISOLATE_QUEUE_CONGESTED_TIMEOUT_MS=5000
       # Keep warm workers for a day instead of 10 minutes, so a page after a pause is not cold again.
       - ISOLATE_IDLE_TIMEOUT_SECONDS=86400
       - ISOLATE_MAX_LIFETIME_SECONDS=86400
