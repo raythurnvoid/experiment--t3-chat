@@ -109,8 +109,7 @@ export const bash_DEV_ZERO_TEXT = "\0".repeat(bash_DEV_ZERO_BYTE_COUNT);
 
 /**
  * Shell globs may expand over `/tmp`. App files and external mounts are
- * db-backed trees, so commands reject their glob operands and point callers
- * to indexed commands such as `find`.
+ * db-backed trees, so commands only accept patterns they can serve with indexes.
  */
 export const bash_GLOB_METACHARACTER_REGEX = /[*?[\]]/u;
 
@@ -2306,29 +2305,24 @@ export async function bash_text_search_files(
  * Build the copied `Next page:` command for search-backed output.
  *
  * `search`, recursive `grep`, and `textgrep` all page through the same Convex
- * text-search cursor, so continuation output always points back to `search`.
+ * text-search cursor, so continuation output always points back to `search` in the same mode.
  */
-export function bash_search_command_build_continuation(args: {
-	currentWorkspacePath: string;
-	path: string | undefined;
+export async function bash_search_command_build_continuation(args: {
+	ctx: ActionCtx;
+	userId: Id<"users">;
+	page: { isDone: boolean; continueCursor: string };
+	shellPath: string;
 	limit: number;
-	cursor: string;
 	query: string;
+	listOnly: boolean;
 }) {
+	if (args.page.isDone) return null;
+	const cursor = await bash_cursor_id_create(args.ctx, args.userId, args.page.continueCursor);
 	const continuationParts = ["Next page:", "search"];
-	if (args.path != null) {
-		continuationParts.push(
-			"--path",
-			bash_shell_arg_quote(bash_db_files_path_to_current_workspace_path(args.currentWorkspacePath, args.path)),
-		);
-	}
-	continuationParts.push(
-		"--limit",
-		String(args.limit),
-		"--cursor",
-		bash_shell_arg_quote(args.cursor),
-		bash_shell_arg_quote(args.query),
-	);
+	if (args.listOnly) continuationParts.push("-l");
+	continuationParts.push("--path", bash_shell_arg_quote(args.shellPath));
+	continuationParts.push("--limit", String(args.limit), "--cursor", bash_shell_arg_quote(cursor));
+	continuationParts.push("--", bash_shell_arg_quote(args.query));
 	return continuationParts.join(" ");
 }
 
@@ -2386,6 +2380,41 @@ export function bash_search_command_exact_query_summary(exactQueryFilter: string
 }
 
 /**
+ * List each shell path once per page. Keep notes and paging on stderr so pipes receive only paths.
+ */
+export function bash_search_command_list_output(args: {
+	items: Array<{ path: string; textChunk: string }>;
+	query: string;
+	leadingNotes: string[];
+	searchedTop: boolean;
+	continuation: string | null;
+	emptyExitCode: number;
+}) {
+	const paths = new Map<string, boolean>();
+	const exactQueryFilter = bash_search_command_exact_query_filter(args.query);
+	for (const { path, textChunk } of args.items) {
+		const hasExactMatch = exactQueryFilter == null || textChunk.toLowerCase().includes(exactQueryFilter);
+		paths.set(path, paths.get(path) === true || hasExactMatch);
+	}
+
+	const notes = [...args.leadingNotes];
+	for (const [path, hasExactMatch] of paths) {
+		if (!hasExactMatch) notes.push(`word-level match only, no exact '${args.query}' in the matched text: ${path}`);
+	}
+	if (args.searchedTop) notes.push(bash_SEARCH_TOP_MATCHES_NOTE);
+	if (paths.size === 0) notes.push(args.continuation ? "No matches on this page; more pages remain." : "0 matches.");
+	if (args.continuation) {
+		notes.push("A file can show again on a later page. Use sort -u when you join pages.", args.continuation);
+	}
+
+	return {
+		stdout: [...paths.keys()].map((path) => `${path}\n`).join(""),
+		stderr: notes.map((note) => `${note}\n`).join(""),
+		exitCode: paths.size > 0 ? 0 : args.emptyExitCode,
+	};
+}
+
+/**
  * Read the simple glob form that can become an indexed extension search.
  *
  * Accepts `*.md` and `/some/path/*.md`.
@@ -2422,11 +2451,7 @@ export function bash_parse_simple_extension_glob(pattern: string) {
  * Build the error text for commands that operate on db-backed app files or
  * external mounts when a path operand contains shell glob metacharacters.
  *
- * These commands read, list, or inspect the app file tree or `/.mounts`;
- * they do not expand globs over those db-backed trees. For the common
- * discovery mistake `*.ext`, point the model at `find --extension`, which uses
- * the indexed file path query. `find` itself handles simple extension globs
- * separately and can run that indexed search directly.
+ * For an unsupported `*.ext` operand, suggest an indexed search for direct children.
  */
 export function bash_create_glob_syntax_unsupported_message(command: string, path: string) {
 	const simpleExtensionGlob = bash_parse_simple_extension_glob(path);
@@ -2434,7 +2459,7 @@ export function bash_create_glob_syntax_unsupported_message(command: string, pat
 		const target = simpleExtensionGlob.path ?? ".";
 		return (
 			`${command}: app file glob patterns are not supported: ${path}\n` +
-			`Try: find ${bash_shell_arg_quote(target)} -type f --extension ${bash_shell_arg_quote(simpleExtensionGlob.extension)} --limit 20\n`
+			`Try: find ${bash_shell_arg_quote(target)} -maxdepth 1 -type f --extension ${bash_shell_arg_quote(simpleExtensionGlob.extension)} --limit 20\n`
 		);
 	}
 	return (

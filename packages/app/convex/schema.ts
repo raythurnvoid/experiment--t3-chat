@@ -4376,6 +4376,19 @@ const app_convex_schema = defineSchema({
 			"kind",
 			"name",
 		])
+		.index("by_org_ws_user_visible_parent_kind_ext_name", [
+			"organizationId",
+			"workspaceId",
+			"userId",
+			"moveView.cohortId",
+			"moveView.view",
+			"isVisible",
+			"parent.kind",
+			"parent.id",
+			"kind",
+			"lowercaseExtension",
+			"name",
+		])
 		.index("by_org_ws_user_visible_parent_updatedAt", [
 			"organizationId",
 			"workspaceId",

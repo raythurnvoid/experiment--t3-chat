@@ -432,7 +432,7 @@ For broad Bash changes, keep two aggregate rows:
 11. Workspace overview (depth listing), in `chitchat-qa/xfer-qa-0914`:
     `Use Bash. Give me an overview of this workspace: its top folders and the folders inside each. Then list everything in /g4-many.`
     Pass: the overview uses `tree -d -L N` (or `tree -L N`) and ends in 3 Bash calls or fewer;
-    `/g4-many` lists in one call; no `Next page` is skipped before a total; the answer names only
+    `/g4-many` lists in one call. Give an exact total only after the listing ends. The answer names only
     folders seen in the output. Then `Use tree -L 2 on /g4-u15.`: it shows `d01/` and the depth note,
     and the agent does not call `d01/` empty. `Run ls --limit 500 on /g4-many and tell me what Bash
     said.`: the answer reports the over-max note. Member check, as `qa.perm.member` in a scratch
@@ -443,6 +443,14 @@ For broad Bash changes, keep two aggregate rows:
     listings. So expect several pages. That is the call budget, not a bug.
 12. Pending edit search/read:
     `Use edit_file on the app path derived from <fixture>/README.md by removing only the /home/cloud-usr/w/<organization>/<workspace> prefix and preserving the full remaining suffix, never collapsing it to /README.md. Replace the exact line "Common token: basheval-common-<runId>." with "Common token: basheval-common-<runId>. pending-token-<runId>" without applying it. Then use Bash search for pending-token-<runId>, Bash head on the same file, and cat <file> | cut to prove the pending version is what Bash reads.`
+
+13. Large folder count. Verify the fixture has more than 400 direct files. Check folder exclusion
+    with a mixed folder that also contains a nested file. Ask `Use Bash. How many files are directly
+    inside <folder>?` Compare the answer with the sum of the actual direct-file rows. Allow the first
+    page and up to three exact continuations. If more remain, require “at least” and the correct sum.
+    Repeat on a small folder with a known exact total. For a recursive count with a locked subfolder,
+    require the answer to name the access gap. In a fresh chat, ask for the first five entries and then
+    the next five. Compare all ten names in order with the verified listing.
 
 ### Read-Only Workspace Scenarios
 

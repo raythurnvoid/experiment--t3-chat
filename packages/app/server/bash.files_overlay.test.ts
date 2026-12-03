@@ -233,7 +233,7 @@ describe("bash_run_command", () => {
 			command: `grep alpha ${test_db_files_mount}/reports2 ${test_db_files_mount}/reports2/readme.md`,
 		});
 		expect(result.metadata.exitCode).toBe(bash_COMMAND_EXIT_USAGE);
-		expect(result.stdout).toContain(`Try: search --path ${test_db_files_mount}/reports2 --limit 20 alpha`);
+		expect(result.stdout).toContain(`Try: search --path ${test_db_files_mount}/reports2 --limit 20 -- alpha`);
 	});
 
 	test("injects moved-in content into searches scoped at an ancestor of the destination", async () => {
@@ -567,6 +567,27 @@ describe("bash_run_command", () => {
 		const lines = result.stdout.split("\n");
 		expect(lines.find((line) => line.endsWith("\texisting.md"))).toContain("\tsize=20\t");
 		expect(lines.find((line) => line.endsWith(`\t${file}`))).toContain("\tsize=20\t");
+	});
+
+	test("find -printf prints draft sizes using the listing reads", async () => {
+		const folder = test_db_files_mount + "/docs";
+		const file = folder + "/existing file.md";
+		const { run, runQuery } = await create_bash_runner({
+			extraFiles: [{ path: "/docs/existing file.md", content: "committed body\n", withRealYjsSnapshot: true }],
+		});
+		const draft = await run({ command: "printf 'a longer draft body' > '" + file + "'" });
+		expect(draft.metadata.exitCode, draft.stderr).toBe(0);
+
+		runQuery.mockClear();
+		const plain = await run({ command: "find " + folder + " -maxdepth 1 -type f" });
+		expect(plain.metadata.exitCode, plain.stderr).toBe(0);
+		const plainCalls = runQuery.mock.calls.length;
+		runQuery.mockClear();
+		const formatted = await run({ command: "find " + folder + " -maxdepth 1 -type f -printf '%s %y %p\\n'" });
+		expect(formatted.metadata.exitCode, formatted.stderr).toBe(0);
+		expect(formatted.stdout).toContain("20 f " + file + "\n");
+		expect(formatted.stderr).toBe("");
+		expect(runQuery).toHaveBeenCalledTimes(plainCalls);
 	});
 
 	test("redirect overwrite on a file with collaboration off stays a pending proposal", async () => {

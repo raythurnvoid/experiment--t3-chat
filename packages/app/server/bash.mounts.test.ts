@@ -667,6 +667,31 @@ describe("bash_run_command", () => {
 			expect(result.metadata.exitCode, command).not.toBe(0);
 		});
 
+		test("find formats mounted name hits and synthetic group rows", async () => {
+			const f = await create_volume_runner();
+			const named = await f.runner.run({
+				// The test search index matches slash paths as a single word.
+				command: `find /.mounts --path-query '/${f.generationId}/notes.md' -type f -printf '%s %p\\n'`,
+			});
+			expect(named.metadata.exitCode, named.stderr).toBe(0);
+			expect(named.stdout).toBe(new TextEncoder().encode(f.text).length + " " + VOLUME_PATH + "\n");
+			expect(named.stderr).toBe("");
+
+			const group = await f.runner.run({ command: "find /.mounts -maxdepth 1 -printf '%T@ %s %y %p\\n'" });
+			expect(group.metadata.exitCode, group.stderr).toBe(0);
+			expect(group.stdout).toBe("? ? d /.mounts/research/\n");
+			expect(group.stderr).toBe("");
+
+			const quit = await f.runner.run({ command: "find /.mounts/research -print -quit" });
+			expect(quit.metadata.exitCode, quit.stderr).toBe(0);
+			expect(quit.stdout).toBe("/.mounts/research/repo/\n");
+			expect(quit.stderr).toBe("");
+			const folders = await f.runner.run({ command: "find /.mounts -type d --extension md -printf '%p'" });
+			expect(folders.metadata.exitCode).toBe(0);
+			expect(folders.stdout).toBe("");
+			expect(folders.stderr).toBe("0 matches.\n");
+		});
+
 		test("lists mixed trees with correct root and group depths", async () => {
 			const f = await create_volume_runner();
 			await seed_legacy_mount({ runner: f.runner, name: "legacy" });
@@ -741,6 +766,15 @@ describe("bash_run_command", () => {
 			expect((await f.runner.run({ command: "textgrep -R Mountneedle /.mounts/research" })).stderr).toContain(
 				"search --path /.mounts/research",
 			);
+		});
+
+		test.each(["grep", "textgrep"])("%s prints a runnable list search for a mount group", async (command) => {
+			const f = await create_volume_runner();
+			const hint = await f.runner.run({ command: `${command} -rl Mount/needle /.mounts/research` });
+			const retry = hint.stderr.match(/(?:Try: |Use )(search -l .+)/u)?.[1];
+			expect(retry).toBeDefined();
+			const result = await f.runner.run({ command: retry! });
+			expect(result.metadata.exitCode, result.stderr).toBe(0);
 		});
 
 		test.each([false, true])("skips a whole plugin group after a later legacy claim (synced %s)", async (synced) => {
@@ -1171,16 +1205,15 @@ describe("bash_run_command", () => {
 			).toBe(false);
 		});
 
-		test("rejects mount glob patterns without shell-expanding reserved db files", async () => {
+		test("lists direct mount files by extension", async () => {
 			const runner = await create_bash_runner();
 			await seed_github_mount({ runner, name: "t3-chat", files: [{ path: "/README.md", rawText: README_TEXT }] });
 
 			const result = await runner.run({ command: "ls /.mounts/t3-chat/*.md" });
 
-			expect(result.metadata.exitCode).toBe(2);
-			expect(result.stdout).toBe("");
-			expect(result.stderr).toContain("app file glob patterns are not supported");
-			expect(result.stderr).toContain("Try: find /.mounts/t3-chat -type f --extension md --limit 20");
+			expect(result.metadata.exitCode).toBe(0);
+			expect(result.stdout).toBe("/.mounts/t3-chat/README.md\n");
+			expect(result.stderr).toBe("");
 		});
 
 		test("reports mount folders as directories for readers", async () => {
@@ -2066,6 +2099,15 @@ describe("bash_run_command", () => {
 			expect(found.metadata.exitCode).toBe(0);
 			expect(found.stdout).toContain("/.plugins/alpha-notes/README.md");
 			expect(found.stdout).toContain("/.plugins/media/dist/backend/worker.js");
+
+			const quit = await runner.run({ command: "find /.plugins -print -quit" });
+			expect(quit.metadata.exitCode, quit.stderr).toBe(0);
+			expect(quit.stdout).toBe("/.plugins/alpha-notes/\n");
+			expect(quit.stderr).toBe("");
+			const folders = await runner.run({ command: "find /.plugins -type d --extension md -print -quit" });
+			expect(folders.metadata.exitCode).toBe(0);
+			expect(folders.stdout).toBe("");
+			expect(folders.stderr).toBe("0 matches.\n");
 
 			// Depth predicates are relative to /.plugins: -maxdepth 1 keeps only plugin folders.
 			const top = await runner.run({ command: "find /.plugins -maxdepth 1 --limit 20" });

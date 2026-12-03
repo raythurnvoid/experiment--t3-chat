@@ -792,7 +792,7 @@ describe("ai_chat_tool_create_bash", () => {
 		expect(tool).toEqual(
 			expect.objectContaining({
 				description: expect.stringContaining(
-					"For recursive grep requests over an app folder, the first Bash command should be search --path <folder> <content terms>",
+					"Use search --path <folder> <content terms>. Add -l when the user asks for file paths.",
 				),
 			}),
 		);

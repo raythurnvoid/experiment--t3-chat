@@ -7,7 +7,6 @@ import {
 	bash_create_glob_syntax_unsupported_message,
 	bash_DbFilesPermissionDeniedError,
 	bash_null_if_permission_denied,
-	bash_cursor_id_create,
 	bash_format_multiline_hint,
 	bash_GLOB_METACHARACTER_REGEX,
 	bash_read_option_value,
@@ -17,6 +16,7 @@ import {
 	bash_search_command_exact_query_filter,
 	bash_search_command_exact_query_note,
 	bash_search_command_exact_query_summary,
+	bash_search_command_list_output,
 	bash_shell_arg_quote,
 	bash_resolve_db_files_shell_path,
 	bash_text_search_files,
@@ -49,6 +49,8 @@ const GREP_NOOP_FLAGS = new Set([
 ]);
 const GREP_RECURSIVE_FIXED_STRINGS_GUIDANCE =
 	"grep -R over app folders uses indexed full-text search and does not support exact fixed-string (-F) matching; use `search --path <folder> <terms>` for indexed search, or `grep -F PATTERN <file>` on one exact file.";
+const GREP_RECURSIVE_INDEX_NOTE =
+	"grep -R over app folders uses indexed full-text search, not exact recursive regex grep.";
 
 function parse_context_value(raw: string | undefined) {
 	if (raw == null) return null;
@@ -724,7 +726,7 @@ export function bash_grep_command_create(ctx: ActionCtx, dbFilesRoots: bash_DbFi
 
 		// Recursive app-folder grep path:
 		// - maps `grep -R PATTERN <folder>` to indexed full-text search
-		// - returns search snippets, not exact line matches
+		// - returns search snippets or matching paths with -l
 		// - does not support native recursive regex grep semantics
 		if (
 			parsed._yay.pattern != null &&
@@ -733,7 +735,7 @@ export function bash_grep_command_create(ctx: ActionCtx, dbFilesRoots: bash_DbFi
 			!parsed._yay.complexFlag &&
 			!parsed._yay.invert &&
 			!parsed._yay.countOnly &&
-			!parsed._yay.listOnly &&
+			(!parsed._yay.listOnly || parsed._yay.window == null) &&
 			parsed._yay.before === 0 &&
 			parsed._yay.after === 0 &&
 			parsed._yay.operands.length === 1 &&
@@ -776,7 +778,7 @@ export function bash_grep_command_create(ctx: ActionCtx, dbFilesRoots: bash_DbFi
 					};
 				}
 
-				const recursivePattern = parsed._yay.pattern;
+				const recursivePattern = parsed._yay.pattern.trim();
 				const res = await bash_text_search_files(ctx, {
 					agentSource: pathResolution.ctxData.agentSource,
 					organizationId: pathResolution.ctxData.organizationId,
@@ -786,12 +788,35 @@ export function bash_grep_command_create(ctx: ActionCtx, dbFilesRoots: bash_DbFi
 					query: recursivePattern,
 					numItems: 20,
 					cursor: null,
-					pathPrefix: target.dbFilesPath,
+					pathPrefix: target.dbFilesPath === "/" ? undefined : target.dbFilesPath,
 				});
 
 				const allItems = res.items;
 
 				const scopePath = pathResolution.renderShellPath(target.dbFilesPath);
+				const { listOnly } = parsed._yay;
+				const continuation = await bash_search_command_build_continuation({
+					ctx,
+					userId: dbFilesRoots.app.fs.ctxData.userId,
+					page: res,
+					shellPath: scopePath,
+					limit: 20,
+					query: recursivePattern,
+					listOnly,
+				});
+				if (listOnly) {
+					return bash_search_command_list_output({
+						items: allItems.map((item) => ({
+							path: pathResolution.renderShellPath(item.path),
+							textChunk: item.textChunk,
+						})),
+						query: recursivePattern,
+						leadingNotes: [GREP_RECURSIVE_INDEX_NOTE],
+						searchedTop: res.searchedTop,
+						continuation,
+						emptyExitCode: bash_COMMAND_EXIT_FAILURE,
+					});
+				}
 
 				// Same exact-query annotation as search: hyphenated single-token patterns get a
 				// per-hit note saying whether the literal pattern appears in the shown chunk.
@@ -799,7 +824,7 @@ export function bash_grep_command_create(ctx: ActionCtx, dbFilesRoots: bash_DbFi
 				const blocks =
 					allItems.length > 0
 						? [
-								`grep -R over app folders uses indexed full-text search, not exact recursive regex grep.`,
+								GREP_RECURSIVE_INDEX_NOTE,
 								`Found ${allItems.length} results under ${scopePath}${bash_search_command_exact_query_summary(
 									exactQueryFilter,
 									allItems.map((item) => item.textChunk ?? ""),
@@ -813,25 +838,10 @@ export function bash_grep_command_create(ctx: ActionCtx, dbFilesRoots: bash_DbFi
 									].join("\n");
 								}),
 							]
-						: [
-								`No content matches found under ${scopePath}.`,
-								`grep -R over app folders uses indexed full-text search, not exact recursive regex grep.`,
-							];
+						: [`No content matches found under ${scopePath}.`, GREP_RECURSIVE_INDEX_NOTE];
 				if (res.searchedTop) blocks.push(bash_SEARCH_TOP_MATCHES_NOTE);
 
-				if (!res.isDone) {
-					const cursorId = await bash_cursor_id_create(ctx, dbFilesRoots.app.fs.ctxData.userId, res.continueCursor);
-					blocks.push(
-						"",
-						bash_search_command_build_continuation({
-							currentWorkspacePath: pathResolution.basePath,
-							path: target.dbFilesPath,
-							limit: 20,
-							cursor: cursorId,
-							query: recursivePattern,
-						}),
-					);
-				}
+				if (continuation) blocks.push("", continuation);
 
 				return {
 					stdout: `${blocks.join("\n")}\n`,
@@ -877,9 +887,11 @@ export function bash_grep_command_create(ctx: ActionCtx, dbFilesRoots: bash_DbFi
 		}
 
 		// Everything outside the supported fast paths returns a concrete search retry.
+		const recursiveList = parsed._yay.recursive && parsed._yay.listOnly;
+		const searchCommand = recursiveList ? "search -l" : "search";
 		let suggestedCommand = parsed._yay.pattern
-			? `search --limit 20 ${bash_shell_arg_quote(parsed._yay.pattern)}`
-			: "search --limit 20 <content-terms>";
+			? `${searchCommand} --limit 20 -- ${bash_shell_arg_quote(parsed._yay.pattern)}`
+			: `${searchCommand} --limit 20 <content-terms>`;
 
 		if (parsed._yay.pattern) {
 			const firstAppOperand = parsed._yay.operands.find((operand) => {
@@ -912,25 +924,27 @@ export function bash_grep_command_create(ctx: ActionCtx, dbFilesRoots: bash_DbFi
 					target.pathResolution.kind === "external_mounts_root" ||
 					target.pathResolution.kind === "external_mount_group"
 				) {
-					suggestedCommand = `search --path ${bash_shell_arg_quote(target.absoluteShellPath)} --limit 20 ${bash_shell_arg_quote(parsed._yay.pattern)}`;
+					suggestedCommand = `${searchCommand} --path ${bash_shell_arg_quote(target.absoluteShellPath)} --limit 20 -- ${bash_shell_arg_quote(parsed._yay.pattern)}`;
 				}
 			}
 		}
 
+		const guidance =
+			[
+				"grep over multiple/app-wide files is not supported; use search, or grep a single file.",
+				"To search ALL files for content, use search with words that should appear in the document body:",
+				`Try: ${suggestedCommand}`,
+				"If the Try command matches the user's request, run it next before answering.",
+				"IMPORTANT: search is full-text, not grep. Pass one distinctive word or a few plain terms; the text index splits on whitespace/punctuation, ignores case, relevance-ranks matches, and prefix-matches the final term.",
+				"It is implemented with db full-text search, but it is not regex/glob/exact substring matching.",
+				"To grep ONE file, pass exactly one app file path: grep [-n] [-i] [-F] PATTERN <file> (regex match; -F uses fixed strings; -n prints line numbers).",
+				"To restrict search to a folder, cd there or use search --path <folder> <content terms>; broad scopes with common terms can be heavier.",
+				"The search command returns matching file paths with snippets.",
+				"To list only matching file paths, use search -l <content terms> or grep -R -l PATTERN <folder>.",
+			].join("\n") + "\n";
 		return {
-			stdout:
-				[
-					"grep over multiple/app-wide files is not supported; use search, or grep a single file.",
-					"To search ALL files for content, use search with words that should appear in the document body:",
-					`Try: ${suggestedCommand}`,
-					"If the Try command matches the user's request, run it next before answering.",
-					"IMPORTANT: search is full-text, not grep. Pass one distinctive word or a few plain terms; the text index splits on whitespace/punctuation, ignores case, relevance-ranks matches, and prefix-matches the final term.",
-					"It is implemented with db full-text search, but it is not regex/glob/exact substring matching.",
-					"To grep ONE file, pass exactly one app file path: grep [-n] [-i] [-F] PATTERN <file> (regex match; -F uses fixed strings; -n prints line numbers).",
-					"To restrict search to a folder, cd there or use search --path <folder> <content terms>; broad scopes with common terms can be heavier.",
-					"The search command returns matching file paths with snippets.",
-				].join("\n") + "\n",
-			stderr: "",
+			stdout: recursiveList ? "" : guidance,
+			stderr: recursiveList ? guidance : "",
 			exitCode: bash_COMMAND_EXIT_USAGE,
 		};
 	});

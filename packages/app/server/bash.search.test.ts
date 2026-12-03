@@ -7,7 +7,7 @@ import { api, internal } from "../convex/_generated/api.js";
 import type { ai_chat_files_patch_thread_tmp_files_Args } from "../convex/ai_chat_files.ts";
 import { access_control_db_ensure_role_assignment } from "../convex/access_control.ts";
 import { test_convex, test_finish_file_index, test_mocks_fill_db_with } from "../convex/setup.test.ts";
-import { bash_COMMAND_EXIT_USAGE, bash_READ_INLINE_MAX_BYTES } from "./bash-utils.ts";
+import { bash_COMMAND_EXIT_USAGE, bash_READ_INLINE_MAX_BYTES, bash_shell_arg_quote } from "./bash-utils.ts";
 import { ai_chat_tool_create_set_file_metadata } from "./server-ai-tools.ts";
 import {
 	accept_pending_move_group_for_test,
@@ -286,6 +286,80 @@ describe("bash_run_command", () => {
 		expect(result.stderr).toContain("Next page:");
 	});
 
+	test("find formats each page and keeps its quoted format in the continuation", async () => {
+		const { run } = await create_bash_runner({
+			extraFiles: [
+				{ path: "/format/a file.md", content: "a\n", updatedAt: 1764412345123 },
+				{ path: "/format/b file.md", content: "b\n", updatedAt: 1764412345789 },
+			],
+		});
+		const folder = test_db_files_mount + "/format";
+		const format = bash_shell_arg_quote("%s '%p'\\t%T@ %y %%\\\\\\0");
+		const first = await run({ command: "find " + folder + " -type f -printf " + format + " --limit 1" });
+		expect(first.metadata.exitCode, first.stderr).toBe(0);
+		expect(first.stdout).toBe("2 '" + folder + "/a file.md'\t1764412345.1230000000 f %\\\0");
+		const next = first.stderr.match(/^Next page: (find .+)$/mu)?.[1];
+		expect(next).toBeTypeOf("string");
+
+		const second = await run({ command: next! });
+		expect(second.metadata.exitCode, second.stderr).toBe(0);
+		expect(second.stdout).toBe("2 '" + folder + "/b file.md'\t1764412345.7890000000 f %\\\0");
+		expect(second.stderr).toBe("");
+	});
+
+	test("find -print -quit prints only the first matching row", async () => {
+		const { run, runQuery } = await create_bash_runner();
+		const folder = test_db_files_mount + "/docs";
+		const start = await run({ command: "find " + folder + " -print -quit" });
+		expect(start.metadata.exitCode).toBe(0);
+		expect(start.stdout).toBe(folder + "/\n");
+		expect(start.stderr).toBe("");
+		expect(runQuery.mock.calls.some(([, args]) => "numItems" in args)).toBe(false);
+
+		const child = await run({ command: "find " + folder + " -maxdepth 1 -type f -print -quit" });
+		expect(child.metadata.exitCode).toBe(0);
+		expect(child.stdout).toBe(folder + "/readme.md\n");
+		expect(child.stderr).toBe("");
+	});
+
+	test("find -print -quit continues after an empty unfinished page", async () => {
+		const now = Date.now();
+		const { run } = await create_bash_runner({
+			extraFiles: [
+				{ path: "/recent/skip.md", updatedAt: now - 60_000 },
+				{ path: "/recent/keep.md", updatedAt: now - 120_000 },
+			],
+		});
+		const folder = test_db_files_mount + "/recent";
+		const first = await run({ command: "find " + folder + " -mmin -10 -name keep -type f -print -quit" });
+		expect(first.metadata.exitCode).toBe(0);
+		expect(first.stdout).toBe("");
+		const next = first.stderr.match(/^Next page: (find .+)$/mu)?.[1];
+		expect(next).toContain("-print -quit");
+
+		const second = await run({ command: next! });
+		expect(second.metadata.exitCode).toBe(0);
+		expect(second.stdout).toBe(folder + "/keep.md\n");
+		expect(second.stderr).toBe("");
+	});
+
+	test("rejects invalid find output actions", async () => {
+		const { run } = await create_bash_runner();
+		for (const [action, message] of [
+			["-printf '%f'", "unsupported format part"],
+			["-printf", "-printf requires a value"],
+			["-quit", "use -print -quit"],
+			["-quit -print", "use -print -quit"],
+			["-printf '%p' -quit", "use -print -quit"],
+			["-ls", "unsupported predicate -ls"],
+		]) {
+			const invalid = await run({ command: "find " + test_db_files_mount + "/docs " + action });
+			expect(invalid.metadata.exitCode, action).toBe(2);
+			expect(invalid.stdout, action).toBe("");
+			expect(invalid.stderr, action).toContain(message);
+		}
+	});
+
 	test("rejects unsupported find predicates when pagination is requested", async () => {
 		const { run, runQuery } = await create_bash_runner();
 
@@ -358,25 +432,66 @@ describe("bash_run_command", () => {
 		expect(reportsLookupCalls.length).toBeGreaterThan(0);
 	});
 
-	test("rejects app glob patterns without falling back to capped enumeration", async () => {
-		const { run } = await create_bash_runner();
+	test("ls dir/*.ext lists only direct files with that extension past a page of other files", async () => {
+		const { run } = await create_bash_runner({
+			extraFiles: [
+				...Array.from({ length: 120 }, (_, index) => ({ path: `/docs/a-${index}.txt`, content: "other\n" })),
+				{ path: "/docs/folder.md", kind: "folder" },
+				{ path: "/docs/.upper.MD", content: "upper\n" },
+				{ path: "/docs/nested/to-move.txt", content: "move\n" },
+				{ path: "/docs/to-delete.md", content: "delete\n" },
+			],
+		});
+		const folder = `${test_db_files_mount}/docs`;
+		const drafted = await run({
+			command: `cd ${folder} && printf draft > draft.md && mv nested/to-move.txt renamed.md && rm to-delete.md`,
+		});
+		expect(drafted.metadata.exitCode, drafted.stderr).toBe(0);
+		const expected = [".upper.MD", "draft.md", "readme.md", "renamed.md", "tutorial.md"].map(
+			(name) => `${folder}/${name}\n`,
+		);
 
-		const result = await run({ command: `ls ${test_db_files_mount}/docs/*.md` });
+		const result = await run({ command: `ls --limit 100 ${folder}/*.md` });
+		expect(result.stdout).toBe(expected.join(""));
+		expect(result.stderr).toBe("");
+		expect(result.metadata.exitCode).toBe(0);
 
-		expect(result.metadata.exitCode).toBe(2);
-		expect(result.metadata.pathIndexTruncated).toBe(false);
-		expect(result.stderr).toContain("app file glob patterns are not supported");
-		expect(result.stderr).toContain(`Try: find ${test_db_files_mount}/docs -type f --extension md --limit 20`);
+		const first = await run({ command: `ls -r --limit 2 '${folder}/*.MD'` });
+		expect(first.stdout).toBe(expected.slice(-2).reverse().join(""));
+		expect(first.metadata.exitCode).toBe(0);
+		expect(first.stderr).toContain("Next page: ls -r --limit 2 --cursor ");
+		expect(first.stderr).toContain(` '${folder}/*.md'\n`);
+		const second = await run({ command: first.stderr.trim().slice("Next page: ".length) });
+		expect(second.stdout).toBe(expected.slice(1, 3).reverse().join(""));
+		expect(second.metadata.exitCode).toBe(0);
 	});
 
-	test("expands scratch globs but rejects app globs after cwd resolution", async () => {
+	test("ls extension glob can finish on an empty page after an earlier match", async () => {
+		const { run } = await create_bash_runner();
+		const folder = `${test_db_files_mount}/docs`;
+		const first = await run({ command: `ls --limit 1 ${folder}/*.md` });
+		expect(first.metadata.exitCode).toBe(0);
+		expect(first.stdout).toBe(`${folder}/readme.md\n`);
+		expect(first.stderr).toContain("Next page: ls ");
+		const removed = await run({ command: `rm ${folder}/tutorial.md` });
+		expect(removed.metadata.exitCode, removed.stderr).toBe(0);
+
+		const last = await run({ command: first.stderr.trim().slice("Next page: ".length) });
+		expect(last.metadata.exitCode).toBe(0);
+		expect(last.stdout).toBe("");
+		expect(last.stderr).toBe("No matching files on this page.\n");
+	});
+
+	test("expands scratch globs and lists extension matches in the app cwd", async () => {
 		const { run } = await create_bash_runner();
 
 		const writeTmp = await run({ command: "printf 'alpha\\n' > /tmp/a.txt && printf 'beta\\n' > /tmp/b.txt" });
 		const cdTmp = await run({ command: "cd /tmp" });
 		const tmpGlob = await run({ command: "cat *.txt" });
 		const cdApp = await run({ command: `cd ${test_db_files_mount}/docs` });
-		const appGlob = await run({ command: "ls *.md" });
+		const appGlob = await run({ command: "ls -d *.md" });
+		const noMatch = await run({ command: "ls *.no-match" });
+		const prefix = await run({ command: "ls readme*" });
 
 		expect(writeTmp.metadata.exitCode).toBe(0);
 		expect(cdTmp.metadata.exitCode).toBe(0);
@@ -385,9 +500,21 @@ describe("bash_run_command", () => {
 		expect(tmpGlob.stdout).toContain("beta\n");
 		expect(tmpGlob.stderr).not.toContain("app file glob patterns are not supported");
 		expect(cdApp.metadata.exitCode).toBe(0);
-		expect(appGlob.metadata.exitCode).toBe(2);
-		expect(appGlob.stderr).toContain("app file glob patterns are not supported");
-		expect(appGlob.stderr).toContain("Try: find . -type f --extension md --limit 20");
+		expect(appGlob.metadata.exitCode).toBe(0);
+		expect(appGlob.stdout).toBe(`${test_db_files_mount}/docs/readme.md\n${test_db_files_mount}/docs/tutorial.md\n`);
+		expect(appGlob.stderr).toBe("");
+		expect(noMatch.metadata.exitCode).toBe(1);
+		expect(noMatch.stdout).toBe("");
+		expect(noMatch.stderr).toContain(`cannot access '${test_db_files_mount}/docs/*.no-match': No such file`);
+		expect(prefix.metadata.exitCode).toBe(2);
+		expect(prefix.stdout).toBe("");
+		expect(prefix.stderr).toContain("app file glob patterns are not supported: readme*");
+		for (const flag of ["-t", "-R"]) {
+			const refused = await run({ command: `ls ${flag} *.md` });
+			expect(refused.metadata.exitCode).toBe(2);
+			expect(refused.stdout).toBe("");
+			expect(refused.stderr).toContain(`${flag} is not supported with a *.ext pattern`);
+		}
 	});
 
 	test("does not alias root listing to app files", async () => {
@@ -863,15 +990,12 @@ describe("bash_run_command", () => {
 		expect(firstPage.stdout).toMatch(
 			/search-fixtures\/broad\.md .+\[word-level match; chunk does not contain 'exact-hyphen-token-2026'\]/u,
 		);
-		expect(firstPage.stdout).toMatch(/Next page: search --limit 1 --cursor \S+ exact-hyphen-token-2026/u);
-		expect(firstPage.stdout.indexOf("Next page: search")).toBeLessThan(
-			firstPage.stdout.indexOf(`${test_db_files_mount}/search-fixtures/broad.md`),
-		);
-		expect(firstPage.stdout).toContain("run the exact Next page command before answering");
+		expect(firstPage.stdout).not.toContain("Next page:");
+		expect(firstPage.stderr).toContain("run the exact Next page command before answering");
 
-		const continuation = firstPage.stdout.match(/Next page: (search .+)/u)?.[1];
+		const continuation = firstPage.stderr.match(/Next page: (search .+)\n$/u)?.[1];
 		if (continuation == null) {
-			throw new Error("expected a search continuation in the first page stdout");
+			throw new Error("expected a search continuation at the end of stderr");
 		}
 		const secondPage = await run({ command: continuation });
 
@@ -903,12 +1027,114 @@ describe("bash_run_command", () => {
 
 		expect(firstPage.metadata.exitCode).toBe(0);
 		expect(firstPage.stdout).toContain("Found 1 results");
-		expect(firstPage.stdout).toMatch(/Next page: search --limit 1 --cursor \S+ paged-token/u);
-		expect(complete.stdout).not.toContain("Next page: search");
+		expect(firstPage.stdout).not.toContain("Next page:");
+		expect(firstPage.stderr).toMatch(/Next page: search --path \S+ --limit 1 --cursor \S+ -- paged-token\n$/u);
+		expect(complete.stderr).toBe("");
 		const pageProbeCalls = runQuery.mock.calls.filter(
 			([, args]) => "query" in args && "cursor" in args && !("numItems" in args),
 		);
 		expect(pageProbeCalls).toHaveLength(0);
+	});
+
+	test("search -l prints each matching path once and pipes paths with spaces", async () => {
+		const { run } = await create_bash_runner({
+			extraFiles: [
+				{
+					path: "/list-fixtures/two chunks.md",
+					content: `listonlytoken first\n\n${"filler ".repeat(200)}\n\nlistonlytoken last\n`,
+				},
+				{ path: "/list-fixtures/other.md", content: "listonlytoken other\n" },
+			],
+		});
+
+		const command = "search -l --limit 10 listonlytoken";
+		const result = await run({ command });
+		expect(result.stdout.trim().split("\n").sort()).toEqual([
+			`${test_db_files_mount}/list-fixtures/other.md`,
+			`${test_db_files_mount}/list-fixtures/two chunks.md`,
+		]);
+		expect(result.stderr).toBe("");
+		expect(result.metadata.exitCode).toBe(0);
+
+		const piped = await run({ command: `${command} | xargs -r -d '\\n' -n 20 cat` });
+		expect(piped.stdout).toContain("listonlytoken first");
+		expect(piped.stdout).toContain("listonlytoken other");
+		expect(piped.stderr).toBe("");
+		expect(piped.metadata.exitCode).toBe(0);
+	});
+
+	test("search -l keeps list output when the next chat turn resumes from stderr", async () => {
+		const { run, t, chatRun, ctxData } = await create_bash_runner({
+			extraFiles: [
+				{ path: "/docs/paged-a.md", content: "listpagetoken alpha\n" },
+				{ path: "/docs/paged-b.md", content: "listpagetoken beta\n" },
+			],
+		});
+
+		const firstPage = await run({ command: "search --files-with-matches --limit 1 listpagetoken" });
+		expect(firstPage.metadata.exitCode).toBe(0);
+		expect(firstPage.stdout).toMatch(/\/docs\/paged-[ab]\.md\n$/u);
+		const continuation = firstPage.stderr.match(/Next page: (search .+)\n$/u)?.[1];
+		if (continuation == null) throw new Error("expected a search continuation at the end of stderr");
+
+		await t.mutation(internal.ai_chat_runs.finish, { ...chatRun, outcome: "done", tail: null });
+		const { organizationName, workspaceName, ...source } = ctxData;
+		const stoppedRead = await t.query(internal.files_nodes.text_search_files, {
+			agentSource: { ...source, run: chatRun },
+			organizationId: source.organizationId,
+			workspaceId: source.workspaceId,
+			userId: source.userId,
+			subject: { kind: "user", userId: source.userId, plugin: null },
+			query: "listpagetoken",
+			numItems: 1,
+			cursor: null,
+		});
+		expect(stoppedRead.items).toEqual([]);
+
+		const secondPage = await run({ command: `cd docs; ${continuation}` });
+		const nextFile = firstPage.stdout.endsWith("/paged-a.md\n") ? "paged-b.md" : "paged-a.md";
+		expect(secondPage.stdout).toBe(`${test_db_files_mount}/docs/${nextFile}\n`);
+		expect(secondPage.stderr).toBe("");
+		expect(secondPage.metadata.exitCode).toBe(0);
+	});
+
+	test("search -l keeps the cursor when a scoped page has no matches", async () => {
+		const { run } = await create_bash_runner({
+			extraFiles: [
+				...Array.from({ length: 5 }, (_, i) => ({
+					path: `/outside/list-${i}.md`,
+					content: "listscopetoken\n",
+				})),
+				{ path: "/docs/in-scope.md", content: "listscopetoken\n" },
+			],
+		});
+
+		const firstPage = await run({ command: "search -l --path docs --limit 1 listscopetoken" });
+		expect(firstPage.stdout).toBe("");
+		expect(firstPage.metadata.exitCode).toBe(0);
+		expect(firstPage.stderr).toContain("No matches on this page; more pages remain.");
+		const continuation = firstPage.stderr.match(/Next page: (search .+)\n$/u)?.[1];
+		if (continuation == null) throw new Error("expected a search continuation at the end of stderr");
+
+		const secondPage = await run({ command: continuation });
+		expect(secondPage.stdout).toBe(`${test_db_files_mount}/docs/in-scope.md\n`);
+		expect(secondPage.metadata.exitCode).toBe(0);
+	});
+
+	test("search reports the hit cap on an empty page with a continuation", async () => {
+		const { run, runQuery } = await create_bash_runner();
+		const baseQuery = runQuery.getMockImplementation()!;
+		runQuery.mockImplementation(async (ref, args) => {
+			if (function_name_of(ref) === "files_nodes:text_search_files")
+				return { items: [], continueCursor: "next-stream", isDone: false, searchedTop: true };
+			return await baseQuery(ref, args);
+		});
+
+		const page = await run({ command: "search --limit 1 capword" });
+		expect(page.metadata.exitCode).toBe(0);
+		expect(page.stdout).toContain("more pages remain.");
+		expect(page.stderr).toMatch(/Next page: search .+\n$/u);
+		expect(page.stdout).toContain("Only the top 1,024 matches were searched.");
 	});
 
 	test("reports unknown indexed search cursor ids", async () => {
@@ -934,7 +1160,7 @@ describe("bash_run_command", () => {
 		const result = await run({ command: `search --path ${test_db_files_mount}/docs --limit 1 paged-token` });
 
 		expect(result.metadata.exitCode).toBe(0);
-		expect(result.stdout).toContain("Next page: search --path");
+		expect(result.stderr).toContain("Next page: search --path");
 		expect(result.stdout).not.toContain("No matches in this page; more pages exist.");
 		expect(runQuery).toHaveBeenCalledWith(
 			expect.anything(),
@@ -1122,17 +1348,20 @@ describe("bash_run_command", () => {
 			expect(removed.stderr).toContain(`unsupported option ${removedFlag}`);
 		}
 
-		// Recursive -c / -l / -v fall to single-file guidance, never indexed search.
-		for (const recursiveFlag of ["-c", "-l", "-v"]) {
+		// Recursive -c and -v fall to single-file guidance.
+		for (const recursiveFlag of ["-c", "-v"]) {
 			const recursive = await run({ command: `textgrep -R ${recursiveFlag} 'critical' ${folder}` });
 			expect(recursive.metadata.exitCode).toBe(2);
 			expect(recursive.stdout).toContain("textgrep regex runs over ONE app file");
 		}
 
 		// Recursive -F is rejected: indexed scans cannot do exact fixed-string matching.
-		const recursiveFixed = await run({ command: `textgrep -R -F 'critical' ${folder}` });
-		expect(recursiveFixed.metadata.exitCode).toBe(2);
-		expect(recursiveFixed.stderr).toContain("does not support exact fixed-string");
+		for (const flags of ["-R -F", "-R -l -F"]) {
+			const recursiveFixed = await run({ command: `textgrep ${flags} 'critical' ${folder}` });
+			expect(recursiveFixed.metadata.exitCode).toBe(2);
+			expect(recursiveFixed.stdout).toBe("");
+			expect(recursiveFixed.stderr).toContain("does not support exact fixed-string");
+		}
 
 		// None of the rejected/guidance forms above reached indexed full-text search.
 		expect(runQuery.mock.calls.some(([ref]) => function_name_of(ref) === "files_nodes:text_search_files")).toBe(false);
@@ -1503,14 +1732,49 @@ describe("bash_run_command", () => {
 		);
 	});
 
+	test.each(["grep -rl", "textgrep -R -l"])("%s lists indexed paths and exits 1 on an empty page", async (command) => {
+		const { run } = await create_bash_runner();
+		const folder = `${test_db_files_mount}/docs`;
+
+		const result = await run({ command: `${command} unique-token ${folder}` });
+		expect(result.stdout).toBe(`${folder}/readme.md\n`);
+		expect(result.stderr).toContain("uses indexed full-text search");
+		expect(result.metadata.exitCode).toBe(0);
+
+		const miss = await run({ command: `${command} nomatchtoken999 ${folder}` });
+		expect(miss.stdout).toBe("");
+		expect(miss.stderr).toContain("0 matches.");
+		expect(miss.metadata.exitCode).toBe(1);
+	});
+
+	test("recursive list continuations keep slash and dash terms at the workspace root", async () => {
+		const paths = Array.from({ length: 21 }, (_, i) => `/docs/list-${i}.md`);
+		const { run } = await create_bash_runner({
+			extraFiles: paths.map((path) => ({ path, content: "reference -flagpart/tokenpart\n" })),
+		});
+
+		for (const command of ["grep -rl", "textgrep -R -l"]) {
+			const first = await run({ command: `${command} -e '  -flagpart/tokenpart  ' ${test_db_files_mount}` });
+			expect(first.metadata.exitCode, first.stderr).toBe(0);
+			const continuation = first.stderr.match(/Next page: (search .+)\n$/u)?.[1];
+			if (continuation == null) throw new Error("expected a search continuation at the end of stderr");
+			const next = await run({ command: continuation });
+			expect(next.metadata.exitCode, next.stderr).toBe(0);
+			expect((first.stdout + next.stdout).trim().split("\n").sort()).toEqual(
+				paths.map((path) => `${test_db_files_mount}${path}`).sort(),
+			);
+		}
+	});
+
 	test("rejects grep -R -F over an app folder instead of routing to indexed search", async () => {
 		const { run, runQuery } = await create_bash_runner();
 
-		const result = await run({ command: `grep -R -F unique-token ${test_db_files_mount}/docs` });
-
-		expect(result.metadata.exitCode).toBe(2);
-		expect(result.stdout).toBe("");
-		expect(result.stderr).toContain("does not support exact fixed-string");
+		for (const flags of ["-R -F", "-R -l -F"]) {
+			const result = await run({ command: `grep ${flags} unique-token ${test_db_files_mount}/docs` });
+			expect(result.metadata.exitCode).toBe(2);
+			expect(result.stdout).toBe("");
+			expect(result.stderr).toContain("does not support exact fixed-string");
+		}
 		expect(runQuery.mock.calls.some(([ref]) => function_name_of(ref) === "files_nodes:text_search_files")).toBe(false);
 	});
 
@@ -1942,7 +2206,12 @@ describe("bash_run_command", () => {
 		expect(tmpGlob.stderr).not.toContain("app file glob patterns are not supported");
 		expect(appGlob.metadata.exitCode).not.toBe(0);
 		expect(appGlob.stderr).toContain("app file glob patterns are not supported");
-		expect(appGlob.stderr).toContain("find");
+		const hint = appGlob.stderr.match(/^Try: (.+)$/m)?.[1];
+		if (hint === undefined) throw new Error(appGlob.stderr);
+		const files = await run({ command: hint });
+		expect(files.stdout).toBe(`${test_db_files_mount}/docs/readme.md\n${test_db_files_mount}/docs/tutorial.md\n`);
+		expect(files.stderr).toBe("");
+		expect(files.metadata.exitCode).toBe(0);
 	});
 
 	test("renders app stat metadata without fake block counts", async () => {
@@ -2217,6 +2486,20 @@ describe("recursive reads stop at a locked folder", () => {
 		expect(result.stdout).toMatch(/docs\/ {2}\[error opening dir\]/u);
 		expect(result.stdout).not.toContain("readme.md");
 		expect(result.stdout).toContain("summary.md");
+	});
+
+	test("find -print -quit keeps denials before its match and stops before opening a matching folder", async () => {
+		const { runner } = await seed_locked_docs();
+
+		const files = await runner.run({ command: "find " + mount + " -type f -print -quit" });
+		expect(files.metadata.exitCode).toBe(1);
+		expect(files.stdout).toBe(mount + "/reports/summary.md\n");
+		expect(files.stderr).toBe("find: '" + mount + "/docs': Permission denied\n");
+
+		const folder = await runner.run({ command: "find " + mount + " -type d -print -quit" });
+		expect(folder.metadata.exitCode).toBe(0);
+		expect(folder.stdout).toBe(mount + "/docs/\n");
+		expect(folder.stderr).toBe("");
 	});
 
 	test("find -name does not return files under a locked folder", async () => {

@@ -6,6 +6,7 @@ import { r2_create_asset_key } from "./r2_assets.ts";
 import { test_create_saved_placement_fixture as fixture } from "../server/files-saved-placement.test-fixtures.ts";
 import { test_convex, test_create_saved_text_file, test_mocks_fill_db_with, test_spy_handler } from "./setup.test.ts";
 import type { Doc, Id } from "./_generated/dataModel.js";
+import type { ActionCtx } from "./_generated/server.js";
 import {
 	files_saved_placement_db_get_search_generation,
 	files_saved_placement_db_get_node,
@@ -21,6 +22,7 @@ import { files_sort_text_key } from "../shared/files-sort.ts";
 import { channels_notifications_db_get_authority_pins } from "../server/channels-notifications.ts";
 import { organizations_membership_lifetimes_db_ensure } from "./organizations_membership_lifetimes.ts";
 import { access_control_db_ensure_role_assignment } from "./access_control.ts";
+import { files_pending_overlay_list } from "../server/files-pending-overlay.ts";
 
 beforeEach(() => {
 	vi.useFakeTimers();
@@ -715,7 +717,7 @@ async function transfer_workspace() {
 	const move = async (
 		sourceId: Id<"files_nodes">,
 		targetParentId: Id<"files_nodes"> | "root",
-		isReady: () => Promise<boolean>,
+		isReady: (cohortId: Id<"files_move_cohorts">) => Promise<boolean>,
 	) => {
 		const started = await asUser.mutation(api.files_transfer.accept_input, {
 			membershipId: db.membershipId,
@@ -740,7 +742,7 @@ async function transfer_workspace() {
 			await t.mutation(internal.files_transfer.advance, { runId: started._yay.runId });
 		const cohortId = (await slot())?.cohortId;
 		if (!cohortId) throw new Error("The Move did not start a group");
-		for (let pass = 0; !(await isReady()); pass++) {
+		for (let pass = 0; !(await isReady(cohortId)); pass++) {
 			if (pass === 100) throw new Error("The Move did not reach the wanted step");
 			const cohort = (await t.run((ctx) => ctx.db.get("files_move_cohorts", cohortId)))!;
 			await t.mutation(internal.files_move_cohorts.advance, {
@@ -781,6 +783,59 @@ async function add_reader(w: Awaited<ReturnType<typeof transfer_workspace>>) {
 }
 
 describe("Move cohort and folder-wide jobs", () => {
+	test("direct child extension listings follow saved and draft places during a folder Move", async () => {
+		const w = await transfer_workspace();
+		const source = await w.folder("/source");
+		const dest = await w.folder("/dest");
+		await test_create_saved_text_file(w.t, { membershipId: w.db.membershipId, path: "/source/saved.md" });
+		await w.finish();
+		for (const path of ["/source/draft.md", "/source/other.txt"]) {
+			const draft = await w.t.mutation(internal.files_nodes.create_private_node_by_path, {
+				organizationId: w.db.organizationId,
+				workspaceId: w.db.workspaceId,
+				userId: w.db.userId,
+				path,
+				kind: "file",
+			});
+			expect(draft._nay).toBeUndefined();
+		}
+		const read = async (folderPath: string) => {
+			const result = await files_pending_overlay_list(
+				{ runQuery: w.t.query } as unknown as Pick<ActionCtx, "runQuery">,
+				{
+					organizationId: w.db.organizationId,
+					workspaceId: w.db.workspaceId,
+					visibilityUserId: w.db.userId,
+					subject: { kind: "user", userId: w.db.userId, plugin: null },
+					overlayUserId: w.db.userId,
+					folderPath,
+					mode: "children",
+					kind: "file",
+					lowercaseExtension: "md",
+					orderBy: "name",
+					order: "asc",
+					numItems: 10,
+					cursor: null,
+				},
+			);
+			if (result._nay) throw new Error(result._nay.message);
+			return result._yay.items.map((row) => row.path);
+		};
+		expect(await read("/source")).toEqual(["/source/draft.md", "/source/saved.md"]);
+
+		const cohortId = await w.move(source, dest, (id) =>
+			w.t.run(async (ctx) => (await ctx.db.get("files_move_cohorts", id))?.phase === "published"),
+		);
+		const movedDrafts = await w.t.run((ctx) =>
+			ctx.db
+				.query("files_pending_places")
+				.withIndex("by_move_view", (q) => q.eq("moveView.cohortId", cohortId).eq("moveView.view", "after"))
+				.collect(),
+		);
+		expect(movedDrafts.map((place) => place.name)).toContain("draft.md");
+		expect(await read("/dest/source")).toEqual(["/dest/source/draft.md", "/dest/source/saved.md"]);
+	});
+
 	test("a Move into a restricted folder rechecks the moved file's comments after publication", async () => {
 		const w = await transfer_workspace();
 		// The raw membership fixture has no lifetime yet. Intake must not create that authority fact here.

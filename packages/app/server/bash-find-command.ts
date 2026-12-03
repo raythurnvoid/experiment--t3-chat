@@ -15,6 +15,7 @@ import {
 	bash_create_glob_syntax_unsupported_message,
 	bash_cursor_id_create,
 	bash_cursor_id_resolve,
+	bash_get_db_file_byte_size,
 	bash_GLOB_METACHARACTER_REGEX,
 	bash_HOME,
 	bash_is_path_under_current_workspace_path,
@@ -71,7 +72,8 @@ const BUILTIN_OPTIONS_WITH_VALUES = new Set([
 ]);
 
 const FIND_USAGE =
-	"Usage: find [PATH] [--prefix PREFIX] [-maxdepth N] [-mindepth N] [-type f|d] [-name QUERY|-iname QUERY|--extension EXT|--path-query QUERY (/.plugins and /.mounts only)] [-mmin [+-]N] [-mtime [+-]N] [--limit N] [--cursor CURSOR]\n" +
+	"Usage: find [PATH] [--prefix PREFIX] [-maxdepth N] [-mindepth N] [-type f|d] [-name QUERY|-iname QUERY|--extension EXT|--path-query QUERY (/.plugins and /.mounts only)] [-mmin [+-]N] [-mtime [+-]N] [-print [-quit] | -printf FORMAT] [--limit N] [--cursor CURSOR]\n" +
+	"-printf formats the current page with %p (path), %s (bytes), %T@ (update time in seconds), %y (f or d), %% and the escapes \\n, \\t, \\\\, \\0. Unknown values print as ?. -print -quit stops at the first match. --content-type cannot be combined with -printf or -quit.\n" +
 	"With -mmin or -mtime, results come grouped by restricted folder, newest first in each group. Under a folder you open only by Add people, the first group goes folder by folder; with only +N under part of a restricted folder, it is in path order. Pipe to sort for path order.\n";
 
 /**
@@ -182,6 +184,7 @@ function parse_args(args: string[]) {
 	let limitValue: string | undefined;
 	let cursor: string | null = null;
 	let unsupportedDbFilesPredicate: string | null = null;
+	let nextPage = false;
 	let unsupportedRegexPathQuery: string | undefined;
 	let maxDepthValue: string | undefined;
 	let minDepthValue: string | undefined;
@@ -191,6 +194,8 @@ function parse_args(args: string[]) {
 	let pathQuery: string | undefined;
 	let extension: string | undefined;
 	let contentType: string | undefined;
+	let format: string | undefined;
+	const actions: Array<"-print" | "-printf" | "-quit"> = [];
 	const times: Array<{ flag: "-mmin" | "-mtime"; value: string }> = [];
 
 	for (let index = 0; index < args.length; index++) {
@@ -252,8 +257,14 @@ function parse_args(args: string[]) {
 			index++;
 			continue;
 		}
-		if (arg === "-print") {
-			// Printing is already the default action; accept it as a no-op for compatibility.
+		if (arg === "-print" || arg === "-quit" || arg === "-printf") {
+			actions.push(arg);
+			if (arg === "-printf") {
+				const value = bash_read_option_value("find", args, index, arg);
+				if (value._nay) return value;
+				format = value._yay.value;
+				index++;
+			}
 			continue;
 		}
 		if (arg === "-type" || arg === "--type") {
@@ -315,6 +326,7 @@ function parse_args(args: string[]) {
 			continue;
 		}
 		if (arg.startsWith("-") || arg === "!" || arg === "(" || arg === ")") {
+			if (arg === "--next-page") nextPage = true;
 			unsupportedDbFilesPredicate ??= arg;
 
 			if (arg === "-regex" || arg === "-iregex") {
@@ -502,12 +514,14 @@ function parse_args(args: string[]) {
 			minDepth !== null ||
 			normalizedExtension !== undefined ||
 			normalizedPathQuery !== undefined ||
+			format !== undefined ||
+			actions.includes("-quit") ||
 			unsupportedDbFilesPredicate !== null)
 	)
 		return Result({
 			_nay: {
 				message:
-					"find: --content-type cannot be combined with name, path, extension, prefix, depth, or other predicates",
+					"find: --content-type cannot be combined with name, path, extension, prefix, depth, -printf, -quit, or other predicates",
 			},
 		});
 
@@ -519,6 +533,7 @@ function parse_args(args: string[]) {
 			limitNote: limit._yay.note,
 			cursor,
 			unsupportedDbFilesPredicate,
+			nextPage,
 			unsupportedRegexPathQuery,
 			maxDepth,
 			minDepth,
@@ -528,6 +543,8 @@ function parse_args(args: string[]) {
 			pathQuery: pathQuery == null ? undefined : normalizedPathQuery,
 			extension: normalizedExtension,
 			contentType,
+			format,
+			actions,
 			times,
 		} as const,
 	});
@@ -590,19 +607,14 @@ function prefix_to_shell_path(args: { commandCtx: CommandContext; dbFilesRoots: 
 }
 
 /**
- * Map `-mindepth/-maxdepth` to the depth shapes of one listing whose root row sits at depth `shift`
- * (0 for an app folder, 1 for a plugin under `/.plugins`, 1 or 2 for a mount under `/.mounts`): the
- * root row only, the root row and its direct children, or the whole subtree. Each shape is one index
- * range; other depths would need a scan, so they are refused with a hint. A folder's `-maxdepth 2` and
- * more with no file filter take the depth walk instead (`files_pending_overlay_list_levels`).
- *
- * `_yay` is null when no row of this listing is at those depths.
- */
-/**
  * GNU find prints a folder it cannot open, then this line, and exits 1 at the end.
  */
-function denied_lines(denied: readonly string[] | undefined, render: (path: string) => string) {
-	return (denied ?? []).map((path) => `find: '${render(path)}': Permission denied\n`).join("");
+function denied_lines(denied: readonly string[] | undefined, render: (path: string) => string, stoppedAt?: string) {
+	// A one-row quit page may report a denial for opening the folder it just matched.
+	return (denied ?? [])
+		.filter((path) => path !== stoppedAt)
+		.map((path) => `find: '${render(path)}': Permission denied\n`)
+		.join("");
 }
 
 /**
@@ -610,9 +622,17 @@ function denied_lines(denied: readonly string[] | undefined, render: (path: stri
  * lines on stderr. Then a pipe such as `find ... | wc -l` reads only paths, like real find. The
  * agent still sees the stderr lines, because the shell keeps the stderr of every pipeline stage.
  */
-function find_output(args: { paths: string[]; limitNote: string | null; notes: string[]; denied: string }) {
+function find_output(args: {
+	paths: string[];
+	limitNote: string | null;
+	notes: readonly string[];
+	denied: string;
+	formatted?: boolean;
+	quit?: boolean;
+}) {
+	const paths = args.quit ? args.paths.slice(0, 1) : args.paths;
 	return {
-		stdout: args.paths.length > 0 ? `${args.paths.join("\n")}\n` : "",
+		stdout: args.formatted ? paths.join("") : paths.length > 0 ? `${paths.join("\n")}\n` : "",
 		stderr: `${[args.limitNote ?? [], args.notes]
 			.flat()
 			.map((note) => `${note}\n`)
@@ -621,6 +641,48 @@ function find_output(args: { paths: string[]; limitNote: string | null; notes: s
 	};
 }
 
+type FindRow = { path: string; kind: "file" | "folder"; updatedAt: number | null; size: number | null };
+
+function render_row(parts: string[] | undefined, row: FindRow, render: (path: string) => string) {
+	const path = render(row.path) + (row.kind === "folder" ? "/" : "");
+	if (parts === undefined) return path;
+	return parts
+		.map((part) => {
+			switch (part) {
+				case "%p":
+					return path;
+				case "%s":
+					return row.kind === "folder" || row.size === null ? "?" : String(row.size);
+				case "%T@":
+					return row.updatedAt === null ? "?" : (row.updatedAt / 1000).toFixed(3) + "0000000";
+				case "%y":
+					return row.kind === "file" ? "f" : "d";
+				case "%%":
+					return "%";
+				case "\\n":
+					return "\n";
+				case "\\t":
+					return "\t";
+				case "\\\\":
+					return "\\";
+				case "\\0":
+					return "\0";
+				default:
+					return part;
+			}
+		})
+		.join("");
+}
+
+/**
+ * Map `-mindepth/-maxdepth` to the depth shapes of one listing whose root row sits at depth `shift`
+ * (0 for an app folder, 1 for a plugin under `/.plugins`, 1 or 2 for a mount under `/.mounts`): the
+ * root row only, the root row and its direct children, or the whole subtree. Each shape is one index
+ * range; other depths would need a scan, so they are refused with a hint. A folder's `-maxdepth 2` and
+ * more with no file filter take the depth walk instead (`files_pending_overlay_list_levels`).
+ *
+ * `_yay` is null when no row of this listing is at those depths.
+ */
 function map_find_depth(args: { minDepth: number | null; maxDepth: number | null; shift: number }) {
 	const { minDepth, maxDepth, shift } = args;
 	if ((maxDepth !== null && maxDepth > shift + 1) || (minDepth !== null && minDepth > shift + 1)) {
@@ -717,6 +779,8 @@ function build_continuation(args: {
 		continuationParts.push("--content-type", bash_shell_arg_quote(args.parsed.contentType));
 	}
 	for (const time of args.parsed.times) continuationParts.push(time.flag, time.value);
+	if (args.parsed.format !== undefined) continuationParts.push("-printf", bash_shell_arg_quote(args.parsed.format));
+	if (args.parsed.actions.includes("-quit")) continuationParts.push("-print", "-quit");
 	continuationParts.push("--limit", String(args.parsed.limit), "--cursor", bash_shell_arg_quote(args.cursor));
 	return continuationParts.join(" ");
 }
@@ -737,15 +801,12 @@ export async function bash_find_type_prepare(args: {
 	});
 	if (parsed._nay) return failure(parsed._nay.message);
 	const options = parsed._yay;
+	if (options.contentType === undefined) return null;
 	// With a time test the time read drives the listing, and the type is checked after it.
 	if (options.times.length > 0) return null;
 	const shellPath = bash_resolve_path(args.cwd, options.path ?? args.cwd);
 	const pathResolution = bash_resolve_db_files_shell_path(shellPath, args.dbFilesRoots);
-	if (
-		options.contentType === undefined ||
-		pathResolution.dbFilesPath === null ||
-		pathResolution.kind === "outside_db_files"
-	)
+	if (pathResolution.dbFilesPath === null || pathResolution.kind === "outside_db_files")
 		return failure(
 			"find: --content-type needs one workspace, plugin, or mount folder. It is not supported on /tmp or a root spanning several mounts.",
 		);
@@ -879,7 +940,7 @@ export function bash_find_command_create(ctx: ActionCtx, dbFilesRoots: bash_DbFi
 		}
 		// AI agents commonly hallucinate `--next-page`; reject it after parse
 		// validation so malformed real options still report their normal errors.
-		if (args.includes("--next-page")) {
+		if (parsed._yay.nextPage) {
 			return {
 				stdout: "",
 				stderr:
@@ -907,6 +968,60 @@ export function bash_find_command_create(ctx: ActionCtx, dbFilesRoots: bash_DbFi
 			builtinOperand: parsed._yay.path ?? ".",
 		};
 
+		// Keep native find actions on scratch paths.
+		if (parsed._yay.prefix == null && pathResolution.kind === "outside_db_files") {
+			return await bash_delegate_builtin_command({
+				command: "find",
+				args: bash_command_build_builtin_delegation_args(args, [target.builtinOperand], {
+					optionsWithValues: BUILTIN_OPTIONS_WITH_VALUES,
+					pathsPosition: "beforeOptions",
+				}),
+				commandCtx,
+			});
+		}
+
+		const findArgs = parsed._yay;
+		const { actions, format } = findArgs;
+		const quit = actions.includes("-quit");
+		const parts = format === undefined ? undefined : (format.match(/%T@|%[\s\S]?|\\[\s\S]?|[^%\\]+/gu) ?? []);
+		const unsupportedPart = parts?.find((part) => /^[%\\]/u.test(part) && !/^(?:%[psy%]|%T@|\\[nt\\0])$/u.test(part));
+		const actionError =
+			quit && actions.join(" ") !== "-print -quit"
+				? "find: use -print -quit to print the first match"
+				: format !== undefined && actions.length !== 1
+					? "find: use -printf once and without other output actions"
+					: unsupportedPart === undefined
+						? null
+						: "find: -printf: unsupported format part " + bash_shell_arg_quote(unsupportedPart);
+		if (actionError !== null) {
+			return { stdout: "", stderr: actionError + "\n" + FIND_USAGE, exitCode: bash_COMMAND_EXIT_USAGE };
+		}
+		// With one row, denials for other paths belong before the match.
+		const pageSize = quit ? 1 : bash_clamp_listing_page_limit(parsed._yay.limit);
+		const outputOptions = { limitNote: parsed._yay.limitNote, formatted: parts !== undefined, quit };
+
+		async function page_notes(
+			page: { isDone: boolean; continueCursor: string | null },
+			matches: number,
+			options: { prefix?: string; now?: number; notes?: readonly string[] } = {},
+		) {
+			const notes = options.notes ?? [];
+			if (page.isDone || page.continueCursor == null || (quit && matches > 0)) {
+				return matches === 0 ? ["0 matches.", ...notes] : notes;
+			}
+			const cursor =
+				options.now === undefined
+					? page.continueCursor
+					: JSON.stringify({ now: options.now, cursor: page.continueCursor });
+			const next = build_continuation({
+				parsed: findArgs,
+				target: target.absoluteShellPath,
+				prefix: options.prefix ?? null,
+				cursor: await bash_cursor_id_create(ctx, dbFilesRoots.app.fs.ctxData.userId, cursor),
+			});
+			return [...notes, next];
+		}
+
 		// The `/.plugins` root spans one indexed tree per installed plugin. Fan out one
 		// indexed query per plugin, in name order, under a composite cursor.
 		if (parsed._yay.prefix == null && pathResolution.kind === "plugins_root") {
@@ -923,7 +1038,7 @@ export function bash_find_command_create(ctx: ActionCtx, dbFilesRoots: bash_DbFi
 					stdout: "",
 					stderr:
 						`find: unsupported predicate ${parsed._yay.unsupportedDbFilesPredicate} for db-files paths under ${bash_APP_MOUNT_PATH} or /.mounts\n` +
-						"GNU find extensions like -printf, -newer, -exec, -ok, and -delete are not available there; omit them and use -name QUERY, --path-query QUERY, -type f|d, -maxdepth N, or -mindepth N instead.\n" +
+						"GNU find extensions like -newer, -exec, -ok, and -delete are not available there; omit them and use -name QUERY, --path-query QUERY, -type f|d, -maxdepth N, or -mindepth N instead.\n" +
 						FIND_USAGE,
 					exitCode: bash_COMMAND_EXIT_USAGE,
 				};
@@ -1002,7 +1117,7 @@ export function bash_find_command_create(ctx: ActionCtx, dbFilesRoots: bash_DbFi
 				command: "find",
 				plugins: dbFilesRoots.plugins,
 				cursor: pluginsCursor,
-				limit: bash_clamp_listing_page_limit(parsed._yay.limit),
+				limit: pageSize,
 				runPage: async (pageArgs) => {
 					if (pathQuery != null) {
 						const pageResult = (await ctx.runQuery(internal.files_nodes.search_paths, {
@@ -1024,6 +1139,8 @@ export function bash_find_command_create(ctx: ActionCtx, dbFilesRoots: bash_DbFi
 							items: pageResult.items.map((item) => ({
 								path: bash_plugins_fan_out_db_files_path(pageArgs.mount, item.path),
 								kind: item.kind,
+								updatedAt: item.updatedAt,
+								size: item.contentByteSize,
 							})),
 							continueCursor: pageResult.continueCursor,
 							isDone: pageResult.isDone,
@@ -1051,6 +1168,8 @@ export function bash_find_command_create(ctx: ActionCtx, dbFilesRoots: bash_DbFi
 						items: pageResult.page.map((item) => ({
 							path: bash_plugins_fan_out_db_files_path(pageArgs.mount, item.path),
 							kind: item.kind,
+							updatedAt: item.updatedAt,
+							size: item.contentByteSize,
 						})),
 						continueCursor: pageResult.continueCursor,
 						isDone: pageResult.isDone,
@@ -1066,24 +1185,9 @@ export function bash_find_command_create(ctx: ActionCtx, dbFilesRoots: bash_DbFi
 				};
 			}
 
-			const paths = fanOut._yay.items.map(
-				(item) => `${pathResolution.renderShellPath(item.path)}${item.kind === "folder" ? "/" : ""}`,
-			);
-			const notes: string[] = [];
-			if (!fanOut._yay.isDone && fanOut._yay.continueCursor != null) {
-				notes.push(
-					build_continuation({
-						parsed: parsed._yay,
-						target: target.absoluteShellPath,
-						prefix: null,
-						cursor: await bash_cursor_id_create(ctx, dbFilesRoots.app.fs.ctxData.userId, fanOut._yay.continueCursor),
-					}),
-				);
-			} else if (paths.length === 0) {
-				notes.push("0 matches.");
-			}
-
-			return find_output({ paths, limitNote: parsed._yay.limitNote, notes, denied: "" });
+			const paths = fanOut._yay.items.map((item) => render_row(parts, item, pathResolution.renderShellPath));
+			const notes = await page_notes(fanOut._yay, paths.length);
+			return find_output({ ...outputOptions, paths, notes, denied: "" });
 		}
 
 		// Root and group listings share a cursor over their pinned leaves.
@@ -1103,7 +1207,7 @@ export function bash_find_command_create(ctx: ActionCtx, dbFilesRoots: bash_DbFi
 					stdout: "",
 					stderr:
 						`find: unsupported predicate ${parsed._yay.unsupportedDbFilesPredicate} for db-files paths under ${bash_APP_MOUNT_PATH} or /.mounts\n` +
-						"GNU find extensions like -printf, -newer, -exec, -ok, and -delete are not available there; omit them and use -name QUERY, --path-query QUERY, -type f|d, -maxdepth N, or -mindepth N instead.\n" +
+						"GNU find extensions like -newer, -exec, -ok, and -delete are not available there; omit them and use -name QUERY, --path-query QUERY, -type f|d, -maxdepth N, or -mindepth N instead.\n" +
 						FIND_USAGE,
 					exitCode: bash_COMMAND_EXIT_USAGE,
 				};
@@ -1173,7 +1277,7 @@ export function bash_find_command_create(ctx: ActionCtx, dbFilesRoots: bash_DbFi
 				mountsCursor = resolvedCursor._yay;
 			}
 
-			const fanOut = await bash_external_mounts_fan_out_paginate<{ path: string; kind: "folder" | "file" }>({
+			const fanOut = await bash_external_mounts_fan_out_paginate<FindRow>({
 				command: "find",
 				externalMounts: dbFilesRoots.externalMounts,
 				basePath: pathResolution.basePath,
@@ -1183,10 +1287,10 @@ export function bash_find_command_create(ctx: ActionCtx, dbFilesRoots: bash_DbFi
 					(parsed._yay.minDepth == null || parsed._yay.minDepth <= 1) &&
 					(parsed._yay.maxDepth == null || parsed._yay.maxDepth >= 1) &&
 					(pathQuery == null || mountName.toLowerCase().includes(pathQuery.toLowerCase()))
-						? [{ path: `/${mountName}`, kind: "folder" as const }]
+						? [{ path: `/${mountName}`, kind: "folder", updatedAt: null, size: null }]
 						: [],
 				cursor: mountsCursor,
-				limit: bash_clamp_listing_page_limit(parsed._yay.limit),
+				limit: pageSize,
 				runPage: async (pageArgs) => {
 					const depth = mount_depth(pageArgs.mount)._yay;
 					if (!depth) return { items: [], continueCursor: "", isDone: true };
@@ -1215,6 +1319,8 @@ export function bash_find_command_create(ctx: ActionCtx, dbFilesRoots: bash_DbFi
 									basePath: pathResolution.basePath,
 								}),
 								kind: item.kind,
+								updatedAt: item.updatedAt,
+								size: item.contentByteSize,
 							})),
 							continueCursor: pageResult.continueCursor,
 							isDone: pageResult.isDone,
@@ -1247,6 +1353,8 @@ export function bash_find_command_create(ctx: ActionCtx, dbFilesRoots: bash_DbFi
 								basePath: pathResolution.basePath,
 							}),
 							kind: item.kind,
+							updatedAt: item.updatedAt,
+							size: item.contentByteSize,
 						})),
 						continueCursor: pageResult.continueCursor,
 						isDone: pageResult.isDone,
@@ -1262,37 +1370,11 @@ export function bash_find_command_create(ctx: ActionCtx, dbFilesRoots: bash_DbFi
 				};
 			}
 
-			const paths = fanOut._yay.items.map(
-				(item) => `${pathResolution.renderShellPath(item.path)}${item.kind === "folder" ? "/" : ""}`,
-			);
-			const notes: string[] = [];
-			if (!fanOut._yay.isDone && fanOut._yay.continueCursor != null) {
-				notes.push(
-					build_continuation({
-						parsed: parsed._yay,
-						target: target.absoluteShellPath,
-						prefix: null,
-						cursor: await bash_cursor_id_create(ctx, dbFilesRoots.app.fs.ctxData.userId, fanOut._yay.continueCursor),
-					}),
-				);
-			} else if (paths.length === 0) {
-				notes.push("0 matches.");
-			}
-
-			return find_output({ paths, limitNote: parsed._yay.limitNote, notes, denied: "" });
+			const paths = fanOut._yay.items.map((item) => render_row(parts, item, pathResolution.renderShellPath));
+			const notes = await page_notes(fanOut._yay, paths.length);
+			return find_output({ ...outputOptions, paths, notes, denied: "" });
 		}
 
-		// Non-app targets belong to Just Bash's built-in find unless the caller requested app-file prefix search.
-		if (parsed._yay.prefix == null && pathResolution.kind === "outside_db_files") {
-			return await bash_delegate_builtin_command({
-				command: "find",
-				args: bash_command_build_builtin_delegation_args(args, [target.builtinOperand], {
-					optionsWithValues: BUILTIN_OPTIONS_WITH_VALUES,
-					pathsPosition: "beforeOptions",
-				}),
-				commandCtx,
-			});
-		}
 		// App files only support predicates that can be implemented with indexed db queries.
 		if (parsed._yay.unsupportedDbFilesPredicate != null) {
 			const regexPredicateHint =
@@ -1318,7 +1400,7 @@ export function bash_find_command_create(ctx: ActionCtx, dbFilesRoots: bash_DbFi
 					regexPredicateHint +
 					regexPathQueryRetry +
 					// App files refuse --path-query, so only plugins and mounts suggest it.
-					`GNU find extensions like -printf, -newer, -exec, -ok, and -delete are not available there; omit them and use -name QUERY, ${pathResolution.kind === "app" ? "" : "--path-query QUERY, "}-type f|d, -maxdepth N, or -mindepth N instead.\n` +
+					`GNU find extensions like -newer, -exec, -ok, and -delete are not available there; omit them and use -name QUERY, ${pathResolution.kind === "app" ? "" : "--path-query QUERY, "}-type f|d, -maxdepth N, or -mindepth N instead.\n` +
 					FIND_USAGE,
 				exitCode: bash_COMMAND_EXIT_USAGE,
 			};
@@ -1415,7 +1497,7 @@ export function bash_find_command_create(ctx: ActionCtx, dbFilesRoots: bash_DbFi
 				mode: "subtree",
 				order: "asc",
 				overlayUserId: prefixResolution.fs.overlayUserId,
-				numItems: bash_clamp_listing_page_limit(parsed._yay.limit),
+				numItems: pageSize,
 				cursor,
 				...(parsed._yay.type === "f"
 					? { kind: "file" as const }
@@ -1426,25 +1508,17 @@ export function bash_find_command_create(ctx: ActionCtx, dbFilesRoots: bash_DbFi
 
 			if (result._nay)
 				return { stdout: "", stderr: `find: ${result._nay.message}\n`, exitCode: bash_COMMAND_EXIT_FAILURE };
-			const paths = result._yay.items.map(
-				(item) => `${prefixResolution.renderShellPath(item.path)}${item.kind === "folder" ? "/" : ""}`,
-			);
-			const notes: string[] = [];
-			if (!result._yay.isDone && result._yay.continueCursor != null) {
-				notes.push(
-					build_continuation({
-						parsed: parsed._yay,
-						target: null,
-						prefix: prefixResolution.renderShellPath(prefixFolderPath),
-						cursor: await bash_cursor_id_create(ctx, dbFilesRoots.app.fs.ctxData.userId, result._yay.continueCursor),
-					}),
-				);
-			} else if (paths.length === 0) {
-				notes.push("0 matches.");
-			}
+			const paths = result._yay.items.map((item) => render_row(parts, item, prefixResolution.renderShellPath));
+			const notes = await page_notes(result._yay, paths.length, {
+				prefix: prefixResolution.renderShellPath(prefixFolderPath),
+			});
 
-			const denied = denied_lines(result._yay.denied, prefixResolution.renderShellPath);
-			return find_output({ paths, limitNote: parsed._yay.limitNote, notes, denied });
+			const denied = denied_lines(
+				result._yay.denied,
+				prefixResolution.renderShellPath,
+				quit ? result._yay.items[0]?.path : undefined,
+			);
+			return find_output({ ...outputOptions, paths, notes, denied });
 		}
 
 		// App-file find does not expand shell globs; path search flags handle search.
@@ -1599,12 +1673,20 @@ export function bash_find_command_create(ctx: ActionCtx, dbFilesRoots: bash_DbFi
 				in_window(entry.updatedAt) &&
 				(!typePrefix ||
 					files_content_type_index_fields(entry.contentType ?? null)[typePrefix.field] === typePrefix.value);
-			return find_output({
-				paths: cursor == null && matches ? [pathResolution.renderShellPath(target.dbFilesPath)] : [],
-				limitNote: parsed._yay.limitNote,
-				notes: cursor == null && matches ? [] : ["0 matches."],
-				denied: "",
-			});
+			const paths: string[] = [];
+			if (cursor == null && matches) {
+				const size = parts?.some((part) => part === "%s")
+					? await bash_get_db_file_byte_size({ ctx, ctxData: pathResolution.ctxData, dbFilesDoc: entry })
+					: null;
+				paths.push(
+					render_row(
+						parts,
+						{ path: target.dbFilesPath, kind: entry.kind, updatedAt: entry.updatedAt, size },
+						pathResolution.renderShellPath,
+					),
+				);
+			}
+			return find_output({ ...outputOptions, paths, notes: paths.length ? [] : ["0 matches."], denied: "" });
 		}
 
 		// `-maxdepth 2` and more open one folder at a time through the children listing, like `tree -L`, so
@@ -1635,6 +1717,29 @@ export function bash_find_command_create(ctx: ActionCtx, dbFilesRoots: bash_DbFi
 				stderr: `${depth._nay.message}\n${FIND_USAGE}`,
 				exitCode: bash_COMMAND_EXIT_USAGE,
 			};
+		// The listing holds only descendants. A matching start folder comes first.
+		const startFolder =
+			cursor == null &&
+			entry?.kind === "folder" &&
+			parsed._yay.type !== "f" &&
+			parsed._yay.extension == null &&
+			!typePrefix &&
+			in_window(entry.updatedAt) &&
+			(parsed._yay.minDepth == null || parsed._yay.minDepth === 0) &&
+			(pathQuery == null
+				? levels || depth?._yay != null
+				: pathScan
+					? parsed._yay.maxDepth !== 1 && entry.path.toLowerCase().includes(pathQuery.toLowerCase())
+					: name_words_match(entry.name, pathQuery))
+				? render_row(
+						parts,
+						{ path: entry.path, kind: entry.kind, updatedAt: entry.updatedAt, size: null },
+						pathResolution.renderShellPath,
+					)
+				: null;
+		if (quit && startFolder !== null)
+			return find_output({ ...outputOptions, paths: [startFolder], notes: [], denied: "" });
+
 		const listArgs = {
 			agentSource: pathResolution.ctxData.agentSource,
 			organizationId: pathResolution.ctxData.organizationId,
@@ -1643,7 +1748,7 @@ export function bash_find_command_create(ctx: ActionCtx, dbFilesRoots: bash_DbFi
 			subject: { kind: "user" as const, userId: pathResolution.ctxData.userId, plugin: null },
 			overlayUserId: pathResolution.fs.overlayUserId,
 			folderPath: target.dbFilesPath,
-			numItems: bash_clamp_listing_page_limit(parsed._yay.limit),
+			numItems: pageSize,
 			cursor,
 			...(parsed._yay.type === "f" || parsed._yay.extension != null
 				? { kind: "file" as const }
@@ -1690,58 +1795,27 @@ export function bash_find_command_create(ctx: ActionCtx, dbFilesRoots: bash_DbFi
 						: `find: ${result._nay.message}\n`,
 				exitCode: bash_COMMAND_EXIT_FAILURE,
 			};
-		const lines = result._yay.items
-			.filter(
-				(item) =>
-					!window ||
-					((pathQuery === undefined || name_words_match(item.name, pathQuery)) &&
-						// Like the type index, a type search lists only files the caller can open.
-						(!typePrefix ||
-							(!item.locked &&
-								files_content_type_index_fields(item.contentType)[typePrefix.field] === typePrefix.value))),
-			)
-			.map((item) => `${pathResolution.renderShellPath(item.path)}${item.kind === "folder" ? "/" : ""}`);
+		const rows = result._yay.items.filter(
+			(item) =>
+				!window ||
+				((pathQuery === undefined || name_words_match(item.name, pathQuery)) &&
+					// Like the type index, a type search lists only files the caller can open.
+					(!typePrefix ||
+						(!item.locked &&
+							files_content_type_index_fields(item.contentType)[typePrefix.field] === typePrefix.value))),
+		);
+		const paths = rows.map((item) => render_row(parts, item, pathResolution.renderShellPath));
+		if (startFolder !== null) paths.unshift(startFolder);
 		const denied = denied_lines(
 			"denied" in result._yay ? result._yay.denied : undefined,
 			pathResolution.renderShellPath,
+			quit ? rows[0]?.path : undefined,
 		);
-		// find includes the starting folder at depth zero. The shared list returns its descendants. A
-		// search prints it when it matches too: by path for the scan, and for name search when every
-		// query word starts a word of its name.
-		if (
-			cursor == null &&
-			entry?.kind === "folder" &&
-			parsed._yay.type !== "f" &&
-			parsed._yay.extension == null &&
-			!typePrefix &&
-			in_window(entry.updatedAt) &&
-			(parsed._yay.minDepth == null || parsed._yay.minDepth === 0) &&
-			(pathQuery == null
-				? levels || depth?._yay != null
-				: pathScan
-					? parsed._yay.maxDepth !== 1 && entry.path.toLowerCase().includes(pathQuery.toLowerCase())
-					: name_words_match(entry.name, pathQuery))
-		) {
-			lines.unshift(`${pathResolution.renderShellPath(entry.path)}/`);
-		}
 		// Name search gaps: moved-in folders too deep to search, or a search that hit 1,024 rows.
-		const notes = [...(searched?._yay?.notes ?? [])];
-		if (!result._yay.isDone && result._yay.continueCursor != null) {
-			notes.push(
-				build_continuation({
-					parsed: parsed._yay,
-					target: target.absoluteShellPath,
-					prefix: null,
-					cursor: await bash_cursor_id_create(
-						ctx,
-						dbFilesRoots.app.fs.ctxData.userId,
-						window ? JSON.stringify({ now, cursor: result._yay.continueCursor }) : result._yay.continueCursor,
-					),
-				}),
-			);
-		} else if (lines.length === 0) {
-			notes.unshift("0 matches.");
-		}
-		return find_output({ paths: lines, limitNote: parsed._yay.limitNote, notes, denied });
+		const notes = await page_notes(result._yay, paths.length, {
+			now: window ? now : undefined,
+			notes: searched?._yay?.notes,
+		});
+		return find_output({ ...outputOptions, paths, notes, denied });
 	});
 }

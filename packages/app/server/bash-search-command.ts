@@ -4,7 +4,6 @@ import { Result } from "common/errors-as-values-utils.ts";
 import { files_chunk_BITMASK_FLAGS, files_chunk_has_bitmask_flag } from "./files-markdown-chunking-mastra.ts";
 import {
 	bash_clamp_listing_page_limit,
-	bash_cursor_id_create,
 	bash_cursor_id_resolve,
 	bash_is_path_under_current_workspace_path,
 	bash_is_path_under_read_only_mounts,
@@ -20,6 +19,7 @@ import {
 	bash_search_command_exact_query_filter,
 	bash_search_command_exact_query_note,
 	bash_search_command_exact_query_summary,
+	bash_search_command_list_output,
 	bash_resolve_db_files_shell_path,
 	bash_text_search_files,
 	bash_COMMAND_EXIT_FAILURE,
@@ -33,17 +33,18 @@ function parse_args(args: string[], options: { currentWorkspacePath: string; cwd
 	let limitValue: string | undefined;
 	let cursor: string | null = null;
 	let pathValue: string | undefined;
+	let listOnly = false;
 	const queryParts: string[] = [];
-	let optionsEnded = false;
+	let optionsEndIndex: number | undefined;
 
 	for (let index = 0; index < args.length; index++) {
 		const arg = args[index];
-		if (optionsEnded) {
+		if (optionsEndIndex != null) {
 			queryParts.push(arg);
 			continue;
 		}
 		if (arg === "--") {
-			optionsEnded = true;
+			optionsEndIndex = queryParts.length;
 			continue;
 		}
 		if (arg === "--code" || arg === "--table" || arg === "--no-code") {
@@ -88,6 +89,10 @@ function parse_args(args: string[], options: { currentWorkspacePath: string; cwd
 			pathValue = arg.slice("--path=".length).trim();
 			continue;
 		}
+		if (arg === "-l" || arg === "--files-with-matches") {
+			listOnly = true;
+			continue;
+		}
 		if (arg.startsWith("--") || (arg.startsWith("-") && arg !== "-")) {
 			return Result({ _nay: { message: `search: unsupported option ${arg}` } });
 		}
@@ -106,17 +111,18 @@ function parse_args(args: string[], options: { currentWorkspacePath: string; cwd
 		});
 	}
 
-	// A positional path is almost always a mistaken scope filter; point to --path instead of
-	// silently folding it into the text query.
-	const pathOperand = queryParts.find(
-		(arg) =>
-			arg.includes("/") ||
-			arg.startsWith("~") ||
-			arg === "." ||
-			arg === ".." ||
-			bash_is_path_under_current_workspace_path(options.currentWorkspacePath, bash_normalize_path(arg)) ||
-			bash_is_path_under_read_only_mounts(bash_normalize_path(arg)),
-	);
+	// Point mistaken scope operands to --path. Terms after -- can contain path characters.
+	const pathOperand = queryParts
+		.slice(0, optionsEndIndex)
+		.find(
+			(arg) =>
+				arg.includes("/") ||
+				arg.startsWith("~") ||
+				arg === "." ||
+				arg === ".." ||
+				bash_is_path_under_current_workspace_path(options.currentWorkspacePath, bash_normalize_path(arg)) ||
+				bash_is_path_under_read_only_mounts(bash_normalize_path(arg)),
+		);
 	if (pathOperand != null) {
 		return Result({
 			_nay: {
@@ -144,6 +150,7 @@ function parse_args(args: string[], options: { currentWorkspacePath: string; cwd
 			limitNote: limit._yay.note,
 			cursor,
 			pathShell,
+			listOnly,
 		},
 	});
 }
@@ -157,7 +164,9 @@ export function bash_search_command_create(ctx: ActionCtx, dbFilesRoots: bash_Db
 		if (parsed._nay) {
 			return {
 				stdout: "",
-				stderr: `${parsed._nay.message}\nUsage: search [--limit N] [--cursor CURSOR] [--path <folder>] <content terms...>\n`,
+				stderr:
+					`${parsed._nay.message}\nUsage: search [-l] [--limit N] [--cursor CURSOR] [--path <folder>] <content terms...>\n` +
+					"Use -l or --files-with-matches for one path per file on this page. --limit counts matching text chunks. A path can repeat on later pages. Search ignores stdin. Pipe search -l to another command to pass paths.\n",
 				exitCode: bash_COMMAND_EXIT_USAGE,
 			};
 		}
@@ -265,6 +274,7 @@ export function bash_search_command_create(ctx: ActionCtx, dbFilesRoots: bash_Db
 				: path;
 
 		let res: Awaited<ReturnType<typeof bash_text_search_files>>;
+		let searchedTop = false;
 
 		if (scope.kind === "external_mounts_root" || scope.kind === "external_mount_group") {
 			// Each leaf keeps the copy pinned for this Bash call.
@@ -286,6 +296,7 @@ export function bash_search_command_create(ctx: ActionCtx, dbFilesRoots: bash_Db
 						cursor: pageArgs.innerCursor,
 						pathPrefix: pageArgs.mount.fs.dbFilesRootPath,
 					});
+					searchedTop ||= pageResult.searchedTop;
 					return {
 						items: pageResult.items.map((item) => ({
 							...item,
@@ -313,7 +324,7 @@ export function bash_search_command_create(ctx: ActionCtx, dbFilesRoots: bash_Db
 				items: fanOut._yay.items,
 				continueCursor: fanOut._yay.continueCursor ?? "",
 				isDone: fanOut._yay.isDone,
-				searchedTop: false,
+				searchedTop,
 			};
 		} else if (scope.kind === "plugins_root") {
 			// One text search per installed plugin, each scoped to its version-keyed tree.
@@ -333,6 +344,7 @@ export function bash_search_command_create(ctx: ActionCtx, dbFilesRoots: bash_Db
 						cursor: pageArgs.innerCursor,
 						pathPrefix: pageArgs.mount.fs.dbFilesRootPath,
 					});
+					searchedTop ||= pageResult.searchedTop;
 					return {
 						items: pageResult.items.map((item) => ({
 							...item,
@@ -356,7 +368,7 @@ export function bash_search_command_create(ctx: ActionCtx, dbFilesRoots: bash_Db
 				items: fanOut._yay.items,
 				continueCursor: fanOut._yay.continueCursor ?? "",
 				isDone: fanOut._yay.isDone,
-				searchedTop: false,
+				searchedTop,
 			};
 		} else {
 			res = await bash_text_search_files(ctx, {
@@ -372,15 +384,33 @@ export function bash_search_command_create(ctx: ActionCtx, dbFilesRoots: bash_Db
 			});
 		}
 
-		const exactQueryFilter = bash_search_command_exact_query_filter(parsed._yay.query);
-		const searchResult = {
-			items: res.items.map((item) => ({
-				...item,
-				path: scope.renderShellPath(item.path),
-			})),
-		};
+		const { query, limit, limitNote, listOnly } = parsed._yay;
+		const items = res.items.map((item) => ({
+			...item,
+			path: scope.renderShellPath(item.path),
+		}));
 
 		const scopeNote = scopePath != null ? ` under ${scope.renderShellPath(scopePath)}` : "";
+		const continuation = await bash_search_command_build_continuation({
+			ctx,
+			userId: dbFilesRoots.app.fs.ctxData.userId,
+			page: res,
+			shellPath: scope.renderShellPath(scopePath ?? "/"),
+			limit,
+			query,
+			listOnly,
+		});
+
+		if (listOnly) {
+			return bash_search_command_list_output({
+				items,
+				query,
+				leadingNotes: limitNote ? [limitNote] : [],
+				searchedTop: res.searchedTop,
+				continuation,
+				emptyExitCode: 0,
+			});
+		}
 
 		// The miss text is actionable because full-text search accepts plain
 		// content terms, not path/name/glob syntax.
@@ -395,29 +425,19 @@ export function bash_search_command_create(ctx: ActionCtx, dbFilesRoots: bash_Db
 			`use meta search (e.g. exists/eq) over frontmatter.* or metadata.* to find files by a field or value. ` +
 			`Retry with shorter distinctive content terms if needed.`;
 
-		// An empty filtered page still needs its continuation.
-		const continuationBlocks: string[] = [];
-		if (!res.isDone) {
-			// Print a complete command before long result snippets so an agent asked to
-			// continue sees the exact command before a large content block.
-			const cursorId = await bash_cursor_id_create(ctx, dbFilesRoots.app.fs.ctxData.userId, res.continueCursor);
-			continuationBlocks.push(
-				"",
-				bash_search_command_build_continuation({
-					currentWorkspacePath: scope.basePath,
-					path: scopePath,
-					limit: parsed._yay.limit,
-					cursor: cursorId,
-					query: parsed._yay.query,
-				}),
+		const notes = limitNote ? [limitNote] : [];
+		if (continuation) {
+			notes.push(
 				parsed._yay.cursor == null
 					? "Note: if the user asked for a continuation, run the exact Next page command before answering."
 					: "Note: this output is already a continuation page; if the user asked for exactly one continuation, stop here. Run another Next page only if the user asks for more.",
+				continuation,
 			);
 		}
 
-		if (searchResult.items.length) {
-			const outputBlocks = searchResult.items.map((item) => {
+		if (items.length) {
+			const exactQueryFilter = bash_search_command_exact_query_filter(query);
+			const outputBlocks = items.map((item) => {
 				const isCodeChunk = files_chunk_has_bitmask_flag(item.chunkFlags, files_chunk_BITMASK_FLAGS.isCode);
 				const isTableChunk = files_chunk_has_bitmask_flag(item.chunkFlags, files_chunk_BITMASK_FLAGS.isTable);
 				const hasSpecificAbove = files_chunk_has_bitmask_flag(
@@ -432,7 +452,7 @@ export function bash_search_command_create(ctx: ActionCtx, dbFilesRoots: bash_Db
 				// Each hit is one block: stable location metadata, optional context hints,
 				// then the matched text chunk exactly as it was indexed.
 				const blockLines = [
-					`${item.path} (lines ${item.lineStart}-${item.lineEnd}, chars ${item.startIndex}-${item.endIndex}, chunk #${item.chunkIndex})${bash_search_command_exact_query_note({ exactQueryFilter, query: parsed._yay.query, textChunk: item.textChunk })}`,
+					`${item.path} (lines ${item.lineStart}-${item.lineEnd}, chars ${item.startIndex}-${item.endIndex}, chunk #${item.chunkIndex})${bash_search_command_exact_query_note({ exactQueryFilter, query, textChunk: item.textChunk })}`,
 				];
 
 				if (item.hasChunkAbove) {
@@ -460,25 +480,24 @@ export function bash_search_command_create(ctx: ActionCtx, dbFilesRoots: bash_Db
 				return blockLines.join("\n");
 			});
 
-			// Blank lines separate the summary, result blocks, and continuation command in the transcript.
 			const blocks = [
-				`Found ${searchResult.items.length} results${scopeNote}${bash_search_command_exact_query_summary(
+				`Found ${items.length} results${scopeNote}${bash_search_command_exact_query_summary(
 					exactQueryFilter,
-					searchResult.items.map((item) => item.textChunk),
+					items.map((item) => item.textChunk),
 				)}`,
 				// The search ended on the most rows Convex text search returns, so it may have missed matches.
 				...(res.searchedTop ? [bash_SEARCH_TOP_MATCHES_NOTE] : []),
 			];
-			blocks.push(...continuationBlocks);
 			blocks.push("", ...outputBlocks);
 			output = blocks.join("\n");
-		} else if (continuationBlocks.length) {
-			output = [`No matches on this page${scopeNote}; more pages remain.`, ...continuationBlocks].join("\n");
-		} else if (res.searchedTop) output = `${output}\n${bash_SEARCH_TOP_MATCHES_NOTE}`;
+		} else {
+			if (continuation) output = `No matches on this page${scopeNote}; more pages remain.`;
+			if (res.searchedTop) output += `\n${bash_SEARCH_TOP_MATCHES_NOTE}`;
+		}
 
 		return {
 			stdout: `${output}\n`,
-			stderr: parsed._yay.limitNote ? `${parsed._yay.limitNote}\n` : "",
+			stderr: notes.map((note) => `${note}\n`).join(""),
 			exitCode: 0,
 		};
 	});

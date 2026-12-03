@@ -221,6 +221,8 @@ describe("bash_run_command", () => {
 				"find docs --content-type '*.png'",
 				"find docs --content-type text/ -name '*.md'",
 				"find docs --content-type text/ -maxdepth 1",
+				"find docs --content-type text/ -printf '%p'",
+				"find docs --content-type text/ -print -quit",
 			]) {
 				const result = await runner.run({ command });
 				expect(result.metadata.exitCode, command).toBe(2);

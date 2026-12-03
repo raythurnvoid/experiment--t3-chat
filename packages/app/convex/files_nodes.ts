@@ -4607,6 +4607,7 @@ export const search_paths = internalQuery({
 				path: v.string(),
 				kind: v.union(v.literal("folder"), v.literal("file")),
 				updatedAt: v.number(),
+				contentByteSize: doc(app_convex_schema, "files_nodes").fields.contentByteSize,
 			}),
 		),
 		continueCursor: v.string(),
@@ -4691,6 +4692,7 @@ export const search_paths = internalQuery({
 				path: fileNode.path,
 				kind: fileNode.kind,
 				updatedAt: fileNode.updatedAt,
+				contentByteSize: fileNode.contentByteSize,
 			})),
 			continueCursor: result.continueCursor,
 			isDone: result.isDone,
@@ -6830,7 +6832,8 @@ export const text_search_files = internalQuery({
 			workspaceId: args.workspaceId,
 			userId: args.userId,
 			subject: args.subject,
-			agentSource: args.agentSource,
+			// A later chat turn uses the same cursor. The check above still validates its current run.
+			agentSource: args.agentSource && { ...args.agentSource, run: undefined },
 			savedOnly: args.savedOnly,
 			query: args.query,
 			pathPrefix: args.pathPrefix,
@@ -6883,9 +6886,7 @@ export const text_search_files = internalQuery({
 		}
 
 		const read = position.read + result.page.length;
-		const searchedTop =
-			position.searchedTop ||
-			(source.sourceKind === "committed" && result.isDone && read >= files_TEXT_SEARCH_MAX_RESULTS);
+		const searchedTop = position.searchedTop || (result.isDone && read >= files_TEXT_SEARCH_MAX_RESULTS);
 		const next: TextSearchPosition | null = !result.isDone
 			? { ...position, cursor: result.continueCursor, read, searchedTop }
 			: position.sourceIndex + 1 < sources.length

@@ -1411,10 +1411,8 @@ export type files_visible_stream_Result =
 		: never;
 
 /**
- * The user's places in the listing folder, in name or update order. In name order a `kind` filter is
- * an index range, so the folder pass of `tree -L` reads no file place. The update-time index has no
- * kind, and no index has the extension, so those filters drop rows here; they are the user's own
- * drafts.
+ * The user's places in the listing folder, in name or update order. In name order, kind and file
+ * extension are index bounds. The update-time index has neither field and filters after the read.
  */
 export const internal_list_children_places = internalQuery({
 	args: {
@@ -1448,15 +1446,18 @@ export const internal_list_children_places = internalQuery({
 			? stream_range({ ...args, fields: [byTime ? "updatedAt" : "name", "_creationTime", "_id"] })
 			: null;
 		if (args.seek && !range) return stream_done(root.parent);
+		const byExtension = !byTime && args.lowercaseExtension !== undefined;
 		const byKind = !byTime && args.kind !== undefined;
 		const nativePage = await ctx.db
 			.query("files_pending_places")
 			.withIndex(
 				byTime
 					? "by_org_ws_user_visible_parent_updatedAt"
-					: byKind
-						? "by_org_ws_user_visible_parent_kind_name"
-						: "by_org_ws_user_visible_parent_name",
+					: byExtension
+						? "by_org_ws_user_visible_parent_kind_ext_name"
+						: byKind
+							? "by_org_ws_user_visible_parent_kind_name"
+							: "by_org_ws_user_visible_parent_name",
 				(q) =>
 					files_index_range_apply(q, [
 						["eq", "organizationId", tenant.organizationId],
@@ -1467,7 +1468,14 @@ export const internal_list_children_places = internalQuery({
 						["eq", "isVisible", true],
 						["eq", "parent.kind", parent.kind],
 						["eq", "parent.id", parent.kind === "root" ? undefined : parent.id],
-						...(byKind ? ([["eq", "kind", args.kind]] as ReturnType<typeof files_index_range_phases>[number]) : []),
+						...(byExtension
+							? ([
+									["eq", "kind", "file"],
+									["eq", "lowercaseExtension", args.lowercaseExtension],
+								] as ReturnType<typeof files_index_range_phases>[number])
+							: byKind
+								? ([["eq", "kind", args.kind]] as ReturnType<typeof files_index_range_phases>[number])
+								: []),
 						...(range?.bounds ?? []),
 					]),
 			)

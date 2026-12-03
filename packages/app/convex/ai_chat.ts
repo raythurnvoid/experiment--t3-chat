@@ -5005,7 +5005,7 @@ if (process.env.NODE_ENV === "test" && import.meta.vitest) {
 				"Content-vs-path rule: use search for text inside files, and use find only for path/name discovery.",
 			);
 			expect(agentSurface).toContain(
-				"For recursive grep requests over an app folder, the first Bash command should be search --path <folder> <content terms>",
+				"Use search --path <folder> <content terms>. Add -l when the user asks for file paths.",
 			);
 			expect(agentSurface).toContain("do not run ls first to verify that folder");
 			expect(agentSurface).toContain('Plain requests like "search for X with limit N" mean content search');
@@ -5044,13 +5044,13 @@ if (process.env.NODE_ENV === "test" && import.meta.vitest) {
 			expect(agentSurface).toContain("When asked for app files under a folder, include -type f");
 			expect(agentSurface).toContain("find -type f and find -type d restrict app results to files or folders.");
 			expect(agentSurface).toContain(
-				"General glob/regex patterns and GNU find extensions such as -printf, -newer, -exec, and -ok are not supported for app paths",
+				"General glob/regex patterns and GNU find extensions such as -newer, -exec, and -ok are not supported for app paths",
 			);
 			expect(agentSurface).toContain(
 				"find -mmin N and -mtime N (+N, -N or N, like GNU find) work on app paths; their output is grouped by restricted folder, newest first in each group",
 			);
 			expect(agentSurface).toContain(
-				"Use search [--limit N] [--cursor CURSOR] <content terms...> for full-text content search",
+				"Use search [-l] [--limit N] [--cursor CURSOR] <content terms...> for full-text content search",
 			);
 			expect(agentSurface).toContain("Pass one distinctive word or a few plain terms");
 			expect(agentSurface).toContain(

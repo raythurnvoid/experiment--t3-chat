@@ -6,7 +6,6 @@ import { Result } from "common/errors-as-values-utils.ts";
 import {
 	bash_create_glob_syntax_unsupported_message,
 	bash_DbFilesPermissionDeniedError,
-	bash_cursor_id_create,
 	bash_format_multiline_hint,
 	bash_GLOB_METACHARACTER_REGEX,
 	bash_read_option_value,
@@ -16,6 +15,7 @@ import {
 	bash_search_command_exact_query_filter,
 	bash_search_command_exact_query_note,
 	bash_search_command_exact_query_summary,
+	bash_search_command_list_output,
 	bash_shell_arg_quote,
 	bash_resolve_db_files_shell_path,
 	bash_text_search_files,
@@ -60,6 +60,8 @@ const TEXTGREP_WINDOW_GUIDANCE =
 	"grep's scan-window controls don't apply to textgrep's rendered plain text; use `grep`.";
 const TEXTGREP_RECURSIVE_FIXED_STRINGS_GUIDANCE =
 	"textgrep -R over app folders uses indexed full-text search and does not support exact fixed-string (-F) matching; use `search --path <folder> <terms>` for indexed search, or `textgrep -F PATTERN <file>` on one exact file.";
+const TEXTGREP_RECURSIVE_INDEX_NOTE =
+	"textgrep -R over app folders uses indexed full-text search, not exact recursive regex grep.";
 
 const TEXTGREP_USAGE = "Usage: textgrep [-i] [-F] [-v] [-c] [-l] [-R] PATTERN <file|folder>";
 
@@ -210,16 +212,17 @@ function parse_args(args: string[]) {
 	return Result({ _yay: parsed });
 }
 
-function guidance() {
+function guidance(recursiveList: boolean) {
+	const message =
+		[
+			"textgrep regex runs over ONE app file's rendered plain text: textgrep [-i] [-F] [-v] [-c] [-l] PATTERN <file>.",
+			"On a Markdown file that is the rendered Markdown text; on a plain text file it is the file's own text.",
+			"For recursive or cross-file content, use textgrep -R [-l] PATTERN <folder> or search (indexed full-text).",
+			"For canonical file line numbers or -A/-B/-C context, use grep [-n] PATTERN <file>.",
+		].join("\n") + "\n";
 	return {
-		stdout:
-			[
-				"textgrep regex runs over ONE app file's rendered plain text: textgrep [-i] [-F] [-v] [-c] [-l] PATTERN <file>.",
-				"On a Markdown file that is the rendered Markdown text; on a plain text file it is the file's own text.",
-				"For recursive or cross-file content, use textgrep -R PATTERN <folder> or search (indexed full-text).",
-				"For canonical file line numbers or -A/-B/-C context, use grep [-n] PATTERN <file>.",
-			].join("\n") + "\n",
-		stderr: "",
+		stdout: recursiveList ? "" : message,
+		stderr: recursiveList ? message : "",
 		exitCode: bash_COMMAND_EXIT_USAGE,
 	};
 }
@@ -237,17 +240,17 @@ export function bash_textgrep_command_create(ctx: ActionCtx, dbFilesRoots: bash_
 			};
 		}
 
-		const { pattern, ignoreCase, fixedStrings, invert, recursive, countOnly, listOnly, operands } = parsed._yay;
+		const { ignoreCase, fixedStrings, invert, recursive, countOnly, listOnly, operands } = parsed._yay;
+		const pattern = recursive ? parsed._yay.pattern?.trim() : parsed._yay.pattern;
 
 		if (pattern == null || pattern.length === 0) {
-			return guidance();
+			return guidance(recursive && listOnly);
 		}
 
 		// `textgrep -R PATTERN <folder>` → indexed full-text search, mirroring `grep -R`.
 		if (
 			recursive &&
 			!countOnly &&
-			!listOnly &&
 			!invert &&
 			operands.length === 1 &&
 			operands[0] !== "-" &&
@@ -259,7 +262,7 @@ export function bash_textgrep_command_create(ctx: ActionCtx, dbFilesRoots: bash_
 			if (pathResolution.kind === "external_mounts_root" || pathResolution.kind === "external_mount_group") {
 				return {
 					stdout: "",
-					stderr: `textgrep: this folder spans mount leaves. Use search --path ${bash_shell_arg_quote(absoluteShellPath)} ${bash_shell_arg_quote(pattern)}\n`,
+					stderr: `textgrep: this folder spans mount leaves. Use search${listOnly ? " -l" : ""} --path ${bash_shell_arg_quote(absoluteShellPath)} -- ${bash_shell_arg_quote(pattern)}\n`,
 					exitCode: bash_COMMAND_EXIT_USAGE,
 				};
 			}
@@ -285,17 +288,40 @@ export function bash_textgrep_command_create(ctx: ActionCtx, dbFilesRoots: bash_
 					query: pattern,
 					numItems: TEXTGREP_RECURSIVE_PAGE_LIMIT,
 					cursor: null,
-					pathPrefix: dbFilesPath,
+					pathPrefix: dbFilesPath === "/" ? undefined : dbFilesPath,
 				});
 
 				const allItems = res.items;
 
 				const scopePath = pathResolution.renderShellPath(dbFilesPath);
+				const continuation = await bash_search_command_build_continuation({
+					ctx,
+					userId: dbFilesRoots.app.fs.ctxData.userId,
+					page: res,
+					shellPath: scopePath,
+					limit: TEXTGREP_RECURSIVE_PAGE_LIMIT,
+					query: pattern,
+					listOnly,
+				});
+				if (listOnly) {
+					return bash_search_command_list_output({
+						items: allItems.map((item) => ({
+							path: pathResolution.renderShellPath(item.path),
+							textChunk: item.textChunk,
+						})),
+						query: pattern,
+						leadingNotes: [TEXTGREP_RECURSIVE_INDEX_NOTE],
+						searchedTop: res.searchedTop,
+						continuation,
+						emptyExitCode: bash_COMMAND_EXIT_FAILURE,
+					});
+				}
+
 				const exactQueryFilter = bash_search_command_exact_query_filter(pattern);
 				const blocks =
 					allItems.length > 0
 						? [
-								"textgrep -R over app folders uses indexed full-text search, not exact recursive regex grep.",
+								TEXTGREP_RECURSIVE_INDEX_NOTE,
 								`Found ${allItems.length} results under ${scopePath}${bash_search_command_exact_query_summary(
 									exactQueryFilter,
 									allItems.map((item) => item.textChunk ?? ""),
@@ -315,25 +341,10 @@ export function bash_textgrep_command_create(ctx: ActionCtx, dbFilesRoots: bash_
 									].join("\n");
 								}),
 							]
-						: [
-								`No content matches found under ${scopePath}.`,
-								"textgrep -R over app folders uses indexed full-text search, not exact recursive regex grep.",
-							];
+						: [`No content matches found under ${scopePath}.`, TEXTGREP_RECURSIVE_INDEX_NOTE];
 				if (res.searchedTop) blocks.push(bash_SEARCH_TOP_MATCHES_NOTE);
 
-				if (!res.isDone) {
-					const cursorId = await bash_cursor_id_create(ctx, dbFilesRoots.app.fs.ctxData.userId, res.continueCursor);
-					blocks.push(
-						"",
-						bash_search_command_build_continuation({
-							currentWorkspacePath: pathResolution.basePath,
-							path: dbFilesPath,
-							limit: TEXTGREP_RECURSIVE_PAGE_LIMIT,
-							cursor: cursorId,
-							query: pattern,
-						}),
-					);
-				}
+				if (continuation) blocks.push("", continuation);
 
 				return { stdout: `${blocks.join("\n")}\n`, stderr: "", exitCode: 0 };
 			}
@@ -427,6 +438,6 @@ export function bash_textgrep_command_create(ctx: ActionCtx, dbFilesRoots: bash_
 			}
 		}
 
-		return guidance();
+		return guidance(recursive && listOnly);
 	});
 }

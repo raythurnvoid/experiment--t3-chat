@@ -78,7 +78,7 @@ async function run_overlay_jobs(t: ReturnType<typeof test_convex>) {
 }
 
 describe("private search", () => {
-	test("each search gets 1,024 candidates and only saved matches set searchedTop", async () => {
+	test("each search gets 1,024 candidates and warns when either window fills", async () => {
 		const f = await fixture();
 		const { organizationId, workspaceId, userId } = f.db;
 		const query = "windowfixture";
@@ -161,13 +161,15 @@ describe("private search", () => {
 				expect(checkedOldCursors).toBe(true);
 				expect(draftFinished, "draft and saved windows run separately").toBe(true);
 				expect(visibleDrafts.size, "the owner sees every draft match").toBe(1024);
-				expect(result.searchedTop, "saved candidates set the top flag").toBe(true);
+				expect(result.searchedTop, "the final page keeps the cap warning").toBe(true);
 				return;
 			}
 			expect(result.retrySmaller).toBe(false);
-			expect(result.searchedTop, "draft candidates never set the top flag").toBe(false);
 			cursor = result.continueCursor;
 			const position = JSON.parse(cursor);
+			expect(result.searchedTop, "a full draft window warns before saved hits are read").toBe(
+				position.sourceIndex === 1,
+			);
 			if (position.sourceIndex === 1 && position.cursor !== null && !checkedOldCursors) {
 				for (const savedOnly of [undefined, true]) {
 					const args = {

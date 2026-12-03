@@ -18,6 +18,7 @@ import {
 	bash_LISTING_DEFAULT_LIMIT,
 	bash_LISTING_MAX_LIMIT,
 	bash_parse_limit,
+	bash_parse_simple_extension_glob,
 	bash_read_option_value,
 	bash_resolve_path,
 	bash_shell_arg_quote,
@@ -31,6 +32,9 @@ import { files_pending_overlay_list } from "./files-pending-overlay.ts";
 
 const PATH_OPERAND_MAX = 20;
 const BUILTIN_OPTIONS_WITH_VALUES = new Set<string>();
+const USAGE =
+	"Usage: ls [-1aApFdlrRt] [--limit N] [--cursor CURSOR] [PATH|DIR/*.EXT ...]\n" +
+	"App *.EXT patterns print full paths for direct files in name order. Extension case is ignored. Dot files match. Quotes are optional. Use this form without -t or -R.\n";
 
 function parse_args(args: string[]) {
 	let limitValue: string | undefined;
@@ -264,7 +268,7 @@ export function bash_ls_command_create(ctx: ActionCtx, dbFilesRoots: bash_DbFile
 		if (parsed._nay) {
 			return {
 				stdout: "",
-				stderr: `${parsed._nay.message}\nUsage: ls [-1aApFdlrRt] [--limit N] [--cursor CURSOR] [PATH ...]\n`,
+				stderr: `${parsed._nay.message}\n${USAGE}`,
 				exitCode: bash_COMMAND_EXIT_USAGE,
 			};
 		}
@@ -277,7 +281,7 @@ export function bash_ls_command_create(ctx: ActionCtx, dbFilesRoots: bash_DbFile
 				stderr:
 					"ls: --next-page is not supported\n" +
 					"Copy the exact `Next page: ls --limit N --cursor ... <path>` command from the previous ls output.\n" +
-					"Usage: ls [-1aApFdlrRt] [--limit N] [--cursor CURSOR] [PATH ...]\n",
+					USAGE,
 				exitCode: bash_COMMAND_EXIT_USAGE,
 			};
 		}
@@ -286,6 +290,21 @@ export function bash_ls_command_create(ctx: ActionCtx, dbFilesRoots: bash_DbFile
 
 		// Turn each ls target into a shell path and classify it (workspace / mount / synthetic root / external).
 		const targets = targetInputs.map((path) => {
+			const glob = path == null ? null : bash_parse_simple_extension_glob(path);
+			if (glob) {
+				const folder = bash_resolve_path(commandCtx.cwd, glob.path ?? ".");
+				const resolved = bash_resolve_db_files_shell_path(folder, dbFilesRoots);
+				if (resolved.dbFilesPath != null) {
+					return {
+						inputPath: path,
+						absoluteShellPath: folder,
+						pathResolution: resolved,
+						dbFilesPath: resolved.dbFilesPath,
+						builtinOperand: path ?? ".",
+						extensionGlob: glob.extension,
+					};
+				}
+			}
 			const absoluteShellPath = bash_resolve_path(commandCtx.cwd, path ?? commandCtx.cwd);
 			const pathResolution = bash_resolve_db_files_shell_path(absoluteShellPath, dbFilesRoots);
 			return {
@@ -310,7 +329,7 @@ export function bash_ls_command_create(ctx: ActionCtx, dbFilesRoots: bash_DbFile
 			const hint = `ls on db-files paths under ${bash_APP_MOUNT_PATH} or /.mounts supports name and time order only; use find/search for pattern and content discovery.`;
 			return {
 				stdout: "",
-				stderr: `ls: unsupported option ${opt} for db-files paths under ${bash_APP_MOUNT_PATH} or /.mounts\n${hint}\nUsage: ls [-1aApFdlrRt] [--limit N] [--cursor CURSOR] [PATH ...]\n`,
+				stderr: `ls: unsupported option ${opt} for db-files paths under ${bash_APP_MOUNT_PATH} or /.mounts\n${hint}\n${USAGE}`,
 				exitCode: bash_COMMAND_EXIT_USAGE,
 			};
 		}
@@ -326,6 +345,28 @@ export function bash_ls_command_create(ctx: ActionCtx, dbFilesRoots: bash_DbFile
 				};
 			}
 			cursor = resolvedCursor._yay;
+		}
+
+		if (targets.some((target) => target.extensionGlob !== undefined)) {
+			// The update-time index has no extension bound.
+			if (parsed._yay.time) {
+				return {
+					stdout: "",
+					stderr:
+						"ls: -t is not supported with a *.ext pattern for app file paths.\n" +
+						"Use `ls -t <dir>` for the newest items, or `ls <dir>/*.ext` in name order.\n",
+					exitCode: bash_COMMAND_EXIT_USAGE,
+				};
+			}
+			if (parsed._yay.recursive) {
+				return {
+					stdout: "",
+					stderr:
+						"ls: -R is not supported with a *.ext pattern for app file paths.\n" +
+						"Use `find <dir> --extension <ext> -type f` for the whole subtree.\n",
+					exitCode: bash_COMMAND_EXIT_USAGE,
+				};
+			}
 		}
 
 		// There is no single indexed query for recursive subtree results ordered by
@@ -357,11 +398,11 @@ export function bash_ls_command_create(ctx: ActionCtx, dbFilesRoots: bash_DbFile
 			};
 		}
 
-		// db-files paths are db-backed. Native Just Bash glob expansion would require
-		// unbounded client-side filtering, so guide callers to indexed commands.
+		// Only *.ext maps to an indexed children read.
 		for (const target of targets) {
 			if (
 				target.dbFilesPath != null &&
+				target.extensionGlob === undefined &&
 				target.inputPath != null &&
 				bash_GLOB_METACHARACTER_REGEX.test(target.inputPath)
 			) {
@@ -535,17 +576,24 @@ export function bash_ls_command_create(ctx: ActionCtx, dbFilesRoots: bash_DbFile
 
 			// A locked item shows like any item; a locked folder fails when the listing opens it.
 			// GNU ls exits 2 for both "Permission denied" errors.
+			const extensionGlob = target.extensionGlob;
+			const listingPath =
+				extensionGlob === undefined
+					? target.absoluteShellPath
+					: `${target.absoluteShellPath.replace(/\/$/, "")}/*.${extensionGlob}`;
+			const missing = `ls: cannot access '${listingPath}': No such file or directory\n`;
 			let dbFilesDoc;
 			try {
 				dbFilesDoc = await target.pathResolution.fs.getEntry(dbFilesPath, { allowLocked: true });
 			} catch (error) {
 				if (!(error instanceof bash_DbFilesPermissionDeniedError)) throw error;
-				stderr += `ls: cannot access '${target.absoluteShellPath}': Permission denied\n`;
+				const operation = extensionGlob === undefined ? "access" : "open directory";
+				stderr += `ls: cannot ${operation} '${target.absoluteShellPath}': Permission denied\n`;
 				exitCode = bash_COMMAND_EXIT_USAGE;
 				continue;
 			}
-			if (!dbFilesDoc) {
-				stderr += `ls: cannot access '${target.absoluteShellPath}': No such file or directory\n`;
+			if (!dbFilesDoc || (extensionGlob !== undefined && dbFilesDoc.kind !== "folder")) {
+				stderr += missing;
 				if (exitCode === 0) {
 					exitCode = bash_COMMAND_EXIT_FAILURE;
 				}
@@ -555,7 +603,7 @@ export function bash_ls_command_create(ctx: ActionCtx, dbFilesRoots: bash_DbFile
 			const lines: string[] = [];
 			let hasNextPage = false;
 
-			if (parsed._yay.directory || dbFilesDoc.kind === "file") {
+			if (extensionGlob === undefined && (parsed._yay.directory || dbFilesDoc.kind === "file")) {
 				// `-d` means "print the target itself"; files are also printed as a
 				// single target instead of being treated as directories.
 				if (parsed._yay.cursor != null) {
@@ -591,6 +639,7 @@ export function bash_ls_command_create(ctx: ActionCtx, dbFilesRoots: bash_DbFile
 					overlayUserId: target.pathResolution.fs.overlayUserId,
 					folderPath: dbFilesPath,
 					mode: parsed._yay.recursive ? "subtree" : "children",
+					...(extensionGlob === undefined ? {} : { kind: "file", lowercaseExtension: extensionGlob }),
 					numItems: bash_clamp_listing_page_limit(parsed._yay.limit),
 					cursor,
 					orderBy: parsed._yay.time ? "updatedAt" : "name",
@@ -622,7 +671,10 @@ export function bash_ls_command_create(ctx: ActionCtx, dbFilesRoots: bash_DbFile
 							contentType: item.contentType,
 							size: item.size,
 							locked: item.locked,
-							display: parsed._yay.recursive ? target.pathResolution.renderShellPath(item.path) : item.name,
+							display:
+								parsed._yay.recursive || extensionGlob !== undefined
+									? target.pathResolution.renderShellPath(item.path)
+									: item.name,
 							long: parsed._yay.long,
 						}),
 					),
@@ -633,7 +685,7 @@ export function bash_ls_command_create(ctx: ActionCtx, dbFilesRoots: bash_DbFile
 					hasNextPage = true;
 					stderr += `${build_continuation({
 						parsed: parsed._yay,
-						absoluteShellPath: target.absoluteShellPath,
+						absoluteShellPath: listingPath,
 						cursor: await bash_cursor_id_create(ctx, dbFilesRoots.app.fs.ctxData.userId, result._yay.continueCursor),
 					})}\n`;
 				}
@@ -641,9 +693,16 @@ export function bash_ls_command_create(ctx: ActionCtx, dbFilesRoots: bash_DbFile
 
 			// Real ls prints nothing for an empty folder. Say it on stderr, so the agent still sees it.
 			if (lines.length === 0 && !hasNextPage) {
-				stderr += targets.length > 1 ? `${target.absoluteShellPath}: (empty directory)\n` : "(empty directory)\n";
+				if (extensionGlob === undefined) {
+					stderr += targets.length > 1 ? `${target.absoluteShellPath}: (empty directory)\n` : "(empty directory)\n";
+				} else if (cursor !== null) {
+					stderr += "No matching files on this page.\n";
+				} else {
+					stderr += missing;
+					if (exitCode === 0) exitCode = bash_COMMAND_EXIT_FAILURE;
+				}
 			}
-			if (targets.length > 1 && dbFilesDoc.kind === "folder" && !parsed._yay.directory) {
+			if (targets.length > 1 && dbFilesDoc.kind === "folder" && !parsed._yay.directory && extensionGlob === undefined) {
 				lines.unshift(`${target.absoluteShellPath}:`);
 			}
 			if (lines.length > 0) sections.push(lines.join("\n"));

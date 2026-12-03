@@ -2554,6 +2554,8 @@ an existing browser. Pass each switch as one argument, without embedded quotes. 
 and do not restart Edge or the relay. Re-list browsers and verify the QA key. In this case the same
 key reconnected.
 
+If the tagged blank window does not reconnect, open the local Bonobo Senate URL in a new window of the verified QA profile. Pass the profile switch, `--new-window`, and the URL as separate arguments. Run `browser list` again and select the key that shows the QA profile. This restored the connection on 2026-12-02 without an extension click.
+
 The blank tab opened through the OS was not Playwriter-enabled. `context.newPage()` then made an
 owned enabled tab. This does not prove the disconnect's cause or whether old physical tabs closed.
 Preserve any pending-write evidence; reconnecting is not permission to replay a write.

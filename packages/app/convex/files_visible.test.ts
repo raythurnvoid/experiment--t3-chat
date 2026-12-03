@@ -1115,6 +1115,44 @@ describe("internal_list_children_places", () => {
 		expect(many.names).toEqual(["z-one", "z-two"]);
 		expect(many.documents, "50 draft files cost no read").toBe(none.documents);
 	});
+
+	test("a draft extension page reads the same number of documents with 120 other drafts", async () => {
+		const f = await fixture();
+		await create_saved(f, "source");
+		await create_private({ f, path: "/source/z-one.md", kind: "file" });
+		await create_private({ f, path: "/source/z-two.md", kind: "file" });
+		const page = () =>
+			f.t.run(async (ctx) => {
+				const before = await ctx.meta.getTransactionMetrics();
+				const result = await ctx.runQuery(internal.files_visible.internal_list_children_places, {
+					organizationId: f.db.organizationId,
+					workspaceId: f.db.workspaceId,
+					visibilityUserId: f.db.userId,
+					subject: { kind: "user", userId: f.db.userId, plugin: null },
+					overlayUserId: f.db.userId,
+					folderPath: "/source",
+					kind: "file",
+					lowercaseExtension: "md",
+					orderBy: "name",
+					order: "asc",
+					numItems: 100,
+					position: { rangeStart: null, cursor: null, lastKey: null },
+				});
+				const after = await ctx.meta.getTransactionMetrics();
+				if (result._nay) throw new Error(result._nay.message);
+				return {
+					names: result._yay.rows.map((row) => row.item?.name),
+					documents: after.documentsRead.used - before.documentsRead.used,
+				};
+			});
+
+		const baseline = await page();
+		for (let index = 0; index < 120; index++) await create_private({ f, path: `/source/a-${index}.txt`, kind: "file" });
+		const crowded = await page();
+
+		expect(crowded.documents, "120 unrelated draft files cost no reads").toBe(baseline.documents);
+		expect(crowded.names).toEqual(["z-one.md", "z-two.md"]);
+	});
 });
 
 describe("internal_list_children_saved", () => {
