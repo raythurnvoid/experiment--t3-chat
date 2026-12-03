@@ -27,7 +27,7 @@ services:
       - DOCUMENT_RETENTION_DELAY=172800
       - RUST_LOG=info
       # Four active threads passed three cold restarts with 37–38 browser connections.
-      # The one-second query limit stayed in place. Eight threads had 26 timeouts in the comparison.
+      # Eight threads had 26 timeouts in that comparison, which ran with a 1 s limit.
       - FUNRUN_ISOLATE_ACTIVE_THREADS=4
       # Time limit for one query or mutation, in whole seconds. The cloud limit stays 1 s.
       # The first call after a restart or deploy loads up to 10 MB of module code, and this PC is

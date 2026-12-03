@@ -238,7 +238,8 @@ the heading inside the plugin frame. Collect function completions from startup t
 after opening the page. A timeout waiting for capacity can have zero user time. Count it even
 if a retry loads the page. Raising the function time limit cannot fix a wait for capacity.
 
-Count live backend WebSockets during the run. A single-tab run needs one connection. For a
+Count live backend WebSockets during the run. A single-tab run adds one connection, but other
+people's tabs on the same backend stay connected, so count them before the run too. For a
 reconnect test, check that the other QA tabs have returned to their saved URLs. Starting their
 navigations can leave some tabs blank while the browser is busy.
 
