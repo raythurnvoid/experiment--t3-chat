@@ -8,6 +8,8 @@ services:
   backend:
     # Keep the backend and dashboard on the same revision. Upgrade both together (see the runbook).
     image: ghcr.io/convex/convex-backend:4133a70fbe1fb3565c51e806a362d3c11a4afed4
+    cpus: 6
+    mem_limit: 4g
     stop_grace_period: 10s
     stop_signal: SIGINT
     # Bind to 127.0.0.1 only. Other machines reach the backend through the tunnel.

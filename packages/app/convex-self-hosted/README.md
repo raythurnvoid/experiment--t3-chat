@@ -229,6 +229,12 @@ Agree on a restart window with anyone using the local backend. Compare the live 
 with the bundle from the pushed commit before and after each run. A second deploy can change the
 code while the browser is open.
 
+The main backend has a six-CPU limit and a 4 GiB memory limit. On this 32-thread laptop it
+used 2.25 GiB when warm on December 4, 2026. Four function threads can run together, with
+two CPUs left within the cap for the database and other backend work. These limits apply
+only to the main backend. To check them, use `docker stats --no-stream` and inspect the
+backend container's `HostConfig.NanoCpus` and `HostConfig.Memory`.
+
 To measure bundle sizes, run `convex deploy --debug-bundle-path <folder>` as its own step. It
 only writes the bundle and does not push, even though it ends with a `Deployed` line. Deploy
 again without the flag. Until then, the browser asks for functions the backend does not have.
