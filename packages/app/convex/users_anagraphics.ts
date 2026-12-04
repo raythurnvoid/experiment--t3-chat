@@ -1,6 +1,6 @@
 // About 20 components read user names and avatars as soon as a page loads. Keep these reads out of
 // users.ts: that module loads billing and the account deletion code. After a backend restart, the
-// first call must load all of it, and that load counts against the 1 s query limit.
+// first call must load all of it, and that load counts against the query time limit.
 
 import { doc } from "convex-helpers/validators";
 import { v } from "convex/values";

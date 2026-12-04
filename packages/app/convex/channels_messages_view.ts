@@ -1,7 +1,6 @@
 // The message view reads thread state, reactions and mention checks while it loads. Keep these reads
 // out of channels_messages.ts: that module loads the Files editor to turn reply Markdown into text.
-// After a backend restart, the first call must load all of it, and that load counts against the 1 s
-// query limit.
+// After a backend restart, loading those imports counts against the query time limit.
 
 import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel.js";

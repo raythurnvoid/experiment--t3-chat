@@ -1,7 +1,7 @@
 // The chat UI reads stored outputs here. This is the only output function that needs the S3 client.
 // Keep it apart, so ai_chat_outputs.ts, and the run code in ai_chat_runs.ts that imports it, load
 // without S3. After a backend restart, the first query in a module must load all its imports, and
-// that load counts against the 1 s query limit.
+// that load counts against the query time limit.
 
 import { v } from "convex/values";
 import { Result } from "common/errors-as-values-utils.ts";

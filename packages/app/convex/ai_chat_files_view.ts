@@ -1,6 +1,6 @@
 // The chat view reads its live jobs and file outputs while it loads. Keep these reads out of
 // ai_chat_files.ts: that module loads the Files editor, S3 and the browser runner. After a backend
-// restart, the first call must load all of it, and that alone can pass the 1 s query limit.
+// restart, loading those imports counts against the query time limit.
 
 import { v } from "convex/values";
 import type { Doc } from "./_generated/dataModel";
@@ -18,7 +18,7 @@ import { should_never_happen } from "../shared/shared-utils.ts";
 // Does NOT work for http actions (see http.ts). Do not keep request state in module-level values.
 export const experimental_reuseContext = true;
 
-// Live jobs per user and workspace, counted on the Activity rows.
+// Live jobs per user and workspace, counted from Activity docs.
 export const ai_chat_files_BASH_JOB_LIVE_MAX_COUNT = 10;
 
 export const ai_chat_files_bash_job_summary_validator = v.object({
@@ -33,7 +33,7 @@ export const ai_chat_files_bash_job_summary_validator = v.object({
 });
 
 /**
- * `jobs` lines come from the small Activity row, never from the invocation row (up to 700 KiB).
+ * `jobs` lines use the small Activity doc. An invocation doc can reach 700 KiB.
  */
 export function ai_chat_files_job_summary(activity: Doc<"activities">) {
 	const source = activity.source;
