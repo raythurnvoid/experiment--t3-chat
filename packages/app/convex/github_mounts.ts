@@ -21,7 +21,7 @@ import { v } from "convex/values";
 import { doc } from "convex-helpers/validators";
 import { components, internal } from "./_generated/api.js";
 import app_convex_schema from "./schema.ts";
-import { internalAction, internalQuery, type ActionCtx, type MutationCtx } from "./_generated/server.js";
+import { internalAction, internalQuery, type ActionCtx, type MutationCtx, type QueryCtx } from "./_generated/server.js";
 import { internalMutation } from "./functions.ts";
 import type { Doc, Id } from "./_generated/dataModel";
 import {
@@ -43,12 +43,20 @@ import { files_nodes_db_delete_subtree_batch } from "./files_nodes.ts";
 // Does NOT work for http actions (see http.ts). No mutable module-level state allowed here.
 export const experimental_reuseContext = true;
 
+async function db_with_progress(ctx: QueryCtx, mount: Doc<"github_mounts">) {
+	if (!mount.progressId) return mount;
+	const progress = await ctx.db.get("github_mount_sync_progress", mount.progressId);
+	if (!progress) throw should_never_happen("Missing mount sync progress", { mountId: mount._id });
+	return { ...mount, ...progress.counts };
+}
+
 /** Full mount doc for a per-file job / test to verify lock + status. */
 export const get_mount = internalQuery({
 	args: { mountId: v.id("github_mounts") },
 	returns: v.union(doc(app_convex_schema, "github_mounts"), v.null()),
 	handler: async (ctx, args) => {
-		return await ctx.db.get("github_mounts", args.mountId);
+		const mount = await ctx.db.get("github_mounts", args.mountId);
+		return mount && (await db_with_progress(ctx, mount));
 	},
 });
 
@@ -56,10 +64,11 @@ export const get_mount_by_name = internalQuery({
 	args: { name: v.string() },
 	returns: v.union(doc(app_convex_schema, "github_mounts"), v.null()),
 	handler: async (ctx, args) => {
-		return await ctx.db
+		const mount = await ctx.db
 			.query("github_mounts")
 			.withIndex("by_name", (q) => q.eq("name", args.name))
 			.first();
+		return mount && (await db_with_progress(ctx, mount));
 	},
 });
 
@@ -67,7 +76,8 @@ export const list_mounts = internalQuery({
 	args: {},
 	returns: v.array(doc(app_convex_schema, "github_mounts")),
 	handler: async (ctx) => {
-		return await ctx.db.query("github_mounts").withIndex("by_name").collect();
+		const mounts = await ctx.db.query("github_mounts").withIndex("by_name").collect();
+		return await Promise.all(mounts.map((mount) => db_with_progress(ctx, mount)));
 	},
 });
 
@@ -443,6 +453,7 @@ async function github_sync_stream_archive(
 	const reader = args.body.getReader();
 	const emptyChunk = new Uint8Array(0);
 	let finished = false;
+	let lastProgressAt = Date.now();
 	while (!finished && abortMessage === null) {
 		const { done, value } = await reader.read();
 		if (done) {
@@ -467,10 +478,10 @@ async function github_sync_stream_archive(
 			await flushCompleted();
 		}
 
-		// Keep counters fresh during long streams. Best-effort: this patches the same mount doc that every
-		// concurrent `handle_materialize_complete` also patches, so under a completion storm it can lose the
-		// OCC race and throw. Progress is cosmetic — a failed update must never abort the stream and leave the
-		// sync permanently wedged (producer dead, `producerFinishedAt` null). Counters resync next chunk.
+		// The final update always includes the totals. Limit interim updates during fast streams.
+		const now = Date.now();
+		if (finished || abortMessage !== null || now - lastProgressAt < 1000) continue;
+		lastProgressAt = now;
 		try {
 			await ctx.runMutation(internal.github_mounts.record_producer_progress, {
 				mountId: args.mountId,
@@ -708,20 +719,26 @@ export const acquire_sync_lock = internalMutation({
 			return Result({ _nay: { message: "Sync already running" } });
 		}
 
-		await ctx.db.patch("github_mounts", mount._id, {
-			status: "running",
-			syncRunId: args.syncRunId,
-			lockedAt: now,
-			startedAt: now,
+		if (mount.progressId) await ctx.db.delete("github_mount_sync_progress", mount.progressId);
+		const counts = {
 			producerFinishedAt: null,
-			finishedAt: null,
-			lastError: null,
 			enqueuedCount: 0,
 			completedCount: 0,
 			failedCount: 0,
 			skippedCount: 0,
 			compressedBytesRead: 0,
 			acceptedUncompressedBytes: 0,
+		};
+		const progressId = await ctx.db.insert("github_mount_sync_progress", { counts });
+		await ctx.db.patch("github_mounts", mount._id, {
+			...counts,
+			status: "running",
+			syncRunId: args.syncRunId,
+			lockedAt: now,
+			startedAt: now,
+			progressId,
+			finishedAt: null,
+			lastError: null,
 			pendingCommitSha: undefined,
 			pendingTreeSha: undefined,
 		});
@@ -772,7 +789,9 @@ export const release_sync_lock_unchanged = internalMutation({
 			return null;
 		}
 		const now = Date.now();
+		if (mount.progressId) await ctx.db.delete("github_mount_sync_progress", mount.progressId);
 		await ctx.db.patch("github_mounts", mount._id, {
+			progressId: undefined,
 			status: "idle",
 			finishedAt: now,
 			lastSyncedAt: now,
@@ -796,7 +815,11 @@ export const mark_sync_error = internalMutation({
 		if (!mount || mount.syncRunId !== args.syncRunId) {
 			return null;
 		}
+		const progress = mount.progressId && (await ctx.db.get("github_mount_sync_progress", mount.progressId));
+		if (progress) await ctx.db.delete("github_mount_sync_progress", progress._id);
 		await ctx.db.patch("github_mounts", mount._id, {
+			...progress?.counts,
+			progressId: undefined,
 			status: "error",
 			lastError: args.message,
 			finishedAt: Date.now(),
@@ -812,6 +835,14 @@ export const mark_sync_error = internalMutation({
 	},
 });
 
+async function db_active_sync(ctx: MutationCtx, mountId: Id<"github_mounts">, syncRunId: string) {
+	const mount = await ctx.db.get("github_mounts", mountId);
+	if (!mount || mount.syncRunId !== syncRunId) return null;
+	const progress = mount.progressId && (await ctx.db.get("github_mount_sync_progress", mount.progressId));
+	if (!progress) throw should_never_happen("Missing mount sync progress", { mountId });
+	return { mount, progress };
+}
+
 export const record_producer_progress = internalMutation({
 	args: {
 		mountId: v.id("github_mounts"),
@@ -823,15 +854,11 @@ export const record_producer_progress = internalMutation({
 	},
 	returns: v.null(),
 	handler: async (ctx, args) => {
-		const mount = await ctx.db.get("github_mounts", args.mountId);
-		if (!mount || mount.syncRunId !== args.syncRunId) {
-			return null;
-		}
-		await ctx.db.patch("github_mounts", mount._id, {
-			enqueuedCount: args.enqueuedCount,
-			skippedCount: args.skippedCount,
-			compressedBytesRead: args.compressedBytesRead,
-			acceptedUncompressedBytes: args.acceptedUncompressedBytes,
+		const { mountId, syncRunId, ...counts } = args;
+		const run = await db_active_sync(ctx, mountId, syncRunId);
+		if (!run) return null;
+		await ctx.db.patch("github_mount_sync_progress", run.progress._id, {
+			counts: { ...run.progress.counts, ...counts },
 		});
 		return null;
 	},
@@ -848,18 +875,14 @@ export const mark_producer_finished = internalMutation({
 	},
 	returns: v.null(),
 	handler: async (ctx, args) => {
-		const mount = await ctx.db.get("github_mounts", args.mountId);
-		if (!mount || mount.syncRunId !== args.syncRunId) {
-			return null;
-		}
-		await ctx.db.patch("github_mounts", mount._id, {
+		const { mountId, syncRunId, ...counts } = args;
+		const run = await db_active_sync(ctx, mountId, syncRunId);
+		if (!run) return null;
+		await db_maybe_finalize_sync(ctx, run.mount, run.progress._id, {
+			...run.progress.counts,
+			...counts,
 			producerFinishedAt: Date.now(),
-			enqueuedCount: args.enqueuedCount,
-			skippedCount: args.skippedCount,
-			compressedBytesRead: args.compressedBytesRead,
-			acceptedUncompressedBytes: args.acceptedUncompressedBytes,
 		});
-		await db_maybe_finalize_sync(ctx, { mountId: args.mountId, syncRunId: args.syncRunId });
 		return null;
 	},
 });
@@ -880,16 +903,14 @@ export const handle_materialize_complete = github_mounts_workpool.defineOnComple
 		// db docs come back untyped; restore the types the validator + schema already guarantee (matches
 		// billing_workpool_cancellation.defineOnComplete).
 		const mountId = args.context.mountId as Id<"github_mounts">;
-		const mount = (await ctx.db.get("github_mounts", mountId)) as Doc<"github_mounts"> | null;
-		if (!mount || mount.syncRunId !== args.context.syncRunId) {
-			return;
-		}
+		const run = await db_active_sync(ctx, mountId, args.context.syncRunId);
+		if (!run) return;
 		const ok = args.result.kind === "success";
-		await ctx.db.patch("github_mounts", mount._id, {
-			completedCount: (mount.completedCount ?? 0) + (ok ? 1 : 0),
-			failedCount: (mount.failedCount ?? 0) + (ok ? 0 : 1),
+		await db_maybe_finalize_sync(ctx, run.mount, run.progress._id, {
+			...run.progress.counts,
+			completedCount: run.progress.counts.completedCount + (ok ? 1 : 0),
+			failedCount: run.progress.counts.failedCount + (ok ? 0 : 1),
 		});
-		await db_maybe_finalize_sync(ctx, { mountId, syncRunId: args.context.syncRunId });
 	},
 });
 
@@ -899,27 +920,28 @@ export const handle_materialize_complete = github_mounts_workpool.defineOnComple
  * Called by both the producer (covers `enqueuedCount === 0`) and each job's completion hook, so the last one
  * to satisfy the gate closes the run. Sync-run-gated and idempotent.
  */
-async function db_maybe_finalize_sync(ctx: MutationCtx, args: { mountId: Id<"github_mounts">; syncRunId: string }) {
-	const mount = await ctx.db.get("github_mounts", args.mountId);
-	if (!mount || mount.syncRunId !== args.syncRunId || mount.status !== "running") {
-		return;
-	}
-	if (mount.producerFinishedAt == null) {
-		return;
-	}
-	const reported = (mount.completedCount ?? 0) + (mount.failedCount ?? 0);
-	if (reported < (mount.enqueuedCount ?? 0)) {
+async function db_maybe_finalize_sync(
+	ctx: MutationCtx,
+	mount: Doc<"github_mounts">,
+	progressId: Id<"github_mount_sync_progress">,
+	counts: Doc<"github_mount_sync_progress">["counts"],
+) {
+	if (counts.producerFinishedAt == null || counts.completedCount + counts.failedCount < counts.enqueuedCount) {
+		await ctx.db.patch("github_mount_sync_progress", progressId, { counts });
 		return;
 	}
 	if (mount.pendingCommitSha == null) {
 		throw should_never_happen("Finalizing a sync with no staged commit SHA", { mountId: mount._id });
 	}
 	const now = Date.now();
-	if ((mount.failedCount ?? 0) > 0) {
+	await ctx.db.delete("github_mount_sync_progress", progressId);
+	if (counts.failedCount > 0) {
 		await ctx.db.patch("github_mounts", mount._id, {
+			...counts,
+			progressId: undefined,
 			status: "error",
 			finishedAt: now,
-			lastError: `Sync failed to materialize ${mount.failedCount} file${mount.failedCount === 1 ? "" : "s"}`,
+			lastError: `Sync failed to materialize ${counts.failedCount} file${counts.failedCount === 1 ? "" : "s"}`,
 			syncRunId: undefined,
 			pendingCommitSha: undefined,
 			pendingTreeSha: undefined,
@@ -931,6 +953,8 @@ async function db_maybe_finalize_sync(ctx: MutationCtx, args: { mountId: Id<"git
 		return;
 	}
 	await ctx.db.patch("github_mounts", mount._id, {
+		...counts,
+		progressId: undefined,
 		lastCommitSha: mount.pendingCommitSha,
 		lastTreeSha: mount.pendingTreeSha ?? null,
 		lastSyncedAt: now,

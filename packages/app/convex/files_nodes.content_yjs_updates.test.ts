@@ -1646,24 +1646,23 @@ describe("external/system mount text materialization (Phase D)", () => {
 
 	test("rejects a mount write atomically after the mount is deleted", async () => {
 		const t = test_convex();
+		const mount = await t.mutation(internal.github_mounts.upsert_mount, {
+			name: "reset-race",
+			owner: "owner",
+			repo: "repo",
+			ref: "main",
+		});
+		if (mount._nay) throw new Error(mount._nay.message);
+		const { mountId } = mount._yay;
+		const run = { mountId, syncRunId: "reset-race-run" };
+		await t.mutation(internal.github_mounts.acquire_sync_lock, run);
+		await t.mutation(internal.github_mounts.stage_target_sha, {
+			...run,
+			commitSha: "abc123",
+			treeSha: "test-tree",
+			defaultBranch: "main",
+		});
 		const seeded = await t.run(async (ctx) => {
-			const mountId = await ctx.db.insert("github_mounts", {
-				name: "reset-race",
-				owner: "owner",
-				repo: "repo",
-				defaultBranch: "main",
-				ref: "main",
-				lastCommitSha: null,
-				lastTreeSha: null,
-				lastSyncedAt: null,
-				status: "running",
-				startedAt: Date.now(),
-				producerFinishedAt: null,
-				finishedAt: null,
-				lastError: null,
-				syncRunId: "reset-race-run",
-				pendingCommitSha: "abc123",
-			});
 			const assetId = await ctx.db.insert("files_r2_assets", {
 				organizationId: organizations_GLOBAL_ORGANIZATION_ID,
 				workspaceId: organizations_GLOBAL_GITHUB_WORKSPACE_ID,

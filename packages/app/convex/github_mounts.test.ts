@@ -325,6 +325,35 @@ describe("upsert_mount", () => {
 });
 
 describe("acquire_sync_lock", () => {
+	test("progress updates leave the file write guard unchanged", async () => {
+		const t = test_convex();
+		const inserted = await t.mutation(internal.github_mounts.upsert_mount, {
+			name: MOUNT,
+			owner: OWNER,
+			repo: REPO,
+			ref: REF,
+		});
+		if (inserted._nay) throw new Error(inserted._nay.message);
+		const { mountId } = inserted._yay;
+		const run = { mountId, syncRunId: "sync" };
+		await t.mutation(internal.github_mounts.acquire_sync_lock, run);
+		await t.mutation(internal.github_mounts.stage_target_sha, {
+			...run,
+			commitSha: COMMIT_1,
+			treeSha: TREE_1,
+			defaultBranch: REF,
+		});
+		const readGuard = () => t.run((ctx) => ctx.db.get("github_mounts", mountId));
+		const staged = await readGuard();
+		const counts = { enqueuedCount: 2, skippedCount: 1, compressedBytesRead: 50, acceptedUncompressedBytes: 100 };
+		await t.mutation(internal.github_mounts.record_producer_progress, { ...run, ...counts });
+		expect(await readGuard()).toEqual(staged);
+		expect(await t.query(internal.github_mounts.get_mount, { mountId })).toMatchObject(counts);
+		await t.mutation(internal.github_mounts.mark_sync_error, { ...run, message: "stopped" });
+		expect(await readGuard()).toMatchObject({ ...counts, status: "error" });
+		expect(await t.run((ctx) => ctx.db.query("github_mount_sync_progress").first())).toBeNull();
+	});
+
 	test("rejects a second fresh lock and reclaims a stale one", async () => {
 		const t = test_convex();
 		const inserted = await t.mutation(internal.github_mounts.upsert_mount, {

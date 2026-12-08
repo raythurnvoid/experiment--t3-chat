@@ -6573,6 +6573,7 @@ const app_convex_schema = defineSchema({
 		 * App-generated id for the active sync run. A stale async write must match this id before it writes.
 		 */
 		syncRunId: v.optional(v.string()),
+		progressId: v.optional(v.id("github_mount_sync_progress")),
 		lockedAt: v.optional(v.number()),
 		/**
 		 * Commit SHA learned at metadata-fetch time for the active sync. Finalize promotes it to
@@ -6585,6 +6586,17 @@ const app_convex_schema = defineSchema({
 		 */
 		pendingTreeSha: v.optional(v.string()),
 	}).index("by_name", ["name"]),
+	github_mount_sync_progress: defineTable({
+		counts: v.object({
+			producerFinishedAt: v.union(v.number(), v.null()),
+			enqueuedCount: v.number(),
+			completedCount: v.number(),
+			failedCount: v.number(),
+			skippedCount: v.number(),
+			compressedBytesRead: v.number(),
+			acceptedUncompressedBytes: v.number(),
+		}),
+	}),
 	// #endregion files
 
 	// #region files transfer
