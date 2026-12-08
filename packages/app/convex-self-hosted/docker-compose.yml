@@ -8,8 +8,8 @@ services:
   backend:
     # Keep the backend and dashboard on the same revision. Upgrade both together (see the runbook).
     image: ghcr.io/convex/convex-backend:4133a70fbe1fb3565c51e806a362d3c11a4afed4
-    cpus: 6
-    mem_limit: 4g
+    cpus: 4
+    mem_limit: 3g
     stop_grace_period: 10s
     stop_signal: SIGINT
     # Bind to 127.0.0.1 only. Other machines reach the backend through the tunnel.
@@ -51,6 +51,8 @@ services:
       start_period: 10s
 
   dashboard:
+    cpus: 1
+    mem_limit: 128m
     image: ghcr.io/convex/convex-dashboard:4133a70fbe1fb3565c51e806a362d3c11a4afed4
     stop_grace_period: 10s
     stop_signal: SIGINT
@@ -64,6 +66,8 @@ services:
         condition: service_healthy
 
   tunnel:
+    cpus: 1
+    mem_limit: 96m
     image: cloudflare/cloudflared:2026.11.2
     # The ingress rules are in cloudflared.yml. The token picks the tunnel (bonobo-senate-dev).
     command: tunnel --no-autoupdate --config /etc/cloudflared/config.yml run
