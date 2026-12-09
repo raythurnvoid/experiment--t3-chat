@@ -848,13 +848,11 @@ export const handle_polar_customer_state_update = internalMutation({
 			})),
 		});
 
-		if (!state.deletedAt && state.activeSubscriptions.length === 0) {
-			// Customer-state cancellation can arrive from the Polar portal, bypassing
-			// the app's normal Free downgrade action. Keep regular users subscribed.
+		if (!state.deletedAt) {
 			const userId = state.externalId ? ctx.db.normalizeId("users", state.externalId) : null;
-			const reason = "customer.state_changed:zero_active_subscriptions";
+			const reason = "customer.state_changed";
 			if (!userId) {
-				console.error("Cannot enqueue Free subscription bootstrap after cancellation: invalid user id", {
+				console.error("Skipping customer state: invalid user id", {
 					externalId: state.externalId,
 					polarCustomerId: state.id,
 					reason,
@@ -864,7 +862,7 @@ export const handle_polar_customer_state_update = internalMutation({
 
 			const user = await ctx.db.get("users", userId);
 			if (!user) {
-				console.error("Cannot enqueue Free subscription bootstrap after cancellation: missing user", {
+				console.error("Skipping customer state: missing user", {
 					polarCustomerId: state.id,
 					reason,
 					userId,
@@ -872,7 +870,8 @@ export const handle_polar_customer_state_update = internalMutation({
 				return null;
 			}
 			const applied = await db_apply_polar_customer_state_refresh(ctx, { state, syncedAt });
-			if (!applied) return null;
+			if (!applied || state.activeSubscriptions.length > 0) return null;
+			// A portal cancellation bypasses the app downgrade. Restore Free for signed-in users.
 			if (!user.deletedAt && user.clerkUserId != null) {
 				const anagraphic = user.anagraphic ? await ctx.db.get("users_anagraphics", user.anagraphic) : null;
 				if (!anagraphic || !anagraphic.email) {

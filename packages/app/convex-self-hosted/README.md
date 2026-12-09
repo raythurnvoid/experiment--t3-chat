@@ -12,7 +12,7 @@ Day-to-day development runs on a Convex backend in Docker on this PC. The cloud 
 | Files bucket        | R2 `bonobo-senate-local-files`                                                                                                                                      |
 | Workers             | `bonobo-senate-local-r2-upload-finalizer`, `bonobo-senate-local-r2-media-transformer`, `bonobo-senate-local-plugin-runner` (`--env local` in each `wrangler.jsonc`) |
 | Upload events       | R2 notification on the local bucket, queue `bonobo-senate-local-r2-upload-events`                                                                                   |
-| Polar webhook       | Sandbox endpoint `bs-press-local-self-hosted` to `https://dev-site.bonobo-senate.com/polar/events`                                                                  |
+| Polar billing       | Sandbox organization `bonobo-senate-local`, endpoint `bs-local` at `https://dev-site.bonobo-senate.com/polar/events` (cutover pending)                               |
 | Clerk               | Its own development instance "Bonobo Senate local" (not the cloud's instance)                                                                                       |
 | Plugin backends     | Chitchat and Gmail in Docker, Council as the `bonobo-council-local` Worker (see "Plugins with their own backend")                                                   |
 
@@ -26,7 +26,7 @@ The same file is read by Docker Compose (`--env-file`), the Convex CLI (`--env-f
 
 The backend's Convex env (`convex env list --env-file .env.self-hosted.local`) is a copy of the cloud env
 with these changes: its own `R2_*` keys and bucket, `LIST_CURSOR_SECRET`, `CLOUDFLARE_EVENTS_SECRET`,
-plugin runner and media transformer URLs and secrets, `POLAR_WEBHOOK_SECRET`, `CLERK_SECRET_KEY` and
+plugin runner and media transformer URLs and secrets, `POLAR_ORGANIZATION_TOKEN`, `POLAR_WEBHOOK_SECRET`, `CLERK_SECRET_KEY` and
 `CLERK_FRONTEND_API_URL` (the local Clerk instance), `MCP_DENIED_HOSTS` (adds the cloud plugin backends),
 `VITE_CONVEX_HTTP_URL` (the tunnel site URL) and `APP_BASE_URL` (`http://localhost:5173`). Liveblocks
 names are left out. `resync.mjs fence` and `resync.mjs live` write this env (see "Re-sync from the cloud").
@@ -90,18 +90,72 @@ so run it only while every uncommitted change is yours.
 These services are the same for both deployments. Work on the local backend can change what the cloud
 sees:
 
-- **Polar sandbox.** Local usage events charge the same sandbox customers. Polar sends every webhook to
-  both endpoints, so both backends see the same subscription and credit changes.
 - **Modal, AI providers, GitHub, browser and code runners.** Local runs use the same keys and cost the
   same money.
 - **The Gmail OAuth client.** The local Gmail backend uses the cloud's Google OAuth client in project
   `121632970568`. Its registered local callback is
   `https://dev-gmail-site.bonobo-senate.com/oauth/google/callback`. Gmail polls locally with push off.
 
-Clerk is not shared. The local backend has its own Clerk development instance, so deleting a local
+## Local Clerk instance
+
+All laptops share the local Clerk development instance, separate from the cloud instance. Deleting a local
 account never deletes a cloud user. Each Clerk-backed `users` doc has a user with the same email in the
 local instance, with `external_id` set to the `users` id. The `+clerk_test` QA accounts sign in with
-code `424242` there too. A person who signs up only on the local app gets a new local user.
+code `424242` there too. The shared local Clerk instance uses Restricted (invite-only) sign-up. Create accounts on the cloud, then import and relink them. Keep account deletion off laptops.
+
+## Local Polar sandbox
+
+The new sandbox organization is **Bonobo Senate local** (`bonobo-senate-local`,
+`9e2dade1-72b7-46ca-a556-f5f1f72b0ab2`). The catalog and webhook exist. The local backend still
+uses the cloud's sandbox organization until the token is installed and the relink passes. All laptops will use the one local sandbox organization and share test balances. Give each laptop a webhook endpoint and signing secret for its own tunnel. Keep billable work paused until cutover.
+
+The local `Press app usage` meter sums `amount` on `press_usage_event`. Free is €0 per month.
+Pay As You Go costs €0.01 per metered unit. Pro is €40 per month plus the same unit price.
+The app grants monthly credits. Leave meter-credit benefits detached from the products.
+The `bs-local` webhook sends the 15 selected product, benefit, customer and subscription events
+to `https://dev-site.bonobo-senate.com/polar/events`.
+
+Save this organization's token and the **local** endpoint's signing secret in the ignored env file.
+Use the app's billing scopes plus `webhooks:read` for the endpoint check and `events:read` for
+the monthly credit check. The backend uses `POLAR_SERVER=sandbox` and finds products by name.
+`live` requires both credentials, compares them with the cloud values and checks the local endpoint.
+
+`polar-relink` reads each signed-in user's immutable Convex ID as the Polar `external_id`.
+It reuses the matching customer even if their email changed. Only a missing customer is created.
+The local Polar component tables `products`, `customers` and `subscriptions` hold the catalog,
+user links and plans. The step removes imported cloud IDs from those local copies.
+It keeps an existing local plan, including a paid plan. It uses the app's Free-plan setup when a user has no subscription.
+It rebuilds signed-in `billing_usage_snapshots` from local customer state and checks for a posted
+monthly grant before replaying a period. Anonymous users keep their credit and period.
+With the same provider state, a second run should report zero for every write count.
+
+After the live relink, check one billing event in the local sandbox and one signed webhook delivery
+on the local backend. Once those checks pass, remove the old `bs-press-local-self-hosted` endpoint
+from the **cloud sandbox organization** as a separate approved cleanup.
+
+## New laptop
+
+For several laptops running at once, use the [self-hosted laptops skill](../../../.agents/skills/self-hosted-laptops/SKILL.md). It covers shared local Clerk and Polar accounts, one signed endpoint per laptop and owner-run manual refreshes. The transfer below assumes one active writer. The current configuration still contains the first PC's public routes.
+
+Back up the local Clerk key, Polar organization token and Polar webhook secret in the NordPass
+item **Bonobo Senate local — self-hosted credentials**. The account holder must save this item.
+On the new laptop, restore these values directly into `packages/app/.env.self-hosted.local`.
+Restore the other local settings and secrets from the Secrets section, including the local Clerk issuer.
+Use the admin key for the target local backend. Verify its URL is `http://127.0.0.1:3210`.
+
+- **Fresh start from the cloud.** Follow the re-sync table below. The import keeps the Convex
+  user IDs. After `live`, run `clerk-relink` and `polar-relink`. They find existing local Clerk
+  users and local Polar customers by external ID.
+- **Move existing local data.** Pause writers on the old laptop. From `packages/app` there, run
+  `vp env exec pnpm exec convex export --env-file .env.self-hosted.local --include-file-storage --path <backup.zip>`.
+  Transfer that backup privately. On the fresh target, deploy the matching app code, run
+  `vp env exec node convex-self-hosted/resync.mjs fence`, then run
+  `vp env exec pnpm exec convex import --env-file .env.self-hosted.local <backup.zip>` there.
+  Run `queue-check`, check the Workpool queues, then run `live` and both relinks
+  before opening traffic. With the same external accounts and current billing state, both relinks
+  should have zero edits. The zip includes Convex file storage. Keep the existing local R2 bucket
+  and its credentials separately. The app export also leaves out plugin databases and deployment env.
+  Switch the tunnel to the new laptop once the old writer is stopped.
 
 ## Re-sync from the cloud
 
@@ -115,6 +169,10 @@ Before you start:
   (about $0.22 per GB).
 - Do not export while a data migration runs on the cloud. Ask its owner, or read its handoff file.
 - Put the zip outside the repo, for example in your task's personal `+ai` folder.
+- Set `$env:TEMP` to that private task folder for both relinks. Their temporary table files contain user data.
+- Take a local backup first. Keep other local writers, app sessions and incoming webhooks paused
+  through both relinks. Some steps replace whole local tables. Resolve imported usage, cancellation
+  and billing Workpool jobs before enabling real credentials. Keep historical charge receipts.
 
 | Step              | What it does                                                                                                                                                                    |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -122,10 +180,11 @@ Before you start:
 | `fence`           | Sets the local env with outside credentials replaced (Clerk, Polar, AI providers, runners, GitHub, Modal), so imported queued work cannot act on shared services.               |
 | `import --zip Z`  | `convex import --replace-all`. Ids stay the same.                                                                                                                               |
 | `queue-check`     | Prints queued work: due deletions, Polar cancel jobs, the usage outbox, R2 deletion jobs, chat runs, browser wipes, scheduled functions. Also check the Workpool `work` tables. |
-| `live`            | Sets the local env with real values.                                                                                                                                            |
+| `live`            | Sets the local env with real values. Requires the local sandbox token and webhook secret.                                                                                        |
 | `clerk-relink`    | Creates missing users in the local Clerk instance and points `users.clerkUserId` at them. Run it before anybody signs in: it replaces the `users` table.                        |
+| `polar-relink`    | Reuses local sandbox customers by external ID, repairs local billing rows and checks each signed-in user's plan. Run it twice and check the second run's write counts.           |
 | `registrations`   | Rotates the chitchat, gmail and council service registrations. The import brought the cloud's secret hashes. Writes the new secrets to the env files.                           |
-| `plugin-backends` | Empties the local Chitchat and Gmail backends (`down -v`), sets their env, and deploys them.                                                                                    |
+| `plugin-backends` | Stops each plugin, copies its data volume to a named backup and checks the copy before starting an empty backend. Save the two backup names in the refresh record. |
 | `council`         | Sets the new `COUNCIL_SERVICE_EXCHANGE_SECRET` on the local Council Worker.                                                                                                     |
 | `plugin-versions` | Publishes a plugin's HEAD here when its latest version does not list the local host, allows it in custom organizations, and moves every installation to it.                     |
 | `r2`              | Copies new objects from the cloud files bucket and keeps their ETags (multipart ones too).                                                                                      |
@@ -134,6 +193,37 @@ The `r2` step needs a read-only token on `bonobo-senate-press-files`. Create an 
 Cloudflare dashboard with "Object Read only" on that bucket and a 24-hour expiry. Add its keys to the
 secrets file as `R2_COPY_SOURCE_ACCESS_KEY_ID` and `R2_COPY_SOURCE_SECRET_ACCESS_KEY`, run the step, then
 remove both lines and delete the token. Never give the copy a token that can write the real bucket.
+
+### Roll back a plugin refresh
+
+Before rotating registrations, save the matching host database and the app and plugin env files in private encrypted storage. Keep the two verified Docker backups until the new plugins pass a live read. A backup name ends in `-backup-<uuid>`.
+
+To roll back, stop the plugin stack with `docker compose -f self-hosted/docker-compose.yml --env-file .env.self-hosted.local stop` from its repo. Restore the matching host data and credentials. Clone the selected backup to a new volume so the backup stays read-only:
+
+```powershell
+$recovery = "bonobo-plugin-recovery-" + [guid]::NewGuid()
+$plugin = (Split-Path -Leaf (Get-Location)) -replace '^bonobo-plugin-', ''
+if ($plugin -notin @('gmail','chitchat') -or $backupName -notlike "bonobo-$plugin-convex-data-backup-*") { throw "Wrong plugin backup" }
+$actual = docker volume inspect $backupName --format '{{.Name}}'
+if ($LASTEXITCODE -ne 0 -or $actual -ne $backupName) { throw "Backup missing" }
+docker volume create $recovery
+if ($LASTEXITCODE -ne 0) { throw "Cannot create recovery volume" }
+docker run --rm --network none -v "${backupName}:/source:ro" -v "${recovery}:/backup" alpine:3 sh -ec 'cp -a /source/. /backup/ && diff -qr /source /backup'
+if ($LASTEXITCODE -ne 0) { throw "Recovery copy failed" }
+```
+
+After exit 0, save a private Compose override with the following content. Replace `RECOVERY_VOLUME` with the value of `$recovery`. Start the plugin with both files and verify a known record. Keep using both files while running on the recovery volume.
+
+```yaml
+volumes:
+  data:
+    name: RECOVERY_VOLUME
+    external: true
+```
+
+```powershell
+docker compose -f self-hosted/docker-compose.yml -f $override --env-file .env.self-hosted.local up -d --wait
+```
 
 ## Plugins with their own backend
 
@@ -182,10 +272,9 @@ public URL that returns 200 so the check also proves that allowed fetches work.
   Later uploads worked. If an asset stays without `etag`, put the same bytes again at the same key in
   `bonobo-senate-local-files` (`wrangler r2 object get`, then `put`). That sends a new event, and the
   ETag does not change. Without it, the hourly cleanup retries the upload only after 24 hours.
-- **Polar webhooks.** The backend's Polar token cannot read webhook deliveries. To send a test event,
-  create a sandbox customer through the API and delete it again. Each step sends two events to both
-  endpoints, and both backends ignore a customer with no external id. Expect `POST /polar/events` with
-  202 in the backend logs.
+- **Polar webhooks.** After cutover, inspect deliveries for `bs-local` in the local sandbox dashboard.
+  Match one event to `POST /polar/events` with status 202 in the local backend logs and check the
+  resulting local billing row.
 - **Plugin backends.** A Chitchat message sent on the local app lands in the local Chitchat backend
   (`convex data messages --env-file .env.self-hosted.local` in the plugin repo), not in the cloud one.
   Council's Worker calls show in `docker logs bonobo-senate-convex-backend-1` as

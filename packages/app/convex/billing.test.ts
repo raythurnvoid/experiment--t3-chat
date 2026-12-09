@@ -2271,6 +2271,37 @@ describe("billing generate_checkout_link auth", () => {
 });
 
 describe("handle_polar_customer_state_update", () => {
+	test("accepts active customer state when the user is missing from this backend", async () => {
+		const t = test_convex();
+		const userId = await seed_user_id(t);
+		await t.run((ctx) => ctx.db.delete("users", userId));
+
+		await expect(
+			t.mutation(internal.billing.handle_polar_customer_state_update, {
+				payload: {
+					type: "customer.state_changed",
+					timestamp: "2026-04-19T20:49:20Z",
+					data: {
+						id: "cust_other_backend",
+						external_id: userId,
+						active_subscriptions: [
+							{
+								id: "sub_other_backend",
+								product_id: "prod_free",
+								currency: "eur",
+								current_period_start: "2026-04-01T00:00:00Z",
+								current_period_end: "2026-05-01T00:00:00Z",
+								meters: [],
+							},
+						],
+						active_meters: [],
+					},
+				},
+			}),
+		).resolves.toBeNull();
+		expect(await t.run((ctx) => ctx.db.query("billing_usage_snapshots").first())).toBeNull();
+	});
+
 	test("treats deleted customer state changes as customer cleanup", async () => {
 		const t = test_convex();
 		const userId = await seed_user_id(t);
@@ -2384,11 +2415,11 @@ describe("handle_polar_customer_state_update", () => {
 		});
 
 		expect(consoleErrorSpy).toHaveBeenCalledWith(
-			"Cannot enqueue Free subscription bootstrap after cancellation: invalid user id",
+			"Skipping customer state: invalid user id",
 			{
 				externalId: "not_a_user_id",
 				polarCustomerId: "cust_zero_active_invalid_user",
-				reason: "customer.state_changed:zero_active_subscriptions",
+				reason: "customer.state_changed",
 			},
 		);
 		expect(enqueueActionSpy).not.toHaveBeenCalled();
@@ -2419,10 +2450,10 @@ describe("handle_polar_customer_state_update", () => {
 		});
 
 		expect(consoleErrorSpy).toHaveBeenCalledWith(
-			"Cannot enqueue Free subscription bootstrap after cancellation: missing user",
+			"Skipping customer state: missing user",
 			{
 				polarCustomerId: "cust_zero_active_missing_user",
-				reason: "customer.state_changed:zero_active_subscriptions",
+				reason: "customer.state_changed",
 				userId,
 			},
 		);

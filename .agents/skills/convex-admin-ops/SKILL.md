@@ -9,6 +9,8 @@ Before a live Convex operation, load the domain skill that owns the behavior bei
 
 # Safety Workflow
 
+For laptop setup, a local restore or a manual cloud snapshot refresh, use the [self-hosted laptops skill](../self-hosted-laptops/SKILL.md). It covers shared local Clerk and Polar accounts, per-laptop targets and the plugin-volume blocker.
+
 1. Identify the target deployment before running a write.
    - In this repo, deployment env lives under `packages/app`.
    - Read only `CONVEX_DEPLOYMENT`, `VITE_CONVEX_URL`, and `VITE_CONVEX_HTTP_URL` from `packages/app/.env.local`. Never print the whole file; it also contains secrets.

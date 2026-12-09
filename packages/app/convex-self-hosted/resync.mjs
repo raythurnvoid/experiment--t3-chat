@@ -1,5 +1,5 @@
 // Replace the self-hosted backend's data with a fresh copy of the cloud deployment, then reconnect
-// everything that must stay local: env, Clerk ids, plugin registrations, plugin backends, Council,
+// everything that must stay local: env, Clerk ids, Polar billing, plugin registrations, plugin backends, Council,
 // plugin versions and the files bucket. Runbook: ./README.md ("Re-sync from the cloud").
 //
 // Usage (from packages/app): vp env exec node convex-self-hosted/resync.mjs <step> [--zip <path>]
@@ -12,14 +12,16 @@
 //   queue-check     Print the queued work the import brought. Read it before `live`.
 //   live            Local env with real values.
 //   clerk-relink    Point users.clerkUserId at the local Clerk instance (creates missing users there).
+//   polar-relink    Rebuild local billing links using the imported user ids.
 //   registrations   Rotate the chitchat, gmail and council service registrations and save the secrets.
 //   plugin-backends Empty the local Chitchat and Gmail backends, deploy them, and set their env.
 //   council         Give the local Council Worker the new exchange secret.
 //   plugin-versions Publish plugin versions that know the local host, and move installs to them.
 //   r2              Copy new objects from the cloud files bucket (needs R2_COPY_SOURCE_* keys).
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { existsSync, mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -33,6 +35,8 @@ const require = createRequire(join(APP, "package.json"));
 const dotenv = createRequire(require.resolve("convex/package.json"))("dotenv");
 
 const LOCAL_SITE = "https://dev-site.bonobo-senate.com";
+const POLAR_LOCAL_ORG = "9e2dade1-72b7-46ca-a556-f5f1f72b0ab2";
+const POLAR_LOCAL_HOOK = "3ea24583-775d-4f16-9296-27383c352d9f";
 const PLUGINS = {
 	chitchat: {
 		repo: join(ROOT, "plugins/bonobo-plugin-chitchat"),
@@ -80,13 +84,38 @@ function convex(args, options = {}) {
 		env,
 	});
 	if (r.status !== 0 && !options.allowFailure) {
-		throw new Error(`convex ${args[0]} failed: ${(r.stderr || "").replace(/=\S+/g, "=<hidden>").slice(0, 600)}`);
+		// CLI errors can quote env values, action args and imported rows.
+		throw new Error(`convex ${args[0]} failed (exit ${r.status})`);
 	}
 	return r;
 }
 
 const LOCAL = ["--env-file", ".env.self-hosted.local"];
 const RUN = ["run", "--typecheck", "disable", "--codegen", "disable", ...LOCAL];
+
+async function polar_request(token, path, { body, allowMissing = false } = {}) {
+	const response = await fetch(`https://sandbox-api.polar.sh/v1/${path}`, {
+		method: body ? "POST" : "GET",
+		redirect: "error",
+		headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+		body: body ? JSON.stringify(body) : undefined,
+	});
+	if (allowMissing && response.status === 404) return null;
+	if (!response.ok) throw new Error(`Polar ${path.split("/")[0]} returned HTTP ${response.status}`);
+	return await response.json();
+}
+
+function require_polar_env(local) {
+	for (const name of ["POLAR_ORGANIZATION_TOKEN", "POLAR_WEBHOOK_SECRET"]) {
+		if (!local[name]?.trim()) throw new Error(`missing ${name} in .env.self-hosted.local`);
+	}
+}
+
+async function check_polar_endpoint(local) {
+	const hook = await polar_request(local.POLAR_ORGANIZATION_TOKEN, `webhooks/endpoints/${POLAR_LOCAL_HOOK}`);
+	if (hook.organization_id !== POLAR_LOCAL_ORG || hook.url !== LOCAL_SITE + "/polar/events" ||
+		hook.secret !== local.POLAR_WEBHOOK_SECRET) throw new Error("local Polar endpoint or signing secret does not match");
+}
 
 function local_query(body) {
 	return JSON.parse(convex([...RUN, "--inline-query", body]).stdout);
@@ -145,10 +174,14 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const RATE_WAIT_MS = 12_000;
 // #endregion helpers
 
-// Every step writes to the local backend, so refuse unless the env file points at this PC.
-if (!/^http:\/\/127\.0\.0\.1:3210\/?$/.test(read_env(APP_ENV_FILE).CONVEX_SELF_HOSTED_URL ?? "")) {
-	throw new Error("CONVEX_SELF_HOSTED_URL in .env.self-hosted.local is not the local backend");
+// A deploy key takes priority over the self-hosted URL in the CLI.
+function check_local_target(target, port) {
+	if (target.CONVEX_DEPLOY_KEY || target.CONVEX_DEPLOYMENT || !target.CONVEX_SELF_HOSTED_ADMIN_KEY ||
+		target.CONVEX_SELF_HOSTED_URL?.replace(/\/$/, "") !== `http://127.0.0.1:${port}`) {
+		throw new Error(`.env.self-hosted.local must select only the local backend on port ${port}`);
+	}
 }
+check_local_target(read_env(APP_ENV_FILE), 3210);
 
 // #region export and import
 if (step === "export") {
@@ -189,6 +222,7 @@ if (step === "export") {
 // #region env
 else if (step === "fence" || step === "live") {
 	const local = read_env(APP_ENV_FILE);
+	if (step === "live") require_polar_env(local);
 	const cloudEnv = dotenv.parse(convex(["env", "list", "--include-values"], { cloud: true }).stdout);
 	if (Object.keys(cloudEnv).length < 20) throw new Error("too few cloud env names");
 
@@ -217,7 +251,9 @@ else if (step === "fence" || step === "live") {
 		// Own Clerk instance, so a local account delete never deletes a cloud user.
 		CLERK_SECRET_KEY: need("CLERK_SECRET_KEY"),
 		CLERK_FRONTEND_API_URL: need("CLERK_FRONTEND_API_URL"),
-		POLAR_WEBHOOK_SECRET: need("POLAR_WEBHOOK_SECRET"),
+		POLAR_SERVER: "sandbox",
+		POLAR_ORGANIZATION_TOKEN: step === "live" ? local.POLAR_ORGANIZATION_TOKEN : "fenced-until-queue-check",
+		POLAR_WEBHOOK_SECRET: step === "live" ? local.POLAR_WEBHOOK_SECRET : randomBytes(32).toString("base64"),
 		// Never let the local host call the cloud plugin backends. Imported data still names them (for
 		// example Chitchat's access notice URL), and every outside request checks this list first.
 		MCP_DENIED_HOSTS: [
@@ -228,6 +264,13 @@ else if (step === "fence" || step === "live") {
 			.join(","),
 	});
 	if (out.CLERK_SECRET_KEY === cloudEnv.CLERK_SECRET_KEY) throw new Error("local Clerk key equals the cloud one");
+	if (step === "live") {
+		for (const name of ["POLAR_ORGANIZATION_TOKEN", "POLAR_WEBHOOK_SECRET"]) {
+			if (!cloudEnv[name]) throw new Error(`missing ${name} in the cloud env for comparison`);
+			if (out[name] === cloudEnv[name]) throw new Error(`local ${name} equals the cloud one`);
+		}
+		await check_polar_endpoint(local);
+	}
 
 	const fenced = [];
 	if (step === "fence") {
@@ -342,6 +385,198 @@ else if (step === "clerk-relink") {
 }
 // #endregion clerk
 
+// #region polar
+else if (step === "polar-relink") {
+	const local = read_env(APP_ENV_FILE);
+	require_polar_env(local);
+	await check_polar_endpoint(local);
+	for (const [name, expected] of Object.entries({
+		POLAR_SERVER: "sandbox",
+		POLAR_ORGANIZATION_TOKEN: local.POLAR_ORGANIZATION_TOKEN,
+		POLAR_WEBHOOK_SECRET: local.POLAR_WEBHOOK_SECRET,
+	})) {
+		if (convex(["env", "get", name, ...LOCAL]).stdout.trim() !== expected) {
+			throw new Error(`local backend ${name} differs; finish queue-check and live first`);
+		}
+	}
+
+	const token = local.POLAR_ORGANIZATION_TOKEN;
+	const component = ["--component", "polar"];
+	const counts = { customersCreated: 0, customerLinksAdded: 0, catalogsSynced: 0, subscriptionsCreated: 0,
+		subscriptionsReplayed: 0, snapshotsRefreshed: 0, tablesReplaced: 0 };
+	async function list_polar(resource) {
+		const items = [];
+		for (let page = 1; ; page++) {
+			const result = await polar_request(token, `${resource}/?organization_id=${POLAR_LOCAL_ORG}&limit=100&page=${page}`);
+			items.push(...result.items);
+			if (page >= result.pagination.max_page) return items;
+		}
+	}
+	function rows(table, target = [], project = "p.page") {
+		const all = [];
+		let cursor = null;
+		do {
+			const body = `const p = await ctx.db.query(${JSON.stringify(table)}).paginate({numItems: 64, cursor: ${JSON.stringify(cursor)}});
+				return {rows: ${project}, next: p.isDone ? null : p.continueCursor};`;
+			const page = JSON.parse(convex([...RUN, ...target, "--inline-query", body]).stdout);
+			all.push(...page.rows);
+			cursor = page.next;
+		} while (cursor !== null);
+		return all;
+	}
+	// Run offline with exclusive access. Keep Convex ids for rows that survive an import.
+	function replace_if_changed(table, before, after, target = []) {
+		if (isDeepStrictEqual(before, after)) return;
+		const dir = mkdtempSync(join(tmpdir(), "resync-polar-"));
+		const file = join(dir, table + ".json");
+		try {
+			writeFileSync(file, JSON.stringify(after), { mode: 0o600 });
+			convex(["import", ...target, ...LOCAL, "--table", table, "--replace", "--yes", "--format", "jsonArray", file]);
+			counts.tablesReplaced++;
+		} finally {
+			rmSync(file, { force: true });
+			rmdirSync(dir);
+		}
+	}
+	const { productFromJSON } = require("@polar-sh/sdk/models/components/product.js");
+	const { subscriptionFromJSON } = require("@polar-sh/sdk/models/components/subscription.js");
+	const { convertToDatabaseProduct, convertToDatabaseSubscription } = await import("../vendor/polar/src/component/util.ts");
+	const products = new Map();
+	for (const raw of await list_polar("products")) {
+		const parsed = productFromJSON(JSON.stringify(raw));
+		if (!parsed.ok || raw.organization_id !== POLAR_LOCAL_ORG) throw new Error("invalid local Polar catalog");
+		products.set(raw.id, JSON.parse(JSON.stringify(convertToDatabaseProduct(parsed.value))));
+	}
+	const free = [...products.values()].find((p) => p.name === "Free" && !p.isArchived);
+	if (!free) throw new Error("local Free product missing");
+	const users = rows("users", [], `await Promise.all(p.page.map(async (u) => {
+		const a = u.clerkUserId && u.anagraphic ? await ctx.db.get(u.anagraphic) : null;
+		return {id: u._id, eligible: Boolean(u.clerkUserId && u.deletedAt == null), email: a?.email ?? null, name: a?.displayName ?? ""};
+	}))`);
+	const customers = rows("customers", component);
+	const subscriptions = rows("subscriptions", component);
+	const snapshots = rows("billing_usage_snapshots");
+	const mapped = new Set(customers.map((c) => c.userId));
+	const states = new Map();
+	async function customer_state(userId) {
+		const state = await polar_request(token, `customers/external/${encodeURIComponent(userId)}/state`, { allowMissing: true });
+		if (state && (state.organization_id !== POLAR_LOCAL_ORG || state.external_id !== userId ||
+			state.deleted_at || state.active_subscriptions.length > 1)) throw new Error(`unexpected customer state for ${userId}`);
+		return state;
+	}
+	for (const u of users) {
+		if (!u.eligible && !mapped.has(u.id)) continue;
+		let state = await customer_state(u.id);
+		if (!state && u.eligible) {
+			if (!u.email) throw new Error(`missing email for ${u.id}`);
+			await polar_request(token, "customers/", { body: { organization_id: POLAR_LOCAL_ORG, external_id: u.id, email: u.email } });
+			counts.customersCreated++;
+			state = await customer_state(u.id);
+			if (!state) throw new Error(`created customer not visible for ${u.id}; retry later`);
+		}
+		if (state) states.set(u.id, state);
+	}
+
+	const localCustomerIds = new Set([...states.values()].map((s) => s.id));
+	const desiredSubs = new Map();
+	for (const raw of await list_polar("subscriptions")) {
+		if (!localCustomerIds.has(raw.customer_id)) continue;
+		const parsed = subscriptionFromJSON(JSON.stringify(raw));
+		if (!parsed.ok || !products.has(raw.product_id)) throw new Error(`invalid local subscription ${raw.id}`);
+		desiredSubs.set(raw.id, JSON.parse(JSON.stringify(convertToDatabaseSubscription(parsed.value))));
+	}
+	for (const state of states.values()) {
+		const active = state.active_subscriptions[0];
+		if (active && desiredSubs.get(active.id)?.customerId !== state.id) throw new Error("Polar subscription reads disagree; retry later");
+	}
+	const catalog = rows("products", component);
+	const kept = catalog.filter((p) => products.has(p.id));
+	replace_if_changed("products", catalog, kept, component);
+	if (kept.length !== products.size || kept.some(({ _id, _creationTime, ...p }) => !isDeepStrictEqual(p, products.get(p.id)))) {
+		convex([...RUN, "billing:sync_products", "{}"]);
+		counts.catalogsSynced++;
+	}
+	const keptCustomers = customers.filter((c) => states.get(c.userId)?.id === c.id);
+	replace_if_changed("customers", customers, keptCustomers, component);
+	const linked = new Set(keptCustomers.map((c) => c.userId));
+	for (const [userId, state] of states) {
+		if (!linked.has(userId)) {
+			convex([...RUN, ...component, "lib:insertCustomer", JSON.stringify({ userId, id: state.id })]);
+			counts.customerLinksAdded++;
+		}
+	}
+	const keptSubs = subscriptions.filter((s) => desiredSubs.has(s.id)).map(({ _id, _creationTime, id }) =>
+		({ _id, _creationTime, ...desiredSubs.get(id) }));
+	replace_if_changed("subscriptions", subscriptions, keptSubs, component);
+	const cachedSubs = new Set(keptSubs.map((s) => s.id));
+	for (const [id, subscription] of desiredSubs) {
+		if (!cachedSubs.has(id)) {
+			convex([...RUN, ...component, "lib:createSubscription", JSON.stringify({ subscription })]);
+			counts.subscriptionsReplayed++;
+		}
+	}
+
+	// Preserve anonymous credit. A signed-in user gets balances from the local Polar organization.
+	const eligible = new Set(users.filter((u) => u.eligible).map((u) => u.id));
+	const next = snapshots.filter((s) => eligible.has(s.userId) || s.polarCustomerId === null || states.get(s.userId)?.id === s.polarCustomerId)
+		.map((s) => s.polarCustomerId === null && s.subscription?.id === null
+			? { ...s, subscription: { ...s.subscription, productId: free.id } } : s);
+	const byUser = new Map(next.map((s, i) => [s.userId, i]));
+	const refresh = new Set();
+	for (const userId of eligible) {
+		const state = states.get(userId);
+		const active = state.active_subscriptions[0];
+		const sub = active ? {
+			id: active.id, productId: active.product_id, currency: active.currency,
+			currentPeriodStart: new Date(active.current_period_start).toISOString(),
+			currentPeriodEnd: new Date(active.current_period_end).toISOString(),
+		} : null;
+		const index = byUser.get(userId);
+		const old = next[index];
+		if (old?.polarCustomerId === state.id && old.lastSyncedAt > 0 && isDeepStrictEqual(old.subscription, sub)) continue;
+		// If Polar already received this month's grant, seed the period before replaying its state.
+		// Otherwise the normal refresh grants it. A zero timestamp resumes an interrupted replay.
+		let granted = false;
+		if (sub) {
+			const query = new URLSearchParams({ organization_id: POLAR_LOCAL_ORG, external_customer_id: userId,
+				name: "press_usage_event", source: "user", "metadata[name]": "monthly_credit",
+				"metadata[subscriptionId]": sub.id, "metadata[periodStart]": sub.currentPeriodStart, limit: "1" });
+			const events = await polar_request(token, "events/?" + query);
+			const event = events.items[0];
+			if (event && (event.metadata?.name !== "monthly_credit" || event.metadata?.subscriptionId !== sub.id ||
+				event.metadata?.periodStart !== sub.currentPeriodStart || event.external_customer_id !== userId)) {
+				throw new Error("Polar returned a different credit event");
+			}
+			granted = Boolean(event);
+		}
+		const seed = { ...old, userId, polarCustomerId: state.id, subscription: granted ? sub : null, meter: null, lastSyncedAt: 0 };
+		if (index === undefined) next.push(seed);
+		else next[index] = seed;
+		refresh.add(userId);
+	}
+	replace_if_changed("billing_usage_snapshots", snapshots, next);
+	for (const u of users.filter((u) => u.eligible)) {
+		let state = states.get(u.id);
+		if (!state.active_subscriptions.length) {
+			if ([...desiredSubs.values()].some((s) => s.customerId === state.id && !s.endedAt)) {
+				throw new Error(`unsettled subscription for ${u.id}; check Polar before creating Free`);
+			}
+			convex([...RUN, "billing:bootstrap_free_subscription", JSON.stringify({ userId: u.id, email: u.email ?? "", name: u.name })]);
+			counts.subscriptionsCreated++;
+			state = await customer_state(u.id);
+			if (!state?.active_subscriptions.length) throw new Error(`Free subscription not visible for ${u.id}; retry later`);
+		} else if (refresh.has(u.id)) {
+			convex([...RUN, "billing:refresh_from_polar_customer_state", JSON.stringify({ userId: u.id })]);
+			counts.snapshotsRefreshed++;
+		}
+		const { snap } = local_query(`return { snap: await ctx.db.query("billing_usage_snapshots").withIndex("by_user", q => q.eq("userId", ${JSON.stringify(u.id)})).unique() };`);
+		if (snap?.polarCustomerId !== state.id || snap.subscription?.id !== state.active_subscriptions[0].id ||
+			snap.subscription.productId !== state.active_subscriptions[0].product_id || !snap.lastSyncedAt) throw new Error(`billing snapshot mismatch for ${u.id}`);
+	}
+	console.log(JSON.stringify({ users: eligible.size, ...counts }));
+}
+// #endregion polar
+
 // #region plugins
 else if (step === "registrations") {
 	for (const [index, [name, plugin]] of Object.entries(PLUGINS).entries()) {
@@ -372,19 +607,48 @@ else if (step === "registrations") {
 		console.log(JSON.stringify({ plugin: name, wrote: plugin.secretName, file }));
 	}
 } else if (step === "plugin-backends") {
+	for (const [name, port] of [["chitchat", 3220], ["gmail", 3230]]) {
+		check_local_target(read_env(join(PLUGINS[name].repo, ".env.self-hosted.local")), port);
+	}
+	const endpoint = spawnSync("docker", ["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"], { encoding: "utf8" });
+	if (process.env.DOCKER_HOST || endpoint.status !== 0 || !/^(?:npipe:\/\/\/\/\.\/pipe\/|unix:\/\/\/)/.test(endpoint.stdout.trim())) {
+		throw new Error("plugin backups require a local Docker socket");
+	}
 	// The local plugin backends start empty after every re-sync: their stored grants and data belong to
 	// the local data that the import just replaced.
 	for (const name of ["chitchat", "gmail"]) {
 		const { repo, secretName } = PLUGINS[name];
 		const env = read_env(join(repo, ".env.self-hosted.local"));
 		const compose = ["compose", "-f", "self-hosted/docker-compose.yml", "--env-file", ".env.self-hosted.local"];
-		for (const args of [
-			[...compose, "down", "-v"],
-			[...compose, "up", "-d", "--wait"],
-		]) {
+		const docker = (args) => {
 			const r = spawnSync("docker", args, { cwd: repo, encoding: "utf8" });
-			if (r.status !== 0) throw new Error(`${name}: docker ${args.at(-1)} failed: ${r.stderr.slice(-400)}`);
+			if (r.status !== 0) throw new Error(`${name}: docker ${args[0]} failed (exit ${r.status})`);
+			return r.stdout.trim();
+		};
+		const volume = `bonobo-${name}-convex-data`;
+		const config = JSON.parse(docker([...compose, "config", "--format", "json"]));
+		if (config.volumes.data.name !== volume || !config.services.backend.volumes.some(
+			(v) => v.type === "volume" && v.source === "data" && v.target === "/convex/data",
+		)) throw new Error(`${name}: unexpected data mount`);
+		const container = docker([...compose, "ps", "-a", "-q", "backend"]);
+		if (container) {
+			const mounts = JSON.parse(docker(["inspect", "--format", "{{json .Mounts}}", container]));
+			if (!mounts.some((m) => m.Type === "volume" && m.Name === volume && m.Destination === "/convex/data")) {
+				throw new Error(`${name}: the backend uses another data volume; check the recovery override`);
+			}
 		}
+		docker([...compose, "stop"]);
+		if (docker(["volume", "ls", "--format", "{{.Name}}"]).split(/\r?\n/).includes(volume)) {
+			if (docker(["ps", "-q", "--filter", `volume=${volume}`])) throw new Error(`${name}: volume is still in use`);
+			const backup = `${volume}-backup-${randomUUID()}`;
+			docker(["volume", "create", backup]);
+			docker(["run", "--rm", "--network", "none", "-v", `${volume}:/source:ro`, "-v", `${backup}:/backup`,
+				"alpine:3", "sh", "-ec", "cp -a /source/. /backup/ && diff -qr /source /backup"]);
+			console.log(JSON.stringify({ plugin: name, verifiedBackup: backup }));
+			docker([...compose, "down"]);
+			docker(["volume", "rm", volume]);
+		}
+		docker([...compose, "up", "-d", "--wait", "backend"]);
 		const values = { PRESS_HTTP_URL: LOCAL_SITE, [secretName]: env[secretName] };
 		if (name === "chitchat") {
 			values.CHITCHAT_GRANT_ENCRYPTION_KEY = env.CHITCHAT_GRANT_ENCRYPTION_KEY;
@@ -410,6 +674,7 @@ else if (step === "registrations") {
 		// Convex loads them during the push.
 		const envNames = set_backend_env(values, repo);
 		convex(["deploy", ...LOCAL, "--typecheck", "disable", "--codegen", "disable", "-y"], { cwd: repo });
+		docker([...compose, "up", "-d", "--wait", "tunnel"]);
 		console.log(JSON.stringify({ plugin: name, emptied: true, envNames }));
 	}
 } else if (step === "council") {
@@ -662,6 +927,6 @@ else if (step === "r2") {
 // #endregion r2
 else {
 	throw new Error(
-		`unknown step ${step}. Steps: export fence import queue-check live clerk-relink registrations plugin-backends council plugin-versions r2`,
+		`unknown step ${step}. Steps: export fence import queue-check live clerk-relink polar-relink registrations plugin-backends council plugin-versions r2`,
 	);
 }

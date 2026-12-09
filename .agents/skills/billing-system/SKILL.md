@@ -130,6 +130,8 @@ Organization-scoped paid operations resolve the billed user before paid work sta
 
 ## Webhook ownership
 
+A signed, non-deleted `customer.state_changed` event can belong to a user on another laptop. If its external ID is invalid or its user is missing here, acknowledge the delivery with HTTP 202 and skip all billing writes.
+
 Polar webhooks are split by data ownership:
 
 - `subscription.created`, `subscription.updated`, `subscription.active`, `subscription.canceled`, `subscription.uncanceled`, `subscription.revoked`, and `subscription.past_due` update the vendored component's local subscription mirror through the subscription upsert path. This is where subscription fields such as `pendingUpdate` are persisted and cleared. Do not attach app-owned Free-repair behavior to subscription lifecycle events; trust `customer.state_changed` as the customer-state repair signal.
