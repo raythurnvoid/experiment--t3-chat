@@ -82,4 +82,4 @@ services:
 
 volumes:
   data:
-    name: bonobo-senate-convex-data
+    name: ${BONOBO_CONVEX_DATA_VOLUME:-bonobo-senate-convex-data}

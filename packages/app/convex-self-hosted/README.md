@@ -43,8 +43,10 @@ docker compose -f convex-self-hosted/docker-compose.yml --env-file .env.self-hos
 docker compose -f convex-self-hosted/docker-compose.yml --env-file .env.self-hosted.local stop
 ```
 
-`stop` keeps the data. The data is in the Docker volume `bonobo-senate-convex-data`. `down -v` deletes
-it, so do not use `-v` unless you want an empty backend.
+`stop` keeps the data. The default volume is `bonobo-senate-convex-data`. After a restore to a fresh
+volume, stop both backends and set `BONOBO_CONVEX_DATA_VOLUME` in the ignored local env file to the
+verified volume name. Check the mount with `docker inspect` after startup. Keep the old volume and its
+matching env backup for rollback. Use `stop` when switching volumes.
 
 Check it: `curl https://dev-api.bonobo-senate.com/version` answers 200. Logs:
 `docker logs bonobo-senate-convex-backend-1`.
