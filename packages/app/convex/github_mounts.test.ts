@@ -903,6 +903,29 @@ describe("sync_mount", () => {
 		expect(readme?.content).toBe("recovered\n");
 	});
 
+	test("the producer accepts a full mirror with 37 MiB of text", async () => {
+		const t = test_convex();
+		// Keep each compressed entry large enough to exercise the stream in several chunks.
+		const prefix = Buffer.from(crypto.getRandomValues(new Uint8Array(32_768))).toString("base64");
+		const content = prefix.padEnd(880_000, "x");
+		const files = Object.fromEntries(Array.from({ length: 44 }, (_, i) => [`src/file-${i}.txt`, content]));
+		install_fetch({ commitSha: COMMIT_1, treeSha: TREE_1, zip: build_repo_zip(COMMIT_1, files) });
+		const inserted = await t.mutation(internal.github_mounts.upsert_mount, {
+			name: MOUNT,
+			owner: OWNER,
+			repo: REPO,
+			ref: REF,
+		});
+		if (inserted._nay) throw new Error(inserted._nay.message);
+		const mountId = inserted._yay.mountId;
+
+		await t.action(internal.github_mounts.sync_mount, { mountId });
+		const mount = await t.query(internal.github_mounts.get_mount, { mountId });
+		expect(mount?.lastError).toBeNull();
+		expect(mount?.acceptedUncompressedBytes).toBe(content.length * 44);
+		expect(mount?.enqueuedCount).toBe(44);
+	});
+
 	test("oversize entries are skipped, not ingested", async () => {
 		const t = test_convex();
 		install_fetch({

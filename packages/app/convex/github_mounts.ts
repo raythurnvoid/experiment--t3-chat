@@ -240,8 +240,8 @@ export const trigger_sync = internalAction({
 
 /** Conservative cap on the compressed archive (codeload ZIP). Rejected before/while streaming. */
 const GITHUB_SYNC_MAX_COMPRESSED_BYTES = 12 * 1024 * 1024;
-/** Cap on total accepted (post-decode) text bytes across the whole sync. */
-const GITHUB_SYNC_MAX_ACCEPTED_UNCOMPRESSED_BYTES = 30 * 1024 * 1024;
+/** The full Bonobo Senate mirror has up to 37 MiB of eligible text. Leave room for it to grow. */
+const GITHUB_SYNC_MAX_ACCEPTED_UNCOMPRESSED_BYTES = 48 * 1024 * 1024;
 /** Cap on the number of accepted files per sync. */
 const GITHUB_SYNC_MAX_ACCEPTED_FILES = 5_000;
 /** Keep accepted ZIP entry buffers under the V8 action memory cap while the producer waits to enqueue. */
