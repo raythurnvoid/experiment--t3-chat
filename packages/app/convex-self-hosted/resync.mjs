@@ -466,6 +466,12 @@ else if (step === "polar-relink") {
 	}
 	for (const u of users) {
 		if (!u.eligible && !mapped.has(u.id)) continue;
+		// The sandbox needs a deliverable billing address for Clerk's sample accounts.
+		if (u.eligible && u.email?.toLowerCase().endsWith("+clerk_test@example.com")) {
+			const mailbox = /^([^+\s@]+)@([^\s@]+)$/.exec(local.POLAR_QA_BILLING_MAILBOX ?? "");
+			if (!mailbox) throw new Error("set POLAR_QA_BILLING_MAILBOX in .env.self-hosted.local");
+			u.email = `${mailbox[1]}+bs-qa-${u.id}@${mailbox[2]}`;
+		}
 		let state = await customer_state(u.id);
 		if (!state && u.eligible) {
 			if (!u.email) throw new Error(`missing email for ${u.id}`);

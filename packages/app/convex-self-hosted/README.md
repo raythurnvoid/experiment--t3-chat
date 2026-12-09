@@ -179,8 +179,10 @@ Before you start:
   and WebSocket upgrades with a browser Origin. Keep port 3211 closed. Confirm a browser gets 503,
   the admin CLI works, and every table count matches the cloud zip before running either relink.
 - Check the billing email for each signed-in test user. Polar rejects `example.com` because it cannot
-  receive mail. Keep the imported user ID and Clerk sign-in. Ask the owner for a QA billing mailbox
-  before using another address. An organization token already selects its organization when creating
+  receive mail. Set `POLAR_QA_BILLING_MAILBOX` in the ignored local env file to an owner-approved
+  mailbox that accepts plus aliases. For each signed-in `+clerk_test@example.com` account, Polar
+  gets a separate `+bs-qa-<user id>` alias. Clerk and Convex keep the original email.
+  An organization token already selects its organization when creating
   a customer. Including `organization_id` in that POST returns HTTP 422.
 
 | Step              | What it does                                                                                                                                                                    |
