@@ -377,9 +377,6 @@ import.
 - **The cloud runs older plugin versions.** Council 0.2.19, Chitchat 0.8.16 and Gmail 0.5.2 (the ones with
   `hosts.json`) are published only on the local backend. `resync.mjs plugin-versions` publishes them again
   after each re-sync until the cloud has them.
-- The local data is a copy of the cloud from 2026-12-02 08:50 UTC, taken while the S9 search migration
-  was still running on the cloud. The local backend runs the S9 bridge code, but its S9 data steps
-  stopped at that point. Once the cloud release chain finishes, re-sync (see above) before you push the
-  later release code here. Before exporting, check the migration receipt. Both saved and draft
-  passes must be complete and the final audit must be present. The operator process can exit
-  after a publication conflict with both passes still unfinished.
+- Before exporting, check the migration receipt. Both saved and draft passes must be complete and
+  the final audit must be present. The operator process can exit after a publication conflict with
+  both passes still unfinished. The December 9 restore passed the count check for all 491 tables.
