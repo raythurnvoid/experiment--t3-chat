@@ -571,7 +571,10 @@ else if (step === "polar-relink") {
 			counts.subscriptionsCreated++;
 			state = await customer_state(u.id);
 			if (!state?.active_subscriptions.length) throw new Error(`Free subscription not visible for ${u.id}; retry later`);
-		} else if (refresh.has(u.id)) {
+			// Bootstrap can read Polar before the new subscription becomes visible.
+			refresh.add(u.id);
+		}
+		if (refresh.has(u.id)) {
 			convex([...RUN, "billing:refresh_from_polar_customer_state", JSON.stringify({ userId: u.id })]);
 			counts.snapshotsRefreshed++;
 		}
