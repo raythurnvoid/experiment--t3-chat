@@ -173,6 +173,15 @@ Before you start:
 - Take a local backup first. Keep other local writers, app sessions and incoming webhooks paused
   through both relinks. Some steps replace whole local tables. Resolve imported usage, cancellation
   and billing Workpool jobs before enabling real credentials. Keep historical charge receipts.
+- Closing the tunnel alone leaves the loopback API open. A browser on this PC can create an anonymous
+  account and home file while the import runs. Use an isolated backend for the refresh. If keeping
+  port 3210 for the CLI, put it behind a temporary maintenance proxy that refuses browser requests
+  and WebSocket upgrades with a browser Origin. Keep port 3211 closed. Confirm a browser gets 503,
+  the admin CLI works, and every table count matches the cloud zip before running either relink.
+- Check the billing email for each signed-in test user. Polar rejects `example.com` because it cannot
+  receive mail. Keep the imported user ID and Clerk sign-in. Ask the owner for a QA billing mailbox
+  before using another address. An organization token already selects its organization when creating
+  a customer. Including `organization_id` in that POST returns HTTP 422.
 
 | Step              | What it does                                                                                                                                                                    |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

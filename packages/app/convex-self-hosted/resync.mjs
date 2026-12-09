@@ -469,7 +469,7 @@ else if (step === "polar-relink") {
 		let state = await customer_state(u.id);
 		if (!state && u.eligible) {
 			if (!u.email) throw new Error(`missing email for ${u.id}`);
-			await polar_request(token, "customers/", { body: { organization_id: POLAR_LOCAL_ORG, external_id: u.id, email: u.email } });
+			await polar_request(token, "customers/", { body: { external_id: u.id, email: u.email } });
 			counts.customersCreated++;
 			state = await customer_state(u.id);
 			if (!state) throw new Error(`created customer not visible for ${u.id}; retry later`);
