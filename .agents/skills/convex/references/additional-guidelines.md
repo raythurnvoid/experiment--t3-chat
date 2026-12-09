@@ -677,7 +677,7 @@ These mechanics explain existing filtered reads. They do not permit new scans. R
 - UI directory pages carry `directoryView` beside the native cursor. Continuations and split
   children send it as `pageView`. A stale tag or native InvalidCursor starts a new client pagination
   ID and refills the requested extent. Never decode or change a native cursor. Merge only matching
-  directory tags. Global saved search and Shared roots still wait for new workspace view args.
+  directory tags. Global saved search takes `savedStream` and `searchGeneration`, and the metadata search binds its cursor to `searchGeneration`. Shared roots take `savedStream`.
 - Older hand-built pages (`plugins_data.ts`, near its `endCursor` comments) must keep the hook's contract until they are replaced. With an `endCursor`, ignore `numItems`, return every row up to it, and return `continueCursor === endCursor` with `isDone: false`. A cap that stops the page first returns `pageStatus: "SplitRequired"` with a `splitCursor` strictly inside the page. A cursor that does not match the request throws a `ConvexError` with `InvalidCursor` in its message and the data fields `isConvexSystemError: true` and `paginationError: "InvalidCursor"`. Never throw it for a first page with no cursor and no `endCursor`: the hook would retry that page forever.
 
 ## Exact windows: subtract one user's hidden docs from a saved page

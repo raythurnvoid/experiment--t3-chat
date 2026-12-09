@@ -642,7 +642,7 @@ The doors sit in the search box region of `convex/files_metadata.ts`, except `se
   cursor })` is the custom-field door, an action. A chip with two plans is two calls. It runs the
   walk of Bash `meta search` (`files_pending_overlay_list` in metadata mode, saved rows only), so
   the rows are a snapshot and not reactive. `eq` and `exists` walk the folder area by area on the
-  `_scope_tree` metadata indexes and never read a doc under a locked folder; `prefix` and `range`
+  saved value indexes listed near the top of this skill and never read a doc under a locked folder; `prefix` and `range`
   read in value order, so they take no folder (an empty page) and a member reads the open area only.
   The owner, plugin volumes and GLOBAL workspaces read every area. The cursor is a `value_store` id
   (one day) that holds the walk cursor and the `searchGeneration`; a page of another search view

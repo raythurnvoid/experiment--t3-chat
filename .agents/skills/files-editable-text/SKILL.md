@@ -526,7 +526,7 @@ Keep membership and write-access queries separate so their cached results remain
 
 Both text shapes keep their exact source in pages of up to 16,000 UTF-16 code units. A `files_text_chunks` header holds line bounds, character offsets and an ID for its own `files_text_bodies` row. Reading those bodies in order preserves the original text, including CRLF. Deleting the header deletes its body in the same mutation.
 
-Move and index cleanup find tagged rows in `files_view_marks`. Each tagged exact page, plain search row and metadata row has one mark. Its source keeps `moveView` for visible reads. The mutation wrapper updates the mark when the tag changes and removes it when the source is deleted. Cleanup reads only its own cohort, source table and selected view. It limits the bytes of the source rows as it reads them.
+Move and index cleanup find tagged rows in `files_view_marks`. Each tagged exact page, saved search row and saved metadata row has one mark. Tagged rows in the two draft index tables have no mark: cleanup finds them through their own `by_move_view` index. Its source keeps `moveView` for visible reads. The mutation wrapper updates the mark when the tag changes and removes it when the source is deleted. Cleanup reads only its own cohort, source table and selected view. It limits the bytes of the source rows as it reads them.
 
 Search rows store plain text and the original character range. After the path and access checks, search reads that range from the hit's saved content head or the draft's current indexed revision and Move view. A hit can span two pages. The index can still serve a previous saved head while the next Save is indexing.
 

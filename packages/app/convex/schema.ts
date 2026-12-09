@@ -4962,10 +4962,11 @@ const app_convex_schema = defineSchema({
 	 * epoch-millisecond timestamp uses searchValue for range search.
 	 *
 	 * Two field prefixes write here, and `fieldPath` says which one owns a doc:
-	 * - `frontmatter.*` docs are extracted from a Markdown file's own YAML frontmatter, so a content
-	 *   save deletes and rewrites them.
+	 * - `frontmatter.*` docs are extracted from a Markdown file's own YAML frontmatter. The index
+	 *   worker rebuilds them when the saved text changes. A Save with the same text keeps them.
 	 * - `metadata.*` docs are the file metadata a user or an agent wrote next to the file. They work
-	 *   for every file kind, including binary uploads, and a content save never touches them.
+	 *   for every file kind, including binary uploads. The worker rebuilds them when the metadata map
+	 *   changed, or when the last published inputs are unknown (for example after a Move).
 	 *
 	 * User-scoped draft rows live in files_pending_metadata_docs. Readers hide a saved row
 	 * when the acting user's current draft replaces it.
@@ -4992,8 +4993,9 @@ const app_convex_schema = defineSchema({
 			"moveView.view",
 			"fieldPath",
 		])
-		// Saved-only metadata search: committed docs with one key, then by value, then in path order, so
-		// a folder scope is one `treePath` range. Committed docs have no `userId`.
+		// Saved-only metadata search: committed docs with one key, then by value, then in path order.
+		// `eq` and `exists` fix the value, so one area of a folder is one `treePath` range. `prefix`
+		// and `range` put their range on the value and take no folder. Committed docs have no `userId`.
 		.index("by_org_ws_source_archive_docKind_field_value_tree", [
 			"organizationId",
 			"workspaceId",

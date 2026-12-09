@@ -256,7 +256,8 @@ hand.
 | `file.link:public` | yes | problem |
 | `file.name:Rec*` | problem ("Type the name as plain text") | yes |
 | `file.extension`, `file.size`, `file.updated`, `file.created` | problem | yes |
-| metadata `v`, `v*`, `*` | yes | yes |
+| metadata `v`, `*` | yes | yes |
+| metadata `v*` | yes, no folder | yes |
 | metadata `>=v` and the other ranges | yes, no folder | problem |
 | `!file.extension:*`, `!file.size:*` | problem | yes |
 | `sort_by:` | free text | yes |
