@@ -9,6 +9,7 @@
 		"dev:self-hosted": "vite --mode self-hosted",
 		"convex:self-hosted": "node convex-self-hosted/convex-dev.mjs",
 		"build": "vite build",
+		"build:self-hosted": "vite build --mode self-hosted --outDir convex-self-hosted/dist && docker compose --env-file .env.self-hosted.local -f convex-self-hosted/docker-compose.yml up -d --build frontend",
 		"lint": "pnpm lint:tsc && pnpm lint:oxlint && pnpm check:plugin-sdk-types && pnpm check:builtin-skills",
 		"lint:tsc": "tsx scripts/typecheck.ts tsconfig.lint.json",
 		"lint:tsc:full": "tsx scripts/typecheck.ts",

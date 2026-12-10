@@ -5,7 +5,16 @@
 name: bonobo-senate-convex
 
 services:
+  frontend:
+    build: .
+    restart: unless-stopped
+    cpus: 0.5
+    mem_limit: 64m
+    ports:
+      - "127.0.0.1:4173:80"
+
   backend:
+    restart: unless-stopped
     # Keep the backend and dashboard on the same revision. Upgrade both together (see the runbook).
     image: ghcr.io/convex/convex-backend:4133a70fbe1fb3565c51e806a362d3c11a4afed4
     cpus: 4
@@ -51,6 +60,7 @@ services:
       start_period: 10s
 
   dashboard:
+    profiles: ["dashboard"]
     cpus: 1
     mem_limit: 128m
     image: ghcr.io/convex/convex-dashboard:4133a70fbe1fb3565c51e806a362d3c11a4afed4

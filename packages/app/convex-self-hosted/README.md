@@ -28,7 +28,8 @@ The backend's Convex env (`convex env list --env-file .env.self-hosted.local`) i
 with these changes: its own `R2_*` keys and bucket, `LIST_CURSOR_SECRET`, `CLOUDFLARE_EVENTS_SECRET`,
 plugin runner and media transformer URLs and secrets, `POLAR_ORGANIZATION_TOKEN`, `POLAR_WEBHOOK_SECRET`, `CLERK_SECRET_KEY` and
 `CLERK_FRONTEND_API_URL` (the local Clerk instance), `MCP_DENIED_HOSTS` (adds the cloud plugin backends),
-`VITE_CONVEX_HTTP_URL` (the tunnel site URL) and `APP_BASE_URL` (`http://localhost:5173`). Liveblocks
+`VITE_CONVEX_HTTP_URL` (the tunnel site URL) and `APP_BASE_URL` (`http://localhost:4173`). The
+built app's origin is also in `ALLOWED_ORIGINS` for HTTP requests, plugin frames and Polar returns. Liveblocks
 names are left out. `resync.mjs fence` and `resync.mjs live` write this env (see "Re-sync from the cloud").
 
 The Chitchat and Gmail backends keep their secrets in `.env.self-hosted.local` in their own plugin repo,
@@ -36,12 +37,26 @@ because the Convex CLI reads one env file per backend and the names would clash.
 
 ## Start and stop
 
-Run from `packages/app`. Docker Desktop must be running.
+Open the built app at `http://localhost:4173`. After the first checkout or a pull, rebuild it
+from the repo root. This command builds static files with the local settings and replaces the
+frontend container after its image is ready.
+
+```powershell
+vp env exec pnpm --dir packages/app run build:self-hosted
+```
+
+Run the following commands from `packages/app` with Docker Desktop running.
 
 ```powershell
 docker compose -f convex-self-hosted/docker-compose.yml --env-file .env.self-hosted.local up -d
-docker compose -f convex-self-hosted/docker-compose.yml --env-file .env.self-hosted.local stop
+docker compose -f convex-self-hosted/docker-compose.yml --env-file .env.self-hosted.local up -d dashboard
+docker compose -f convex-self-hosted/docker-compose.yml --env-file .env.self-hosted.local --profile dashboard stop
 ```
+
+The second command starts the optional dashboard. The frontend, backend and tunnel restart with Docker
+unless manually stopped. Start Gmail and Chitchat once with their own Compose files. They use the same
+restart policy. For unattended startup after sign-in, enable **Start Docker Desktop when you sign in**
+in Docker Desktop settings.
 
 `stop` keeps the data. The default volume is `bonobo-senate-convex-data`. After a restore to a fresh
 volume, stop both backends and set `BONOBO_CONVEX_DATA_VOLUME` in the ignored local env file to the
@@ -51,7 +66,26 @@ matching env backup for rollback. Use `stop` when switching volumes.
 Check it: `curl https://dev-api.bonobo-senate.com/version` answers 200. Logs:
 `docker logs bonobo-senate-convex-backend-1`.
 
+## Check resource use
+
+Leave the app idle for ten minutes. In PowerShell, run:
+
+```powershell
+$services = docker ps --format '{{.Names}}' | Where-Object { $_ -match '^bonobo-(senate|gmail|chitchat)-convex-' }
+docker stats --no-stream $services
+Get-Process vmmemWSL | Select-Object ProcessName, @{n='GiB'; e={[math]::Round($_.WorkingSet64 / 1GB, 2)}}
+```
+
+Docker shows memory and CPU for each running service. Task Manager's Performance tab shows CPU and
+memory for the whole PC. The WSL process includes other projects and the Linux file cache.
+
 ## Use it
+
+Use the built app for daily work. Start Vite on port 5173 when editing the UI with hot reload.
+
+Use the `localhost` spelling in the browser so Clerk and backend origin checks match. Polar checkout
+returns to the page that opened it. Gmail completes OAuth on the plugin's public callback, then the
+user returns to the original app tab. Plugin frames still use the public Convex site URL.
 
 ```powershell
 vp env exec pnpm --dir packages/app run dev:self-hosted      # Vite against the local backend
@@ -335,8 +369,8 @@ The main backend can use four CPUs and 3 GiB of RAM. It used 1.46 GiB in the Dec
 snapshot and 2.25 GiB in an earlier warm sample. The four function threads share that CPU
 limit with database work. Each tunnel gets one CPU and 96 MiB (22–31 MiB measured).
 The dashboard gets one CPU and 128 MiB (41 MiB measured). The Gmail and Chitchat backends
-each get one CPU and 384 MiB (201 and 231 MiB measured). For daily work, start only
-`backend tunnel` with the Compose command above. Check usage with `docker stats --no-stream`.
+each get one CPU and 384 MiB (201 and 231 MiB measured). The daily setup runs the built frontend,
+the three backends and their three tunnels. The dashboard is optional.
 
 To measure bundle sizes, run `convex deploy --debug-bundle-path <folder>` as its own step. It
 only writes the bundle and does not push, even though it ends with a `Deployed` line. Deploy

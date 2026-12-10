@@ -237,7 +237,7 @@ else if (step === "fence" || step === "live") {
 	}
 	Object.assign(out, {
 		VITE_CONVEX_HTTP_URL: LOCAL_SITE,
-		APP_BASE_URL: "http://localhost:5173",
+		APP_BASE_URL: "http://localhost:4173",
 		R2_BUCKET_FILES: "bonobo-senate-local-files",
 		R2_ACCESS_KEY_ID: need("R2_ACCESS_KEY_ID"),
 		R2_SECRET_ACCESS_KEY: need("R2_SECRET_ACCESS_KEY"),
