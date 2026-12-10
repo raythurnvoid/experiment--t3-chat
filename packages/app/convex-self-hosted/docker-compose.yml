@@ -10,6 +10,8 @@ services:
     restart: unless-stopped
     cpus: 0.5
     mem_limit: 64m
+    environment:
+      NGINX_ENTRYPOINT_WORKER_PROCESSES_AUTOTUNE: "1"
     ports:
       - "127.0.0.1:4173:80"
 

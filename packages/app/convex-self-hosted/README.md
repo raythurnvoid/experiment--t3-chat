@@ -41,6 +41,9 @@ Open the built app at `http://localhost:4173`. After the first checkout or a pul
 from the repo root. This command builds static files with the local settings and replaces the
 frontend container after its image is ready.
 
+nginx serves precompressed JavaScript and CSS with one worker under the half-CPU limit.
+The browser caches files in `/assets/` by their build hash and checks the HTML again on each visit.
+
 ```powershell
 vp env exec pnpm --dir packages/app run build:self-hosted
 ```
