@@ -133,7 +133,11 @@ sees:
   same money.
 - **The Gmail OAuth client.** The local Gmail backend uses the cloud's Google OAuth client in project
   `121632970568`. Its registered local callback is
-  `https://dev-gmail-site.bonobo-senate.com/oauth/google/callback`. Gmail polls locally with push off.
+  `https://dev-gmail-site.bonobo-senate.com/oauth/google/callback`. A second Pub/Sub subscription
+  on the shared topic sends notifications to the local Gmail plugin tunnel. Keep the local
+  `GMAIL_PUSH_TOPIC` and its own `GMAIL_PUSH_TOKEN` in the Gmail plugin's ignored env file.
+  The token also lives in NordPass. The plugin reset restores these two local settings when present.
+  See the [Gmail setup](../../../plugins/bonobo-plugin-gmail/self-hosted/README.md).
 
 ## Local Clerk instance
 

@@ -617,7 +617,11 @@ else if (step === "registrations") {
 	}
 } else if (step === "plugin-backends") {
 	for (const [name, port] of [["chitchat", 3220], ["gmail", 3230]]) {
-		check_local_target(read_env(join(PLUGINS[name].repo, ".env.self-hosted.local")), port);
+		const env = read_env(join(PLUGINS[name].repo, ".env.self-hosted.local"));
+		check_local_target(env, port);
+		if (name === "gmail" && Boolean(env.GMAIL_PUSH_TOPIC) !== Boolean(env.GMAIL_PUSH_TOKEN)) {
+			throw new Error("set both local Gmail push values or neither before resetting the plugins");
+		}
 	}
 	const endpoint = spawnSync("docker", ["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"], { encoding: "utf8" });
 	if (process.env.DOCKER_HOST || endpoint.status !== 0 || !/^(?:npipe:\/\/\/\/\.\/pipe\/|unix:\/\/\/)/.test(endpoint.stdout.trim())) {
@@ -663,8 +667,11 @@ else if (step === "registrations") {
 			values.CHITCHAT_GRANT_ENCRYPTION_KEY = env.CHITCHAT_GRANT_ENCRYPTION_KEY;
 		} else {
 			values.GMAIL_PLUGIN_ENCRYPTION_KEY = env.GMAIL_PLUGIN_ENCRYPTION_KEY;
-			// Share the cloud Google OAuth client and limits. Leave push off: the cloud Pub/Sub topic would
-			// send local mailbox events to the cloud backend.
+			if (env.GMAIL_PUSH_TOPIC) {
+				values.GMAIL_PUSH_TOPIC = env.GMAIL_PUSH_TOPIC;
+				values.GMAIL_PUSH_TOKEN = env.GMAIL_PUSH_TOKEN;
+			}
+			// Share the OAuth client and limits. The second subscription uses the local push token.
 			const cloudEnv = dotenv.parse(convex(["env", "list", "--include-values"], { cwd: repo, cloud: true }).stdout);
 			for (const n of [
 				"GMAIL_OAUTH_CLIENT_ID",
