@@ -158,6 +158,8 @@ continuation and follow `isDone`; an empty visible page does not prove the feed 
 
 The bell can load older active and history pages. File badges share only the first page of each,
 through [activities.ts](../../../packages/app/src/lib/activities.ts).
+An open file shows running jobs first. It can also show a failure, partial result, or timeout
+from a finished non-plugin job. Finished plugin runs appear in Notifications or plugin run history.
 
 # Feed cards
 

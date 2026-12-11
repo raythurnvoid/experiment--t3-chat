@@ -1036,10 +1036,14 @@ const FileNodeViewTopFloating = memo(function FileNodeViewTopFloating(props: Fil
 	const { membershipId } = AppTenantProvider.useContext();
 	const convex = useConvex();
 	const activities = useFileNodeActivities({ membershipId, nodeId });
-	// Slices come newest first; a rerun in progress wins over an older failure.
+	// Show running work first. Finished plugin runs belong in Notifications.
 	const activity =
 		activities.find((item) => item.finishedAt === undefined) ??
-		activities.find((item) => item.status === "failed" || item.status === "partial" || item.status === "timed_out") ??
+		activities.find(
+			(item) =>
+				item.source.kind !== "plugin_run" &&
+				(item.status === "failed" || item.status === "partial" || item.status === "timed_out"),
+		) ??
 		null;
 
 	const handleDismiss = useFn((activityId: app_convex_Id<"activities">) => {
