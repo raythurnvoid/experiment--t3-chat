@@ -290,9 +290,12 @@ Discard after a failed mark with `discard_unconfirmed_comment`. The hourly cron 
 unconfirmed roots older than one hour with no replies. Resolve changes the thread sidecar, not Yjs.
 Replies reopen resolved threads.
 
-`ChannelsPosts` shows Open, Resolved and All pages with at most 50 roots loaded at once. Files uses
-the same post list and `ChannelsConversationPane` for replies. Rich text keeps open marked roots
-beside the text and leaves them out of the general list. Confirmed roots with missing marks show
+`ChannelsPosts` shows open threads by default. In Comment filters, Show resolved adds resolved
+threads to the list. The filter icon stays highlighted while the switch is on.
+Both views load at most 50 roots per page. Files uses the same post list and
+`ChannelsConversationPane` for replies. Before the first comment creates a channel, Files hides
+Comment filters, Follow and Messages. Rich text keeps open marked roots beside the text and leaves
+them out of the general list in both views. Confirmed roots with missing marks show
 Original text removed and their excerpt. The shared composer exposes a multiline textbox role.
 
 `get_mentionable_users` checks the sender's target access and at most 50 candidate ids. The composer

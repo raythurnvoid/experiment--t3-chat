@@ -81,13 +81,12 @@ function FileEditorRichTextAnchoredCommentsThreadsList(props: FileEditorRichText
 // #region root
 export type FileEditorRichTextAnchoredComments_ClassNames =
 	| "FileEditorRichTextAnchoredComments"
-	| "FileEditorRichTextAnchoredComments-empty"
 	| "FileEditorRichTextAnchoredComments-anchored-elements-container"
 	| "FileEditorRichTextAnchoredComments-thread-container";
 
 export type FileEditorRichTextAnchoredComments_Props = {
 	editor: Editor;
-	threads: ChannelsMessage[] | undefined;
+	threads: ChannelsMessage[];
 };
 
 export function FileEditorRichTextAnchoredComments(props: FileEditorRichTextAnchoredComments_Props) {
@@ -95,7 +94,7 @@ export function FileEditorRichTextAnchoredComments(props: FileEditorRichTextAnch
 
 	const [query, setQuery] = useState("");
 
-	const filteredThreads = threads ? FileEditorCommentsFilterInput.filterThreads(threads, query) : [];
+	const filteredThreads = FileEditorCommentsFilterInput.filterThreads(threads, query);
 
 	const handleThreadClick = (threadId: string) => {
 		editor.commands.selectThread(threadId);
@@ -110,30 +109,20 @@ export function FileEditorRichTextAnchoredComments(props: FileEditorRichTextAnch
 			aria-label="Document comments"
 			className={"FileEditorRichTextAnchoredComments" satisfies FileEditorRichTextAnchoredComments_ClassNames}
 		>
-			{!threads || threads.length === 0 ? (
-				<div
-					className={"FileEditorRichTextAnchoredComments-empty" satisfies FileEditorRichTextAnchoredComments_ClassNames}
-				>
-					No comments on selected text yet
-				</div>
-			) : (
-				<>
-					<FileEditorCommentsFilterInput value={query} ariaLabel="Search document comments" onValueChange={setQuery} />
-					<FileEditorRichTextAnchoredThreads
-						className={
-							"FileEditorRichTextAnchoredComments-anchored-elements-container" satisfies FileEditorRichTextAnchoredComments_ClassNames
-						}
-						editor={editor}
-						threads={filteredThreads}
-					>
-						<FileEditorRichTextAnchoredCommentsThreadsList
-							threads={filteredThreads}
-							onClick={handleThreadClick}
-							onClose={() => editor.commands.selectThread(null)}
-						/>
-					</FileEditorRichTextAnchoredThreads>
-				</>
-			)}
+			<FileEditorCommentsFilterInput value={query} ariaLabel="Search document comments" onValueChange={setQuery} />
+			<FileEditorRichTextAnchoredThreads
+				className={
+					"FileEditorRichTextAnchoredComments-anchored-elements-container" satisfies FileEditorRichTextAnchoredComments_ClassNames
+				}
+				editor={editor}
+				threads={filteredThreads}
+			>
+				<FileEditorRichTextAnchoredCommentsThreadsList
+					threads={filteredThreads}
+					onClick={handleThreadClick}
+					onClose={() => editor.commands.selectThread(null)}
+				/>
+			</FileEditorRichTextAnchoredThreads>
 		</aside>
 	);
 }

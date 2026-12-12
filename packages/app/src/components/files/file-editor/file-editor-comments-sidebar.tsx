@@ -1,14 +1,15 @@
 import "./file-editor-comments-sidebar.css";
-import { useState, type ReactNode } from "react";
+import { useState, type ComponentProps } from "react";
 import { useQuery } from "convex/react";
+import { Bell, MessagesSquare } from "lucide-react";
 import { toast } from "sonner";
 import { ChannelsPosts } from "@/components/channels/channels-posts.tsx";
 import { ChannelsConversationPane } from "@/components/channels/channels-conversation.tsx";
 import { ChannelsPaneHeader } from "@/components/channels/channels-pane-header.tsx";
-import { MyButton, type MyButton_ClassNames } from "@/components/my-button.tsx";
+import { MyIconButton } from "@/components/my-icon-button.tsx";
+import { MyLink } from "@/components/my-link.tsx";
 import { AppTenantProvider } from "@/lib/app-tenant-context.tsx";
 import { app_convex, app_convex_api, type app_convex_Id } from "@/lib/app-convex-client.ts";
-import { url_path_messages } from "@/lib/urls.ts";
 import { useGlobalCustomEvent } from "@/lib/global-event.tsx";
 import type { file_quotes_Quote } from "../../../../shared/file-quotes.ts";
 
@@ -20,10 +21,9 @@ type FileEditorCommentsSidebar_ClassNames =
 export function FileEditorCommentsSidebar(props: {
 	fileNodeId: app_convex_Id<"files_nodes">;
 	threadIds: readonly string[];
-	hideMarkedPosts?: boolean;
-	children?: ReactNode;
+	anchoredComments?: ComponentProps<typeof ChannelsPosts>["anchoredComments"];
 }) {
-	const { fileNodeId, threadIds, hideMarkedPosts, children } = props;
+	const { fileNodeId, threadIds, anchoredComments } = props;
 	const { membershipId, organizationName, workspaceName } = AppTenantProvider.useContext();
 	const file = useQuery(app_convex_api.files_tree.get_file_node_for_membership, { membershipId, fileNodeId });
 	const ready = useQuery(app_convex_api.channels_messages_view.get_attachable_files, {
@@ -63,27 +63,37 @@ export function FileEditorCommentsSidebar(props: {
 				toast.error("Could not change follow");
 			});
 	};
+	const actions = channelId && (
+		<div className={"FileEditorCommentsSidebar-header" satisfies FileEditorCommentsSidebar_ClassNames}>
+			{state?.unread && <span aria-label="Unread comments">●</span>}
+			<MyIconButton
+				variant="ghost"
+				tooltip={state?.member ? "Unfollow comments" : "Follow comments"}
+				aria-pressed={!!state?.member}
+				disabled={!state}
+				onClick={follow}
+			>
+				<Bell fill={state?.member ? "currentColor" : "none"} />
+			</MyIconButton>
+			<MyLink
+				variant="button-icon-ghost-highlightable"
+				tooltip="Open in Messages"
+				aria-label="Open in Messages"
+				to="/w/$organizationName/$workspaceName/messages/$channelId"
+				params={{ organizationName, workspaceName, channelId }}
+			>
+				<MessagesSquare />
+			</MyLink>
+		</div>
+	);
 	return (
 		<aside
 			className={"FileEditorCommentsSidebar" satisfies FileEditorCommentsSidebar_ClassNames}
 			aria-label="File comments"
 		>
-			<header className={"FileEditorCommentsSidebar-header" satisfies FileEditorCommentsSidebar_ClassNames}>
-				{state?.unread && <span aria-label="Unread comments">●</span>}
-				<MyButton onClick={follow} disabled={!channelId} aria-pressed={!!state?.member}>
-					{state?.member ? "Unfollow comments" : "Follow comments"}
-				</MyButton>
-				{channelId && (
-					<a
-						className={"MyButton" satisfies MyButton_ClassNames}
-						href={`${url_path_messages({ organizationName, workspaceName })}/${channelId}`}
-					>
-						Open in Messages
-					</a>
-				)}
-			</header>
 			{rootId ? (
 				<>
+					{actions}
 					<div className={"FileEditorCommentsSidebar-thread" satisfies FileEditorCommentsSidebar_ClassNames}>
 						{channel && thread?.root.message.channelId === channel.channel._id ? (
 							<ChannelsConversationPane
@@ -109,28 +119,24 @@ export function FileEditorCommentsSidebar(props: {
 						)}
 					</div>
 				</>
+			) : file === undefined || channelId === undefined ? (
+				<p>Loading comments…</p>
+			) : file ? (
+				<ChannelsPosts
+					key={fileNodeId}
+					channelId={channelId}
+					fileNodeId={fileNodeId}
+					state={state}
+					canPost={canPost}
+					quoteRequest={quoteRequest}
+					onQuoteInserted={() => setQuoteRequest(null)}
+					markThreadIds={threadIds}
+					actions={actions}
+					anchoredComments={anchoredComments}
+					onThread={setRootId}
+				/>
 			) : (
-				<>
-					{file === undefined || channelId === undefined ? (
-						<p>Loading comments…</p>
-					) : file ? (
-						<ChannelsPosts
-							key={fileNodeId}
-							channelId={channelId}
-							fileNodeId={fileNodeId}
-							state={state}
-							canPost={canPost}
-							quoteRequest={quoteRequest}
-							onQuoteInserted={() => setQuoteRequest(null)}
-							markThreadIds={threadIds}
-							hideMarkedPosts={hideMarkedPosts}
-							onThread={setRootId}
-						/>
-					) : (
-						<p>File not found</p>
-					)}
-					{children}
-				</>
+				<p>File not found</p>
 			)}
 		</aside>
 	);

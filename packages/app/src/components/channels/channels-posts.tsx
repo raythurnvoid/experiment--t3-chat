@@ -1,7 +1,12 @@
 import "./channels-posts.css";
-import { memo, useEffect, useRef, useState, type FormEvent } from "react";
+import { memo, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useConvexConnectionState, useQuery } from "convex/react";
+import { ChevronRight, MessageSquare, MessageSquareText, Plus, SlidersHorizontal, X } from "lucide-react";
 import { MyButton } from "@/components/my-button.tsx";
+import { MyIconButton } from "@/components/my-icon-button.tsx";
+import { MyLabel } from "@/components/my-label.tsx";
+import { MyPopover, MyPopoverContent, MyPopoverTrigger } from "@/components/my-popover.tsx";
+import { MySwitch } from "@/components/my-switch.tsx";
 import { MyAvatar, MyAvatarFallback, MyAvatarImage } from "@/components/my-avatar.tsx";
 import { MyInput, MyInputArea, MyInputBackground, MyInputBox, MyInputControl } from "@/components/my-input.tsx";
 import {
@@ -22,6 +27,10 @@ import type { file_quotes_Quote } from "../../../shared/file-quotes.ts";
 type ChannelsPosts_ClassNames =
 	| "ChannelsPosts"
 	| "ChannelsPosts-toolbar"
+	| "ChannelsPosts-actions"
+	| "ChannelsPosts-filter"
+	| "ChannelsPosts-empty"
+	| "ChannelsPosts-replies"
 	| "ChannelsPosts-form"
 	| "ChannelsPosts-card"
 	| "ChannelsPosts-heading"
@@ -33,10 +42,11 @@ type ChannelsPosts_CustomAttributes = { "data-post-id": string; "data-post-new":
 const ChannelsPost = memo(function ChannelsPost(props: {
 	row: ChannelsMessage;
 	isNew: boolean;
+	isFile: boolean;
 	markMissing: boolean;
 	onThread: (id: app_convex_Id<"channels_messages">) => void;
 }) {
-	const { row, isNew, markMissing, onThread } = props;
+	const { row, isNew, isFile, markMissing, onThread } = props;
 	const { membershipId, organizationId, workspaceId } = AppTenantProvider.useContext();
 	const profile = useQuery(app_convex_api.users_anagraphics.get_workspace_member_anagraphic, {
 		organizationId,
@@ -48,6 +58,7 @@ const ChannelsPost = memo(function ChannelsPost(props: {
 		rootMessageId: row.message._id,
 	});
 	const pending = row.thread?.anchor?.confirmedAt === null;
+	const replies = row.thread?.replyCount ?? 0;
 	return (
 		<article
 			className={"ChannelsPosts-card" satisfies ChannelsPosts_ClassNames}
@@ -70,9 +81,12 @@ const ChannelsPost = memo(function ChannelsPost(props: {
 				{row.thread?.isResolved && <span>Resolved</span>}
 			</header>
 			{row.thread?.title && <h2>{row.thread.title}</h2>}
-			{markMissing && row.thread?.anchor?.confirmedAt != null && (
+			{isFile && !row.thread?.anchor && (
+				<span className={"ChannelsPosts-status" satisfies ChannelsPosts_ClassNames}>Whole file</span>
+			)}
+			{row.thread?.anchor?.confirmedAt != null && (
 				<blockquote className={"ChannelsPosts-excerpt" satisfies ChannelsPosts_ClassNames}>
-					<strong>Original text removed</strong>
+					{markMissing && <strong>Original text removed</strong>}
 					<p>{row.thread.anchor.excerpt}</p>
 				</blockquote>
 			)}
@@ -80,9 +94,15 @@ const ChannelsPost = memo(function ChannelsPost(props: {
 			{pending ? (
 				<p>Adding comment…</p>
 			) : (
-				<MyButton onClick={() => onThread(row.message._id)}>
-					Open comment · {row.thread?.replyCount ?? 0} replies
+				<MyButton
+					className={"ChannelsPosts-replies" satisfies ChannelsPosts_ClassNames}
+					variant="ghost"
+					onClick={() => onThread(row.message._id)}
+				>
+					<MessageSquare />
+					{replies === 0 ? "Reply" : replies === 1 ? "1 reply" : `${replies} replies`}
 					{(state?.unreadCount ?? 0) > 0 && ` · ${state!.unreadCount} new`}
+					<ChevronRight />
 				</MyButton>
 			)}
 		</article>
@@ -95,7 +115,8 @@ export const ChannelsPosts = memo(function ChannelsPosts(props: {
 	state: app_convex_FunctionReturnType<typeof app_convex_api.channels.get_channel_state> | undefined;
 	canPost: boolean;
 	markThreadIds?: readonly string[];
-	hideMarkedPosts?: boolean;
+	actions?: ReactNode;
+	anchoredComments?: { canAdd: boolean; content: ReactNode };
 	quoteRequest?: file_quotes_Quote | null;
 	onQuoteInserted?: () => void;
 	onThread: (id: app_convex_Id<"channels_messages">) => void;
@@ -106,14 +127,16 @@ export const ChannelsPosts = memo(function ChannelsPosts(props: {
 		state,
 		canPost,
 		markThreadIds,
-		hideMarkedPosts = false,
+		actions,
+		anchoredComments,
 		quoteRequest,
 		onQuoteInserted,
 		onThread,
 	} = props;
 	const { membershipId } = AppTenantProvider.useContext();
 	const connection = useConvexConnectionState();
-	const [filter, setFilter] = useState<"open" | "resolved" | "all">("open");
+	const showResolvedId = useId();
+	const [showResolved, setShowResolved] = useState(false);
 	const [cursors, setCursors] = useState<(string | null)[]>([null]);
 	const posts = useQuery(
 		app_convex_api.channels_messages.list_posts,
@@ -121,7 +144,7 @@ export const ChannelsPosts = memo(function ChannelsPosts(props: {
 			? {
 					membershipId,
 					channelId,
-					filter,
+					filter: showResolved ? "all" : "open",
 					paginationOpts: { numItems: 50, cursor: cursors.at(-1)! },
 				}
 			: "skip",
@@ -251,27 +274,61 @@ export const ChannelsPosts = memo(function ChannelsPosts(props: {
 	const rows = posts?.page.filter(
 		(row) =>
 			!(markThreadIds !== undefined && row.thread?.anchor?.confirmedAt === null) &&
-			(!hideMarkedPosts || row.thread?.isResolved || !markThreadIds?.includes(row.message._id)),
+			(!anchoredComments || row.thread?.isResolved || !markThreadIds?.includes(row.message._id)),
 	);
-	return (
+	const showEmpty = !channelId && !(creating && canPost);
+	const comments = (
 		<div ref={list} className={"ChannelsPosts" satisfies ChannelsPosts_ClassNames} aria-label="Comments">
-			<div className={"ChannelsPosts-toolbar" satisfies ChannelsPosts_ClassNames}>
-				{(["open", "resolved", "all"] as const).map((value) => (
-					<MyButton
-						key={value}
-						aria-pressed={filter === value}
-						onClick={() => {
-							setFilter(value);
-							setCursors([null]);
-						}}
-					>
-						{value === "open" ? "Open" : value === "resolved" ? "Resolved" : "All"}
-					</MyButton>
-				))}
+			<div className={(showEmpty ? "ChannelsPosts-empty" : "ChannelsPosts-toolbar") satisfies ChannelsPosts_ClassNames}>
+				{showEmpty && (
+					<>
+						<MessageSquareText size={36} strokeWidth={1.5} />
+						<h2>No comments yet</h2>
+						{canPost && (
+							<p>
+								{anchoredComments?.canAdd
+									? "Select text and choose Comment to discuss a passage."
+									: "Start a conversation about this file."}
+							</p>
+						)}
+					</>
+				)}
 				{canPost && (
-					<MyButton aria-expanded={creating} onClick={() => setCreating((value) => !value)}>
-						New comment
+					<MyButton
+						variant={showEmpty ? "default" : "ghost"}
+						aria-expanded={creating}
+						onClick={() => setCreating((value) => !value)}
+					>
+						{creating ? <X /> : <Plus />}
+						{creating ? "Close editor" : showEmpty ? "New comment" : "Comment"}
 					</MyButton>
+				)}
+				{channelId && (
+					<div className={"ChannelsPosts-actions" satisfies ChannelsPosts_ClassNames}>
+						{actions}
+						<MyPopover placement="bottom-end">
+							<MyPopoverTrigger>
+								<MyIconButton variant={showResolved ? "ghost-accent" : "ghost-highlightable"} tooltip="Comment filters">
+									<SlidersHorizontal />
+								</MyIconButton>
+							</MyPopoverTrigger>
+							<MyPopoverContent
+								unmountOnHide
+								aria-label="Comment filters"
+								className={"ChannelsPosts-filter" satisfies ChannelsPosts_ClassNames}
+							>
+								<MyLabel htmlFor={showResolvedId}>Show resolved</MyLabel>
+								<MySwitch
+									id={showResolvedId}
+									checked={showResolved}
+									onCheckedChange={(checked) => {
+										setShowResolved(checked);
+										setCursors([null]);
+									}}
+								/>
+							</MyPopoverContent>
+						</MyPopover>
+					</div>
 				)}
 			</div>
 			{creating && canPost && (
@@ -311,13 +368,16 @@ export const ChannelsPosts = memo(function ChannelsPosts(props: {
 			)}
 			{channelId && posts === undefined ? (
 				<p className={"ChannelsPosts-status" satisfies ChannelsPosts_ClassNames}>Loading comments…</p>
-			) : rows?.length || hideMarkedPosts ? null : (
-				<p className={"ChannelsPosts-status" satisfies ChannelsPosts_ClassNames}>No comments yet</p>
-			)}
+			) : channelId && !rows?.length && !anchoredComments?.content && posts?.isDone && cursors.length === 1 ? (
+				<p className={"ChannelsPosts-status" satisfies ChannelsPosts_ClassNames}>
+					{showResolved ? "No comments yet" : "No open comments"}
+				</p>
+			) : null}
 			{rows?.map((row) => (
 				<ChannelsPost
 					key={row.message._id}
 					row={row}
+					isFile={!!fileNodeId}
 					isNew={entryRead !== null && (row.thread?.lastActivitySequence ?? row.message.channelSequence) > entryRead}
 					markMissing={markThreadIds !== undefined && !markThreadIds.includes(row.message._id)}
 					onThread={onThread}
@@ -334,5 +394,11 @@ export const ChannelsPosts = memo(function ChannelsPosts(props: {
 				)}
 			</div>
 		</div>
+	);
+	return (
+		<>
+			{comments}
+			{anchoredComments?.content}
+		</>
 	);
 });

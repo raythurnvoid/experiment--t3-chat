@@ -6,13 +6,22 @@
 		min-width: 0;
 		min-height: 100%;
 		font-size: 16px;
+		/* Keep the first action in reach when the document is scrolled. */
+		& > .ChannelsPosts:not(:has(.ChannelsPosts-actions)) {
+			position: sticky;
+			top: 44px;
+		}
 	}
 	.FileEditorCommentsSidebar-header {
 		display: flex;
-		flex-wrap: wrap;
-		gap: 6px;
 		align-items: center;
-		padding: 12px 12px 0;
+		gap: 4px;
+		& [aria-pressed="true"] {
+			color: var(--color-accent-09);
+		}
+		.FileEditorCommentsSidebar > & {
+			margin: 8px 12px 0 auto;
+		}
 	}
 	.FileEditorCommentsSidebar-thread {
 		height: min(680px, 85vh);

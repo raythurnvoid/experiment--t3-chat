@@ -835,6 +835,7 @@ const FileEditorRichTextBubble = memo(function FileEditorRichTextBubble(props: F
 
 // #region anchored comments layer
 type FileEditorRichTextAnchoredCommentsLayer_Props = {
+	editable: boolean;
 	commentsPortalHost: HTMLElement | null;
 	editor: Editor;
 	fileNodeId: app_convex_Id<"files_nodes">;
@@ -844,7 +845,7 @@ type FileEditorRichTextAnchoredCommentsLayer_Props = {
 const FileEditorRichTextAnchoredCommentsLayer = memo(function FileEditorRichTextAnchoredCommentsLayer(
 	props: FileEditorRichTextAnchoredCommentsLayer_Props,
 ) {
-	const { commentsPortalHost, editor, fileNodeId, isEditorReady } = props;
+	const { commentsPortalHost, editor, fileNodeId, isEditorReady, editable } = props;
 
 	const { membershipId } = AppTenantProvider.useContext();
 
@@ -898,9 +899,15 @@ const FileEditorRichTextAnchoredCommentsLayer = memo(function FileEditorRichText
 	}
 
 	return createPortal(
-		<FileEditorCommentsSidebar key={fileNodeId} fileNodeId={fileNodeId} threadIds={threadIds} hideMarkedPosts>
-			<FileEditorRichTextAnchoredComments editor={editor} threads={threads} />
-		</FileEditorCommentsSidebar>,
+		<FileEditorCommentsSidebar
+			key={fileNodeId}
+			fileNodeId={fileNodeId}
+			threadIds={threadIds}
+			anchoredComments={{
+				canAdd: editable,
+				content: threads.length > 0 && <FileEditorRichTextAnchoredComments editor={editor} threads={threads} />,
+			}}
+		/>,
 		commentsPortalHost,
 	);
 });
@@ -1261,6 +1268,7 @@ function FileEditorRichTextInner(props: FileEditorRichTextInner_Props) {
 			</div>
 			{editor && (
 				<FileEditorRichTextAnchoredCommentsLayer
+					editable={editable}
 					commentsPortalHost={commentsPortalHost}
 					editor={editor}
 					fileNodeId={nodeId}
@@ -2222,6 +2230,7 @@ const FileEditorRichTextNonCollabInner = memo(function FileEditorRichTextNonColl
 			</div>
 			{editor && nodeId && (
 				<FileEditorRichTextAnchoredCommentsLayer
+					editable={canEdit}
 					commentsPortalHost={commentsPortalHost}
 					editor={editor}
 					fileNodeId={nodeId}

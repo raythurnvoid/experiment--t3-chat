@@ -1,22 +1,9 @@
 @layer components {
 	.FileEditorRichTextAnchoredComments {
-		/* Fill the comments host so sticky search and empty states can pin
-		   while the shared editor scroller moves. */
+		/* Keep the search field visible while the document scrolls. */
 		flex: 1 0 auto;
 		position: relative;
 		padding: 16px;
-	}
-
-	.FileEditorRichTextAnchoredComments-empty {
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		color: var(--color-fg-06);
-
-		/* Sticky relative to `FileEditorSidebar-toolbar` and
-		   the padding of `FileEditorRichTextAnchoredComments`. */
-		position: sticky;
-		top: 60px;
 	}
 
 	.FileEditorRichTextAnchoredComments-anchored-elements-container {

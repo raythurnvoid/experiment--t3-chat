@@ -1,10 +1,11 @@
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { ComponentProps } from "react";
 import type { app_convex_Id } from "@/lib/app-convex-client.ts";
 import { ChannelsPosts } from "./channels-posts.tsx";
 
-const { mutation } = vi.hoisted(() => ({
+const { mutation, listPosts } = vi.hoisted(() => ({
+	listPosts: vi.fn(() => ({ page: [], isDone: true, continueCursor: "" })),
 	mutation: vi.fn(async (_query: unknown, _args: unknown) => ({ _yay: null })),
 }));
 vi.mock("@/lib/app-convex-client.ts", async (importOriginal) => ({
@@ -13,7 +14,7 @@ vi.mock("@/lib/app-convex-client.ts", async (importOriginal) => ({
 }));
 vi.mock("convex/react", async (importOriginal) => ({
 	...(await importOriginal<typeof import("convex/react")>()),
-	useQuery: () => ({ page: [], isDone: true, continueCursor: "" }),
+	useQuery: listPosts,
 	useConvexConnectionState: () => ({ isWebSocketConnected: true }),
 }));
 vi.mock("@/lib/app-tenant-context.tsx", () => ({
@@ -77,6 +78,37 @@ afterEach(() => {
 });
 
 describe("ChannelsPosts", () => {
+	test("before the first comment there is only one action", () => {
+		const view = render(<ChannelsPosts {...fixture()} channelId={null} canPost />);
+		expect(view.getAllByRole("button")).toHaveLength(1);
+		expect(view.getByRole("button", { name: /new comment/i })).toBeTruthy();
+		expect(view.getByText("No comments yet")).toBeTruthy();
+	});
+
+	test("Show resolved switches between open and all comments", () => {
+		const view = render(<ChannelsPosts {...fixture()} canPost />);
+		expect(view.getByRole("button", { name: "Comment" })).toBeTruthy();
+		expect(view.queryByRole("switch")).toBeNull();
+		fireEvent.click(view.getByRole("button", { name: "Comment filters" }));
+		const toggle = view.getByRole("switch", { name: "Show resolved", checked: false });
+		expect(view.getByText("No open comments")).toBeTruthy();
+		fireEvent.click(toggle);
+		expect(listPosts).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ filter: "all" }));
+		expect(view.getByText("No comments yet")).toBeTruthy();
+		fireEvent.click(toggle);
+		expect(listPosts).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ filter: "open" }));
+	});
+
+	test("open passage comments stay visible when showing resolved comments", () => {
+		const view = render(<ChannelsPosts {...fixture()} anchoredComments={{ canAdd: true, content: "Passage" }} />);
+		expect(view.queryByText("No open comments")).toBeNull();
+		expect(view.getByText("Passage")).toBeTruthy();
+		fireEvent.click(view.getByRole("button", { name: "Comment filters" }));
+		fireEvent.click(view.getByRole("switch", { name: "Show resolved" }));
+		expect(view.getByText("Passage")).toBeTruthy();
+		expect(view.queryByText("No comments yet")).toBeNull();
+	});
+
 	test("a closed comments list marks nothing read", async () => {
 		render(<ChannelsPosts {...fixture()} />);
 		await act(async () => observers[0]!.emit(false));

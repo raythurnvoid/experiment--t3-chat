@@ -88,6 +88,7 @@ export function FileEditorCommentsThread(props: FileEditorCommentsThread_Props) 
 				aria-label={`Open comment by ${thread.authorName}`}
 			>
 				<strong>{thread.thread?.title ?? thread.authorName}</strong>
+				{thread.thread?.anchor && <blockquote>{thread.thread.anchor.excerpt}</blockquote>}
 				{!open && <ChannelsMessageContent row={thread} />}
 				{pending && <p>Adding comment…</p>}
 			</summary>
