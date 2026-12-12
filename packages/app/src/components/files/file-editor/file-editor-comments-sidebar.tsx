@@ -68,7 +68,7 @@ export function FileEditorCommentsSidebar(props: {
 			{state?.unread && <span aria-label="Unread comments">●</span>}
 			<MyIconButton
 				variant="ghost"
-				tooltip={state?.member ? "Unfollow comments" : "Follow comments"}
+				tooltip={state?.member ? "Stop following this file" : "Follow comments on this file"}
 				aria-pressed={!!state?.member}
 				disabled={!state}
 				onClick={follow}
@@ -113,7 +113,7 @@ export function FileEditorCommentsSidebar(props: {
 							/>
 						) : (
 							<>
-								<ChannelsPaneHeader title="Thread" onBack={() => setRootId(null)} backLabel="Back to comments" />
+								<ChannelsPaneHeader title="Discussion" onBack={() => setRootId(null)} backLabel="Back to comments" />
 								<p>{thread === undefined ? "Loading comment…" : "Comment not found"}</p>
 							</>
 						)}

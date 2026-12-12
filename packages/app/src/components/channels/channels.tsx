@@ -426,7 +426,9 @@ const ChannelsContent = memo(function ChannelsContent(props: {
 									></div>
 									{!rootId && (
 										<p className={"ChannelsContent-empty" satisfies ChannelsContent_ClassNames}>
-											No thread open. Choose Reply in thread on a message.
+											{channel?.channel.kind === "file"
+												? "No discussion open. Choose Reply or the reply count on a comment."
+												: "No thread open. Choose Reply in thread on a message."}
 										</p>
 									)}
 								</MyTabsPanel>

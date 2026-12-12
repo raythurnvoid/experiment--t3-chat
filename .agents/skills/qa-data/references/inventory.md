@@ -258,7 +258,7 @@ File-comment checks reuse this new native fixture from 2026-10-29:
 
 | File | Channel | Root | State |
 | --- | --- | --- | --- |
-| `chitchat-qa/home:/new-file.md` (`v974vdsy4egs8ge4ywhrgarpen8fjt4g`) | `ts7pj1aw7wt647557yscedqv718h62p3` | `v97yxmgg71r9c3cfrddc6q58k18h7cxx` | `Sidebar QA file comment`. General comment with no document mark. The saved Welcome text is unchanged. The owner follows the thread. The seeded member follows the file comments; the native button shows `Unfollow comments`. |
+| `chitchat-qa/home:/new-file.md` (`v974vdsy4egs8ge4ywhrgarpen8fjt4g`) | `ts7pj1aw7wt647557yscedqv718h62p3` | `v97yxmgg71r9c3cfrddc6q58k18h7cxx` | `Sidebar QA file comment`. General comment with no document mark. The saved Welcome text is unchanged. The owner follows the thread. The seeded member follows the file (bell on); the native button shows `Stop following this file`. On the self-hosted backend only (2026-12-12 follow check): three more comments by `qa.perm.member`. Root `v97ys0dxhjjvy4ey460atnssz58kz6dp` has no replies. Root `v97s5thhem9t2cmeyj2bxp4d1s8kzy7g` has the title `QA renamed discussion` and four replies by `ray-test-1`, two with a mention. Root `v97rj8mhykfzvdwvkjvkvr2jrs8kz7w9` is a resolved selection comment on `Welcome`, so the text there has a hidden mark. One more comment is by `ray-test-1`: root `v97vk8rrmcmkzraeev11ce2a1d8kyghm` with two replies by `qa.perm.member`; the second reply is unread for `ray-test-1`. `ray-test-1` follows the two discussions it took part in, and not the file. |
 
 `personal/home` already has about 410 chats. For an agent check where chat history does not
 matter, continue a chat you already made for the same task instead of starting a new one.

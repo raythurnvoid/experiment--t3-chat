@@ -61,6 +61,7 @@ function fixture() {
 		canPost: true,
 		canManage: false,
 		resolvable: true,
+		threadWord: "thread",
 		onReply: vi.fn(),
 		onThread: vi.fn(),
 		onJump: vi.fn(),

@@ -555,8 +555,19 @@ Use this after changing rich-text comments layout.
 Use the existing comment fixtures in the `qa-data` catalog. Comments now use file channels.
 The saved mark stores the root message id in `data-lb-thread-id`.
 
-- Open `Comments`. General posts have Open, Resolved and All filters, New comment, Follow comments,
-  and Open in Messages. Stored files such as PDF have the same panel. Pending private files do not.
+- Open `Comments`. General posts have the `Comment filters` menu (switch `Show resolved`), New
+  comment, the file bell, and Open in Messages. Stored files such as PDF have the same panel.
+  Pending private files do not.
+- The file bell is a button named `Follow comments on this file` (`aria-pressed="false"`) or
+  `Stop following this file` (`aria-pressed="true"`). Only a click on it follows the file. A
+  comment or reply follows that one discussion and leaves the bell as it was. An open discussion
+  has a button named `More discussion actions`. It opens the menu `Discussion actions` with
+  `Follow discussion` or `Unfollow discussion`. Its reply box is the textbox `Discussion reply`
+  (placeholder `Reply to discussion…`), sent with `Send (Enter)`. Each message has a
+  `Reply in discussion` button.
+- A selection comment whose mark is still in the text is not in the post list. Click its mark
+  (`[data-lb-thread-id]`) in the editor. The discussion opens in a popover beside the text
+  (`.FileEditorRichTextAnchoredComments-thread-container`), with the same header and menu.
 - For a general post, choose New comment, fill the textbox named `New comment`, then press
   `Send comment (Enter)`. It opens the shared thread pane. Reply, resolve and reopen there.
 - For two first comments, pick a saved QA file whose `channels.get_file_channel` is null. Open
@@ -2410,7 +2421,8 @@ The app's hidden Monaco hoisting container also matches `.monaco-editor`. Read t
 ## Shared file mentions and selection quotes
 
 Messages and Files Comments use the same `ChannelsComposer`. Its textbox names are New comment,
-Thread reply, Message, or Edit message. Type `@` to open People and files. Pick a saved file by
+Discussion reply (a reply to a file comment), Thread reply (a reply in a named channel or direct
+chat), Message, or Edit message. Type `@` to open People and files. Pick a saved file by
 its full option name, which includes the path. Enter picks a row before it sends. A restored draft
 shows the current file name. Sent file references use neutral Markdown positions. Check a people
 chip followed by a file chip in the same draft; the browser may insert a non-breaking space.

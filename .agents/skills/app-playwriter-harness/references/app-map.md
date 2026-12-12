@@ -169,12 +169,20 @@ Use the Clerk fixture recipe when the signed-in account has no organization quot
 - Create with `Create channel`; start a direct chat with `Message someone`. Both use named dialogs.
   Details owns topic, resolving threads, and archive. Named channel details include the hash in
   the accessible name: `Details for #<channel-name>`. The member-count button opens `Channel members`.
-- Composers are contenteditable elements named `Message`, `Thread reply`, or `Edit message`.
+  For a file conversation it opens `File followers`, and the open thread says `Discussion`
+  (button `More discussion actions`, then `Follow discussion`, `Rename discussion`). The other
+  thread names change the same way for a file: `Close discussion`, `Reply in discussion`, and the
+  reply box `Discussion reply` with the placeholder `Reply to discussion…`. The thread pane is an
+  `aside` named `Thread`, not a region, the panel tab stays `Thread`, and the reply list stays
+  `log "Thread replies"`.
+- Composers are contenteditable elements named `Message`, `Thread reply` (`Discussion reply` for a
+  file), or `Edit message`.
   People and file suggestions are `listbox "People and files"`; channel links use `listbox "Channels"`.
   Enter selects an active suggestion before sending. Shift+Enter adds a line. Escape closes the popup first.
 - The reply-count button can include avatar initials before its text in locator name matching.
   Scope it to the message article and match `replies` without a start-of-name anchor.
-- Message actions include `Reply`, `Reply in thread`, `Add reaction`, and `More message actions`.
+- Message actions include `Reply`, `Reply in thread` (`Reply in discussion` for a file), `Add reaction`,
+  and `More message actions`.
   The emoji search is `searchbox "Find emoji"`; emoji options use `gridcell`, not button role.
 - A private/direct header names the owner read rule. Drafts survive reload by membership and stream.
 - Check DOM state after mutations in a new short call. A click returning does not mean its write has completed.

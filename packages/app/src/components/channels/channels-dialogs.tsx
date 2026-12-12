@@ -101,7 +101,9 @@ export const ChannelsDialogs = memo(function ChannelsDialogs(props: {
 			: kind === "direct"
 				? "Message someone"
 				: kind === "members"
-					? "Channel members"
+					? channel?.channel.kind === "file"
+						? "File followers"
+						: "Channel members"
 					: kind === "settings"
 						? "Channel details"
 						: "Find a named channel";
@@ -371,7 +373,9 @@ export const ChannelsDialogs = memo(function ChannelsDialogs(props: {
 									</div>
 								))}
 								{members.status === "CanLoadMore" && (
-									<MyButton onClick={() => members.loadMore(50)}>Load more members</MyButton>
+									<MyButton onClick={() => members.loadMore(50)}>
+										{channel?.channel.kind === "file" ? "Load more followers" : "Load more members"}
+									</MyButton>
 								)}
 							</div>
 						)}

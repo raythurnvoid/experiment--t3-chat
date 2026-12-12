@@ -426,7 +426,11 @@ const ChannelsSidebarRow = memo(function ChannelsSidebarRow(props: {
 					<MyMenuItem onClick={() => onChange("mentions")}>Notify on mentions</MyMenuItem>
 					<MyMenuItem onClick={() => onChange("none")}>No notifications</MyMenuItem>
 					<MyMenuItem onClick={() => onChange("leave")}>
-						{channel.kind === "direct" ? "Close conversation" : "Leave channel"}
+						{channel.kind === "direct"
+							? "Close conversation"
+							: channel.kind === "file"
+								? "Stop following this file"
+								: "Leave channel"}
 					</MyMenuItem>
 				</MyMenuPopover>
 			</MyMenu>

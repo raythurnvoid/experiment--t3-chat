@@ -14,7 +14,6 @@ import { access_control_db_authorize_membership, access_control_db_authorize_nod
 import { rate_limiter_limit_by_key } from "./rate_limiter.ts";
 import {
 	channels_db_get_access,
-	channels_db_add_member,
 	channels_db_ensure_file_channel,
 	channels_db_mark_read,
 	channels_db_get_member_status,
@@ -221,7 +220,17 @@ async function ensure_thread(
 		resolvedBy: null,
 	});
 	const thread = (await ctx.db.get("channels_threads", threadId))!;
-	if ((!args.anchor || args.anchor.confirmedAt !== null) && root.mentionUserIds.length) {
+
+	// Stop here for an unsaved selection comment. Nobody else can see it yet, and
+	// confirm_comment_anchor adds the author as a follower when the mark is saved.
+	if (args.anchor && args.anchor.confirmedAt === null) return thread;
+
+	// Add the author as a follower once, here, when the thread is created. Later replies,
+	// resolves and renames must not add the author again, because the author may have chosen
+	// to unfollow.
+	await follow(ctx, { thread, workspaceMembershipId: root.authorWorkspaceMembershipId, readReplySequence: 0 });
+
+	if (root.mentionUserIds.length) {
 		const channel = (await ctx.db.get("channels", root.channelId))!;
 		for (const [index, userId] of root.mentionUserIds.entries()) {
 			if (
@@ -708,28 +717,16 @@ export const send_message = mutation({
 			thread = (await ctx.db.get("channels_threads", thread._id))!;
 			await channels_notifications_db_enqueue_thread(ctx, thread);
 		}
-		if (thread && !unconfirmed) {
-			if (root)
-				await follow(ctx, {
-					thread,
-					workspaceMembershipId: root.authorWorkspaceMembershipId,
-					readReplySequence: 0,
-				});
+		// Add the sender of a reply as a follower. The author of a new post is already one: ensure_thread
+		// added them when it created the thread.
+		if (root && thread)
 			await follow(ctx, {
 				thread,
 				workspaceMembershipId: membership._id,
 				readReplySequence: thread.lastReplySequence,
 				markRead: true,
 			});
-		}
 		if (!unconfirmed) {
-			if (currentChannel.kind === "file")
-				await channels_db_add_member(ctx, {
-					channel: currentChannel,
-					membership,
-					level: "member",
-					addedBy: null,
-				});
 			await notify(ctx, {
 				message,
 				channel: currentChannel,
@@ -1675,12 +1672,6 @@ export const confirm_comment_anchor = mutation({
 			readReplySequence: 0,
 			markRead: true,
 		});
-		await channels_db_add_member(ctx, {
-			channel,
-			membership: context._yay.membership,
-			level: "member",
-			addedBy: null,
-		});
 		await notify(ctx, {
 			message: {
 				...message,
@@ -2019,11 +2010,6 @@ async function change_resolution(
 		resolvedAt: isResolved ? Date.now() : null,
 		resolvedBy: isResolved ? userAuth.id : null,
 	});
-	await follow(ctx, {
-		thread,
-		workspaceMembershipId: message.authorWorkspaceMembershipId,
-		readReplySequence: 0,
-	});
 	return Result({ _yay: null });
 }
 
@@ -2066,11 +2052,6 @@ export const set_thread_title = mutation({
 			return Result({ _nay: { message: "Title is too long" } });
 		const thread = await ensure_thread(ctx, message);
 		await ctx.db.patch("channels_threads", thread._id, { title: args.title });
-		await follow(ctx, {
-			thread,
-			workspaceMembershipId: message.authorWorkspaceMembershipId,
-			readReplySequence: 0,
-		});
 		return Result({ _yay: null });
 	},
 });

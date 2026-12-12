@@ -251,7 +251,7 @@ describe("Messages totals", () => {
 	});
 
 	test.each(["resolve_thread", "reopen_thread", "set_thread_title"] as const)(
-		"%s restores the author's unread follow through the public door",
+		"%s keeps an author who unfollowed out of the thread count",
 		async (door) => {
 			const f = await fixture();
 			const channelId = await create(f);
@@ -274,8 +274,9 @@ describe("Messages totals", () => {
 					? await f.as(f.sender).mutation(api.channels_messages.set_thread_title, { ...args, title: "Title" })
 					: await f.as(f.sender).mutation(api.channels_messages[door], args);
 			expect(result._nay).toBeUndefined();
-			expect(await summary(f), "metadata door's existing auto-follow must restore its count").toMatchObject({
-				unreadThreads: 1,
+			await settle(f);
+			expect(await summary(f), "the author must stay unfollowed, so the thread count stays 0").toMatchObject({
+				unreadThreads: 0,
 			});
 		},
 	);
@@ -473,8 +474,17 @@ describe("Messages access and identity", () => {
 				updatedBy: f.owner.userId,
 			}),
 		);
-		// The reader's own comment makes them a member, so the mention also counts as a mention channel.
 		await send(f, { kind: "file_comment", fileNodeId, anchorExcerpt: null }, {}, f.reader);
+		// A comment does not follow the file. The reader follows it here, so the mention also counts
+		// as a mention channel.
+		const fileChannelId = await f.as(f.reader).query(api.channels.get_file_channel, {
+			membershipId: f.reader.membershipId,
+			fileNodeId,
+		});
+		await f.as(f.reader).mutation(api.channels.join_channel, {
+			membershipId: f.reader.membershipId,
+			channelId: fileChannelId!,
+		});
 		await send(f, { kind: "file_comment", fileNodeId, anchorExcerpt: null }, { mentionUserIds: [f.reader.userId] });
 		const channelId = await create(f);
 		await send(f, { kind: "channel", channelId }, { mentionUserIds: [f.sender.userId] }, f.reader);

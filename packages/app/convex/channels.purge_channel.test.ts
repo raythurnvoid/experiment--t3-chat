@@ -153,6 +153,14 @@ describe("channels_db_purge_channel_batch", () => {
 				}),
 			),
 		);
+		// A comment does not follow the file. Both people follow it here, so the purge has member docs to delete.
+		for (const person of [f.owner, f.member]) {
+			const joined = await as(person).mutation(api.channels.join_channel, {
+				membershipId: person.membershipId,
+				channelId: channelId!,
+			});
+			expect(joined._nay).toBeUndefined();
+		}
 		const upload = (await t.run((ctx) => ctx.db.get("channels_uploads", target._yay!.uploadId)))!;
 		const key = r2_create_asset_key(upload);
 
@@ -191,6 +199,7 @@ describe("channels_db_purge_channel_batch", () => {
 		expect(before.channels_reaction_counts).toHaveLength(2);
 		expect(before.channels_inbox!.length, "the fixture must hold an unread source").toBeGreaterThan(0);
 		expect(before.channels_uploads).toHaveLength(1);
+		expect(before.channels_members, "the fixture must hold file followers").toHaveLength(2);
 		const otherBefore = await channel_rows(otherChannelId!);
 
 		let calls = 0;

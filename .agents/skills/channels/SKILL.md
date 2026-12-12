@@ -65,8 +65,26 @@ Denied followers keep their locked row. Whole-channel deletion may remove those 
 People mentions are unique user ids, at most 50. Each person must currently read the channel.
 An owner who only reads a private/direct channel cannot be mentioned. Refusals never reveal another
 workspace's profile name. Notifications use `channels_inbox` only. Inline reply authors also receive
-an item when they still have access. Thread authors, reply authors, mentioned people, and inline
-reply targets follow automatically. Unfollowing retains their read position.
+an item when they still have access.
+
+Who follows a thread:
+
+- The author follows it once, when the thread is created. A file comment creates its thread at once.
+  A channel message gets its thread on the first reply, resolve or rename. The author of a comment
+  on selected text follows when the comment is saved (`confirm_comment_anchor`).
+- A person follows it when they reply.
+- A person who gets a new mention, or an inline reply to one of their messages (Quote reply),
+  follows it again.
+- No other action changes who follows. So a person who chose Unfollow stays unfollowed after
+  other people's plain replies, a resolve, a reopen or a rename.
+
+Unfollowing keeps the read position.
+
+Design principle for files: **if you comment or reply, you follow that discussion. To follow the
+whole file, turn on its bell** (`join_channel` and `leave_channel`). A person who answers one
+question should hear about that question only, and a person who chose Unfollow must be able to
+trust that choice.
+
 Store `authorWorkspaceMembershipId` and the parallel `mentionWorkspaceMembershipIds` beside user
 ids. Later thread creation and anchor confirmation use these exact pins. Never resolve an old
 author or mention to a replacement membership. These internal pins do not enter message UI results.
@@ -109,7 +127,10 @@ channels, direct conversations, and followed files, each with its own indexed pa
 Member pages set native row and byte read limits before checking each channel's access. Reactive
 end cursors can grow a page beyond its initial size; keep native split metadata and every read item.
 Starred rows use star recency, named rows use A–Z, direct rows use main-message recency, and files use
-accepted comment activity. Archived named channels stay out of these sections. Settings and member actions follow the backend
+accepted comment activity. A file is listed only while its bell in Files is on. A
+person who only commented sees their discussions in Threads and their mentions in Activity. They
+do not get the file row, the Unread comments dot in Files, or a count for that file on the main
+Messages item. Archived named channels stay out of these sections. Settings and member actions follow the backend
 permissions. Private and direct headers disclose the owner read rule. Lists have named landmarks
 and message ids. Pane headers and neutral surfaces follow Files. There is no extra Messages bar.
 
@@ -149,6 +170,10 @@ the notice. The root and replies share one scroll area.
 Rows show local 24-hour timestamps, with the full date on focus or hover. Keep the existing
 five-minute grouping and entry unread boundary. Reply in thread is separate from Quote reply
 in More; R still quotes. More holds thread follow, rename and resolve actions. Rename opens a form.
+For a file, the thread header, the reply box and these actions say discussion: Discussion reply,
+Reply in discussion, Close discussion, Follow discussion, Unfollow discussion, Rename discussion.
+The member count and its dialog say File followers. The Thread tab of the right panel keeps its
+name for every channel kind.
 Touch exposes More beside the message, without adding a separate action row. Person mentions
 use current names; file mentions stay inline.
 Activity and search use flat rows with four-line previews and no preview scrollbar. Search filters
@@ -246,7 +271,8 @@ copy of the channel's kind, which never changes. This matches Slack and Discord,
 channels from non-members. The owner can still open any private channel by id, but `ls` lists only
 the ones they joined. File channels are listed this way too. Listing every file channel would show
 which files in locked folders have comments. A readable file the user never joined is read with
-`channels read file:<path>`.
+`channels read file:<path>`. A comment does not join the file. So `channels ls --kind file` lists the files whose bell
+is on for you, and `channels members` lists the people whose bell is on for that file.
 
 A joined channel the user can no longer open stays in the page as a locked row with only its id
 and kind. Its file may now sit in a locked folder. Platforms differ here: Teams keeps old group
@@ -283,8 +309,8 @@ An anchored root starts with `anchor.confirmedAt: null`, channel sequence zero, 
 It does not advance public activity or read positions. Only its author can read it. Replies,
 reactions, resolve, and titles refuse until confirmation. Add and save the document mark, then call
 `confirm_comment_anchor`. That call assigns the next public sequences and activity time, then
-publishes mentions, followers, and the author's channel membership. An earlier visit cannot mark
-this newly visible root read. Confirmation drops people who lost access and updates their body
+publishes mentions and adds the author as a follower of the discussion, not of the file. An
+earlier visit cannot mark this newly visible root read. Confirmation drops people who lost access and updates their body
 positions, so a remaining chip still names the same person. Repeating confirmation has no effect.
 Discard after a failed mark with `discard_unconfirmed_comment`. The hourly cron removes
 unconfirmed roots older than one hour with no replies. Resolve changes the thread sidecar, not Yjs.
@@ -294,7 +320,8 @@ Replies reopen resolved threads.
 threads to the list. The filter icon stays highlighted while the switch is on.
 Both views load at most 50 roots per page. Files uses the same post list and
 `ChannelsConversationPane` for replies. Before the first comment creates a channel, Files hides
-Comment filters, Follow and Messages. Rich text keeps open marked roots beside the text and leaves
+Comment filters, the file bell and Messages. The bell says Follow comments on this file, or Stop
+following this file when it is on. Rich text keeps open marked roots beside the text and leaves
 them out of the general list in both views. Confirmed roots with missing marks show
 Original text removed and their excerpt. The shared composer exposes a multiline textbox role.
 

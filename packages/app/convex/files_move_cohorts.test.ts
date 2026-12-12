@@ -855,7 +855,6 @@ describe("Move cohort and folder-wide jobs", () => {
 		).toEqual({ _yay: null });
 		const reader = await add_reader(w);
 		const asReader = w.t.withIdentity({ issuer: "https://clerk.test", external_id: reader.userId });
-		// Each comment makes its author a member of the file's channel, so both people have counts.
 		for (const [as, membershipId, mentionUserIds] of [
 			[asReader, reader.membershipId, []],
 			[w.asUser, w.db.membershipId, [reader.userId]],
@@ -876,6 +875,18 @@ describe("Move cohort and folder-wide jobs", () => {
 			});
 			if (sent._nay) throw new Error(sent._nay.message);
 		}
+		// A comment does not follow the file. The reader follows it here, so the mention counts as a
+		// mention channel.
+		const channelId = await asReader.query(api.channels.get_file_channel, {
+			membershipId: reader.membershipId,
+			fileNodeId: file,
+		});
+		expect(
+			await asReader.mutation(api.channels.join_channel, {
+				membershipId: reader.membershipId,
+				channelId: channelId!,
+			}),
+		).toEqual({ _yay: null });
 		await w.finish();
 		const totals = (as: typeof asReader, membershipId: Id<"organizations_workspaces_users">) =>
 			as.query(api.channels_notifications.get_summary, { membershipId });

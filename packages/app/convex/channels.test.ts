@@ -1024,6 +1024,137 @@ describe("send_message", () => {
 			}),
 		).toBeNull();
 	});
+
+	test("a file comment follows the discussion and not the file", async () => {
+		const f = await fixture();
+		const fileNodeId = await test_run_with_flush(f.t, (ctx) =>
+			ctx.db.insert("files_nodes", {
+				...test_mocks.files.base(),
+				organizationId: f.organizationId,
+				workspaceId: f.workspaceId,
+				kind: "file",
+				name: "budget.md",
+				path: "/budget.md",
+				treePath: "/budget.md",
+				textKind: "rich_text",
+				createdBy: f.owner.userId,
+				updatedBy: f.owner.userId,
+			}),
+		);
+		const sent = await send(f, f.member, { kind: "file_comment", fileNodeId, anchorExcerpt: null });
+		if (sent._nay) throw new Error(sent._nay.message);
+		const channelId = await f.as(f.member).query(api.channels.get_file_channel, {
+			membershipId: f.member.membershipId,
+			fileNodeId,
+		});
+		if (!channelId) throw new Error("Missing file channel");
+		const file_follow = async (person: typeof f.member) => {
+			const state = await f
+				.as(person)
+				.query(api.channels.get_channel_state, { membershipId: person.membershipId, channelId });
+			if (!state) throw new Error("Missing channel state");
+			return state.member;
+		};
+		expect(await file_follow(f.member), "a whole-file comment must not follow the file").toBeNull();
+
+		const reply = await send(f, f.other, { kind: "thread", rootMessageId: sent._yay.rootMessageId });
+		expect(reply._nay).toBeUndefined();
+		expect(await file_follow(f.other), "a reply must not follow the file").toBeNull();
+		for (const person of [f.member, f.other]) {
+			const files = await f.as(person).query(api.channels.list_my_channels, {
+				membershipId: person.membershipId,
+				section: "files",
+				paginationOpts: { numItems: 10, cursor: null },
+			});
+			expect(files.page, "a commented file must not show in the sidebar").toEqual([]);
+		}
+		const threads = async () =>
+			(
+				await f.as(f.member).query(api.channels_messages.list_my_threads, {
+					membershipId: f.member.membershipId,
+					paginationOpts: { numItems: 10, cursor: null },
+				})
+			).page.map((row) => (row.state === "readable" ? row.unread : row.state));
+		expect(await threads(), "the author must see the reply as one unread discussion").toEqual([true]);
+
+		const selected = await send(f, f.member, { kind: "file_comment", fileNodeId, anchorExcerpt: "Selected text" });
+		if (selected._nay) throw new Error(selected._nay.message);
+		expect(
+			await f.as(f.member).mutation(api.channels_messages.confirm_comment_anchor, {
+				membershipId: f.member.membershipId,
+				rootMessageId: selected._yay.rootMessageId,
+			}),
+		).toEqual({ _yay: null });
+		expect(await file_follow(f.member), "a saved selection comment must not follow the file").toBeNull();
+		expect(await threads(), "each comment is its own followed discussion").toHaveLength(2);
+	});
+
+	test("an unfollow stays until a new mention", async () => {
+		const f = await fixture();
+		const fileNodeId = await test_run_with_flush(f.t, (ctx) =>
+			ctx.db.insert("files_nodes", {
+				...test_mocks.files.base(),
+				organizationId: f.organizationId,
+				workspaceId: f.workspaceId,
+				kind: "file",
+				name: "budget.md",
+				path: "/budget.md",
+				treePath: "/budget.md",
+				textKind: "rich_text",
+				createdBy: f.owner.userId,
+				updatedBy: f.owner.userId,
+			}),
+		);
+		const sent = await send(f, f.member, { kind: "file_comment", fileNodeId, anchorExcerpt: null });
+		if (sent._nay) throw new Error(sent._nay.message);
+		const rootMessageId = sent._yay.rootMessageId;
+		const following = async () =>
+			(
+				await f.as(f.member).query(api.channels_messages_view.get_thread_state, {
+					membershipId: f.member.membershipId,
+					rootMessageId,
+				})
+			)?.follower?.following;
+		await f
+			.as(f.member)
+			.mutation(api.channels_messages.unfollow_thread, { membershipId: f.member.membershipId, rootMessageId });
+
+		expect((await send(f, f.other, { kind: "thread", rootMessageId }))._nay).toBeUndefined();
+		expect(await following(), "the author must stay unfollowed after another person's reply").toBe(false);
+		expect(
+			await f
+				.as(f.other)
+				.mutation(api.channels_messages.resolve_thread, { membershipId: f.other.membershipId, rootMessageId }),
+		).toEqual({ _yay: null });
+		expect(await following(), "the author must stay unfollowed after a resolve").toBe(false);
+		expect(
+			await f
+				.as(f.other)
+				.mutation(api.channels_messages.reopen_thread, { membershipId: f.other.membershipId, rootMessageId }),
+		).toEqual({ _yay: null });
+		expect(await following(), "the author must stay unfollowed after a reopen").toBe(false);
+		expect(
+			await f.as(f.owner).mutation(api.channels_messages.set_thread_title, {
+				membershipId: f.owner.membershipId,
+				rootMessageId,
+				title: "Budget",
+			}),
+		).toEqual({ _yay: null });
+		expect(await following(), "the author must stay unfollowed after a rename").toBe(false);
+
+		const mention = await send(f, f.other, { kind: "thread", rootMessageId }, { mentionUserIds: [f.member.userId] });
+		expect(mention._nay).toBeUndefined();
+		expect(await following(), "the author must follow again after a new mention").toBe(true);
+		expect(
+			(
+				await f.as(f.member).query(api.channels_inbox.list_my_inbox, {
+					membershipId: f.member.membershipId,
+					paginationOpts: { numItems: 10, cursor: null },
+				})
+			).page,
+			"a mention must reach Activity for a person who does not follow the file",
+		).toMatchObject([{ state: "readable" }]);
+	});
 });
 
 describe("confirm_comment_anchor", () => {
@@ -1853,6 +1984,8 @@ describe("agent_read", () => {
 			return { fileNodeId, channelId: channel._id };
 		});
 		await send(f, f.member, { kind: "channel", channelId }, { body: "File discussion" });
+		// A comment does not follow the file, so the member joins to appear in the member list.
+		await f.as(f.member).mutation(api.channels.join_channel, { membershipId: f.member.membershipId, channelId });
 		for (const reference of [
 			{ kind: "file_id" as const, value: fileNodeId },
 			{ kind: "file_path" as const, value: "/agent.md" },
