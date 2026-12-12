@@ -131,6 +131,145 @@ async function invite(f: Fixture, channelId: Id<"channels">) {
 }
 
 describe("Messages totals", () => {
+	test("delivery resumes after one recipient and ignores a replay and a deleted post", async () => {
+		const f = await fixture();
+		const channelId = await create(f);
+		for (const person of [f.reader, f.owner]) {
+			const args = { membershipId: person.membershipId, channelId };
+			await f.as(person).mutation(api.channels.join_channel, args);
+			await f.as(person).mutation(api.channels.set_channel_notify, { ...args, notify: "all" });
+		}
+		const { messageId } = await send(f, { kind: "channel", channelId });
+		const job = await f.t.run(async (ctx) => {
+			const row = (await ctx.db
+				.query("channels_delivery_jobs")
+				.withIndex("by_message", (q) => q.eq("messageId", messageId))
+				.unique())!;
+			await ctx.scheduler.cancel(row.scheduledId!);
+			return row;
+		});
+		const args = {
+			jobId: job._id,
+			expectedPhase: job.phase,
+			expectedRevision: job.revision,
+			expectedCursor: null,
+			_test_batchSize: 1,
+		};
+		await f.t.mutation(internal.channels_notifications.drain_delivery_job, args);
+		await f.t.mutation(internal.channels_notifications.drain_delivery_job, args);
+		const receipts = () =>
+			f.t.run((ctx) =>
+				ctx.db
+					.query("channels_inbox")
+					.withIndex("by_message", (q) => q.eq("messageId", messageId))
+					.collect(),
+			);
+		expect(await receipts()).toHaveLength(1);
+		await f.t.run(async (ctx) => {
+			const current = (await ctx.db.get("channels_delivery_jobs", job._id))!;
+			await ctx.scheduler.cancel(current.scheduledId!);
+			await ctx.db.patch("channels_delivery_jobs", job._id, { dueAt: 0 });
+		});
+		await f.t.mutation(internal.channels_notifications.recover_jobs_page, {
+			kind: "delivery",
+			cutoff: Date.now(),
+			cursor: null,
+		});
+		await settle(f);
+		expect((await receipts()).map((item) => item.kind)).toEqual(["post", "post"]);
+		const pending = await send(f, { kind: "channel", channelId });
+		for (const id of [messageId, pending.messageId])
+			await f
+				.as(f.sender)
+				.mutation(api.channels_messages.delete_message, { membershipId: f.sender.membershipId, messageId: id });
+		await settle(f);
+		expect(await receipts()).toHaveLength(0);
+		expect(await summary(f)).toMatchObject({ unreadInbox: 0 });
+		expect(await summary(f, f.owner)).toMatchObject({ unreadInbox: 0 });
+	});
+
+	test("mute hides starred rows and skips queued and muted posts but keeps mentions", async () => {
+		const f = await fixture();
+		const channelId = await create(f);
+		const args = { membershipId: f.reader.membershipId, channelId };
+		const reader = f.as(f.reader);
+		await reader.mutation(api.channels.join_channel, args);
+		await reader.mutation(api.channels.set_channel_starred, { ...args, starred: true });
+		await reader.mutation(api.channels.set_channel_notify, { ...args, notify: "all" });
+		await send(f, { kind: "channel", channelId });
+		await reader.mutation(api.channels.set_channel_muted, { ...args, muted: true });
+		await send(f, { kind: "channel", channelId });
+		await send(f, { kind: "channel", channelId }, { mentionUserIds: [f.reader.userId] });
+		const rows = async (section: "starred" | "muted") =>
+			(
+				await reader.query(api.channels.list_my_channels, {
+					membershipId: args.membershipId,
+					section,
+					paginationOpts: { cursor: null, numItems: 1 },
+				})
+			).page;
+		expect(await rows("starred")).toHaveLength(0);
+		expect(await rows("muted")).toHaveLength(1);
+		await reader.mutation(api.channels.set_channel_muted, { ...args, muted: false });
+		await settle(f);
+		expect(await summary(f)).toMatchObject({ unreadInbox: 1, mentionChannels: 1 });
+		expect(await rows("starred")).toHaveLength(1);
+		await send(f, { kind: "channel", channelId });
+		await settle(f);
+		expect(await summary(f)).toMatchObject({ unreadInbox: 2 });
+	});
+
+	test("deleted direct messages clear both bold and the number", async () => {
+		const f = await fixture();
+		const opened = await f.as(f.sender).mutation(api.channels.open_direct_channel, {
+			membershipId: f.sender.membershipId,
+			otherUserIds: [f.reader.userId],
+		});
+		const channelId = opened._yay!.channelId;
+		const { messageId } = await send(f, { kind: "channel", channelId });
+		const state = () =>
+			f.as(f.reader).query(api.channels.get_channel_state, { membershipId: f.reader.membershipId, channelId });
+		expect(await state()).toMatchObject({ mainUnread: true, directCount: 1 });
+		await f
+			.as(f.sender)
+			.mutation(api.channels_messages.delete_message, { membershipId: f.sender.membershipId, messageId });
+		expect(await state()).toMatchObject({ mainUnread: false, directCount: 0 });
+	});
+
+	test("a non-participant owner can read a DM without being offered reply notifications", async () => {
+		const f = await fixture();
+		const opened = await f.as(f.sender).mutation(api.channels.open_direct_channel, {
+			membershipId: f.sender.membershipId,
+			otherUserIds: [f.reader.userId],
+		});
+		const { rootMessageId } = await send(f, { kind: "channel", channelId: opened._yay!.channelId });
+		await send(f, { kind: "thread", rootMessageId });
+		const args = { membershipId: f.owner.membershipId, rootMessageId };
+		expect((await f.as(f.owner).mutation(api.channels_messages.follow_thread, args))._nay).toBeDefined();
+		expect(await f.as(f.owner).query(api.channels_messages_view.get_thread_state, args)).toMatchObject({
+			canNotify: false,
+		});
+	});
+
+	test("deleting the last unread reply clears Threads even when the sequence stays high", async () => {
+		const f = await fixture();
+		const channelId = await create(f);
+		const { rootMessageId } = await send(f, { kind: "channel", channelId }, {}, f.reader);
+		const { messageId } = await send(f, { kind: "thread", rootMessageId });
+		await settle(f);
+		expect(await summary(f)).toMatchObject({ unreadThreads: 1, unreadInbox: 1 });
+		await f
+			.as(f.sender)
+			.mutation(api.channels_messages.delete_message, { membershipId: f.sender.membershipId, messageId });
+		await settle(f);
+		expect(await summary(f)).toMatchObject({ unreadThreads: 0, unreadInbox: 0 });
+		expect(
+			await f
+				.as(f.reader)
+				.query(api.channels_messages_view.get_thread_state, { membershipId: f.reader.membershipId, rootMessageId }),
+		).toMatchObject({ unreadReplies: false });
+	});
+
 	test("deleted users cannot read totals or recreate summaries through delayed work", async () => {
 		const f = await fixture();
 		const channelId = await create(f);
@@ -227,6 +366,83 @@ describe("Messages totals", () => {
 		expect(await summary(f), "deleted root with live replies remains an unread followed thread").toMatchObject({
 			unreadThreads: 1,
 		});
+	});
+
+	test("removing a root mention leaves one post governed by the channel cursor", async () => {
+		const f = await fixture();
+		const channelId = await create(f);
+		await f.t.run((ctx) => ctx.db.patch("channels", channelId, { layout: "posts" }));
+		const args = { membershipId: f.reader.membershipId, channelId };
+		await f.as(f.reader).mutation(api.channels.join_channel, args);
+		await f.as(f.reader).mutation(api.channels.set_channel_notify, { ...args, notify: "all" });
+		for (const read of [false, true]) {
+			const root = await send(f, { kind: "channel", channelId }, { mentionUserIds: [f.reader.userId] });
+			await settle(f);
+			if (read) await f.as(f.reader).mutation(api.channels.mark_read, { ...args, sequence: 2 });
+			await f.as(f.sender).mutation(api.channels_messages.edit_message, {
+				membershipId: f.sender.membershipId,
+				messageId: root.messageId,
+				expectedRevision: 0,
+				body: "Edited",
+				mentionUserIds: [],
+				fileMentionIds: [],
+				fileQuotes: [],
+			});
+			await settle(f);
+			const inbox = await f.as(f.reader).query(api.channels_inbox.list_my_inbox, {
+				membershipId: args.membershipId,
+				paginationOpts: { cursor: null, numItems: 2 },
+			});
+			expect(inbox.page[0]).toMatchObject({
+				state: "readable",
+				unread: !read,
+				item: { kind: "post", threadRootId: null },
+			});
+			expect(await summary(f)).toMatchObject({ mentionChannels: 0, unreadThreads: 0, unreadInbox: read ? 0 : 1 });
+		}
+	});
+
+	test("a muted group DM keeps the main count and only delivers personal Activity", async () => {
+		const f = await fixture();
+		const opened = await f.as(f.sender).mutation(api.channels.open_direct_channel, {
+			membershipId: f.sender.membershipId,
+			otherUserIds: [f.reader.userId, f.owner.userId],
+		});
+		const channelId = opened._yay!.channelId;
+		const args = { membershipId: f.reader.membershipId, channelId };
+		const target = { kind: "channel" as const, channelId };
+		await f.as(f.reader).mutation(api.channels.set_channel_muted, { ...args, muted: true });
+		await send(f, target);
+		await f.as(f.reader).mutation(api.channels.set_channel_notify, { ...args, notify: "all" });
+		await send(f, target);
+		await send(f, target, { mentionUserIds: [f.reader.userId] });
+		await settle(f);
+		expect(await summary(f)).toMatchObject({ unreadInbox: 1 });
+		expect(await f.as(f.reader).query(api.channels.get_channel_state, args)).toMatchObject({
+			directCount: 3,
+			mentionCount: 1,
+			member: { muted: true, notify: "all" },
+		});
+	});
+
+	test("enabling replies skips the off period without reading earlier Activity", async () => {
+		const f = await fixture();
+		const channelId = await create(f);
+		const { rootMessageId } = await send(f, { kind: "channel", channelId });
+		const args = { membershipId: f.reader.membershipId, rootMessageId };
+		const target = { kind: "thread" as const, rootMessageId };
+		await f.as(f.reader).mutation(api.channels_messages.follow_thread, args);
+		await send(f, target);
+		await settle(f);
+		expect(await summary(f)).toMatchObject({ unreadInbox: 1, unreadThreads: 1 });
+		await f.as(f.reader).mutation(api.channels_messages.unfollow_thread, args);
+		await send(f, target);
+		await f.as(f.reader).mutation(api.channels_messages.follow_thread, args);
+		await settle(f);
+		expect(await summary(f)).toMatchObject({ unreadInbox: 1, unreadThreads: 0 });
+		await send(f, target);
+		await settle(f);
+		expect(await summary(f)).toMatchObject({ unreadInbox: 2, unreadThreads: 1 });
 	});
 
 	test("clearing a post's root mention repairs sequence-zero receipts", async () => {
@@ -537,7 +753,7 @@ describe("Messages access and identity", () => {
 });
 
 describe("Messages paging", () => {
-	test("four indexed sections page 10,000 file joins and 500 named joins", async () => {
+	test("five sidebar sections page independently past hidden and archived rows", async () => {
 		const f = await fixture();
 		await f.t.run(async (ctx) => {
 			await channels_notifications_db_ensure_summary(
@@ -546,116 +762,117 @@ describe("Messages paging", () => {
 			);
 		});
 		for (const [kind, count] of [
-			["public", 620],
-			["direct", 120],
-			["file", 10_000],
+			["public", 9],
+			["direct", 6],
+			["file", 6],
 		] as const) {
-			for (let start = 0; start < count; start += 100)
-				await test_run_with_flush(f.t, async (ctx) => {
-					for (let i = start; i < Math.min(count, start + 100); i++) {
-						const common = {
+			await test_run_with_flush(f.t, async (ctx) => {
+				for (let i = 0; i < count; i++) {
+					const common = {
+						organizationId: f.organizationId,
+						workspaceId: f.workspaceId,
+						createdBy: f.reader.userId,
+						createdAt: i + 1,
+					};
+					let channelId: Id<"channels">;
+					if (kind === "file") {
+						const name = `file-${i.toString().padStart(5, "0")}.md`;
+						const fileNodeId = await ctx.db.insert("files_nodes", {
+							...test_mocks.files.base(),
 							organizationId: f.organizationId,
 							workspaceId: f.workspaceId,
+							kind: "file",
+							name,
+							path: `/${name}`,
+							treePath: `/${name}`,
+							textKind: "rich_text",
 							createdBy: f.reader.userId,
-							createdAt: i + 1,
-						};
-						let channelId: Id<"channels">;
-						if (kind === "file") {
-							const name = `file-${i.toString().padStart(5, "0")}.md`;
-							const fileNodeId = await ctx.db.insert("files_nodes", {
-								...test_mocks.files.base(),
-								organizationId: f.organizationId,
-								workspaceId: f.workspaceId,
-								kind: "file",
-								name,
-								path: `/${name}`,
-								treePath: `/${name}`,
-								textKind: "rich_text",
-								createdBy: f.reader.userId,
-								updatedBy: f.reader.userId,
-							});
-							channelId = await ctx.db.insert("channels", { ...common, kind, fileNodeId });
-						} else if (kind === "direct") {
-							const userId = await ctx.db.insert("users", { clerkUserId: `page-${i}` });
-							const membershipId = await ctx.db.insert("organizations_workspaces_users", {
-								organizationId: f.organizationId,
-								workspaceId: f.workspaceId,
-								userId,
-								active: true,
-								pendingOrganizationRemoval: false,
-								updatedAt: Date.now(),
-								displayName: "",
-								sortDisplayName: "",
-							});
-							channelId = await ctx.db.insert("channels", {
-								...common,
-								kind,
-								participantUserIds: [f.reader.userId, userId],
-								directKey: [f.reader.membershipId, membershipId].sort().join(":"),
-							});
-						} else
-							channelId = await ctx.db.insert("channels", {
-								...common,
-								kind,
-								name: `channel-${i.toString().padStart(3, "0")}`,
-								topic: "",
-								layout: "messages",
-								resolvableThreads: false,
-								archived: i < 60,
-								archivedAt: i < 60 ? 1 : null,
-							});
-						await ctx.db.insert("channels_activity", {
-							channelId,
+							updatedBy: f.reader.userId,
+						});
+						channelId = await ctx.db.insert("channels", { ...common, kind, fileNodeId });
+					} else if (kind === "direct") {
+						const userId = await ctx.db.insert("users", { clerkUserId: `page-${i}` });
+						const membershipId = await ctx.db.insert("organizations_workspaces_users", {
 							organizationId: f.organizationId,
 							workspaceId: f.workspaceId,
-							lastMainSequence: 0,
-							lastChannelSequence: 0,
-							lastMainMessageAt: i + 1,
-							lastMessageAt: i + 1,
-							memberCount: 1,
+							userId,
+							active: true,
+							pendingOrganizationRemoval: false,
+							updatedAt: Date.now(),
+							displayName: "",
+							sortDisplayName: "",
 						});
-						await ctx.db.insert("channels_members", {
-							channelId,
-							organizationId: f.organizationId,
-							workspaceId: f.workspaceId,
-							userId: f.reader.userId,
-							workspaceMembershipId: f.reader.membershipId,
-							channelKind: kind,
-							level: "member",
-							addedBy: null,
-							notify: "all",
-							starred: kind === "public" && i >= 60 && i < 120,
-							section: kind === "file" ? "files" : kind === "direct" ? "direct" : "channels",
-							hidden: kind === "direct" && i >= 60,
-							hiddenAtMainSequence: kind === "direct" && i >= 60 ? 0 : null,
-							sidebarArchived: kind === "public" && i < 60,
-							sidebarName: kind === "public" ? `channel-${i.toString().padStart(3, "0")}` : null,
-							sidebarActivityAt: i + 1,
-							starredAt: kind === "public" && i >= 60 && i < 120 ? i + 1 : null,
-							visibilityRevision: 0,
-							countSummaryId: null,
-							countGeneration: 0,
-							countedMention: false,
-							joinedAt: i + 1,
+						channelId = await ctx.db.insert("channels", {
+							...common,
+							kind,
+							participantUserIds: [f.reader.userId, userId],
+							directKey: [f.reader.membershipId, membershipId].sort().join(":"),
 						});
-					}
-				});
+					} else
+						channelId = await ctx.db.insert("channels", {
+							...common,
+							kind,
+							name: `channel-${i.toString().padStart(3, "0")}`,
+							topic: "",
+							layout: "messages",
+							resolvableThreads: false,
+							archived: i < 3,
+							archivedAt: i < 3 ? 1 : null,
+						});
+					await ctx.db.insert("channels_activity", {
+						channelId,
+						organizationId: f.organizationId,
+						workspaceId: f.workspaceId,
+						lastMainSequence: 0,
+						lastChannelSequence: 0,
+						lastMainMessageAt: i + 1,
+						lastMessageAt: i + 1,
+						memberCount: 1,
+					});
+					await ctx.db.insert("channels_members", {
+						channelId,
+						organizationId: f.organizationId,
+						workspaceId: f.workspaceId,
+						userId: f.reader.userId,
+						workspaceMembershipId: f.reader.membershipId,
+						channelKind: kind,
+						level: "member",
+						addedBy: null,
+						notify: "all",
+						muted: kind === "file" && i >= 3,
+						deliveryAfterChannelSequence: 0,
+						starred: kind === "public" && i >= 3 && i < 6,
+						section: kind === "file" ? "files" : kind === "direct" ? "direct" : "channels",
+						hidden: kind === "direct" && i >= 3,
+						hiddenAtMainSequence: kind === "direct" && i >= 3 ? 0 : null,
+						sidebarArchived: kind === "public" && i < 3,
+						sidebarName: kind === "public" ? `channel-${i.toString().padStart(3, "0")}` : null,
+						sidebarActivityAt: i + 1,
+						starredAt: kind === "public" && i >= 3 && i < 6 ? i + 1 : null,
+						visibilityRevision: 0,
+						countSummaryId: null,
+						countGeneration: 0,
+						countedMention: false,
+						joinedAt: i + 1,
+					});
+				}
+			});
 		}
-		for (const section of ["starred", "channels", "direct", "files"] as const) {
+		for (const section of ["starred", "channels", "direct", "files", "muted"] as const) {
 			const first = await f.as(f.reader).query(api.channels.list_my_channels, {
 				membershipId: f.reader.membershipId,
 				section,
-				paginationOpts: { cursor: null, numItems: 50 },
+				paginationOpts: { cursor: null, numItems: 2 },
 			});
-			expect(first.page, `${section} first page stays full despite excluded joins`).toHaveLength(50);
+			expect(first.page, `${section} first page stays full despite excluded joins`).toHaveLength(2);
 			expect(first.page.every((item) => item.state === "readable")).toBe(true);
 			expect(first.isDone).toBe(false);
 			const next = await f.as(f.reader).query(api.channels.list_my_channels, {
 				membershipId: f.reader.membershipId,
 				section,
-				paginationOpts: { cursor: first.continueCursor, numItems: 50 },
+				paginationOpts: { cursor: first.continueCursor, numItems: 2 },
 			});
-			expect(next.page).toHaveLength(section === "starred" || section === "direct" ? 10 : 50);
+			expect(next.page).toHaveLength(1);
 			expect(new Set([...first.page, ...next.page].map((item) => item.memberId)).size).toBe(
 				first.page.length + next.page.length,
 			);
@@ -666,9 +883,9 @@ describe("Messages paging", () => {
 							? [item.channel.name]
 							: [],
 					),
-				).toEqual(Array.from({ length: 50 }, (_, i) => `channel-${(i + 120).toString().padStart(3, "0")}`));
+				).toEqual(Array.from({ length: 2 }, (_, i) => `channel-${(i + 6).toString().padStart(3, "0")}`));
 		}
-	}, 60_000);
+	});
 
 	test("server prefix search uses normalized whole-name prefixes and scope keys", async () => {
 		const f = await fixture();

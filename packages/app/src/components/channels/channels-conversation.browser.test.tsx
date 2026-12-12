@@ -5,11 +5,12 @@ import { getFunctionName, type FunctionReference } from "convex/server";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { ChannelsConversation } from "./channels-conversation.tsx";
+import { ChannelsNotifications } from "./channels-notifications.tsx";
 import { ChannelsLayoutContext } from "./channels-layout-context.ts";
 import type { ChannelsSearch } from "./channels.tsx";
 import type { ChannelsMessage } from "./channels-message-window.ts";
 import { app_local_storage_set_value } from "@/lib/storage.ts";
-import type { app_convex_Id } from "@/lib/app-convex-client.ts";
+import { app_convex_api, type app_convex_Id } from "@/lib/app-convex-client.ts";
 import { ai_chat_ui_context_get_shown } from "@/lib/ai-chat-ui-context.ts";
 import { ai_chat_ui_context_validate_parts } from "../../../shared/ai-chat-ui-context.ts";
 
@@ -48,16 +49,17 @@ vi.mock("convex/react", async (importOriginal) => ({
 								},
 				},
 			};
-		if (name.endsWith("get_thread_state")) return { follower: null, unreadCount: 0 };
+		if (name.endsWith("get_thread_state")) return { follower: null, canNotify: true, unreadReplies: false };
 		if (name.endsWith("list_message_reactions")) return [];
 		return { displayName: "Ana", avatarUrl: null };
 	},
 	usePaginatedQuery: () => ({ results: [], status: "Exhausted", isLoading: false, loadMore: vi.fn() }),
 	useConvexConnectionState: () => ({ isWebSocketConnected: true }),
 }));
+const mutation = vi.hoisted(() => vi.fn(async () => ({ _yay: null })));
 vi.mock("@/lib/app-convex-client.ts", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@/lib/app-convex-client.ts")>()),
-	app_convex: { mutation: vi.fn(async () => ({ _yay: null })) },
+	app_convex: { mutation },
 }));
 vi.mock("@/components/app-auth.tsx", () => ({ AppAuthProvider: { useAuthenticated: () => ({ userId: "author" }) } }));
 vi.mock("@/lib/app-tenant-context.tsx", () => ({
@@ -170,6 +172,8 @@ function fixture(): Pick<ComponentProps<typeof ChannelsConversation>, "channel" 
 			readSequence: 50,
 			unread: false,
 			mentionCount: 0,
+			mainUnread: false,
+			directCount: 0,
 		},
 	};
 }
@@ -214,10 +218,51 @@ function Conversation(props: { width: number; narrow: boolean; initialSearch?: C
 
 afterEach(() => {
 	cleanup();
+	mutation.mockClear();
 	threadTitle = undefined;
 });
 
 describe("ChannelsConversation", () => {
+	test("notification choices target the current channel and one-to-one DMs only offer mute", async () => {
+		const { channel } = fixture().channel;
+		const member = {
+			_id: "member" as app_convex_Id<"channels_members">,
+			userId: channel.createdBy,
+			level: "member" as const,
+			notify: "mentions" as const,
+			muted: false,
+			starred: false,
+			hidden: false,
+			visibilityRevision: 0,
+		};
+		const view = render(<ChannelsNotifications channel={channel} member={member} />);
+		await userEvent.click(screen.getByRole("button", { name: "Notifications" }));
+		expect(screen.getByRole("menuitemradio", { checked: true }).textContent).toContain("Just mentions");
+		await userEvent.click(screen.getByRole("menuitemradio", { checked: false }));
+		expect(mutation).toHaveBeenCalledWith(app_convex_api.channels.set_channel_notify, {
+			membershipId: "membership",
+			channelId: channel._id,
+			notify: "all",
+		});
+		await userEvent.keyboard("{Escape}");
+		await waitFor(() => expect(screen.queryByRole("menuitemradio", { checked: true })).toBeNull());
+		const direct = {
+			...channel,
+			kind: "direct" as const,
+			directKey: "a:b",
+			participantUserIds: [channel.createdBy, "b" as app_convex_Id<"users">],
+		};
+		view.rerender(<ChannelsNotifications channel={direct} member={{ ...member, notify: "all" }} />);
+		await userEvent.click(screen.getByRole("button", { name: "Notifications" }));
+		expect(screen.queryByRole("menuitemradio")).toBeNull();
+		await userEvent.click(screen.getByRole("menuitem", { name: "Mute and hide" }));
+		expect(mutation).toHaveBeenCalledWith(app_convex_api.channels.set_channel_muted, {
+			membershipId: "membership",
+			channelId: channel._id,
+			muted: true,
+		});
+	});
+
 	test("message actions stay beside the row and opening More does not add height", async () => {
 		await page.viewport(390, 844);
 		const view = render(<Conversation width={340} narrow={true} />);

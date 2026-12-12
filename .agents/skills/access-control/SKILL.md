@@ -114,6 +114,9 @@ Copy, pending Save, folder Move check, and Move cohort. See the pending and tran
 
 ## Messages authority
 
+Delivery checks current channel and file access for each pinned workspace membership.
+Mute and reply settings never grant access. A file thread needs no file channel membership.
+
 Messages totals use their own `channels_authority_versions` organization and workspace clocks.
 The summary pins both document IDs and revisions. A changed pin hides totals until its member's
 bounded repair finishes. Ordinary queued messages keep the same delayed-count notice. They must

@@ -44,6 +44,9 @@
 			color: var(--color-fg-08);
 			font-size: 16px;
 		}
+		& > a[data-unread="true"] {
+			font-weight: 600;
+		}
 		& > a > span:first-of-type {
 			flex: 1;
 		}

@@ -558,11 +558,10 @@ The saved mark stores the root message id in `data-lb-thread-id`.
 - Open `Comments`. General posts have the `Comment filters` menu (switch `Show resolved`), New
   comment, the file bell, and Open in Messages. Stored files such as PDF have the same panel.
   Pending private files do not.
-- The file bell is a button named `Follow comments on this file` (`aria-pressed="false"`) or
-  `Stop following this file` (`aria-pressed="true"`). Only a click on it follows the file. A
-  comment or reply follows that one thread and leaves the bell as it was. An open thread
-  has a button named `More thread actions`. It opens the menu `Thread actions` with
-  `Follow thread` or `Unfollow thread`. Its reply box is the textbox `Thread reply`
+- Use `Join file comments` to list the file in Messages. Members get a `Notifications` button
+  with `Leave file comments`. Posting does not join. In `More thread actions` choose
+  `Get notified about new replies` or `Turn off notifications for replies`. Only a click turns
+  them back on. Mentions and quotes still reach Activity. The reply box is the textbox `Thread reply`
   (placeholder `Reply to thread…`), sent with `Send (Enter)`. Each message has a
   `Reply in thread` button.
 - A selection comment whose mark is still in the text is not in the post list. Click its mark

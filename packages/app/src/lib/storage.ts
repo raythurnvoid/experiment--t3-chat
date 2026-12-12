@@ -212,6 +212,15 @@ const storage_local_schema = {
 		defaultValue: null,
 	}),
 
+	"app_state::channels_muted_open::scope::${membershipId}": define_field<
+		`app_state::channels_muted_open::scope::${string}`,
+		boolean
+	>({
+		parse: (raw) => raw === "1",
+		serialize: (value) => (value ? "1" : "0"),
+		defaultValue: false,
+	}),
+
 	"app_state::channels_last_open::scope::${membershipId}": define_field<
 		`app_state::channels_last_open::scope::${string}`,
 		string | null

@@ -48,6 +48,7 @@ import { ChannelsMessage } from "./channels-message.tsx";
 import { ChannelsMessageList } from "./channels-message-list.tsx";
 import { useChannelsMessageWindow, type ChannelsMessage as Message } from "./channels-message-window.ts";
 import { useChannelsDirectName, useChannelsProfiles } from "./channels-people.ts";
+import { ChannelsNotifications } from "./channels-notifications.tsx";
 import type { ChannelsDialogKind } from "./channels-dialogs.tsx";
 import type { ChannelsSearch } from "./channels.tsx";
 import { ChannelsPosts } from "./channels-posts.tsx";
@@ -101,8 +102,7 @@ export const ChannelsConversation = memo(function ChannelsConversation(props: {
 			: document.kind === "file"
 				? (channel.file?.name ?? "File")
 				: `#${document.name}`;
-	// Only people whose file bell is on are listed, so a file calls them followers.
-	const membersLabel = document.kind === "file" ? "File followers" : "Members";
+	const membersLabel = document.kind === "file" ? "File comment members" : "Members";
 	const resolvable =
 		document.kind === "file" ||
 		((document.kind === "public" || document.kind === "private") && document.resolvableThreads);
@@ -176,6 +176,7 @@ export const ChannelsConversation = memo(function ChannelsConversation(props: {
 					Open file
 				</a>
 			)}
+			<ChannelsNotifications channel={document} member={state.member} />
 			{/* Read the stored count. Loading every member page to count them would grow with the channel. */}
 			<MyButton
 				aria-label={`${membersLabel} of ${name}: ${state.activity.memberCount}`}
@@ -611,7 +612,7 @@ export const ChannelsConversationPane = memo(function ChannelsConversationPane(p
 			})
 			.catch((error: unknown) => {
 				console.error("[ChannelsConversationPane.follow] Failed to change follow", { error });
-				toast.error(`Couldn't ${following ? "unfollow" : "follow"} this thread. Try again.`);
+				toast.error(`Couldn't turn ${following ? "off" : "on"} notifications for replies. Try again.`);
 			});
 	});
 	const saveTitle = useFn((event: FormEvent) => {
@@ -679,7 +680,7 @@ export const ChannelsConversationPane = memo(function ChannelsConversationPane(p
 				>
 					{threadState?.follower?.following && (
 						<span className={"ChannelsConversationPane-indicator" satisfies ChannelsConversationPane_ClassNames}>
-							Following
+							Reply notifications on
 						</span>
 					)}
 					{root.thread?.isResolved && (
@@ -694,9 +695,13 @@ export const ChannelsConversationPane = memo(function ChannelsConversationPane(p
 							</MyIconButton>
 						</MyMenuTrigger>
 						<MyMenuPopover aria-label="Thread actions">
-							<MyMenuItem onClick={follow}>
-								{threadState?.follower?.following ? "Unfollow thread" : "Follow thread"}
-							</MyMenuItem>
+							{threadState?.canNotify && (
+								<MyMenuItem onClick={follow}>
+									{threadState?.follower?.following
+										? "Turn off notifications for replies"
+										: "Get notified about new replies"}
+								</MyMenuItem>
+							)}
 							{channel.canPost && (root.message.authorUserId === userId || channel.canManage) && (
 								<MyMenuItem
 									onClick={() => {

@@ -61,6 +61,8 @@ function fixture(): ComponentProps<typeof ChannelsPosts> {
 			readSequence: 2,
 			unread: false,
 			mentionCount: 0,
+			mainUnread: false,
+			directCount: 0,
 		},
 	};
 }

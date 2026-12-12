@@ -52,13 +52,13 @@ quote that an edit removed. Deleted targets show a deleted notice. File attachme
 viewer; an unreadable file returns no file id, name, or path. Do not return raw attachment ids beside
 the safe fields.
 
-Authors edit with `expectedRevision`. Edits never notify or create new followers. Removing a mention
-retires only its mention inbox item, keeping a separate inline-reply item. Authors and managers can
+Authors edit with `expectedRevision`. Edits never add alerts. Removing a mention keeps the same
+receipt if another reason still applies. Authors and managers can
 delete under their channel rules. Deleted messages disappear, except a root with live replies keeps
 a tombstone. Each message keeps `listed`: false when no reader sees it (deleted, and not a root with
 live replies). Every message page index starts with `listed`, so deleted messages never fill a page,
-however many there are. Readable inbox items leave in the delete transaction. Previously delivered items for
-denied readers stay as inert locked rows until access returns. Reaction docs drain in bounded jobs.
+however many there are. Delete hides the preview at once. A job retires receipts in pages.
+Denied readers keep inert locked rows until access returns. Reaction docs drain in bounded jobs.
 A deleted empty root loses its thread immediately; a durable cursor job cleans readable followers.
 Denied followers keep their locked row. Whole-channel deletion may remove those rows.
 
@@ -67,23 +67,17 @@ An owner who only reads a private/direct channel cannot be mentioned. Refusals n
 workspace's profile name. Notifications use `channels_inbox` only. Inline reply authors also receive
 an item when they still have access.
 
-Who follows a thread:
+**Participation starts reply notifications for that thread only.** Joining file comments is a
+separate click. Only **Get notified about new replies** can undo **Turn off notifications for
+replies**. Posting, being mentioned and receiving a quoted reply all respect that choice.
+A mention or quote still gets its own Activity item while replies are off.
 
-- The author follows it once, when the thread is created. A file comment creates its thread at once.
-  A channel message gets its thread on the first reply, resolve or rename. The author of a comment
-  on selected text follows when the comment is saved (`confirm_comment_anchor`).
-- A person follows it when they reply.
-- A person who gets a new mention, or an inline reply to one of their messages (Quote reply),
-  follows it again.
-- No other action changes who follows. So a person who chose Unfollow stays unfollowed after
-  other people's plain replies, a resolve, a reopen or a rename.
-
-Unfollowing keeps the read position.
-
-Design principle for files: **if you comment or reply, you follow that thread. To follow the
-whole file, turn on its bell** (`join_channel` and `leave_channel`). A person who answers one
-question should hear about that question only, and a person who chose Unfollow must be able to
-trust that choice.
+The root author starts when the thread is created. A selection waits for confirmation. A named
+message can get a thread on the first reply, rename, resolve or explicit enable. Replies, mentions
+and quotes enroll new participants. Both current members of a one-to-one DM get replies by default.
+Reading can create a cursor without a subscription. `optedOut` records a deliberate stop.
+Turning replies on starts at the current head. Keep actual reads for old Activity. Resolve, reopen,
+rename, reactions and reads never restart notifications.
 
 Store `authorWorkspaceMembershipId` and the parallel `mentionWorkspaceMembershipIds` beside user
 ids. Later thread creation and anchor confirmation use these exact pins. Never resolve an old
@@ -107,30 +101,29 @@ readable channel for the current membership. `:channelId` accepts `thread` and `
 params. Missing or unreadable ids show the same unavailable notice. A personally closed DM remains
 readable; explicit navigation can reopen it through the revision-checked Open door. Browse lists public channels.
 
-Activity lists current mention and inline-reply inbox items. Threads lists followed roots by
-latest activity. Search keeps text, channel, person, attachment and UTC date filters in the URL.
+Activity lists Mention, Reply, Direct message, Thread reply and New post. Threads lists enabled
+roots with unread first, then latest activity. Search keeps text, channel, person, attachment and UTC date filters in the URL.
 The Person filter is a search select over the member search below, with Anyone first.
 All three use checked message previews and Open context. Posts and replies open their thread.
 Opening a feed never marks its items read; visible channel and thread content advances the
 existing read positions. Keep Load more after an empty readable page when a cursor remains.
 
 `AppChannelsProvider` owns one summary query per active membership. Pane components own their pages
-and visible row queries. The main Messages dot and `(N) Bonobo Senate` title count followed channels
-with unread mentions, even while Files is open. Channel row bold follows all/mentions/none. Activity,
-Threads and the bell use stored full-history totals. Totals can lag while durable work runs; the UI
+and visible row queries. The main Messages dot uses unread Activity. The browser title still counts
+channels with mentions. Unmuted rows go bold for new main messages. DM numbers count live unread
+main messages. Other numbers count mentions. Activity, Threads and the bell use stored totals. Totals can lag while durable work runs. The UI
 says so. During access repair, show Updating without a number or dot. Never derive a global total
 from loaded pages. The bell reuses Activity; Dismiss jobs and invites keeps the old archive writes.
 There is no second notification producer or message-item read flag.
 
-UI modules live in `src/components/channels`. The sidebar has starred channels, public/private
-channels, direct conversations, and followed files, each with its own indexed pages and Show more.
+UI modules live in `src/components/channels`. Starred, Channels, Direct messages, Files and Muted
+each have indexed pages. Muted starts collapsed and remembers its state per membership. Even stars
+move there when muted. Keep personal numbers without bold. Closing a DM is separate from mute.
 Member pages set native row and byte read limits before checking each channel's access. Reactive
 end cursors can grow a page beyond its initial size; keep native split metadata and every read item.
 Starred rows use star recency, named rows use A–Z, direct rows use main-message recency, and files use
-accepted comment activity. A file is listed only while its bell in Files is on. A
-person who only commented finds the thread under Threads and their mentions in Activity. They
-do not get the file row, the Unread comments dot in Files, or a count for that file on the main
-Messages item. Archived named channels stay out of these sections. Settings and member actions follow the backend
+accepted comment activity. Files lists only joined files. Commenters can see enabled threads and
+Activity without joining. Archived named channels stay out. Settings and member actions follow the backend
 permissions. Private and direct headers disclose the owner read rule. Lists have named landmarks
 and message ids. Pane headers and neutral surfaces follow Files. There is no extra Messages bar.
 
@@ -169,9 +162,9 @@ the notice. The root and replies share one scroll area.
 
 Rows show local 24-hour timestamps, with the full date on focus or hover. Keep the existing
 five-minute grouping and entry unread boundary. Reply in thread is separate from Quote reply
-in More; R still quotes. More holds thread follow, rename and resolve actions. Rename opens a form.
+in More; R still quotes. More holds reply notifications, rename and resolve actions. Rename opens a form.
 Use Thread for a message and its replies everywhere. In Files, the first message is a comment.
-The member count and its dialog say File followers.
+The member count and its dialog say File comment members.
 Touch exposes More beside the message, without adding a separate action row. Person mentions
 use current names; file mentions stay inline.
 Activity and search use flat rows with four-line previews and no preview scrollbar. Search filters
@@ -318,8 +311,8 @@ Replies reopen resolved threads.
 threads to the list. The filter icon stays highlighted while the switch is on.
 Both views load at most 50 roots per page. Files uses the same post list and
 `ChannelsConversationPane` for replies. Before the first comment creates a channel, Files hides
-Comment filters, the file bell and Messages. The bell says Follow comments on this file, or Stop
-following this file when it is on. Rich text keeps open marked roots beside the text and leaves
+Comment filters, Join file comments and Messages. Members see Notifications and can choose
+Leave file comments. Rich text keeps open marked roots beside the text and leaves
 them out of the general list in both views. Confirmed roots with missing marks show
 Original text removed and their excerpt. The shared composer exposes a multiline textbox role.
 
@@ -340,14 +333,15 @@ the post opens. Channel visits do not clear this flag. Channel mention badges co
 
 Thread followers store reply read positions and a following flag. `mark_thread_read` clears a root
 mention and advances the reply cursor. Follower ordering syncs in batches after a reply, using the
-thread's current activity time. The thread doc supplies current unread state during that sync.
+thread's current activity time. Check for a live listed reply above the read and delivery boundaries.
+The sequence stays high after delete, so subtraction gives false unread counts.
 New auto-follows made while denied start off the feed; access restoration can reveal them.
 Previously visible denied followers stay locked at their last readable position.
 
 `list_my_threads` and `list_my_inbox` read at most 50 source docs per page and re-check current channel
 access before returning any item. Inbox unread state comes from channel and thread read positions.
-A broadcast is unread only while both positions are behind it. A post root uses the follower's
-`pendingRootMention`, so visiting the channel cannot clear it. Removing a root mention queues the
+A broadcast is unread only while both positions are behind it. A root mention uses the follower's
+`pendingRootMention`. Ordinary posts use the channel visit cursor. Removing a root mention queues the
 sequence-zero interval even if the reply cursor did not move. Deleted messages have no readable
 inbox item; denied readers retain their locked receipt until access restoration can clean it.
 
@@ -375,6 +369,16 @@ readiness checks clock doc ids and revisions plus the stored member authority re
 
 Known limit, accepted for now: a folder share with a role or with Everyone resets the totals of
 the whole workspace, so every member sees Updating until their repair finishes.
+
+Default to Just mentions except one-to-one DMs. All new posts includes main posts in channels,
+files and group DMs until muted. One-to-one DMs, mentions, quotes and enabled thread replies
+survive mute. Never notify the sender. A post in Files means a new root.
+
+Publish explicit targets and bounded DMs immediately. Page other recipients through
+`channels_delivery_jobs`. Use the enabled boundaries to skip old queued work after a new join,
+unmute or enable. Recheck access and membership pins. Merge by message and membership with
+priority mention, quote, direct, thread reply, post. Delete replaces the job with retirement.
+Stale cursors or revisions do nothing. The watchdog retries interrupted pages. Purge drains delivery first.
 
 Sidebar and follower fan-out use stable source indexes with coalesced pass revisions. Read changes
 queue exact receipt intervals. Workers recompute current predicates instead of applying old numeric

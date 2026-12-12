@@ -38,6 +38,8 @@ import {
 	MySidebarListItemTitle,
 } from "@/components/my-sidebar.tsx";
 import { url_path_messages } from "@/lib/urls.ts";
+import { useAppLocalStorageStateValue } from "@/lib/storage.ts";
+import { ChannelsNotifications } from "./channels-notifications.tsx";
 import { useFn } from "@/hooks/utils-hooks.ts";
 import { cn } from "@/lib/utils.ts";
 import type { AppClassName } from "@/lib/dom-utils.ts";
@@ -62,6 +64,9 @@ export const ChannelsSidebar = memo(function ChannelsSidebar(props: {
 	const { channelId, collapsed, setCollapsed, onClose, onDialog, onNavigate } = props;
 	const { membershipId, organizationName, workspaceName } = AppTenantProvider.useContext();
 	const { inboxUnreadCount, threadsUnreadCount, status, retrySummary } = AppChannelsProvider.useContext();
+	const [mutedOpen, setMutedOpen] = useAppLocalStorageStateValue(
+		`app_state::channels_muted_open::scope::${membershipId}`,
+	);
 	const groups = [
 		{
 			title: "Starred",
@@ -79,6 +84,7 @@ export const ChannelsSidebar = memo(function ChannelsSidebar(props: {
 			action: "direct" as const,
 		},
 		{ title: "Files", section: "files" as const, action: null },
+		{ title: "Muted", section: "muted" as const, action: null },
 	];
 	return (
 		<aside aria-label="Channels" className={"ChannelsSidebar" satisfies ChannelsSidebar_ClassNames}>
@@ -125,6 +131,7 @@ export const ChannelsSidebar = memo(function ChannelsSidebar(props: {
 					onClick={onNavigate}
 					activeProps={{ "aria-current": "page" }}
 					aria-label="Threads"
+					data-unread={(threadsUnreadCount ?? 0) > 0}
 				>
 					<MessageCircle size={16} />
 					<span>Threads</span>
@@ -155,43 +162,50 @@ export const ChannelsSidebar = memo(function ChannelsSidebar(props: {
 									: "Messages unavailable"}
 				</p>
 				{status === "error" && <MyButton onClick={retrySummary}>Retry counts</MyButton>}
-				{groups.map((group) => (
-					<section
-						key={group.title}
-						aria-label={group.title}
-						className={"ChannelsSidebar-section" satisfies ChannelsSidebar_ClassNames}
-					>
-						<div className={"ChannelsSidebar-section-header" satisfies ChannelsSidebar_ClassNames}>
-							<MyButton
-								variant="ghost"
-								aria-expanded={!collapsed.includes(group.title)}
-								onClick={() =>
-									setCollapsed((previous) =>
-										previous.includes(group.title)
-											? previous.filter((title) => title !== group.title)
-											: [...previous, group.title],
-									)
-								}
-							>
-								{collapsed.includes(group.title) ? <ChevronRight size={16} /> : <ChevronDown size={16} />}
-								{group.title}
-							</MyButton>
-							{group.action && (
-								<MyIconButton
-									tooltip={group.action === "create" ? "Create channel" : "Message someone"}
-									onClick={() => onDialog(group.action!)}
+				{groups.map((group) => {
+					const muted = group.section === "muted";
+					const open = muted ? mutedOpen : !collapsed.includes(group.title);
+					return (
+						<section
+							key={group.title}
+							aria-label={group.title}
+							className={"ChannelsSidebar-section" satisfies ChannelsSidebar_ClassNames}
+						>
+							<div className={"ChannelsSidebar-section-header" satisfies ChannelsSidebar_ClassNames}>
+								<MyButton
+									variant="ghost"
+									aria-expanded={open}
+									aria-label={muted ? `${open ? "Hide" : "Show"} muted conversations` : undefined}
+									onClick={() =>
+										muted
+											? setMutedOpen(!open)
+											: setCollapsed((previous) =>
+													previous.includes(group.title)
+														? previous.filter((title) => title !== group.title)
+														: [...previous, group.title],
+												)
+									}
 								>
-									<Plus />
-								</MyIconButton>
+									{!open ? <ChevronRight size={16} /> : <ChevronDown size={16} />}
+									{group.title}
+								</MyButton>
+								{group.action && (
+									<MyIconButton
+										tooltip={group.action === "create" ? "Create channel" : "Message someone"}
+										onClick={() => onDialog(group.action!)}
+									>
+										<Plus />
+									</MyIconButton>
+								)}
+							</div>
+							{open && (
+								<CatchBoundary getResetKey={() => `${membershipId}:${group.section}`} errorComponent={SectionError}>
+									<ChannelsSidebarPage section={group.section} channelId={channelId} onNavigate={onNavigate} />
+								</CatchBoundary>
 							)}
-						</div>
-						{!collapsed.includes(group.title) && (
-							<CatchBoundary getResetKey={() => `${membershipId}:${group.section}`} errorComponent={SectionError}>
-								<ChannelsSidebarPage section={group.section} channelId={channelId} onNavigate={onNavigate} />
-							</CatchBoundary>
-						)}
-					</section>
-				))}
+						</section>
+					);
+				})}
 				<Link
 					to="/w/$organizationName/$workspaceName/messages/browse"
 					params={{ organizationName, workspaceName }}
@@ -336,11 +350,10 @@ const ChannelsSidebarRow = memo(function ChannelsSidebarRow(props: {
 	);
 	const name =
 		channel.kind === "direct" ? directName : channel.kind === "file" ? (file?.file?.name ?? "File") : channel.name;
-	const unread =
-		state?.member?.notify !== "none" &&
-		(state?.member?.notify === "mentions" ? (state?.mentionCount ?? 0) > 0 : state?.unread === true);
+	const unread = !!state?.member && !state.member.muted && state.mainUnread;
+	const count = (channel.kind === "direct" ? state?.directCount : state?.mentionCount) ?? 0;
 	const path = `${url_path_messages({ organizationName, workspaceName })}/${channel._id}`;
-	const onChange = useFn(async (operation: "read" | "star" | "leave" | "all" | "mentions" | "none") => {
+	const onChange = useFn(async (operation: "read" | "star" | "leave") => {
 		if (!state) return;
 		const args = { membershipId, channelId: channel._id };
 		if (operation === "leave" && channel.kind === "direct") cancelNavigation(channel._id);
@@ -356,14 +369,12 @@ const ChannelsSidebarRow = memo(function ChannelsSidebarRow(props: {
 								...args,
 								starred: !state.member?.starred,
 							})
-						: operation === "leave"
-							? await app_convex.mutation(
-									channel.kind === "direct"
-										? app_convex_api.channels.hide_direct_channel
-										: app_convex_api.channels.leave_channel,
-									args,
-								)
-							: await app_convex.mutation(app_convex_api.channels.set_channel_notify, { ...args, notify: operation });
+						: await app_convex.mutation(
+								channel.kind === "direct"
+									? app_convex_api.channels.hide_direct_channel
+									: app_convex_api.channels.leave_channel,
+								args,
+							);
 			if (result._nay) toast.error(result._nay.message);
 		} catch (error) {
 			console.error("[ChannelsSidebar] Cannot change channel", error);
@@ -371,11 +382,9 @@ const ChannelsSidebarRow = memo(function ChannelsSidebarRow(props: {
 			if (operation === "read") toast.error(`Couldn't mark this ${target} as read. Try again.`);
 			else if (operation === "star")
 				toast.error(`Couldn't ${state.member?.starred ? "unstar" : "star"} this ${target}. Try again.`);
-			else if (operation === "leave") {
-				if (channel.kind === "direct") toast.error("Couldn't close this conversation. Try again.");
-				else if (channel.kind === "file") toast.error("Couldn't unfollow this file. Try again.");
-				else toast.error("Couldn't leave this channel. Try again.");
-			} else toast.error(`Couldn't update notifications for this ${target}. Try again.`);
+			else if (channel.kind === "direct") toast.error("Couldn't close this conversation. Try again.");
+			else if (channel.kind === "file") toast.error("Couldn't leave file comments. Try again.");
+			else toast.error("Couldn't leave this channel. Try again.");
 		}
 	});
 	return (
@@ -412,9 +421,9 @@ const ChannelsSidebarRow = memo(function ChannelsSidebarRow(props: {
 					)}
 				</MySidebarListItemIcon>
 				<MySidebarListItemTitle>{name}</MySidebarListItemTitle>
-				{(state?.mentionCount ?? 0) > 0 && (
+				{count > 0 && (
 					<span className={"ChannelsSidebarRow-count" satisfies ChannelsSidebarRow_ClassNames}>
-						{state!.mentionCount >= 100 ? "99+" : state!.mentionCount}
+						{count >= 100 ? "99+" : count}
 					</span>
 				)}
 			</MySidebarListItemPrimaryActionLink>
@@ -430,14 +439,12 @@ const ChannelsSidebarRow = memo(function ChannelsSidebarRow(props: {
 						<Star size={16} />
 						{state?.member?.starred ? "Unstar" : "Star"}
 					</MyMenuItem>
-					<MyMenuItem onClick={() => onChange("all")}>Notify on all messages</MyMenuItem>
-					<MyMenuItem onClick={() => onChange("mentions")}>Notify on mentions</MyMenuItem>
-					<MyMenuItem onClick={() => onChange("none")}>No notifications</MyMenuItem>
+					{state?.member && <ChannelsNotifications channel={channel} member={state.member} submenu />}
 					<MyMenuItem onClick={() => onChange("leave")}>
 						{channel.kind === "direct"
 							? "Close conversation"
 							: channel.kind === "file"
-								? "Stop following this file"
+								? "Leave file comments"
 								: "Leave channel"}
 					</MyMenuItem>
 				</MyMenuPopover>

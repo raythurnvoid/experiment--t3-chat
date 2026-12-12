@@ -101,7 +101,7 @@ const ChannelsPost = memo(function ChannelsPost(props: {
 				>
 					<MessageSquare />
 					{replies === 0 ? "Reply" : replies === 1 ? "1 reply" : `${replies} replies`}
-					{(state?.unreadCount ?? 0) > 0 && ` · ${state!.unreadCount} new`}
+					{state?.unreadReplies && " · New replies"}
 					<ChevronRight />
 				</MyButton>
 			)}

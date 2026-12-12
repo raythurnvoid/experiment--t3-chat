@@ -1,15 +1,14 @@
 import "./file-editor-comments-sidebar.css";
 import { useState, type ComponentProps } from "react";
 import { useQuery } from "convex/react";
-import { Bell, MessagesSquare } from "lucide-react";
-import { toast } from "sonner";
+import { MessagesSquare } from "lucide-react";
+import { ChannelsNotifications } from "@/components/channels/channels-notifications.tsx";
 import { ChannelsPosts } from "@/components/channels/channels-posts.tsx";
 import { ChannelsConversationPane } from "@/components/channels/channels-conversation.tsx";
 import { ChannelsPaneHeader } from "@/components/channels/channels-pane-header.tsx";
-import { MyIconButton } from "@/components/my-icon-button.tsx";
 import { MyLink } from "@/components/my-link.tsx";
 import { AppTenantProvider } from "@/lib/app-tenant-context.tsx";
-import { app_convex, app_convex_api, type app_convex_Id } from "@/lib/app-convex-client.ts";
+import { app_convex_api, type app_convex_Id } from "@/lib/app-convex-client.ts";
 import { useGlobalCustomEvent } from "@/lib/global-event.tsx";
 import type { file_quotes_Quote } from "../../../../shared/file-quotes.ts";
 
@@ -48,33 +47,10 @@ export function FileEditorCommentsSidebar(props: {
 		file.writeBlockedReason !== "permission" &&
 		file.archiveOperationId === null &&
 		(ready?.includes(fileNodeId) ?? false);
-	const follow = () => {
-		if (!channelId) return;
-		app_convex
-			.mutation(state?.member ? app_convex_api.channels.leave_channel : app_convex_api.channels.join_channel, {
-				membershipId,
-				channelId,
-			})
-			.then((result) => {
-				if (result._nay) toast.error(result._nay.message);
-			})
-			.catch((error: unknown) => {
-				console.error("[FileEditorCommentsSidebar.follow] Failed to change follow", { error });
-				toast.error(`Couldn't ${state?.member ? "unfollow" : "follow"} this file. Try again.`);
-			});
-	};
 	const actions = channelId && (
 		<div className={"FileEditorCommentsSidebar-header" satisfies FileEditorCommentsSidebar_ClassNames}>
 			{state?.unread && <span aria-label="Unread comments">●</span>}
-			<MyIconButton
-				variant="ghost"
-				tooltip={state?.member ? "Stop following this file" : "Follow comments on this file"}
-				aria-pressed={!!state?.member}
-				disabled={!state}
-				onClick={follow}
-			>
-				<Bell fill={state?.member ? "currentColor" : "none"} />
-			</MyIconButton>
+			{channel && state && <ChannelsNotifications channel={channel.channel} member={state.member} />}
 			<MyLink
 				variant="button-icon-ghost-highlightable"
 				tooltip="Open in Messages"

@@ -4,7 +4,7 @@ import { doc } from "convex-helpers/validators";
 import { Result } from "common/errors-as-values-utils.ts";
 import type { Doc, Id } from "./_generated/dataModel.js";
 import { query, type MutationCtx, type QueryCtx } from "./_generated/server.js";
-import app_convex_schema from "./schema.ts";
+import app_convex_schema, { channels_inbox_kind_validator } from "./schema.ts";
 import { convex_error } from "../server/convex-utils.ts";
 import { server_convex_get_user_fallback_to_anonymous } from "../server/server-utils.ts";
 import { organizations_db_get_membership } from "./organizations_memberships_db.ts";
@@ -132,6 +132,24 @@ export async function get_message_context(
 	return Result({ _yay: { message, channel, access: access._yay, thread } });
 }
 
+export async function channels_inbox_db_has_unread_replies(
+	ctx: QueryCtx,
+	rootMessageId: Id<"channels_messages">,
+	follower: Doc<"channels_thread_followers"> | null,
+) {
+	const cursor = Math.max(
+		follower?.readReplySequence ?? 0,
+		follower?.following ? follower.deliveryAfterReplySequence : 0,
+	);
+	// by_threadRoot_listed_threadSequence skips deleted replies without walking gaps.
+	return !!(await ctx.db
+		.query("channels_messages")
+		.withIndex("by_threadRoot_listed_threadSequence", (q) =>
+			q.eq("threadRootId", rootMessageId).eq("listed", true).gt("threadSequence", cursor),
+		)
+		.first());
+}
+
 export async function inbox_unread(ctx: QueryCtx, item: Doc<"channels_inbox">) {
 	const read = await ctx.db
 		.query("channels_read_states")
@@ -139,6 +157,7 @@ export async function inbox_unread(ctx: QueryCtx, item: Doc<"channels_inbox">) {
 			q.eq("workspaceMembershipId", item.workspaceMembershipId).eq("channelId", item.channelId),
 		)
 		.unique();
+	if (item.postSequence !== null) return item.postSequence > (read?.readSequence ?? 0);
 	const thread = item.threadRootId ? await get_thread(ctx, item.threadRootId) : null;
 	const follower = thread
 		? await ctx.db
@@ -288,7 +307,7 @@ export function channels_inbox_query(getPlainText?: GetPlainText) {
 						_id: v.id("channels_inbox"),
 						channelId: v.id("channels"),
 						messageId: v.id("channels_messages"),
-						kind: v.union(v.literal("mention"), v.literal("reply")),
+						kind: channels_inbox_kind_validator,
 						createdAt: v.number(),
 						mainSequence: v.union(v.number(), v.null()),
 						threadRootId: v.union(v.id("channels_messages"), v.null()),
@@ -300,12 +319,12 @@ export function channels_inbox_query(getPlainText?: GetPlainText) {
 				v.object({
 					state: v.literal("locked"),
 					inboxId: v.id("channels_inbox"),
-					kind: v.union(v.literal("mention"), v.literal("reply")),
+					kind: channels_inbox_kind_validator,
 				}),
 				v.object({
 					state: v.literal("unavailable"),
 					inboxId: v.id("channels_inbox"),
-					kind: v.union(v.literal("mention"), v.literal("reply")),
+					kind: channels_inbox_kind_validator,
 				}),
 			),
 		),

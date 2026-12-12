@@ -87,7 +87,7 @@ Use the Clerk fixture recipe when the signed-in account has no organization quot
 ## Messages Route
 
 - `/messages/activity`, `/messages/threads`, and `/messages/search` use the same channel shell.
-  Activity and Followed threads are named regions. Readable feed articles carry `data-message-id` and
+  Activity and Threads are named regions. Readable feed articles carry `data-message-id` and
   `data-unread`; the unread dot has title `Unread`. Open context includes the post/root id for a thread.
   The active sidebar link has `aria-current="page"`.
 - The shared workspace provider keeps the main Messages link's `data-unread` and tab title live
@@ -161,6 +161,11 @@ Use the Clerk fixture recipe when the signed-in account has no organization quot
   the panel, so pick main-stream buttons with `[data-message-id="<id>"] button[aria-label="Reply in thread"]`.
 - Channel rows have `data-channel-id`, `data-channel-kind`, `data-unread`, and `data-mention-count`.
   The active link has `aria-current="page"`. Articles have `data-message-id` and reply root ids.
+  Rows go bold on main activity. Muted rows keep mention or DM numbers without bold. Toggle
+  `Show muted conversations` or `Hide muted conversations`. The row and header `Notifications`
+  menus offer `Mute and hide` or `Unmute`. Except in one-to-one DMs, choose `All new posts` or
+  `Just mentions`. Check Activity for Mention, Reply, Direct message, Thread reply and New post.
+  Threads puts unread first.
 - To open a sidebar row menu, first hover its link inside `complementary "Channels"`, then click
   `Actions for <name>` in that same row. For example, locate `[data-channel-id="<id>"]`, hover its
   link, and click its named button. The menu trigger has `opacity: 0` and `pointer-events: none`
@@ -169,8 +174,9 @@ Use the Clerk fixture recipe when the signed-in account has no organization quot
 - Create with `Create channel`; start a direct chat with `Message someone`. Both use named dialogs.
   Details owns topic, resolving threads, and archive. Named channel details include the hash in
   the accessible name: `Details for #<channel-name>`. The member-count button opens `Channel members`.
-  For a file conversation it opens `File followers`. All threads use `More thread actions`,
-  `Follow thread`, `Rename thread` and `Close thread`. The thread pane is an `aside` named
+  For file comments it opens `File comment members`. Use `More thread actions` for
+  `Get notified about new replies`, `Turn off notifications for replies` or `Rename thread`.
+  Use `Close thread` to return. The thread pane is an `aside` named
   `Thread`. The panel tab is `Thread` and the reply list is `log "Thread replies"`.
 - Composers are contenteditable elements named `Message`, `Thread reply` (placeholder
   `Reply to thread…`), or `Edit message`.

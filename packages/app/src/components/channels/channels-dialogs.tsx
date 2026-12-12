@@ -102,7 +102,7 @@ export const ChannelsDialogs = memo(function ChannelsDialogs(props: {
 				? "Message someone"
 				: kind === "members"
 					? channel?.channel.kind === "file"
-						? "File followers"
+						? "File comment members"
 						: "Channel members"
 					: kind === "settings"
 						? "Channel details"
@@ -343,6 +343,7 @@ export const ChannelsDialogs = memo(function ChannelsDialogs(props: {
 						)}
 						{kind === "members" && (
 							<div className={"ChannelsDialogs-list" satisfies ChannelsDialogs_ClassNames}>
+								{channel?.channel.kind === "file" && <p>Only people who joined file comments appear here.</p>}
 								{/* The server keeps people who left or lost access in the list, so a manager can see and
 								    remove them. Only "left" people cannot change level. */}
 								{members.results.map(({ member, status }) => (
@@ -377,9 +378,7 @@ export const ChannelsDialogs = memo(function ChannelsDialogs(props: {
 									</div>
 								))}
 								{members.status === "CanLoadMore" && (
-									<MyButton onClick={() => members.loadMore(50)}>
-										{channel?.channel.kind === "file" ? "Load more followers" : "Load more members"}
-									</MyButton>
+									<MyButton onClick={() => members.loadMore(50)}>Load more members</MyButton>
 								)}
 							</div>
 						)}

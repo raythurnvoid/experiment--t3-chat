@@ -247,7 +247,7 @@ const AppNotificationsMessages = memo(function AppNotificationsMessages(props: A
 						<ChannelsFeedMessage
 							key={entry.item._id}
 							row={entry.message}
-							label={entry.item.kind === "mention" ? "Mention" : "Reply"}
+							kind={entry.item.kind}
 							unread={entry.unread}
 							threadRootId={entry.item.threadRootId}
 							onOpen={onOpen}

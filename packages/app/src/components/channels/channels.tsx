@@ -562,7 +562,7 @@ const ChannelsBrowsePages = memo(function ChannelsBrowsePages(props: {
 					</MyButton>
 					{!archived && (
 						<MyButton disabled={loading} onClick={() => onJoin(channel._id)}>
-							Join
+							Join channel
 						</MyButton>
 					)}
 				</div>

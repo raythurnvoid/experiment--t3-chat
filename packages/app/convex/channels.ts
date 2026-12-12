@@ -161,6 +161,11 @@ export async function channels_db_add_member(
 	if (existing?.workspaceMembershipId === membership._id) return existing._id;
 	await channels_notifications_db_ensure_summary(ctx, membership);
 	if (existing) await channels_notifications_db_delete_source(ctx, existing);
+	// by_channel starts delivery after the last post before this join.
+	const activity = await ctx.db
+		.query("channels_activity")
+		.withIndex("by_channel", (q) => q.eq("channelId", channel._id))
+		.unique();
 	const fields = {
 		channelId: channel._id,
 		organizationId: channel.organizationId,
@@ -170,7 +175,10 @@ export async function channels_db_add_member(
 		channelKind: channel.kind,
 		level: args.level,
 		addedBy: args.addedBy,
-		notify: "all" as const,
+		notify:
+			channel.kind === "direct" && channel.participantUserIds.length === 2 ? ("all" as const) : ("mentions" as const),
+		muted: false,
+		deliveryAfterChannelSequence: activity!.lastChannelSequence,
 		starred: false,
 		section:
 			channel.kind === "file"
@@ -191,10 +199,6 @@ export async function channels_db_add_member(
 		joinedAt: Date.now(),
 	};
 	const memberId = await ctx.db.insert("channels_members", fields);
-	const activity = await ctx.db
-		.query("channels_activity")
-		.withIndex("by_channel", (q) => q.eq("channelId", channel._id))
-		.unique();
 	if (!existing) await ctx.db.patch("channels_activity", activity!._id, { memberCount: activity!.memberCount + 1 });
 	if (channel.kind === "private" || channel.kind === "direct")
 		await channels_notifications_db_advance_member_authority(ctx, membership);
@@ -344,11 +348,10 @@ export async function channels_db_mark_read(
 		.query("channels_activity")
 		.withIndex("by_channel", (q) => q.eq("channelId", args.channel._id))
 		.unique();
-	const last =
+	const posts =
 		args.channel.kind === "file" ||
-		((args.channel.kind === "public" || args.channel.kind === "private") && args.channel.layout === "posts")
-			? activity!.lastChannelSequence
-			: activity!.lastMainSequence;
+		((args.channel.kind === "public" || args.channel.kind === "private") && args.channel.layout === "posts");
+	const last = posts ? activity!.lastChannelSequence : activity!.lastMainSequence;
 	const current = await ctx.db
 		.query("channels_read_states")
 		.withIndex("by_workspaceMembership_channel", (q) =>
@@ -376,7 +379,7 @@ export async function channels_db_mark_read(
 		channelId: args.channel._id,
 		organizationId: args.channel.organizationId,
 		workspaceId: args.channel.workspaceId,
-		kind: "main",
+		kind: posts ? "post" : "main",
 		rootMessageId: null,
 		lowerExclusive: Math.min(current?.readSequence ?? 0, readSequence),
 		upperInclusive: Math.max(current?.readSequence ?? 0, readSequence),
@@ -613,7 +616,8 @@ export const get_channel_state = query({
 					_id: v.id("channels_members"),
 					userId: v.id("users"),
 					level: v.union(v.literal("member"), v.literal("manager")),
-					notify: v.union(v.literal("all"), v.literal("mentions"), v.literal("none")),
+					notify: v.union(v.literal("all"), v.literal("mentions")),
+					muted: v.boolean(),
 					starred: v.boolean(),
 					hidden: v.boolean(),
 					visibilityRevision: v.number(),
@@ -623,6 +627,8 @@ export const get_channel_state = query({
 			readSequence: v.number(),
 			unread: v.boolean(),
 			mentionCount: v.number(),
+			mainUnread: v.boolean(),
+			directCount: v.number(),
 		}),
 	),
 	handler: async (ctx, args) => {
@@ -669,7 +675,35 @@ export const get_channel_state = query({
 							.gt("mainSequence", readSequence),
 					)
 					.take(100);
+		// by_channel_listed_deleted_root_sequence compares roots to the post-layout visit cursor.
+		// by_channel_listed_deleted_main checks one live main post, or counts DMs through 99+.
+		let mainUnread = false;
+		let directCount = 0;
+		if (access._yay.member && posts) {
+			mainUnread = !!(await ctx.db
+				.query("channels_messages")
+				.withIndex("by_channel_listed_deleted_root_sequence", (q) =>
+					q
+						.eq("channelId", channel._id)
+						.eq("listed", true)
+						.eq("deletedAt", null)
+						.eq("threadRootId", null)
+						.gt("channelSequence", readSequence),
+				)
+				.first());
+		} else if (access._yay.member) {
+			const main = await ctx.db
+				.query("channels_messages")
+				.withIndex("by_channel_listed_deleted_main", (q) =>
+					q.eq("channelId", channel._id).eq("listed", true).eq("deletedAt", null).gt("mainSequence", readSequence),
+				)
+				.take(channel.kind === "direct" ? 100 : 1);
+			mainUnread = main.length > 0;
+			if (channel.kind === "direct") directCount = main.length;
+		}
 		return {
+			mainUnread,
+			directCount,
 			activity,
 			member: access._yay.member
 				? {
@@ -677,6 +711,7 @@ export const get_channel_state = query({
 						userId: access._yay.member.userId,
 						level: access._yay.member.level,
 						notify: access._yay.member.notify,
+						muted: access._yay.member.muted,
 						starred: access._yay.member.starred,
 						hidden: access._yay.member.hidden,
 						visibilityRevision: access._yay.member.visibilityRevision,
@@ -722,7 +757,13 @@ async function shape_member_channel(
 export const list_my_channels = query({
 	args: {
 		membershipId: v.id("organizations_workspaces_users"),
-		section: v.union(v.literal("starred"), v.literal("channels"), v.literal("direct"), v.literal("files")),
+		section: v.union(
+			v.literal("starred"),
+			v.literal("channels"),
+			v.literal("direct"),
+			v.literal("files"),
+			v.literal("muted"),
+		),
 		paginationOpts: paginationOptsValidator,
 	},
 	returns: paginationResultValidator(member_channel_validator),
@@ -733,40 +774,58 @@ export const list_my_channels = query({
 			return { page: [], isDone: true, continueCursor: "" };
 		}
 		const { membership } = context._yay;
+		// by_m_muted_hidden_archived_activity includes muted stars exactly once.
+		// by_m_star_hidden_archived_muted_starredAt orders stars by star time.
+		// by_m_star_hidden_archived_muted_section_name sorts named channels.
+		// by_m_star_hidden_archived_muted_section_activity orders files and DMs by activity.
 		const members =
-			args.section === "starred"
+			args.section === "muted"
 				? ctx.db
 						.query("channels_members")
-						.withIndex("by_m_star_hidden_archived_starredAt", (q) =>
+						.withIndex("by_m_muted_hidden_archived_activity", (q) =>
 							q
 								.eq("workspaceMembershipId", membership._id)
-								.eq("starred", true)
+								.eq("muted", true)
 								.eq("hidden", false)
 								.eq("sidebarArchived", false),
 						)
 						.order("desc")
-				: args.section === "channels"
+				: args.section === "starred"
 					? ctx.db
 							.query("channels_members")
-							.withIndex("by_m_star_hidden_archived_section_name", (q) =>
+							.withIndex("by_m_star_hidden_archived_muted_starredAt", (q) =>
 								q
 									.eq("workspaceMembershipId", membership._id)
-									.eq("starred", false)
+									.eq("starred", true)
 									.eq("hidden", false)
 									.eq("sidebarArchived", false)
-									.eq("section", "channels"),
+									.eq("muted", false),
 							)
-					: ctx.db
-							.query("channels_members")
-							.withIndex("by_m_star_hidden_archived_section_activity", (q) =>
-								q
-									.eq("workspaceMembershipId", membership._id)
-									.eq("starred", false)
-									.eq("hidden", false)
-									.eq("sidebarArchived", false)
-									.eq("section", args.section === "direct" ? "direct" : "files"),
-							)
-							.order("desc");
+							.order("desc")
+					: args.section === "channels"
+						? ctx.db
+								.query("channels_members")
+								.withIndex("by_m_star_hidden_archived_muted_section_name", (q) =>
+									q
+										.eq("workspaceMembershipId", membership._id)
+										.eq("starred", false)
+										.eq("hidden", false)
+										.eq("sidebarArchived", false)
+										.eq("muted", false)
+										.eq("section", "channels"),
+								)
+						: ctx.db
+								.query("channels_members")
+								.withIndex("by_m_star_hidden_archived_muted_section_activity", (q) =>
+									q
+										.eq("workspaceMembershipId", membership._id)
+										.eq("starred", false)
+										.eq("hidden", false)
+										.eq("sidebarArchived", false)
+										.eq("muted", false)
+										.eq("section", args.section === "direct" ? "direct" : "files"),
+								)
+								.order("desc");
 		const page = await members.paginate({
 			...args.paginationOpts,
 			numItems: Math.min(channels_LIMITS.page, args.paginationOpts.numItems),
@@ -1242,20 +1301,56 @@ export const remove_channel_member = mutation({
 	},
 });
 
+async function set_notifications(
+	ctx: MutationCtx,
+	args: { membershipId: Id<"organizations_workspaces_users">; channelId: Id<"channels"> } & (
+		| { notify: "all" | "mentions" }
+		| { muted: boolean }
+	),
+) {
+	const context = await get_write_context(ctx, args.membershipId, args.channelId);
+	if (context._nay) return context;
+	const {
+		channel,
+		access: { member },
+	} = context._yay;
+	if (!member) return Result({ _nay: { message: "Join the channel first" } });
+	const notify = "notify" in args ? args.notify : member.notify;
+	const muted = "muted" in args ? args.muted : member.muted;
+	if (channel.kind === "direct" && channel.participantUserIds.length === 2 && notify !== "all")
+		return Result({ _nay: { message: "Direct messages always notify you" } });
+	if (member.notify === notify && member.muted === muted) return Result({ _yay: null });
+	// by_channel pins delivery to the current head so queued posts cannot replay a muted interval.
+	const activity = await ctx.db
+		.query("channels_activity")
+		.withIndex("by_channel", (q) => q.eq("channelId", channel._id))
+		.unique();
+	await ctx.db.patch("channels_members", member._id, {
+		notify,
+		muted,
+		deliveryAfterChannelSequence: activity!.lastChannelSequence,
+	});
+	return Result({ _yay: null });
+}
+
 export const set_channel_notify = mutation({
 	args: {
 		membershipId: v.id("organizations_workspaces_users"),
 		channelId: v.id("channels"),
-		notify: v.union(v.literal("all"), v.literal("mentions"), v.literal("none")),
+		notify: v.union(v.literal("all"), v.literal("mentions")),
 	},
 	returns: v_result({ _yay: v.null() }),
-	handler: async (ctx, args) => {
-		const context = await get_write_context(ctx, args.membershipId, args.channelId);
-		if (context._nay) return context;
-		if (!context._yay.access.member) return Result({ _nay: { message: "Join the channel first" } });
-		await ctx.db.patch("channels_members", context._yay.access.member._id, { notify: args.notify });
-		return Result({ _yay: null });
+	handler: set_notifications,
+});
+
+export const set_channel_muted = mutation({
+	args: {
+		membershipId: v.id("organizations_workspaces_users"),
+		channelId: v.id("channels"),
+		muted: v.boolean(),
 	},
+	returns: v_result({ _yay: v.null() }),
+	handler: set_notifications,
 });
 
 export const set_channel_starred = mutation({
@@ -1450,6 +1545,8 @@ export async function channels_db_purge_workspace_batch(
 ) {
 	const { organizationId, workspaceId, batchSize } = args;
 	for (const table of [
+		// Drain delivery by_organization_workspace before any receipts.
+		"channels_delivery_jobs",
 		"channels_reactions",
 		"channels_reaction_counts",
 		"channels_inbox",

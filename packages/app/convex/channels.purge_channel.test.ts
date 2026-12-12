@@ -32,6 +32,7 @@ const CHANNEL_TABLES = [
 	"channels_reactions",
 	"channels_inbox",
 	"channels_uploads",
+	"channels_delivery_jobs",
 	"channels_sidebar_jobs",
 	"channels_access_jobs",
 	"channels_thread_jobs",
@@ -193,6 +194,7 @@ describe("channels_db_purge_channel_batch", () => {
 
 		const before = await channel_rows(channelId!);
 		expect(before.channels_access_jobs, "the fixture must hold a queued access job").toHaveLength(1);
+		expect(before.channels_delivery_jobs!.length).toBeGreaterThan(0);
 		expect(before.channels_messages, "the fixture must hold more messages than one batch").toHaveLength(4);
 		expect(before.channels_threads).toHaveLength(2);
 		expect(before.channels_reactions).toHaveLength(3);

@@ -372,7 +372,7 @@ export const ChannelsMessage = memo(function ChannelsMessage(props: {
 						{thread.isResolved && <Check size={14} />}
 						{thread.replyCount} {thread.replyCount === 1 ? "reply" : "replies"} ·{" "}
 						{format_relative_time(thread.lastActivityAt)}
-						{(threadState?.unreadCount ?? 0) > 0 && ` · ${threadState!.unreadCount} new`}
+						{threadState?.unreadReplies && " · New replies"}
 						{thread.isResolved && " · Resolved"}
 					</MyButton>
 				)}

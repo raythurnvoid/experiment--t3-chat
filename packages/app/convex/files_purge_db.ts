@@ -560,6 +560,8 @@ export async function channels_db_purge_channel_batch(
 	const { organizationId, workspaceId } = channel;
 
 	for (const table of [
+		// Drain delivery by_channel before deleting receipts. Stale calls find no job.
+		"channels_delivery_jobs",
 		"channels_reactions",
 		"channels_inbox",
 		"channels_thread_followers",

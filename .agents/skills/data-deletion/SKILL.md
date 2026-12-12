@@ -400,8 +400,8 @@ Current purge coverage includes:
   `activities_db_delete` removes at most 50 dismissal docs per pass. Transfer cleanup uses the
   same helper after its items are gone. Shared recovery can run between purge passes, so no pass
   may leave an Activity pointing to a deleted run. See the [Activity spec](../activities/SKILL.md).
-- Human channel reactions, reaction counts, inbox items, thread followers, upload links, threads, messages,
-  read states, members, activity, then channels. `channels_db_purge_workspace_batch` deletes one
+- Human channel delivery jobs, reactions, reaction counts, inbox items, thread followers, upload links, threads, messages,
+  read states, members, activity, then channels. File purge also drains delivery first. `channels_db_purge_workspace_batch` deletes one
   bounded table batch per call. User finalization drains members, reads, followers, and inbox through
   `channels_db_drain_member_batch` before removing memberships. Messages, reactions and uploads remain in
   surviving workspaces. Account retention does not run this drain; restore keeps the membership pin.

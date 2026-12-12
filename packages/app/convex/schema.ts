@@ -1306,6 +1306,14 @@ export const files_pending_review_header_validator = v.object({
 	size: files_pending_update_header_validator.fields.size,
 });
 
+export const channels_inbox_kind_validator = v.union(
+	v.literal("mention"),
+	v.literal("reply"),
+	v.literal("direct"),
+	v.literal("threadReply"),
+	v.literal("post"),
+);
+
 const app_convex_schema = defineSchema({
 	// #region ai
 	ai_chat_threads: defineTable({
@@ -9685,7 +9693,9 @@ const app_convex_schema = defineSchema({
 		channelKind: v.union(v.literal("public"), v.literal("private"), v.literal("direct"), v.literal("file")),
 		level: v.union(v.literal("member"), v.literal("manager")),
 		addedBy: v.union(v.id("users"), v.null()),
-		notify: v.union(v.literal("all"), v.literal("mentions"), v.literal("none")),
+		notify: v.union(v.literal("all"), v.literal("mentions")),
+		muted: v.boolean(),
+		deliveryAfterChannelSequence: v.number(),
 		starred: v.boolean(),
 		section: v.union(v.literal("channels"), v.literal("direct"), v.literal("files")),
 		hidden: v.boolean(),
@@ -9705,26 +9715,37 @@ const app_convex_schema = defineSchema({
 		.index("by_organization_workspace_user_channel", ["organizationId", "workspaceId", "userId", "channelId"])
 		.index("by_workspaceMembership_channelKind_channel", ["workspaceMembershipId", "channelKind", "channelId"])
 		.index("by_workspaceMembership_channel", ["workspaceMembershipId", "channelId"])
-		.index("by_m_star_hidden_archived_starredAt", [
+		.index("by_channel_notify_muted_after", ["channelId", "notify", "muted", "deliveryAfterChannelSequence"])
+		.index("by_m_muted_hidden_archived_activity", [
+			"workspaceMembershipId",
+			"muted",
+			"hidden",
+			"sidebarArchived",
+			"sidebarActivityAt",
+		])
+		.index("by_m_star_hidden_archived_muted_starredAt", [
 			"workspaceMembershipId",
 			"starred",
 			"hidden",
 			"sidebarArchived",
+			"muted",
 			"starredAt",
 		])
-		.index("by_m_star_hidden_archived_section_name", [
+		.index("by_m_star_hidden_archived_muted_section_name", [
 			"workspaceMembershipId",
 			"starred",
 			"hidden",
 			"sidebarArchived",
+			"muted",
 			"section",
 			"sidebarName",
 		])
-		.index("by_m_star_hidden_archived_section_activity", [
+		.index("by_m_star_hidden_archived_muted_section_activity", [
 			"workspaceMembershipId",
 			"starred",
 			"hidden",
 			"sidebarArchived",
+			"muted",
 			"section",
 			"sidebarActivityAt",
 		])
@@ -9785,6 +9806,14 @@ const app_convex_schema = defineSchema({
 		listed: v.boolean(),
 	})
 		.index("by_channel_listed_mainSequence", ["channelId", "listed", "mainSequence"])
+		.index("by_channel_listed_deleted_root_sequence", [
+			"channelId",
+			"listed",
+			"deletedAt",
+			"threadRootId",
+			"channelSequence",
+		])
+		.index("by_channel_listed_deleted_main", ["channelId", "listed", "deletedAt", "mainSequence"])
 		.index("by_threadRoot_listed_threadSequence", ["threadRootId", "listed", "threadSequence"])
 		// The agent reads one thread's replies in a time window. Convex adds `_creationTime` at the end.
 		.index("by_threadRoot_listed", ["threadRootId", "listed"])
@@ -9837,6 +9866,8 @@ const app_convex_schema = defineSchema({
 		userId: v.id("users"),
 		readReplySequence: v.number(),
 		following: v.boolean(),
+		optedOut: v.boolean(),
+		deliveryAfterReplySequence: v.number(),
 		/** Clear this only when the post is opened or its root mention is removed. */
 		pendingRootMention: v.boolean(),
 		threadLastActivityAt: v.number(),
@@ -9844,13 +9875,15 @@ const app_convex_schema = defineSchema({
 	})
 		.index("by_workspaceMembership_thread", ["workspaceMembershipId", "threadId"])
 		.index("by_thread", ["threadId"])
+		.index("by_thread_enabled_after", ["threadId", "following", "deliveryAfterReplySequence"])
 		.index("by_channel", ["channelId"])
 		.index("by_organization_workspace", ["organizationId", "workspaceId"])
 		.index("by_m_channel_pendingRootMention", ["workspaceMembershipId", "channelId", "pendingRootMention"])
-		.index("by_m_following_visible_activity", [
+		.index("by_m_enabled_visible_unread_activity", [
 			"workspaceMembershipId",
 			"following",
 			"feedVisible",
+			"countedUnread",
 			"threadLastActivityAt",
 		])
 		.index("by_organization_user", ["organizationId", "userId"])
@@ -9892,7 +9925,9 @@ const app_convex_schema = defineSchema({
 		workspaceId: v.id("organizations_workspaces"),
 		channelId: v.id("channels"),
 		messageId: v.id("channels_messages"),
-		kind: v.union(v.literal("mention"), v.literal("reply")),
+		kind: channels_inbox_kind_validator,
+		reasons: v.array(channels_inbox_kind_validator),
+		postSequence: v.union(v.number(), v.null()),
 		mainSequence: v.union(v.number(), v.null()),
 		threadRootId: v.union(v.id("channels_messages"), v.null()),
 		threadSequence: v.union(v.number(), v.null()),
@@ -9908,6 +9943,8 @@ const app_convex_schema = defineSchema({
 			"mainSequence",
 		])
 		.index("by_m_channel_mainSequence", ["workspaceMembershipId", "channelId", "mainSequence"])
+		.index("by_m_channel_postSequence", ["workspaceMembershipId", "channelId", "postSequence"])
+		.index("by_message_membership", ["messageId", "workspaceMembershipId"])
 		.index("by_m_root_threadSequence", ["workspaceMembershipId", "threadRootId", "threadSequence"])
 		.index("by_channel", ["channelId"])
 		.index("by_message", ["messageId"])
@@ -9946,6 +9983,23 @@ const app_convex_schema = defineSchema({
 		workspaceId: v.union(v.id("organizations_workspaces"), v.null()),
 		revision: v.number(),
 	}).index("by_organization_workspace", ["organizationId", "workspaceId"]),
+
+	channels_delivery_jobs: defineTable({
+		organizationId: v.id("organizations"),
+		workspaceId: v.id("organizations_workspaces"),
+		channelId: v.id("channels"),
+		messageId: v.id("channels_messages"),
+		publishedAt: v.number(),
+		phase: v.union(v.literal("members"), v.literal("thread"), v.literal("retire")),
+		cursor: v.union(v.string(), v.null()),
+		revision: v.number(),
+		dueAt: v.number(),
+		scheduledId: v.union(v.id("_scheduled_functions"), v.null()),
+	})
+		.index("by_message", ["messageId"])
+		.index("by_dueAt", ["dueAt"])
+		.index("by_channel", ["channelId"])
+		.index("by_organization_workspace", ["organizationId", "workspaceId"]),
 
 	channels_sidebar_jobs: defineTable({
 		channelId: v.id("channels"),
@@ -10002,7 +10056,7 @@ const app_convex_schema = defineSchema({
 		channelId: v.id("channels"),
 		organizationId: v.id("organizations"),
 		workspaceId: v.id("organizations_workspaces"),
-		kind: v.union(v.literal("main"), v.literal("thread")),
+		kind: v.union(v.literal("main"), v.literal("post"), v.literal("thread")),
 		rootMessageId: v.union(v.id("channels_messages"), v.null()),
 		lowerExclusive: v.number(),
 		upperInclusive: v.number(),

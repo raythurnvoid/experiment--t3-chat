@@ -453,7 +453,7 @@ export const MainAppSidebar = memo(function MainAppSidebar(props: MainAppSidebar
 	const { ref, id, className } = props;
 
 	const { membershipId, organizationId, organizationName, workspaceId, workspaceName } = AppTenantProvider.useContext();
-	const { unreadMentions, status: messagesStatus } = AppChannelsProvider.useContext();
+	const { inboxUnreadCount, status: messagesStatus } = AppChannelsProvider.useContext();
 	const organizationList = useQuery(app_convex_api.organizations_directory.list);
 	const pluginPages = useQuery(app_convex_api.plugins_ui_installed.list_ui_pages, { membershipId });
 	const organization = organizationList?.organizations.find((organization) => organization._id === organizationId);
@@ -562,7 +562,7 @@ export const MainAppSidebar = memo(function MainAppSidebar(props: MainAppSidebar
 										: "Messages"
 									: undefined
 						}
-						unread={unreadMentions !== null && unreadMentions > 0}
+						unread={inboxUnreadCount !== null && inboxUnreadCount > 0}
 						messagesStatus={messagesStatus}
 					/>
 					<MainAppSidebarItem

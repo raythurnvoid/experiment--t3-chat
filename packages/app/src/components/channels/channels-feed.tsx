@@ -15,6 +15,14 @@ import { ChannelsMessageContent } from "./channels-message.tsx";
 import type { ChannelsMessage } from "./channels-message-window.ts";
 import { useChannelsDirectName } from "./channels-people.ts";
 
+const ACTIVITY_LABELS = {
+	mention: "Mention",
+	reply: "Reply",
+	direct: "Direct message",
+	threadReply: "Thread reply",
+	post: "New post",
+};
+
 type ChannelsFeedMessage_ClassNames =
 	| "ChannelsFeedMessage"
 	| "ChannelsFeedMessage-header"
@@ -25,12 +33,12 @@ type ChannelsFeedMessage_CustomAttributes = { "data-message-id": string; "data-u
 export const ChannelsFeedMessage = memo(function ChannelsFeedMessage(props: {
 	row: ChannelsMessage;
 	unread?: boolean;
-	label?: string;
+	kind?: keyof typeof ACTIVITY_LABELS;
 	threadRootId?: app_convex_Id<"channels_messages"> | null;
 	onOpen?: () => void;
 	children?: ReactNode;
 }) {
-	const { row, unread = false, label, threadRootId, onOpen, children } = props;
+	const { row, unread = false, kind, threadRootId, onOpen, children } = props;
 	const { membershipId, organizationName, workspaceName } = AppTenantProvider.useContext();
 	const { userId } = AppAuthProvider.useAuthenticated();
 	const { followLink } = AppChannelsProvider.useContext();
@@ -63,7 +71,7 @@ export const ChannelsFeedMessage = memo(function ChannelsFeedMessage(props: {
 		>
 			<header className={"ChannelsFeedMessage-header" satisfies ChannelsFeedMessage_ClassNames}>
 				<strong>{name}</strong>
-				{label && <span>{label}</span>}
+				{kind && <span>{ACTIVITY_LABELS[kind]}</span>}
 				{unread && (
 					<span className="ChannelsFeedMessage-unread" title="Unread">
 						●
@@ -161,7 +169,7 @@ const ChannelsActivityPage = memo(function ChannelsActivityPage() {
 							<ChannelsFeedMessage
 								key={entry.item._id}
 								row={entry.message}
-								label={entry.item.kind === "mention" ? "Mention" : "Reply"}
+								kind={entry.item.kind}
 								unread={entry.unread}
 								threadRootId={entry.item.threadRootId}
 							/>
@@ -228,7 +236,7 @@ const ChannelsThreadsPage = memo(function ChannelsThreadsPage() {
 			{...focus}
 			tabIndex={-1}
 			className={cn("ChannelsThreads" satisfies ChannelsThreads_ClassNames, "app-scrollable" satisfies AppClassName)}
-			aria-label="Followed threads"
+			aria-label="Threads"
 		>
 			<p data-messages-status={status}>
 				{threadsUnreadCount !== null
@@ -256,12 +264,9 @@ const ChannelsThreadsPage = memo(function ChannelsThreadsPage() {
 							>
 								{entry.root.thread!.title && <h2>{entry.root.thread!.title}</h2>}
 								<p>
-									{entry.root.thread!.replyCount} replies
-									{entry.root.thread!.lastReplySequence > entry.follower.readReplySequence
-										? ` · ${entry.root.thread!.lastReplySequence - entry.follower.readReplySequence} new replies`
-										: ""}
+									{entry.root.thread!.replyCount === 1 ? "1 reply" : `${entry.root.thread!.replyCount} replies`}
+									{entry.unreadReplies && " · New replies"}
 									{entry.follower.pendingRootMention ? " · New mention" : ""}
-									{entry.follower.following ? " · Following" : ""}
 									{entry.root.thread!.isResolved ? " · Resolved" : ""}
 								</p>
 							</ChannelsFeedMessage>
@@ -286,7 +291,7 @@ const ChannelsThreadsPage = memo(function ChannelsThreadsPage() {
 			{threads.status === "LoadingFirstPage" ? (
 				<p>Loading threads…</p>
 			) : threads.results.length === 0 ? (
-				<p>No followed threads in this page</p>
+				<p>No threads on this page</p>
 			) : null}
 			{(threads.status === "CanLoadMore" || threads.status === "LoadingMore") && (
 				<MyButton

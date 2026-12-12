@@ -43,6 +43,7 @@ import {
 
 import {
 	channels_inbox_db_shape_message,
+	channels_inbox_db_has_unread_replies,
 	channels_inbox_query,
 	channels_messages_db_is_visible,
 	get_context,
@@ -54,6 +55,8 @@ import {
 } from "./channels_inbox.ts";
 import {
 	channels_messages_db_reconcile_follower,
+	channels_notifications_db_enqueue_delivery,
+	channels_notifications_db_receipt,
 	channels_messages_db_reconcile_inbox,
 } from "./channels_notifications.ts";
 import {
@@ -262,6 +265,7 @@ async function follow(
 		readReplySequence: number;
 		pendingRootMention?: boolean;
 		markRead?: boolean;
+		explicit?: boolean;
 	},
 ) {
 	const { thread } = args;
@@ -283,8 +287,12 @@ async function follow(
 		)
 		.unique();
 	if (existing) {
+		// Only the notification menu can override an explicit opt-out. Posting still advances the read.
+		const optedOut = existing.optedOut && !args.explicit;
 		await ctx.db.patch("channels_thread_followers", existing._id, {
-			following: true,
+			optedOut,
+			following: !optedOut,
+			...(!existing.following && !optedOut ? { deliveryAfterReplySequence: args.readReplySequence } : {}),
 			...(args.markRead
 				? {
 						readReplySequence: Math.max(existing.readReplySequence, args.readReplySequence),
@@ -308,6 +316,8 @@ async function follow(
 			workspaceId: thread.workspaceId,
 			userId,
 			readReplySequence: args.readReplySequence,
+			deliveryAfterReplySequence: args.readReplySequence,
+			optedOut: false,
 			following: true,
 			pendingRootMention: args.pendingRootMention ?? false,
 			threadLastActivityAt: Date.now(),
@@ -336,17 +346,42 @@ async function notify(
 	const replyAuthor = args.replyAuthorWorkspaceMembershipId
 		? await ctx.db.get("organizations_workspaces_users", args.replyAuthorWorkspaceMembershipId)
 		: null;
-	const recipients = [
-		...message.mentionUserIds.map((userId, index) => ({
-			userId,
-			workspaceMembershipId: message.mentionWorkspaceMembershipIds[index]!,
-			kind: "mention" as const,
-		})),
-		...(replyAuthor
-			? [{ userId: replyAuthor.userId, workspaceMembershipId: replyAuthor._id, kind: "reply" as const }]
-			: []),
-	];
-	for (const { userId, workspaceMembershipId, kind } of recipients) {
+	const publishedAt = message.threadRootId
+		? message._creationTime
+		: (thread?.anchor?.confirmedAt ?? message._creationTime);
+	const recipients = new Map<
+		Id<"organizations_workspaces_users">,
+		{ userId: Id<"users">; reasons: Doc<"channels_inbox">["reasons"] }
+	>();
+	for (const [index, userId] of message.mentionUserIds.entries())
+		recipients.set(message.mentionWorkspaceMembershipIds[index]!, { userId, reasons: ["mention"] });
+	if (replyAuthor) {
+		const recipient = recipients.get(replyAuthor._id);
+		if (recipient) recipient.reasons.push("reply");
+		else recipients.set(replyAuthor._id, { userId: replyAuthor.userId, reasons: ["reply"] });
+	}
+	if (channel.kind === "direct") {
+		// by_channel_user is bounded on write to nine direct participants.
+		const members = await ctx.db
+			.query("channels_members")
+			.withIndex("by_channel_user", (q) => q.eq("channelId", channel._id))
+			.take(channels_LIMITS.directParticipants);
+		for (const member of members) {
+			if (member.userId === message.authorUserId) continue;
+			const pair = channel.participantUserIds.length === 2;
+			if (pair && thread && message.threadSequence !== null)
+				await follow(ctx, {
+					thread,
+					workspaceMembershipId: member.workspaceMembershipId,
+					readReplySequence: message.threadSequence - 1,
+				});
+			if (message.mainSequence === null || (!pair && (member.notify !== "all" || member.muted))) continue;
+			const recipient = recipients.get(member.workspaceMembershipId);
+			if (recipient) recipient.reasons.push("direct");
+			else recipients.set(member.workspaceMembershipId, { userId: member.userId, reasons: ["direct"] });
+		}
+	}
+	for (const [workspaceMembershipId, { userId, reasons }] of recipients) {
 		if (userId === message.authorUserId) continue;
 		const membership = await can_mention(ctx, {
 			membership: message,
@@ -357,32 +392,25 @@ async function notify(
 		});
 		if (!membership) continue;
 		await channels_notifications_db_ensure_summary(ctx, membership);
-		if (thread)
+		if (thread && (reasons.includes("mention") || reasons.includes("reply")))
 			await follow(ctx, {
 				thread,
 				workspaceMembershipId,
 				readReplySequence: Math.max(0, (message.threadSequence ?? 0) - 1),
 				pendingRootMention: is_posts(channel) && message.threadRootId === null,
 			});
-		const inboxId = await ctx.db.insert("channels_inbox", {
+		await channels_notifications_db_receipt(ctx, {
+			message,
+			channel,
 			workspaceMembershipId,
-			retired: false,
-			countSummaryId: null,
-			countGeneration: 0,
-			countedUnread: false,
-			recipientUserId: userId,
-			organizationId: message.organizationId,
-			workspaceId: message.workspaceId,
-			channelId: message.channelId,
-			messageId: message._id,
-			kind,
-			mainSequence: message.mainSequence,
-			threadRootId: message.threadRootId ?? (is_posts(channel) ? message._id : null),
-			threadSequence: message.threadSequence ?? (is_posts(channel) ? 0 : null),
-			createdAt: message._creationTime,
+			userId,
+			reasons,
+			publishedAt,
 		});
-		await channels_messages_db_reconcile_inbox(ctx, (await ctx.db.get("channels_inbox", inboxId))!);
 	}
+	if (channel.kind !== "direct" && message.mainSequence !== null)
+		await channels_notifications_db_enqueue_delivery(ctx, message, "members", publishedAt);
+	else if (message.threadRootId) await channels_notifications_db_enqueue_delivery(ctx, message, "thread", publishedAt);
 }
 
 async function reconcile_thread_read(
@@ -405,11 +433,6 @@ async function reconcile_thread_read(
 	});
 	if (before.pendingRootMention !== after.pendingRootMention)
 		await channels_notifications_db_enqueue_inbox(ctx, { ...scope, lowerExclusive: -1, upperInclusive: 0 });
-}
-
-async function retire_inbox(ctx: MutationCtx, item: Doc<"channels_inbox">) {
-	await ctx.db.patch("channels_inbox", item._id, { retired: true });
-	await channels_messages_db_reconcile_inbox(ctx, { ...item, retired: true });
 }
 
 export const send_message = mutation({
@@ -1515,6 +1538,7 @@ export const list_my_threads = query({
 				follower: follower_view_validator,
 				root: shaped_message_validator,
 				unread: v.boolean(),
+				unreadReplies: v.boolean(),
 			}),
 			v.object({
 				state: v.literal("locked"),
@@ -1537,7 +1561,8 @@ export const list_my_threads = query({
 		const { membership } = context._yay;
 		const rows = await ctx.db
 			.query("channels_thread_followers")
-			.withIndex("by_m_following_visible_activity", (q) =>
+			// by_m_enabled_visible_unread_activity sorts unread threads first, then by time.
+			.withIndex("by_m_enabled_visible_unread_activity", (q) =>
 				q.eq("workspaceMembershipId", membership._id).eq("following", true).eq("feedVisible", true),
 			)
 			.order("desc")
@@ -1575,11 +1600,13 @@ export const list_my_threads = query({
 				page.push({ state: "unavailable" as const, followerId: follower._id, kind: "thread" as const });
 				continue;
 			}
+			const unreadReplies = await channels_inbox_db_has_unread_replies(ctx, follower.rootMessageId, follower);
 			page.push({
 				state: "readable" as const,
 				follower: follower_view(follower),
 				root,
-				unread: follower.pendingRootMention || root.thread.lastReplySequence > follower.readReplySequence,
+				unreadReplies,
+				unread: follower.pendingRootMention || unreadReplies,
 			});
 		}
 		return { ...rows, page };
@@ -1794,11 +1821,6 @@ export const edit_message = mutation({
 		if (mentions._nay) return mentions;
 		const fileReferences = await validate_file_references(ctx, { ...args, membership });
 		if (fileReferences._nay) return fileReferences;
-		const removed = message.mentionWorkspaceMembershipIds.filter((id) => !mentions._yay.membershipIds.includes(id));
-		const items = await ctx.db
-			.query("channels_inbox")
-			.withIndex("by_message", (q) => q.eq("messageId", message._id))
-			.take(channels_LIMITS.mentions + 1);
 		await ctx.db.patch("channels_messages", message._id, {
 			body: args.body,
 			mentionUserIds: mentions._yay.userIds,
@@ -1808,10 +1830,21 @@ export const edit_message = mutation({
 			revision: message.revision + 1,
 			editedAt: Date.now(),
 		});
-		for (const item of items)
-			if (item.kind === "mention" && removed.includes(item.workspaceMembershipId)) await retire_inbox(ctx, item);
+		for (const [index, workspaceMembershipId] of message.mentionWorkspaceMembershipIds.entries()) {
+			if (!mentions._yay.membershipIds.includes(workspaceMembershipId))
+				await channels_notifications_db_receipt(ctx, {
+					message,
+					channel,
+					workspaceMembershipId,
+					userId: message.mentionUserIds[index]!,
+					publishedAt: message._creationTime,
+					reasons: [],
+					removeMention: true,
+				});
+		}
 		if (is_posts(channel) && message.threadRootId === null && context._yay.thread) {
-			for (const membershipId of removed) {
+			for (const membershipId of message.mentionWorkspaceMembershipIds) {
+				if (mentions._yay.membershipIds.includes(membershipId)) continue;
 				const follower = await ctx.db
 					.query("channels_thread_followers")
 					.withIndex("by_workspaceMembership_thread", (q) =>
@@ -1848,10 +1881,6 @@ export const delete_message = mutation({
 			.query("channels_reaction_counts")
 			.withIndex("by_message_emoji", (q) => q.eq("messageId", message._id))
 			.take(channels_LIMITS.emoji);
-		const inbox = await ctx.db
-			.query("channels_inbox")
-			.withIndex("by_message", (q) => q.eq("messageId", message._id))
-			.take(channels_LIMITS.mentions + 1);
 		await release_uploads(ctx, message);
 		await ctx.db.patch("channels_messages", message._id, {
 			body: "",
@@ -1868,7 +1897,7 @@ export const delete_message = mutation({
 			revision: message.revision + 1,
 		});
 		await Promise.all(counts.map((count) => ctx.db.delete("channels_reaction_counts", count._id)));
-		for (const item of inbox) await retire_inbox(ctx, item);
+		await channels_notifications_db_enqueue_delivery(ctx, message, "retire", message._creationTime);
 		await ctx.scheduler.runAfter(0, internal.channels_messages.delete_message_reactions, { messageId: message._id });
 		if (thread) {
 			if (message.threadRootId !== null)
@@ -2062,11 +2091,11 @@ async function get_follow_context(
 		membershipId: Id<"organizations_workspaces_users">;
 		rootMessageId: Id<"channels_messages">;
 	},
-	rateLimited: boolean,
+	action: "enable" | "disable" | "read",
 ) {
 	const context = await get_context(ctx, args.membershipId);
 	if (context._nay) return context;
-	if (rateLimited) {
+	if (action !== "read") {
 		const limit = await rate_limiter_limit_by_key(ctx, {
 			name: "channels_write",
 			key: context._yay.userAuth.id,
@@ -2078,12 +2107,17 @@ async function get_follow_context(
 		messageId: args.rootMessageId,
 	});
 	if (target._nay) return target;
-	if (!target._yay.thread || target._yay.message.threadRootId !== null)
+	if (
+		target._yay.message.threadRootId !== null ||
+		(target._yay.thread?.anchor && target._yay.thread.anchor.confirmedAt === null)
+	)
 		return Result({ _nay: { message: "Not found" } });
 	if ((target._yay.channel.kind === "private" || target._yay.channel.kind === "direct") && !target._yay.access.member)
 		return Result({ _nay: { message: "Join the channel first" } });
+	const thread = target._yay.thread ?? (action === "enable" ? await ensure_thread(ctx, target._yay.message) : null);
+	if (!thread) return Result({ _nay: { message: "Not found" } });
 	return Result({
-		_yay: { ...context._yay, ...target._yay, thread: target._yay.thread },
+		_yay: { ...context._yay, ...target._yay, thread },
 	});
 }
 
@@ -2094,10 +2128,11 @@ export const follow_thread = mutation({
 	},
 	returns: v_result({ _yay: v.null() }),
 	handler: async (ctx, args) => {
-		const context = await get_follow_context(ctx, args, true);
+		const context = await get_follow_context(ctx, args, "enable");
 		if (context._nay) return context;
 		await follow(ctx, {
 			thread: context._yay.thread,
+			explicit: true,
 			workspaceMembershipId: context._yay.membership._id,
 			readReplySequence: context._yay.thread.lastReplySequence,
 		});
@@ -2112,7 +2147,7 @@ export const unfollow_thread = mutation({
 	},
 	returns: v_result({ _yay: v.null() }),
 	handler: async (ctx, args) => {
-		const context = await get_follow_context(ctx, args, true);
+		const context = await get_follow_context(ctx, args, "disable");
 		if (context._nay) return context;
 		const follower = await ctx.db
 			.query("channels_thread_followers")
@@ -2123,6 +2158,7 @@ export const unfollow_thread = mutation({
 		if (follower) {
 			await ctx.db.patch("channels_thread_followers", follower._id, {
 				following: false,
+				optedOut: true,
 				feedVisible: false,
 			});
 			await channels_messages_db_reconcile_follower(ctx, { ...follower, following: false, feedVisible: false });
@@ -2139,7 +2175,7 @@ export const mark_thread_read = mutation({
 	},
 	returns: v_result({ _yay: v.null() }),
 	handler: async (ctx, args) => {
-		const context = await get_follow_context(ctx, args, false);
+		const context = await get_follow_context(ctx, args, "read");
 		if (context._nay) return context;
 		if (!Number.isSafeInteger(args.replySequence) || args.replySequence < 0)
 			return Result({ _nay: { message: "Invalid read position" } });
@@ -2172,6 +2208,8 @@ export const mark_thread_read = mutation({
 				userId: userAuth.id,
 				readReplySequence,
 				following: false,
+				optedOut: false,
+				deliveryAfterReplySequence: 0,
 				pendingRootMention: false,
 				threadLastActivityAt: thread.lastActivityAt,
 				followedAt: Date.now(),

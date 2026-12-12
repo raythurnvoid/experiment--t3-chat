@@ -578,13 +578,13 @@ describe("get_thread_state", () => {
 			f
 				.as(f.other)
 				.query(api.channels_messages_view.get_thread_state, { membershipId: f.other.membershipId, rootMessageId });
-		expect((await read())?.unreadCount).toBe(1);
+		expect((await read())?.unreadReplies).toBe(true);
 		await f.as(f.other).mutation(api.channels_messages.mark_thread_read, {
 			membershipId: f.other.membershipId,
 			rootMessageId,
 			replySequence: 1,
 		});
-		expect((await read())?.unreadCount).toBe(0);
+		expect((await read())?.unreadReplies).toBe(false);
 		await f.as(f.member).mutation(api.channels.remove_channel_member, {
 			membershipId: f.member.membershipId,
 			channelId,
@@ -1089,7 +1089,7 @@ describe("send_message", () => {
 		expect(await threads(), "each comment is its own followed thread").toHaveLength(2);
 	});
 
-	test("an unfollow stays until a new mention", async () => {
+	test("only an explicit click turns reply notifications back on", async () => {
 		const f = await fixture();
 		const fileNodeId = await test_run_with_flush(f.t, (ctx) =>
 			ctx.db.insert("files_nodes", {
@@ -1144,7 +1144,7 @@ describe("send_message", () => {
 
 		const mention = await send(f, f.other, { kind: "thread", rootMessageId }, { mentionUserIds: [f.member.userId] });
 		expect(mention._nay).toBeUndefined();
-		expect(await following(), "the author must follow again after a new mention").toBe(true);
+		expect(await following(), "a mention must leave replies off").toBe(false);
 		expect(
 			(
 				await f.as(f.member).query(api.channels_inbox.list_my_inbox, {
@@ -1153,7 +1153,27 @@ describe("send_message", () => {
 				})
 			).page,
 			"a mention must reach Activity for a person who does not follow the file",
-		).toMatchObject([{ state: "readable" }]);
+		).toMatchObject([{ state: "readable", item: { kind: "mention" } }]);
+		expect((await send(f, f.member, { kind: "thread", rootMessageId }))._nay).toBeUndefined();
+		expect(await following(), "posting must leave replies off").toBe(false);
+		expect(
+			(
+				await send(
+					f,
+					f.other,
+					{ kind: "thread", rootMessageId },
+					{
+						replyTo: { messageId: rootMessageId, quote: null },
+					},
+				)
+			)._nay,
+		).toBeUndefined();
+		expect(await following(), "a quote must leave replies off").toBe(false);
+		await f.as(f.member).mutation(api.channels_messages.follow_thread, {
+			membershipId: f.member.membershipId,
+			rootMessageId,
+		});
+		expect(await following()).toBe(true);
 	});
 });
 
@@ -1208,7 +1228,7 @@ describe("confirm_comment_anchor", () => {
 });
 
 describe("edit_message", () => {
-	test("edits do not notify new mentions and keep a separate reply inbox item", async () => {
+	test("edits do not notify new mentions and keep the reply reason on the same inbox item", async () => {
 		const f = await fixture();
 		const channelId = await create(f, "public");
 		const original = await send(f, f.other, { kind: "channel", channelId });
@@ -2529,8 +2549,9 @@ describe("channels_db_purge_workspace_batch", () => {
 			messages: await ctx.db.query("channels_messages").collect(),
 			followers: await ctx.db.query("channels_thread_followers").collect(),
 			inbox: await ctx.db.query("channels_inbox").collect(),
+			delivery: await ctx.db.query("channels_delivery_jobs").collect(),
 			counts: await ctx.db.query("channels_reaction_counts").collect(),
 		}));
-		expect(remaining).toEqual({ channel: null, messages: [], followers: [], inbox: [], counts: [] });
+		expect(remaining).toEqual({ channel: null, messages: [], followers: [], inbox: [], delivery: [], counts: [] });
 	});
 });

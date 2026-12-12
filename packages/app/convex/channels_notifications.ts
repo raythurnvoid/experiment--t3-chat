@@ -23,7 +23,13 @@ import {
 	channels_db_reconcile_member,
 	channels_db_reconcile_member_by_channel,
 } from "./channels.ts";
-import { channels_messages_db_is_visible, inbox_unread } from "./channels_inbox.ts";
+import {
+	channels_inbox_db_has_unread_replies,
+	channels_messages_db_is_visible,
+	get_thread,
+	inbox_unread,
+} from "./channels_inbox.ts";
+import { channels_messages_db_can_mention } from "./channels_messages_view.ts";
 
 export const experimental_reuseContext = true;
 const BATCH_SIZE = 50;
@@ -56,7 +62,9 @@ export async function channels_messages_db_reconcile_follower(
 	await channels_notifications_db_apply(
 		ctx,
 		{ ...follower, ...fields },
-		follower.following && (follower.pendingRootMention || thread.lastReplySequence > follower.readReplySequence),
+		follower.following &&
+			(follower.pendingRootMention ||
+				(await channels_inbox_db_has_unread_replies(ctx, thread.rootMessageId, follower))),
 	);
 	await channels_db_reconcile_member_by_channel(ctx, membership._id, channel._id);
 }
@@ -84,6 +92,224 @@ export async function channels_messages_db_reconcile_inbox(ctx: MutationCtx, ite
 	else await channels_notifications_db_apply(ctx, item, await inbox_unread(ctx, item));
 	await channels_db_reconcile_member_by_channel(ctx, membership._id, channel._id);
 }
+
+type ReceiptKind = Doc<"channels_inbox">["kind"];
+
+export async function channels_notifications_db_receipt(
+	ctx: MutationCtx,
+	args: {
+		channel: Doc<"channels">;
+		message: Doc<"channels_messages">;
+		workspaceMembershipId: Id<"organizations_workspaces_users">;
+		userId: Id<"users">;
+		publishedAt: number;
+		reasons: ReceiptKind[];
+		removeMention?: boolean;
+	},
+) {
+	const { message, channel, workspaceMembershipId, userId } = args;
+	// by_message_membership merges broadcasts and retries into one Activity item.
+	const existing = await ctx.db
+		.query("channels_inbox")
+		.withIndex("by_message_membership", (q) =>
+			q.eq("messageId", message._id).eq("workspaceMembershipId", workspaceMembershipId),
+		)
+		.unique();
+	if (args.removeMention && existing?.kind !== "mention") return;
+	const priority: ReceiptKind[] = ["mention", "reply", "direct", "threadReply", "post"];
+	const reasons = priority.filter(
+		(reason) =>
+			!(args.removeMention && reason === "mention") &&
+			(args.reasons.includes(reason) || (!existing?.retired && existing?.reasons.includes(reason))),
+	);
+	const kind = reasons[0];
+	if (!kind) {
+		if (existing) {
+			await ctx.db.patch("channels_inbox", existing._id, { retired: true, reasons: [] });
+			await channels_messages_db_reconcile_inbox(ctx, { ...existing, retired: true, reasons: [] });
+		}
+		return;
+	}
+	const posts = channel.kind === "file" || (channel.kind !== "direct" && channel.layout === "posts");
+	const rootMention = posts && !message.threadRootId && kind === "mention";
+	const fields = {
+		kind,
+		reasons,
+		retired: false,
+		postSequence: posts && kind === "post" ? message.channelSequence : null,
+		mainSequence: posts ? null : message.mainSequence,
+		threadRootId: rootMention ? message._id : message.threadRootId,
+		threadSequence: rootMention ? 0 : message.threadSequence,
+	};
+	if (existing) {
+		await ctx.db.patch("channels_inbox", existing._id, fields);
+		await channels_messages_db_reconcile_inbox(ctx, { ...existing, ...fields });
+		return;
+	}
+	const inboxId = await ctx.db.insert("channels_inbox", {
+		...fields,
+		workspaceMembershipId,
+		countSummaryId: null,
+		countGeneration: 0,
+		countedUnread: false,
+		recipientUserId: userId,
+		organizationId: message.organizationId,
+		workspaceId: message.workspaceId,
+		channelId: message.channelId,
+		messageId: message._id,
+		createdAt: args.publishedAt,
+	});
+	// Read the new receipt by _id to count it in the same mutation.
+	await channels_messages_db_reconcile_inbox(ctx, (await ctx.db.get("channels_inbox", inboxId))!);
+}
+
+export async function channels_notifications_db_enqueue_delivery(
+	ctx: MutationCtx,
+	message: Doc<"channels_messages">,
+	phase: Doc<"channels_delivery_jobs">["phase"],
+	publishedAt: number,
+) {
+	// by_message lets deletion invalidate a pending page in the same transaction.
+	const existing = await ctx.db
+		.query("channels_delivery_jobs")
+		.withIndex("by_message", (q) => q.eq("messageId", message._id))
+		.unique();
+	const revision = (existing?.revision ?? 0) + 1;
+	const fields = {
+		organizationId: message.organizationId,
+		workspaceId: message.workspaceId,
+		channelId: message.channelId,
+		messageId: message._id,
+		publishedAt,
+		phase,
+		revision,
+		cursor: null,
+		scheduledId: null,
+		dueAt: Date.now() + channels_notifications_JOB_WATCHDOG_MS,
+	};
+	const jobId = existing?._id ?? (await ctx.db.insert("channels_delivery_jobs", fields));
+	const scheduledId = await ctx.scheduler.runAfter(0, internal.channels_notifications.drain_delivery_job, {
+		jobId,
+		expectedPhase: phase,
+		expectedRevision: revision,
+		expectedCursor: null,
+	});
+	await ctx.db.patch("channels_delivery_jobs", jobId, { ...fields, scheduledId });
+}
+
+export const drain_delivery_job = internalMutation({
+	args: {
+		jobId: v.id("channels_delivery_jobs"),
+		expectedPhase: v.union(v.literal("members"), v.literal("thread"), v.literal("retire")),
+		expectedRevision: v.number(),
+		expectedCursor: v.union(v.string(), v.null()),
+		_test_batchSize: v.optional(v.number()),
+	},
+	returns: v.null(),
+	handler: async (ctx, args) => {
+		// Job, message, channel and user reads use their saved _id values.
+		const job = await ctx.db.get("channels_delivery_jobs", args.jobId);
+		if (
+			!job ||
+			job.revision !== args.expectedRevision ||
+			job.cursor !== args.expectedCursor ||
+			job.phase !== args.expectedPhase
+		)
+			return null;
+		const message = await ctx.db.get("channels_messages", job.messageId);
+		const channel = await ctx.db.get("channels", job.channelId);
+		if (!channel || !message || (job.phase !== "retire" && message.deletedAt !== null)) {
+			await ctx.db.delete("channels_delivery_jobs", job._id);
+			return null;
+		}
+		const options = { cursor: job.cursor, numItems: args._test_batchSize ?? BATCH_SIZE };
+		let page: { isDone: boolean; continueCursor: string };
+		if (job.phase === "retire") {
+			// by_message drains every receipt, including locked ones.
+			const receipts = await ctx.db
+				.query("channels_inbox")
+				.withIndex("by_message", (q) => q.eq("messageId", job.messageId))
+				.paginate(options);
+			for (const item of receipts.page) {
+				await ctx.db.patch("channels_inbox", item._id, { retired: true });
+				await channels_messages_db_reconcile_inbox(ctx, { ...item, retired: true });
+			}
+			page = receipts;
+		} else {
+			// by_rootMessage is unique. The two delivery indexes exclude people who enabled too late.
+			const thread =
+				job.phase === "thread" && message.threadRootId ? await get_thread(ctx, message.threadRootId) : null;
+			if (job.phase === "thread" && !thread) {
+				await ctx.db.delete("channels_delivery_jobs", job._id);
+				return null;
+			}
+			// by_thread_enabled_after and by_channel_notify_muted_after each serve one native page.
+			const recipients = thread
+				? await ctx.db
+						.query("channels_thread_followers")
+						.withIndex("by_thread_enabled_after", (q) =>
+							q
+								.eq("threadId", thread._id)
+								.eq("following", true)
+								.lt("deliveryAfterReplySequence", message.threadSequence!),
+						)
+						.paginate(options)
+				: await ctx.db
+						.query("channels_members")
+						.withIndex("by_channel_notify_muted_after", (q) =>
+							q
+								.eq("channelId", job.channelId)
+								.eq("notify", "all")
+								.eq("muted", false)
+								.lt("deliveryAfterChannelSequence", message.channelSequence),
+						)
+						.paginate(options);
+			for (const { userId, workspaceMembershipId } of recipients.page) {
+				if (userId === message.authorUserId) continue;
+				const user = await ctx.db.get("users", userId);
+				if (!user || user.deletedAt != null) continue;
+				const membership = await channels_messages_db_can_mention(ctx, {
+					membership: message,
+					channel,
+					fileNodeId: null,
+					userId,
+					workspaceMembershipId,
+				});
+				if (!membership || !(await channels_messages_db_is_visible(ctx, message, userId))) continue;
+				await channels_notifications_db_ensure_summary(ctx, membership);
+				await channels_notifications_db_receipt(ctx, {
+					message,
+					channel,
+					userId,
+					workspaceMembershipId,
+					publishedAt: job.publishedAt,
+					reasons: [thread ? "threadReply" : "post"],
+				});
+			}
+			page = recipients;
+		}
+		if (page.isDone && !(job.phase === "members" && message.threadRootId)) {
+			await ctx.db.delete("channels_delivery_jobs", job._id);
+			return null;
+		}
+		const phase = page.isDone ? "thread" : job.phase;
+		const cursor = page.isDone ? null : page.continueCursor;
+		const scheduledId = await ctx.scheduler.runAfter(0, internal.channels_notifications.drain_delivery_job, {
+			jobId: job._id,
+			expectedPhase: phase,
+			expectedRevision: job.revision,
+			expectedCursor: cursor,
+			_test_batchSize: args._test_batchSize,
+		});
+		await ctx.db.patch("channels_delivery_jobs", job._id, {
+			phase,
+			cursor,
+			scheduledId,
+			dueAt: Date.now() + channels_notifications_JOB_WATCHDOG_MS,
+		});
+		return null;
+	},
+});
 
 export const get_summary = query({
 	args: { membershipId: v.id("organizations_workspaces_users") },
@@ -316,25 +542,36 @@ export const drain_inbox_job = internalMutation({
 		const job = await ctx.db.get("channels_inbox_jobs", args.jobId);
 		if (!job || (args.expectedCursor !== undefined && job.cursor !== args.expectedCursor)) return null;
 		const range =
-			job.kind === "main"
+			// by_m_channel_postSequence uses the file visit cursor. Replies use by_m_root_threadSequence.
+			job.kind === "post"
 				? ctx.db
 						.query("channels_inbox")
-						.withIndex("by_m_channel_mainSequence", (q) =>
+						.withIndex("by_m_channel_postSequence", (q) =>
 							q
 								.eq("workspaceMembershipId", job.workspaceMembershipId)
 								.eq("channelId", job.channelId)
-								.gt("mainSequence", job.lowerExclusive)
-								.lte("mainSequence", job.upperInclusive),
+								.gt("postSequence", job.lowerExclusive)
+								.lte("postSequence", job.upperInclusive),
 						)
-				: ctx.db
-						.query("channels_inbox")
-						.withIndex("by_m_root_threadSequence", (q) =>
-							q
-								.eq("workspaceMembershipId", job.workspaceMembershipId)
-								.eq("threadRootId", job.rootMessageId)
-								.gt("threadSequence", job.lowerExclusive)
-								.lte("threadSequence", job.upperInclusive),
-						);
+				: job.kind === "main"
+					? ctx.db
+							.query("channels_inbox")
+							.withIndex("by_m_channel_mainSequence", (q) =>
+								q
+									.eq("workspaceMembershipId", job.workspaceMembershipId)
+									.eq("channelId", job.channelId)
+									.gt("mainSequence", job.lowerExclusive)
+									.lte("mainSequence", job.upperInclusive),
+							)
+					: ctx.db
+							.query("channels_inbox")
+							.withIndex("by_m_root_threadSequence", (q) =>
+								q
+									.eq("workspaceMembershipId", job.workspaceMembershipId)
+									.eq("threadRootId", job.rootMessageId)
+									.gt("threadSequence", job.lowerExclusive)
+									.lte("threadSequence", job.upperInclusive),
+							);
 		const page = await range.paginate({ cursor: job.cursor, numItems: args._test_batchSize ?? BATCH_SIZE });
 		for (const item of page.page) await channels_messages_db_reconcile_inbox(ctx, item);
 		if (page.isDone) await ctx.db.delete("channels_inbox_jobs", job._id);
@@ -544,6 +781,7 @@ export const drain_member_authority_job = internalMutation({
 
 const job_kind_validator = v.union(
 	v.literal("sidebar"),
+	v.literal("delivery"),
 	v.literal("thread"),
 	v.literal("inbox"),
 	v.literal("summary"),
@@ -551,7 +789,16 @@ const job_kind_validator = v.union(
 	v.literal("access"),
 	v.literal("member_authority"),
 );
-const JOB_KINDS = ["sidebar", "thread", "inbox", "summary", "authority", "access", "member_authority"] as const;
+const JOB_KINDS = [
+	"sidebar",
+	"delivery",
+	"thread",
+	"inbox",
+	"summary",
+	"authority",
+	"access",
+	"member_authority",
+] as const;
 
 export const retry_due_jobs = internalMutation({
 	args: {},
@@ -584,6 +831,16 @@ async function retry_job(ctx: MutationCtx, kind: (typeof JOB_KINDS)[number], id:
 			expectedRevision: job.passRevision,
 		});
 		await ctx.db.patch("channels_thread_jobs", job._id, { scheduledId, dueAt });
+	} else if (kind === "delivery") {
+		// Retry the exact job by _id from the by_dueAt page.
+		const job = (await ctx.db.get("channels_delivery_jobs", id as Id<"channels_delivery_jobs">))!;
+		const scheduledId = await ctx.scheduler.runAfter(0, internal.channels_notifications.drain_delivery_job, {
+			jobId: job._id,
+			expectedPhase: job.phase,
+			expectedRevision: job.revision,
+			expectedCursor: job.cursor,
+		});
+		await ctx.db.patch("channels_delivery_jobs", job._id, { scheduledId, dueAt });
 	} else if (kind === "inbox") {
 		const job = (await ctx.db.get("channels_inbox_jobs", id as Id<"channels_inbox_jobs">))!;
 		const scheduledId = await ctx.scheduler.runAfter(0, internal.channels_notifications.drain_inbox_job, {
@@ -636,6 +893,7 @@ export const recover_jobs_page = internalMutation({
 	},
 	returns: v.null(),
 	handler: async (ctx, args) => {
+		// by_dueAt includes interrupted delivery jobs alongside the other queues.
 		const table = `channels_${args.kind}_jobs` as const;
 		const page = await ctx.db
 			.query(table)

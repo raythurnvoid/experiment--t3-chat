@@ -9,7 +9,7 @@ import { convex_error } from "../server/convex-utils.ts";
 import { access_control_db_authorize_node } from "./access_control.ts";
 import { channels_db_get_access } from "./channels.ts";
 import { channels_LIMITS } from "../shared/channels.ts";
-import { get_context, get_message_context, get_name } from "./channels_inbox.ts";
+import { channels_inbox_db_has_unread_replies, get_context, get_message_context, get_name } from "./channels_inbox.ts";
 
 // Make Convex reuse the loaded module between calls. No mutable module state is allowed here.
 export const experimental_reuseContext = true;
@@ -90,7 +90,8 @@ export const get_thread_state = query({
 		v.null(),
 		v.object({
 			follower: v.union(channels_messages_follower_view_validator, v.null()),
-			unreadCount: v.number(),
+			unreadReplies: v.boolean(),
+			canNotify: v.boolean(),
 		}),
 	),
 	handler: async (ctx, args) => {
@@ -113,12 +114,12 @@ export const get_thread_state = query({
 					)
 					.unique()
 			: null;
+		const participant = (channel.kind !== "private" && channel.kind !== "direct") || !!access.member;
 		return {
 			follower: follower ? channels_messages_follower_view(follower) : null,
-			unreadCount:
-				(channel.kind === "private" || channel.kind === "direct") && !access.member
-					? 0
-					: Math.max(0, (thread?.lastReplySequence ?? 0) - (follower?.readReplySequence ?? 0)),
+			canNotify: participant && !(thread?.anchor && thread.anchor.confirmedAt === null),
+			unreadReplies:
+				!!thread && participant && (await channels_inbox_db_has_unread_replies(ctx, args.rootMessageId, follower)),
 		};
 	},
 });
