@@ -488,7 +488,8 @@ What it does NOT cover, so keep asking for these:
 
 Practical note, unchanged by the authorization: `publish_version` requires a `signed_in` principal.
 Use the signed-in browser or the existing Convex CLI identity recipe in
-`../app-playwriter-harness/references/plugin-marketplace.md`. Do not sign in or out.
+`../app-playwriter-harness/references/plugin-marketplace.md`.
+You may sign in or out in the QA Edge profile when a check needs another account. Clerk allows one session per profile, so signing in replaces the current session. A scratch browser also works.
 
 The editable-label cutover used the former Chitchat worker and page bundles. Current native
 Chitchat deploys its separate Convex backend and builds only the frontend assets and manifest.

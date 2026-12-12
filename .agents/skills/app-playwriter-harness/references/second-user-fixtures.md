@@ -12,14 +12,14 @@ The dev database holds signable `qa.perm.owner` / `admin` / `member` / `viewer` 
 
 Two constraints shape the choice, both checked on 2026-08-02:
 
-- This Clerk instance runs with `singleSessionMode === true` (read it from `Clerk.__unstable__environment.authConfig`). One browser profile holds one signed-in user, and the app has no account switcher (`packages/app/src/components/main-app-sidebar-account-control.tsx` renders only `Manage account` and `Sign out`). So test-account sign-in must happen **only** in the isolated scratch browser from section 1 below — in the user's own profile it would kick the user out of their own session.
+- You may sign in or out in the QA Edge profile when a check needs another account. Clerk allows one session per profile, so signing in replaces the current session. A scratch browser also works. Use separate profiles for two accounts at once.
 - Prefer a seeded Clerk test account, even when the check only needs "some non-owner member". Every new anonymous visitor adds a user, a personal org, a workspace, and quota rows. Its token can be lost with the headless profile. The 2026-10-28 cleanup tombstoned approved old anonymous accounts but preserved four members of kept workspaces and their data. Do not delete those four as leftovers. Use the anonymous identity below only when the check is about anonymous users, or when no seeded account fits. The [qa-data](../../qa-data/SKILL.md) catalog lists the accounts and which workspaces each one reaches.
 
 Hand the work back to the user only when a check needs a **real** account: the user's own data, a real credential, or an invite-by-email flow that needs a real address. That is the single step to ask a human for; everything around it you can still drive yourself.
 
 ## 1. Isolated browser for the second identity
 
-The signed-in Clerk session lives in the user's own browser profile, so the second identity needs a profile of its own. The current Playwriter install can start an isolated headless browser directly:
+Two accounts need separate profiles only if you use them at the same time. To keep the current QA Edge session, start an isolated headless browser:
 
 ```powershell
 vp env exec pnpx playwriter session new --browser headless

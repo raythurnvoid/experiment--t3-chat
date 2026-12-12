@@ -176,7 +176,10 @@ export const ChannelsDialogs = memo(function ChannelsDialogs(props: {
 			}
 		} catch (error) {
 			console.error("[ChannelsDialogs] Cannot save", error);
-			setError("Could not save. Try again.");
+			if (kind === "create") setError("Couldn't create this channel. Try again.");
+			else if (kind === "direct") setError("Couldn't open this conversation. Try again.");
+			else if (kind === "members") setError("Couldn't add people to this channel. Try again.");
+			else setError("Couldn't save the channel details. Try again.");
 		}
 		setBusy(false);
 	});
@@ -195,7 +198,8 @@ export const ChannelsDialogs = memo(function ChannelsDialogs(props: {
 			if (result._nay) setError(result._nay.message);
 		} catch (error) {
 			console.error("[ChannelsDialogs] Cannot change member", error);
-			setError("Could not change this member");
+			if (operation === "remove") setError("Couldn't remove this person from the channel. Try again.");
+			else setError(`Couldn't make this person a ${operation}. Try again.`);
 		}
 	});
 	const archive = useFn(async () => {
@@ -211,7 +215,7 @@ export const ChannelsDialogs = memo(function ChannelsDialogs(props: {
 			else onClose();
 		} catch (error) {
 			console.error("[ChannelsDialogs] Cannot archive", error);
-			setError("Could not change the archive state");
+			setError(`Couldn't ${channel.channel.archivedAt === null ? "archive" : "unarchive"} this channel. Try again.`);
 		}
 	});
 	// Only the member pages loaded in this dialog are known here. Adding a current member again changes

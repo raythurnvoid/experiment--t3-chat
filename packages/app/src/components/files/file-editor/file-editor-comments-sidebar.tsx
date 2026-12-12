@@ -60,7 +60,7 @@ export function FileEditorCommentsSidebar(props: {
 			})
 			.catch((error: unknown) => {
 				console.error("[FileEditorCommentsSidebar.follow] Failed to change follow", { error });
-				toast.error("Could not change follow");
+				toast.error(`Couldn't ${state?.member ? "unfollow" : "follow"} this file. Try again.`);
 			});
 	};
 	const actions = channelId && (
@@ -113,7 +113,7 @@ export function FileEditorCommentsSidebar(props: {
 							/>
 						) : (
 							<>
-								<ChannelsPaneHeader title="Discussion" onBack={() => setRootId(null)} backLabel="Back to comments" />
+								<ChannelsPaneHeader title="Thread" onBack={() => setRootId(null)} backLabel="Back to comments" />
 								<p>{thread === undefined ? "Loading comment…" : "Comment not found"}</p>
 							</>
 						)}

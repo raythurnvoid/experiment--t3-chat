@@ -187,10 +187,6 @@ export const ChannelsMessage = memo(function ChannelsMessage(props: {
 	canPost: boolean;
 	canManage: boolean;
 	resolvable: boolean;
-	/**
-	 * The word for a thread in button names. A file calls its threads discussions.
-	 */
-	threadWord: "thread" | "discussion";
 	hideThreadSummary?: boolean;
 	onFocus?: () => void;
 	onReply: (row: ChannelsMessageData, quote: string | null) => void;
@@ -201,7 +197,7 @@ export const ChannelsMessage = memo(function ChannelsMessage(props: {
 	) => void;
 	onEdit: (row: ChannelsMessageData) => void;
 	onDelete: (row: ChannelsMessageData) => void;
-	onReaction: (messageId: app_convex_Id<"channels_messages">, emoji: string) => void;
+	onReaction: (messageId: app_convex_Id<"channels_messages">, emoji: string, mine: boolean) => void;
 	onUnread: (messageId: app_convex_Id<"channels_messages">) => void;
 	onCopyLink: (row: ChannelsMessageData) => void;
 	onResolve: (row: ChannelsMessageData) => void;
@@ -215,7 +211,6 @@ export const ChannelsMessage = memo(function ChannelsMessage(props: {
 		canPost,
 		canManage,
 		resolvable,
-		threadWord,
 		hideThreadSummary = false,
 		onFocus,
 		onReply,
@@ -358,7 +353,7 @@ export const ChannelsMessage = memo(function ChannelsMessage(props: {
 								aria-pressed={reaction.mine}
 								tooltip={reaction.names.join(", ")}
 								disabled={!canPost}
-								onClick={() => onReaction(message._id, reaction.emoji)}
+								onClick={() => onReaction(message._id, reaction.emoji, reaction.mine)}
 							>
 								{reaction.emoji} {reaction.count}
 							</MyButton>
@@ -396,7 +391,7 @@ export const ChannelsMessage = memo(function ChannelsMessage(props: {
 									<Suspense fallback={<p>Loading emoji…</p>}>
 										<ChannelsEmojiPicker
 											onSelect={(emoji) => {
-												onReaction(message._id, emoji);
+												onReaction(message._id, emoji, !!reactions?.some((r) => r.emoji === emoji && r.mine));
 												setEmojiOpen(false);
 											}}
 										/>
@@ -406,7 +401,7 @@ export const ChannelsMessage = memo(function ChannelsMessage(props: {
 						</MyPopover>
 					</>
 				)}
-				<MyIconButton tooltip={`Reply in ${threadWord}`} variant="ghost-highlightable" onClick={() => onThread(rootId)}>
+				<MyIconButton tooltip="Reply in thread" variant="ghost-highlightable" onClick={() => onThread(rootId)}>
 					<MessageSquare />
 				</MyIconButton>
 				<MyMenu open={menuOpen} setOpen={setMenuOpen}>
@@ -418,7 +413,7 @@ export const ChannelsMessage = memo(function ChannelsMessage(props: {
 					<MyMenuPopover aria-label="Message actions">
 						{/* Let More close before moving focus or opening another popup. */}
 						{canPost && !deleted && <MyMenuItem onClick={() => requestAnimationFrame(reply)}>Quote reply</MyMenuItem>}
-						<MyMenuItem onClick={() => requestAnimationFrame(() => onThread(rootId))}>Reply in {threadWord}</MyMenuItem>
+						<MyMenuItem onClick={() => requestAnimationFrame(() => onThread(rootId))}>Reply in thread</MyMenuItem>
 						{canPost && !deleted && (
 							<MyMenuItem onClick={() => requestAnimationFrame(() => setEmojiOpen(true))}>Add reaction</MyMenuItem>
 						)}

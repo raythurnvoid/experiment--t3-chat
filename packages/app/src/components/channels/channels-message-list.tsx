@@ -25,7 +25,6 @@ export const ChannelsMessageList = memo(function ChannelsMessageList(
 		canPost: boolean;
 		canManage: boolean;
 		resolvable: boolean;
-		threadWord: ComponentProps<typeof ChannelsMessage>["threadWord"];
 		onRead: (sequence: number) => void;
 		children?: ReactNode;
 	} & Pick<
@@ -42,7 +41,6 @@ export const ChannelsMessageList = memo(function ChannelsMessageList(
 		canPost,
 		canManage,
 		resolvable,
-		threadWord,
 		onRead,
 		children,
 		...actions
@@ -241,7 +239,6 @@ export const ChannelsMessageList = memo(function ChannelsMessageList(
 							canPost={canPost}
 							canManage={canManage}
 							resolvable={resolvable}
-							threadWord={threadWord}
 							{...actions}
 						/>
 					</div>

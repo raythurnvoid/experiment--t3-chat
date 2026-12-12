@@ -560,13 +560,13 @@ The saved mark stores the root message id in `data-lb-thread-id`.
   Pending private files do not.
 - The file bell is a button named `Follow comments on this file` (`aria-pressed="false"`) or
   `Stop following this file` (`aria-pressed="true"`). Only a click on it follows the file. A
-  comment or reply follows that one discussion and leaves the bell as it was. An open discussion
-  has a button named `More discussion actions`. It opens the menu `Discussion actions` with
-  `Follow discussion` or `Unfollow discussion`. Its reply box is the textbox `Discussion reply`
-  (placeholder `Reply to discussion…`), sent with `Send (Enter)`. Each message has a
-  `Reply in discussion` button.
+  comment or reply follows that one thread and leaves the bell as it was. An open thread
+  has a button named `More thread actions`. It opens the menu `Thread actions` with
+  `Follow thread` or `Unfollow thread`. Its reply box is the textbox `Thread reply`
+  (placeholder `Reply to thread…`), sent with `Send (Enter)`. Each message has a
+  `Reply in thread` button.
 - A selection comment whose mark is still in the text is not in the post list. Click its mark
-  (`[data-lb-thread-id]`) in the editor. The discussion opens in a popover beside the text
+  (`[data-lb-thread-id]`) in the editor. The thread opens in a popover beside the text
   (`.FileEditorRichTextAnchoredComments-thread-container`), with the same header and menu.
 - For a general post, choose New comment, fill the textbox named `New comment`, then press
   `Send comment (Enter)`. It opens the shared thread pane. Reply, resolve and reopen there.
@@ -1076,7 +1076,7 @@ Use this after changing `files_nodes.unarchive_nodes`, `authorize_leaving_restri
 - Restore to the Trash path, owner run (passed 2026-11-01 in `chitchat-qa/xfer-qa-0914`): move `/g4-a/source.md` to Trash, rename `/g4-a` to `g4-a-moved`, then Restore `source.md` from the Trash list. Expect a new `/g4-a` folder (new id) holding `source.md` with its new `parentId` and `ancestor1`, and `g4-a-moved` still holding `media-note.md`. Read `archivedPath` and `ancestor1` with a CLI `--inline-query`, because `get_file_node_for_membership` does not return them. A saved `archivedPath` on the Trash row also proves the running backend has this code. Clean up: `Cut` `source.md`, `Paste` it on `g4-a-moved`, move the new `/g4-a` to Trash and `purge_nodes` it, then rename `g4-a-moved` back to `g4-a`.
 - Open the separate list with sidebar `More options` → `Open Trash`. Choose the item's area with `Trash of <area>` and follow `Show more` until its entry appears. Items deleted with their folder are grouped under that folder; the list does not expand its descendants. Use kept node ids for direct preview or API checks of a child. The Trash view is local state, so reopen it after a route reload.
 - Restoring a folder that carries its own restriction must bring it back still restricted (`restrictedScopeNodeId` unchanged, row label keeps ` restricted`).
-- The owner bypasses every permission check, so owner-only runs prove **no over-refusal**, never that the refusal works. The refusal needs a second member holding a `content.write` grant on the folder. Get that member without any sign-in by following `references/second-user-fixtures.md`: an anonymous user in a scratch browser, invited by `userIdToAdd` into a throwaway non-default org. Verified end to end — a `member` with only `write` moves the folder to Trash, is refused on restoring the child alone with `You need Can manage on the shared folder to move this out of it.`, and still restores the scope-carrying folder itself.
+- The owner bypasses every permission check, so owner-only runs prove **no over-refusal**, never that the refusal works. The refusal needs a second member holding a `content.write` grant on the folder. Use a seeded member in QA Edge or a scratch browser. See `second-user-fixtures.md`. Verified end to end — a `member` with only `write` moves the folder to Trash, is refused on restoring the child alone with `You need Can manage on the shared folder to move this out of it.`, and still restores the scope-carrying folder itself.
 - A `write`-only member **can** move the restricted folder to Trash. The hole this guards is the pair: move the folder to Trash, then restore one file out of it. With the leaving check removed, that same click succeeds and clears the child's `restrictedScopeNodeId` to `null` at root — the file becomes readable by the whole workspace. Count that pointer, not the toast, when proving the guard.
 
 ### Trash View, Delete Permanently, Empty Trash
@@ -1128,9 +1128,7 @@ one request; it does not make a file draft or restore the file before approval.
 ### File And Folder Read-only
 
 Native subset verified 2026-10-29 with the signed-in owner and an authorized isolated member.
-Use existing QA data and the signed-in session. A second member fixture needs separate
-authorization; do not sign in or out just to
-follow an old recipe.
+Use existing QA data. You may sign in or out in the QA Edge profile when a check needs another account. Clerk allows one session per profile, so signing in replaces the current session. A scratch browser also works.
 
 - On `/u23p/my-file.md`, the checkbox saved both directions, including keyboard toggling, and the
   owner editor locked. A second tab's flag change captured the local draft. Recovery kept the exact
@@ -2421,8 +2419,7 @@ The app's hidden Monaco hoisting container also matches `.monaco-editor`. Read t
 ## Shared file mentions and selection quotes
 
 Messages and Files Comments use the same `ChannelsComposer`. Its textbox names are New comment,
-Discussion reply (a reply to a file comment), Thread reply (a reply in a named channel or direct
-chat), Message, or Edit message. Type `@` to open People and files. Pick a saved file by
+Thread reply, Message, or Edit message. Type `@` to open People and files. Pick a saved file by
 its full option name, which includes the path. Enter picks a row before it sends. A restored draft
 shows the current file name. Sent file references use neutral Markdown positions. Check a people
 chip followed by a file chip in the same draft; the browser may insert a non-breaking space.

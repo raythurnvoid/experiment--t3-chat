@@ -103,8 +103,6 @@ export const ChannelsConversation = memo(function ChannelsConversation(props: {
 				: `#${document.name}`;
 	// Only people whose file bell is on are listed, so a file calls them followers.
 	const membersLabel = document.kind === "file" ? "File followers" : "Members";
-	// A file calls its threads discussions, so the words match the file's Comments panel.
-	const threadLabel = document.kind === "file" ? "Discussion" : "Thread";
 	const resolvable =
 		document.kind === "file" ||
 		((document.kind === "public" || document.kind === "private") && document.resolvableThreads);
@@ -259,16 +257,16 @@ export const ChannelsConversation = memo(function ChannelsConversation(props: {
 			/>
 		) : (
 			<>
-				<ChannelsPaneHeader title={threadLabel} showSidebarToggle={false} onBack={narrow ? closeThread : undefined}>
+				<ChannelsPaneHeader title="Thread" showSidebarToggle={false} onBack={narrow ? closeThread : undefined}>
 					{!narrow && (
-						<MyIconButton tooltip={`Close ${threadLabel.toLowerCase()}`} onClick={closeThread}>
+						<MyIconButton tooltip="Close thread" onClick={closeThread}>
 							<X />
 						</MyIconButton>
 					)}
 				</ChannelsPaneHeader>
 				{narrow && notice}
 				<p className={"ChannelsConversation-notice" satisfies ChannelsConversation_ClassNames}>
-					{thread === undefined ? `Loading ${threadLabel.toLowerCase()}…` : `${threadLabel} not found`}
+					{thread === undefined ? "Loading thread…" : "Thread not found"}
 				</p>
 			</>
 		);
@@ -351,8 +349,6 @@ export const ChannelsConversationPane = memo(function ChannelsConversationPane(p
 	const connection = useConvexConnectionState();
 	const channelId = channel.channel._id;
 	const rootMessageId = root?.message._id;
-	const threadLabel = channel.channel.kind === "file" ? "Discussion" : "Thread";
-	const threadWord = channel.channel.kind === "file" ? "discussion" : "thread";
 	const window = useChannelsMessageWindow({
 		membershipId,
 		target: rootMessageId ? { rootMessageId } : { channelId },
@@ -470,7 +466,11 @@ export const ChannelsConversationPane = memo(function ChannelsConversationPane(p
 			})
 			.catch((error: unknown) => {
 				console.error("[ChannelsConversationPane.submit] Failed to send message", { error });
-				setError("Could not send. Your draft is saved. Try again.");
+				setError(
+					editing
+						? "Couldn't save your edits to this message. Try again."
+						: "Couldn't send this message. Your draft is saved. Try again.",
+				);
 			})
 			.finally(() => setBusy(false));
 	});
@@ -498,7 +498,7 @@ export const ChannelsConversationPane = memo(function ChannelsConversationPane(p
 				console.error("[ChannelsConversationPane.markRead] Failed to mark read", { error });
 			});
 	});
-	const reaction = useFn((messageId: app_convex_Id<"channels_messages">, emoji: string) => {
+	const reaction = useFn((messageId: app_convex_Id<"channels_messages">, emoji: string, mine: boolean) => {
 		app_convex
 			.mutation(app_convex_api.channels_messages.toggle_reaction, {
 				membershipId,
@@ -510,7 +510,7 @@ export const ChannelsConversationPane = memo(function ChannelsConversationPane(p
 			})
 			.catch((error: unknown) => {
 				console.error("[ChannelsConversationPane.reaction] Failed to change reaction", { error });
-				toast.error("Could not change reaction");
+				toast.error(`Couldn't ${mine ? "remove" : "add"} this reaction. Try again.`);
 			});
 	});
 	const unread = useFn((messageId: app_convex_Id<"channels_messages">) => {
@@ -556,7 +556,7 @@ export const ChannelsConversationPane = memo(function ChannelsConversationPane(p
 			})
 			.catch((error: unknown) => {
 				console.error("[ChannelsConversationPane.resolve] Failed to change thread", { error });
-				toast.error(`Could not change ${threadWord}`);
+				toast.error(`Couldn't ${row.thread?.isResolved ? "reopen" : "resolve"} this thread. Try again.`);
 			});
 	});
 	const edit = useFn((row: Message) => {
@@ -600,11 +600,10 @@ export const ChannelsConversationPane = memo(function ChannelsConversationPane(p
 	});
 	const follow = useFn(() => {
 		if (!rootMessageId) return;
+		const following = threadState?.follower?.following;
 		app_convex
 			.mutation(
-				threadState?.follower?.following
-					? app_convex_api.channels_messages.unfollow_thread
-					: app_convex_api.channels_messages.follow_thread,
+				following ? app_convex_api.channels_messages.unfollow_thread : app_convex_api.channels_messages.follow_thread,
 				{ membershipId, rootMessageId },
 			)
 			.then((result) => {
@@ -612,7 +611,7 @@ export const ChannelsConversationPane = memo(function ChannelsConversationPane(p
 			})
 			.catch((error: unknown) => {
 				console.error("[ChannelsConversationPane.follow] Failed to change follow", { error });
-				toast.error("Could not change follow");
+				toast.error(`Couldn't ${following ? "unfollow" : "follow"} this thread. Try again.`);
 			});
 	});
 	const saveTitle = useFn((event: FormEvent) => {
@@ -630,7 +629,7 @@ export const ChannelsConversationPane = memo(function ChannelsConversationPane(p
 			})
 			.catch((error: unknown) => {
 				console.error("[ChannelsConversationPane.saveTitle] Failed to save title", { error });
-				toast.error("Could not save title");
+				toast.error("Couldn't rename this thread. Try again.");
 			});
 	});
 
@@ -670,8 +669,8 @@ export const ChannelsConversationPane = memo(function ChannelsConversationPane(p
 				<ChannelsPaneHeader
 					showSidebarToggle={false}
 					title={
-						<strong title={root.thread?.title ?? (back ? name : threadLabel)}>
-							{threadLabel}
+						<strong title={root.thread?.title ?? (back ? name : "Thread")}>
+							Thread
 							{root.thread?.title ? ` · ${root.thread.title}` : back ? ` · ${name}` : ""}
 						</strong>
 					}
@@ -690,13 +689,13 @@ export const ChannelsConversationPane = memo(function ChannelsConversationPane(p
 					)}
 					<MyMenu>
 						<MyMenuTrigger>
-							<MyIconButton tooltip={`More ${threadWord} actions`}>
+							<MyIconButton tooltip="More thread actions">
 								<MoreHorizontal />
 							</MyIconButton>
 						</MyMenuTrigger>
-						<MyMenuPopover aria-label={`${threadLabel} actions`}>
+						<MyMenuPopover aria-label="Thread actions">
 							<MyMenuItem onClick={follow}>
-								{threadState?.follower?.following ? `Unfollow ${threadWord}` : `Follow ${threadWord}`}
+								{threadState?.follower?.following ? "Unfollow thread" : "Follow thread"}
 							</MyMenuItem>
 							{channel.canPost && (root.message.authorUserId === userId || channel.canManage) && (
 								<MyMenuItem
@@ -705,7 +704,7 @@ export const ChannelsConversationPane = memo(function ChannelsConversationPane(p
 										requestAnimationFrame(() => setRenaming(true));
 									}}
 								>
-									Rename {threadWord}
+									Rename thread
 								</MyMenuItem>
 							)}
 							{resolvable && channel.canPost && (
@@ -720,7 +719,7 @@ export const ChannelsConversationPane = memo(function ChannelsConversationPane(p
 						</MyMenuPopover>
 					</MyMenu>
 					{onClose && !back && (
-						<MyIconButton tooltip={`Close ${threadWord}`} onClick={onClose}>
+						<MyIconButton tooltip="Close thread" onClick={onClose}>
 							<X />
 						</MyIconButton>
 					)}
@@ -736,7 +735,6 @@ export const ChannelsConversationPane = memo(function ChannelsConversationPane(p
 				canPost={channel.canPost}
 				canManage={channel.canManage}
 				resolvable={resolvable}
-				threadWord={threadWord}
 				onRead={markRead}
 				{...actions}
 			>
@@ -755,7 +753,6 @@ export const ChannelsConversationPane = memo(function ChannelsConversationPane(p
 								canPost={channel.canPost}
 								canManage={channel.canManage}
 								resolvable={resolvable}
-								threadWord={threadWord}
 								hideThreadSummary
 								{...actions}
 							/>
@@ -786,8 +783,8 @@ export const ChannelsConversationPane = memo(function ChannelsConversationPane(p
 									)
 								: (app_local_storage_get_value(storageKey)[draftKey] ?? "")
 						}
-						placeholder={root ? `Reply to ${threadWord}…` : `Message ${name}…`}
-						ariaLabel={editing ? "Edit message" : root ? `${threadLabel} reply` : "Message"}
+						placeholder={root ? "Reply to thread…" : `Message ${name}…`}
+						ariaLabel={editing ? "Edit message" : root ? "Thread reply" : "Message"}
 						attachmentTarget={editing ? undefined : { kind: "channel", channelId }}
 						autoFocus={editing || (root && !jumpMessageId) ? "end" : false}
 						disabled={busy}
@@ -842,10 +839,10 @@ export const ChannelsConversationPane = memo(function ChannelsConversationPane(p
 				</form>
 			)}
 			<MyModal open={renaming} setOpen={setRenaming}>
-				<MyModalPopover aria-label={`Rename ${threadWord}`}>
+				<MyModalPopover aria-label="Rename thread">
 					<form onSubmit={saveTitle}>
 						<MyModalHeader>
-							<MyModalHeading>Rename {threadWord}</MyModalHeading>
+							<MyModalHeading>Rename thread</MyModalHeading>
 							<MyModalCloseTrigger />
 						</MyModalHeader>
 						<MyModalScrollableArea>
@@ -853,7 +850,7 @@ export const ChannelsConversationPane = memo(function ChannelsConversationPane(p
 								<MyInputBackground />
 								<MyInputArea>
 									<MyInputControl
-										aria-label={`${threadLabel} title`}
+										aria-label="Thread title"
 										maxLength={200}
 										value={title}
 										onChange={(event) => setTitle(event.target.value)}

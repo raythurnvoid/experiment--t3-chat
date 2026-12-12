@@ -80,7 +80,7 @@ Who follows a thread:
 
 Unfollowing keeps the read position.
 
-Design principle for files: **if you comment or reply, you follow that discussion. To follow the
+Design principle for files: **if you comment or reply, you follow that thread. To follow the
 whole file, turn on its bell** (`join_channel` and `leave_channel`). A person who answers one
 question should hear about that question only, and a person who chose Unfollow must be able to
 trust that choice.
@@ -128,7 +128,7 @@ Member pages set native row and byte read limits before checking each channel's 
 end cursors can grow a page beyond its initial size; keep native split metadata and every read item.
 Starred rows use star recency, named rows use A–Z, direct rows use main-message recency, and files use
 accepted comment activity. A file is listed only while its bell in Files is on. A
-person who only commented sees their discussions in Threads and their mentions in Activity. They
+person who only commented finds the thread under Threads and their mentions in Activity. They
 do not get the file row, the Unread comments dot in Files, or a count for that file on the main
 Messages item. Archived named channels stay out of these sections. Settings and member actions follow the backend
 permissions. Private and direct headers disclose the owner read rule. Lists have named landmarks
@@ -170,10 +170,8 @@ the notice. The root and replies share one scroll area.
 Rows show local 24-hour timestamps, with the full date on focus or hover. Keep the existing
 five-minute grouping and entry unread boundary. Reply in thread is separate from Quote reply
 in More; R still quotes. More holds thread follow, rename and resolve actions. Rename opens a form.
-For a file, the thread header, the reply box and these actions say discussion: Discussion reply,
-Reply in discussion, Close discussion, Follow discussion, Unfollow discussion, Rename discussion.
-The member count and its dialog say File followers. The Thread tab of the right panel keeps its
-name for every channel kind.
+Use Thread for a message and its replies everywhere. In Files, the first message is a comment.
+The member count and its dialog say File followers.
 Touch exposes More beside the message, without adding a separate action row. Person mentions
 use current names; file mentions stay inline.
 Activity and search use flat rows with four-line previews and no preview scrollbar. Search filters
@@ -309,7 +307,7 @@ An anchored root starts with `anchor.confirmedAt: null`, channel sequence zero, 
 It does not advance public activity or read positions. Only its author can read it. Replies,
 reactions, resolve, and titles refuse until confirmation. Add and save the document mark, then call
 `confirm_comment_anchor`. That call assigns the next public sequences and activity time, then
-publishes mentions and adds the author as a follower of the discussion, not of the file. An
+publishes mentions and adds the author as a follower of the thread, not of the file. An
 earlier visit cannot mark this newly visible root read. Confirmation drops people who lost access and updates their body
 positions, so a remaining chip still names the same person. Repeating confirmation has no effect.
 Discard after a failed mark with `discard_unconfirmed_comment`. The hourly cron removes

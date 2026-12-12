@@ -1025,7 +1025,7 @@ describe("send_message", () => {
 		).toBeNull();
 	});
 
-	test("a file comment follows the discussion and not the file", async () => {
+	test("a file comment follows only its thread", async () => {
 		const f = await fixture();
 		const fileNodeId = await test_run_with_flush(f.t, (ctx) =>
 			ctx.db.insert("files_nodes", {
@@ -1075,7 +1075,7 @@ describe("send_message", () => {
 					paginationOpts: { numItems: 10, cursor: null },
 				})
 			).page.map((row) => (row.state === "readable" ? row.unread : row.state));
-		expect(await threads(), "the author must see the reply as one unread discussion").toEqual([true]);
+		expect(await threads(), "the author must see the reply as one unread thread").toEqual([true]);
 
 		const selected = await send(f, f.member, { kind: "file_comment", fileNodeId, anchorExcerpt: "Selected text" });
 		if (selected._nay) throw new Error(selected._nay.message);
@@ -1086,7 +1086,7 @@ describe("send_message", () => {
 			}),
 		).toEqual({ _yay: null });
 		expect(await file_follow(f.member), "a saved selection comment must not follow the file").toBeNull();
-		expect(await threads(), "each comment is its own followed discussion").toHaveLength(2);
+		expect(await threads(), "each comment is its own followed thread").toHaveLength(2);
 	});
 
 	test("an unfollow stays until a new mention", async () => {

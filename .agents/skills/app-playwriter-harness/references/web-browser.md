@@ -448,8 +448,8 @@ not `closedAt - createdAt`. It includes the start-up time after the browser was 
 
 ## Second identities (viewer role, no plan)
 
-Use an isolated headless Playwriter session and the seeded `+clerk_test` accounts from
-[clerk-test-accounts.md](clerk-test-accounts.md). Never sign in or out in the user's profile.
+Use the seeded `+clerk_test` accounts from [clerk-test-accounts.md](clerk-test-accounts.md).
+You may sign in or out in the QA Edge profile when a check needs another account. Clerk allows one session per profile, so signing in replaces the current session. A scratch browser also works.
 
 - The `qa-browser/home` workspace has an owner (`qa.perm.owner`) and a member (`qa.perm.viewer`).
   Neither account has billing state, so both behave like a no-plan user.

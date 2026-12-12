@@ -11,16 +11,16 @@ Login and logout with the seeded `+clerk_test` accounts is a supported autonomou
 
 ## Hard rules
 
-- **Only in an isolated scratch browser** (section "Isolated browser" below). Never sign in or out in the user's own browser profile: this Clerk instance runs in single-session mode, so a sign-in there would kick the user out of their own session.
+- You may sign in or out in the QA Edge profile when a check needs another account. Clerk allows one session per profile, so signing in replaces the current session. A scratch browser also works.
 - **Only on the dev instance.** Before signing in, read `window.Clerk.publishableKey` and require the `pk_test_` prefix. Never run this against `pk_live_`.
 - **Only `+clerk_test` fixture addresses with the code `424242`.** Never type a real password, a real verification code, or any other real credential. If a check needs a real account, hand that step to the user.
-- **One account per browser profile.** Single-session mode means one profile holds one signed-in user. For two users at once, use separate scratch sessions.
+- For two accounts at once, use separate profiles. You can use QA Edge and a scratch browser, or two scratch browsers.
 
 ## Self-hosted backend
 
 The self-hosted backend (`dev-site.bonobo-senate.com`, `pnpm run dev:self-hosted`) uses its own Clerk dev instance, "Bonobo Senate local". The same `+clerk_test` emails and the code `424242` work there, and the same hard rules apply. The Clerk user ids differ from the cloud ones, but the Convex `users` ids below are the same, because the local data is an import of the cloud. A re-sync runs `resync.mjs clerk-relink`, which creates any missing local Clerk user. See `packages/app/convex-self-hosted/README.md`.
 
-The user's own browser profile can be logged out on the self-hosted app (`localhost:5173` with `dev:self-hosted`, and the built app on `localhost:4173`), because that Clerk instance has its own session. Do not sign in there. For an owner-and-member check, use two seeded accounts in two scratch browsers instead, each with its own profile folder and debugging port. A seeded member cannot do owner-only actions, such as renaming another person's discussion. Seen 2026-12-12.
+The self-hosted app has its own Clerk session. If QA Edge is logged out, you can sign in there. Check permissions first. Only the author or someone who can manage the file can rename a thread.
 
 ## Seeded accounts (dev DB, verified 2026-08-16; `qa.paid.owner` added 2026-10-20)
 
@@ -222,6 +222,6 @@ await state.page.waitForFunction(() => window.Clerk?.user == null, { timeout: 15
 
 ## Clean up
 
-- Do not sign out at the end: sign-out mints a new anonymous user that stays in the database. Close the scratch Chrome, remove its `--user-data-dir` folder, and delete the Playwriter session instead. The test account stays signed in only inside that deleted profile.
+- You can sign out to switch accounts. Avoid signing out just for cleanup. The app can create an anonymous user when you sign out.
 - `users.delete_current_user_account` is a soft delete: the `users` row stays with `deletedAt` set.
 - Sign-in and sign-out themselves need no server-side cleanup. Clean up only the content fixtures the run created, as their owning account.

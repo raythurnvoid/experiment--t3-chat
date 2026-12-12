@@ -229,7 +229,7 @@ export const ChannelsPosts = memo(function ChannelsPosts(props: {
 			})
 			.catch((error: unknown) => {
 				console.error("[ChannelsPosts.submit] Failed to send post", { error });
-				setError("Could not send. Your draft is saved. Try again.");
+				setError(`Couldn't send this ${fileNodeId ? "comment" : "post"}. Your draft is saved. Try again.`);
 			})
 			.finally(() => setBusy(false));
 	});

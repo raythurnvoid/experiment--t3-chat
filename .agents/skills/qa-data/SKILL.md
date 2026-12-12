@@ -28,7 +28,7 @@ accounts, and a "what do you need" table that points to real files.
    - Give it a name that says what it is (`long-table.md`, `nested-10-levels/`), not a run id or
      a date, so the next agent can find it.
    - Add a row to the catalog in the same session.
-5. **Reuse identities.** Use the seeded `+clerk_test` accounts in a scratch browser for a second
+5. **Reuse identities.** Use seeded `+clerk_test` accounts in QA Edge or a scratch browser for a second
    user ([clerk-test-accounts.md](../app-playwriter-harness/references/clerk-test-accounts.md)).
    Every browser profile with no session (for example a new headless Playwriter session) makes a
    new anonymous user, a personal org, and a workspace. Do that only when the check is about
@@ -45,7 +45,7 @@ accounts, and a "what do you need" table that points to real files.
 | An owner and a member: permissions, refusals, shares. | The QA Edge account and an existing QA member of a kept `chitchat-qa` workspace. `qa.perm.member` belongs to `home` and `xfer-qa-0914`; `qa.perm.viewer` and `ray-test-1` belong to `home`. Read the exact membership, role, file grants and billing first. The old `qa-browser/home` setup was erased in the 2026-10-28 cleanup. |
 | A paid plan: uploads, images, videos, public pages with media, Save with credits. | The `qa.paid.owner` account and its billing links were preserved, but its `f5-repro-org/home` fixtures were erased. Read its current plan, credits and available workspaces first. Do not recreate the old workspace or reseed billing just to follow an old recipe. |
 | An anonymous visitor (public link pages). | A new headless session with no sign-in. Open the share URL first, not `/`. |
-| Lots of existing data: big folders, many file types, existing images. | The QA Edge profile and its `chitchat-qa` workspaces. Use the account that is already signed in there; never sign in or out in that profile. |
+| Lots of existing data: big folders, many file types, existing images.             | The QA Edge profile and its `chitchat-qa` workspaces. You may sign in or out in the QA Edge profile when a check needs another account. Clerk allows one session per profile, so signing in replaces the current session. A scratch browser also works.                                                                           |
 
 **The plan belongs to the account, not the workspace.** Uploads and credits are checked on the
 plan of the account that acts. The org owner pays only when the org's `billingMode` is

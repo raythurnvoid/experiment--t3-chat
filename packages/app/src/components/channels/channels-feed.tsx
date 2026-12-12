@@ -168,7 +168,13 @@ const ChannelsActivityPage = memo(function ChannelsActivityPage() {
 						) : (
 							<article key={entry.inboxId} data-inbox-id={entry.inboxId} data-channel-access={entry.state}>
 								<MyButton
-									onClick={() => toast.error(entry.state === "locked" ? "Permission denied" : "Message unavailable")}
+									onClick={() =>
+										toast.error(
+											entry.state === "locked"
+												? "You don't have permission to open this message."
+												: "Couldn't open this message. Try again.",
+										)
+									}
 								>
 									{entry.state === "locked" ? "No access" : "Unavailable"}
 								</MyButton>
@@ -262,7 +268,13 @@ const ChannelsThreadsPage = memo(function ChannelsThreadsPage() {
 						) : (
 							<article key={entry.followerId} data-follower-id={entry.followerId} data-channel-access={entry.state}>
 								<MyButton
-									onClick={() => toast.error(entry.state === "locked" ? "Permission denied" : "Thread unavailable")}
+									onClick={() =>
+										toast.error(
+											entry.state === "locked"
+												? "You don't have permission to open this conversation."
+												: "Couldn't open this conversation. Try again.",
+										)
+									}
 								>
 									{entry.state === "locked" ? "No access" : "Unavailable"}
 								</MyButton>

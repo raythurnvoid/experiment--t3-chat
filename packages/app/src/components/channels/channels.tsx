@@ -427,7 +427,7 @@ const ChannelsContent = memo(function ChannelsContent(props: {
 									{!rootId && (
 										<p className={"ChannelsContent-empty" satisfies ChannelsContent_ClassNames}>
 											{channel?.channel.kind === "file"
-												? "No discussion open. Choose Reply or the reply count on a comment."
+												? "No thread open. Choose Reply or the reply count on a comment."
 												: "No thread open. Choose Reply in thread on a message."}
 										</p>
 									)}

@@ -367,7 +367,15 @@ const ChannelsSidebarRow = memo(function ChannelsSidebarRow(props: {
 			if (result._nay) toast.error(result._nay.message);
 		} catch (error) {
 			console.error("[ChannelsSidebar] Cannot change channel", error);
-			toast.error("Could not change this channel");
+			const target = channel.kind === "direct" ? "conversation" : channel.kind === "file" ? "file" : "channel";
+			if (operation === "read") toast.error(`Couldn't mark this ${target} as read. Try again.`);
+			else if (operation === "star")
+				toast.error(`Couldn't ${state.member?.starred ? "unstar" : "star"} this ${target}. Try again.`);
+			else if (operation === "leave") {
+				if (channel.kind === "direct") toast.error("Couldn't close this conversation. Try again.");
+				else if (channel.kind === "file") toast.error("Couldn't unfollow this file. Try again.");
+				else toast.error("Couldn't leave this channel. Try again.");
+			} else toast.error(`Couldn't update notifications for this ${target}. Try again.`);
 		}
 	});
 	return (
