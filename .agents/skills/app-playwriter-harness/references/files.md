@@ -2353,6 +2353,13 @@ never appears, and each draft row's `requiredParents` carry the folders' `thread
 names as strings: importing `/convex/_generated/api.js` in the page can take longer than the 5 s step
 timeout.
 
+To give such a draft an agent move without a chat, call `files_transfer:start_for_agent` (args:
+`membershipId`, `sourceWorkspace: 'current'`, `destinationWorkspace: 'current'`, `threadId`,
+`requestId`, `kind: 'move'`, `sources: [{ kind: 'private', id }]`, `targetParent`, `targetPath`,
+`targetName`, `missingParentNames: []`, `conflictPolicy`). Then call `files_transfer:seal_for_agent`
+with `{ membershipId, threadId, runId }`. Without the seal the run stays at step `uploading` and its
+activity stays `queued`, so no move reaches the draft. Verified 2026-12-13 on the self-hosted backend.
+
 To check private Discard cleanup, make `/qa-cleanup-wake/child` this way. Then use the Pending
 rows, not the folder view: the parent's `Discard` returns `need review` because the child is not
 selected, and a row's Discard removes only that row, not the folders it `also adds`. Discard
