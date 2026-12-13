@@ -229,16 +229,42 @@ async function db_check_retire(
 	if (draftCopy) differences.push(`a draft of user ${draftCopy.userId} copies the old file: save or discard it first`);
 	// A draft of another item that moves over the old file with Replace names the old id. It would not
 	// replace the copy. Only the draft holds that claim, so read the drafts that move into the old
-	// file's folder. An operator check that no user waits on, so it may read them all. At the root the
-	// range holds the root moves of every workspace.
-	const intoFolder = await ctx.db
-		.query("files_pending_updates")
-		.withIndex("by_pendingMove_destParent", (q) =>
-			oldFile.parentId === "root"
-				? q.eq("pendingMove.destParent.kind", "root")
-				: q.eq("pendingMove.destParent.kind", "saved").eq("pendingMove.destParent.id", oldFile.parentId),
-		)
-		.collect();
+	// file's folder. An operator check that no user waits on, so it may read them all.
+	//
+	// `by_pendingMove_destParent` has no workspace, so its root range would hold the root moves of every
+	// workspace. At the root, read each member's own root moves instead. That grows with this
+	// workspace's members and their drafts only. A removed member's row stays, so their drafts count too.
+	const intoFolder: Array<Doc<"files_pending_updates">> = [];
+	if (oldFile.parentId === "root") {
+		const memberships = await ctx.db
+			.query("organizations_workspaces_users")
+			.withIndex("by_workspace_user_active", (q) => q.eq("workspaceId", workspaceId))
+			.collect();
+		for (const { userId } of memberships) {
+			const moves = await ctx.db
+				.query("files_pending_updates")
+				.withIndex("by_org_ws_user_pendingMove_destParent_destName", (q) =>
+					q
+						.eq("organizationId", organizationId)
+						.eq("workspaceId", workspaceId)
+						.eq("userId", userId)
+						.eq("pendingMove.destParent.kind", "root")
+						.eq("pendingMove.destParent.id", undefined),
+				)
+				.collect();
+			intoFolder.push(...moves);
+		}
+	} else {
+		const parentId = oldFile.parentId;
+		intoFolder.push(
+			...(await ctx.db
+				.query("files_pending_updates")
+				.withIndex("by_pendingMove_destParent", (q) =>
+					q.eq("pendingMove.destParent.kind", "saved").eq("pendingMove.destParent.id", parentId),
+				)
+				.collect()),
+		);
+	}
 	const claim = intoFolder.find((proposal) => proposal.pendingMove?.replacesTarget?.id === oldFile._id);
 	if (claim) differences.push(`a draft of user ${claim.userId} replaces the old file: save or discard it first`);
 

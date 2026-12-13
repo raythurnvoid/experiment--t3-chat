@@ -450,6 +450,24 @@ describe("check_restricted_file_retire", () => {
 		expect(result.people).toContain(`user:${f.memberId}:content.read`);
 	});
 
+	test("old file: a draft that moves over an old file at the root", async () => {
+		const f = await fixture();
+		const oldId = await test_create_saved_text_file(f.t, { membershipId: f.db.membershipId, path: "/old.md" });
+		await test_restrict_old_file(f.asOwner, { membershipId: f.db.membershipId, nodeId: oldId });
+		const otherId = await test_create_saved_text_file(f.t, { membershipId: f.db.membershipId, path: "/v/other.md" });
+		await propose_move_for_test(f.t, {
+			...f.db,
+			nodeId: otherId,
+			destParent: { kind: "root" },
+			destName: "old.md",
+			replace: true,
+		});
+
+		expect((await check(f, { oldFileId: oldId })).differences).toEqual([
+			expect.stringContaining("replaces the old file"),
+		]);
+	});
+
 	// Checks of the new folder and the copy while the old file is still live.
 	const madeCases: Array<{
 		name: string;
