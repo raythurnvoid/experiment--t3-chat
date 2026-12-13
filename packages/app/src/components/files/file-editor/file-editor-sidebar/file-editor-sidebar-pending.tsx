@@ -1092,9 +1092,10 @@ const FileEditorSidebarPendingItem = memo(function FileEditorSidebarPendingItem(
 
 	// Accepting a move can change who has access and end public links, so say so next to Accept. Read the
 	// move from the doc, not the row kind: a replacement can carry a move too, and a private draft that
-	// replaces a saved file records one. A stale row cannot be accepted from here, so it gets no note.
+	// replaces a saved file records one. Accept also saves the hidden parent folders, so their moves count
+	// too. A stale row cannot be accepted from here, so it gets no note.
 	const moveNote =
-		pendingUpdate.pendingMove && !isStale ? (
+		(pendingUpdate.pendingMove || requiredParents.some((parent) => parent.hasPendingMove)) && !isStale ? (
 			<p className={"FileEditorSidebarPending-move-note" satisfies FileEditorSidebarPending_ClassNames}>
 				{files_PENDING_MOVE_ACCESS_NOTE}
 			</p>
@@ -2328,8 +2329,13 @@ export const FileEditorSidebarPending = memo(function FileEditorSidebarPending(p
 						</MyButton>
 					</div>
 					{/* Keep the note in the sticky header, so it stays next to Accept all while the list scrolls.
-					    Accept all skips stale rows, so only a move it would really approve shows the note. */}
-					{rows.some((row) => row.pendingUpdate.pendingMove && !row.isStale) ? (
+					    Accept all skips stale rows, so only a move it would really approve shows the note. That
+					    includes a move in a hidden parent folder that Accept all saves with its draft. */}
+					{rows.some(
+						(row) =>
+							!row.isStale &&
+							(row.pendingUpdate.pendingMove || row.requiredParents.some((parent) => parent.hasPendingMove)),
+					) ? (
 						<p className={"FileEditorSidebarPending-header-move-note" satisfies FileEditorSidebarPending_ClassNames}>
 							{files_PENDING_MOVE_ACCESS_NOTE}
 						</p>
@@ -2724,6 +2730,7 @@ if (process.env.NODE_ENV === "test" && import.meta.vitest) {
 						path: "/target/new",
 						pendingUpdateId: "pu_new" as app_convex_Id<"files_pending_updates">,
 						reviewedRevision: 1,
+						hasPendingMove: false,
 					},
 				],
 				savedParentId: "node_target" as app_convex_Id<"files_nodes">,

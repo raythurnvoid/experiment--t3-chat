@@ -872,8 +872,11 @@ and `find` also keep raw name order.
   Enter key, and that same key press would click a focused button. Before it starts, Move checks again that the membership, the busy state
   and, for a Cut, the clipboard are the same; a changed Cut says "The cut items changed. Cut them
   again, then paste." A path rename runs its checks again with the current tree. When the item
-  moved, left or became read-only meanwhile, it stops and says so: "Rename canceled. <name> changed
-  while the box was open. Rename it again." or "Rename canceled. You can no longer edit <name>."
+  moved, got another name or left meanwhile, it stops and says "Rename canceled. <name> changed
+  while the box was open. Rename it again." When it became read-only or a locked row, it says
+  "Rename canceled. You can no longer edit <name>." When the typed path is no longer valid, for
+  example someone made it meanwhile, it shows "Rename canceled." and the reason. Rename mode is
+  closed by then, so these are toasts.
   Decided 2026-12-13
   (sharing release 1).
 - A Paste or drag Move shows a toast while it runs, `Moving 2 items…`, then its result. The

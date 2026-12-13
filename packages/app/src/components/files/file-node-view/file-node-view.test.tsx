@@ -26,7 +26,7 @@ import { FilesClipboardProvider } from "../files-clipboard.tsx";
 import { AppActivitiesProvider } from "@/lib/app-activities-context.tsx";
 import type { app_convex_Id, app_convex_api } from "@/lib/app-convex-client.ts";
 import type { AppElementId } from "@/lib/dom-utils.ts";
-import type { files_VisibleEntry } from "@/lib/files.ts";
+import { files_PENDING_MOVE_ACCESS_NOTE, type files_VisibleEntry } from "@/lib/files.ts";
 import type { useFilesSortedChildren } from "@/hooks/files-search-hooks.ts";
 import { app_local_storage_get_value, app_local_storage_set_value } from "@/lib/storage.ts";
 
@@ -449,6 +449,7 @@ let privateView:
 				path: string;
 				pendingUpdateId: app_convex_Id<"files_pending_updates">;
 				reviewedRevision: number;
+				hasPendingMove: boolean;
 			}>;
 			savedParentId: app_convex_Id<"files_nodes"> | null;
 			recovery?: { savedParentId: app_convex_Id<"files_nodes">; expiresAt: number };
@@ -1485,6 +1486,7 @@ describe("FileNodeView private targets", () => {
 							path: "/captures",
 							pendingUpdateId: "pending_parent" as app_convex_Id<"files_pending_updates">,
 							reviewedRevision: 8,
+							hasPendingMove: false,
 						},
 					]
 				: [],
@@ -1529,6 +1531,96 @@ describe("FileNodeView private targets", () => {
 				([reference]) => getFunctionName(reference) === "files_pending_updates:save_file_pending_update",
 			),
 		).toBe(false);
+	});
+
+	// Pending is closed here, so this bar is the only place that says what Save approves.
+	test.each([
+		{ name: "a stored draft that replaces a saved file", intent: "stored", ownMove: true, parentMove: null },
+		{ name: "a folder draft that replaces a saved folder", intent: "folder", ownMove: true, parentMove: null },
+		{ name: "a text draft in Code", intent: "plain_text_editor", ownMove: true, parentMove: null },
+		{ name: "a text draft in Rich text", intent: "rich_text_editor", ownMove: true, parentMove: null },
+		{ name: "a text draft in Review", intent: "diff_editor", ownMove: true, parentMove: null },
+		{ name: "a hidden parent that replaces a saved folder", intent: "stored", ownMove: false, parentMove: true },
+		{ name: "a hidden parent that only creates a folder", intent: "stored", ownMove: false, parentMove: false },
+		{ name: "a plain new draft", intent: "plain_text_editor", ownMove: false, parentMove: null },
+	] as const)("$name shows the move note before Save: $ownMove or $parentMove", async (testCase) => {
+		const shows = testCase.ownMove || testCase.parentMove === true;
+		const isText = testCase.intent.endsWith("_editor");
+		privateView = {
+			...privateView!,
+			canAccept: testCase.parentMove === null,
+			requiredParents:
+				testCase.parentMove === null
+					? []
+					: [
+							{
+								target: { kind: "private", id: "parent_1" as app_convex_Id<"files_pending_nodes"> },
+								path: "/captures",
+								pendingUpdateId: "pending_parent" as app_convex_Id<"files_pending_updates">,
+								reviewedRevision: 8,
+								hasPendingMove: testCase.parentMove,
+							},
+						],
+			entry: {
+				...PRIVATE_ENTRY,
+				pendingUpdate: {
+					...PRIVATE_ENTRY.pendingUpdate,
+					...(isText
+						? testCase.intent === "rich_text_editor"
+							? {
+									createIntent: {
+										kind: "text",
+										contentType: "text/markdown;charset=utf-8",
+										textKind: "rich_text",
+										collaborationEnabled: true,
+									},
+								}
+							: {}
+						: {
+								content: undefined,
+								createIntent:
+									testCase.intent === "folder"
+										? { kind: "folder" }
+										: {
+												kind: "stored",
+												contentType: "image/png",
+												size: 18,
+												assetId: "private_asset" as app_convex_Id<"files_r2_assets">,
+											},
+							}),
+					...(testCase.ownMove
+						? {
+								pendingMove: {
+									destParent: { kind: "saved", id: "folder_1" as app_convex_Id<"files_nodes"> },
+									destName: "draft",
+									fromPath: "/draft",
+									replacesTarget: { kind: "saved", id: "saved_1" as app_convex_Id<"files_nodes"> },
+								},
+							}
+						: {}),
+				},
+			},
+		};
+		actionMock.mockResolvedValue({ _yay: { url: "https://assets.test/private.png" } });
+
+		renderFileView({
+			pendingNodeId: PRIVATE_ENTRY.node._id,
+			...(testCase.intent === "folder" || testCase.intent === "stored" ? {} : { view: testCase.intent }),
+		});
+
+		await screen.findByRole("button", { name: "Discard" });
+		expect(screen.queryAllByText(files_PENDING_MOVE_ACCESS_NOTE)).toHaveLength(shows ? 1 : 0);
+		if (isText) return;
+
+		// The note was on screen first. Save then sends the revisions the user saw.
+		fireEvent.click(screen.getByRole("button", { name: "Save" }));
+		await waitFor(() => expect(mutationMock).toHaveBeenCalledTimes(2));
+		expect(mutationMock.mock.calls[0]![1]).toMatchObject({
+			items: [
+				...(testCase.parentMove === null ? [] : [{ pendingUpdateId: "pending_parent", reviewedRevision: 8 }]),
+				{ pendingUpdateId: "pending_private", reviewedRevision: 3 },
+			],
+		});
 	});
 
 	test("shows a toast while Save runs, and its failure keeps the draft", async () => {

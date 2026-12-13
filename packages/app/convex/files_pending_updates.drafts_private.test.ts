@@ -550,6 +550,59 @@ describe("private pending text", () => {
 		},
 	);
 
+	// Saving a draft saves its hidden parent folders too, so the app must know when one of them moves.
+	test.each([true, false])(
+		"a draft's view says whether its hidden parent folder moves onto a saved folder (moves %s)",
+		async (parentMoves) => {
+			vi.useFakeTimers();
+			const t = test_convex({ transactionLimits: {} });
+			const scope = await t.run(async (ctx) => {
+				const userId = await ctx.db.insert("users", { clerkUserId: "parent-move-owner" });
+				return await test_mocks_fill_db_with.membership(ctx, { userId });
+			});
+			const asUser = t.withIdentity({ issuer: "https://clerk.test", external_id: scope.userId });
+			const create = async (path: string, kind: "file" | "folder") => {
+				const created = await t.mutation(internal.files_nodes.create_private_node_by_path, {
+					organizationId: scope.organizationId,
+					workspaceId: scope.workspaceId,
+					userId: scope.userId,
+					path,
+					kind,
+				});
+				if (created._nay || !created._yay.pendingUpdateId) throw new Error(`Expected a private ${kind} at ${path}`);
+				return created._yay;
+			};
+			const folder = await create("/destination", "folder");
+			if (parentMoves) {
+				// Save /destination, then move a new private folder onto it while it is still empty.
+				const proposal = await t.run((ctx) => ctx.db.get("files_pending_updates", folder.pendingUpdateId!));
+				const saved = await test_save_file_pending_update(asUser, {
+					membershipId: scope.membershipId,
+					target: folder.target,
+					pendingUpdateId: proposal!._id,
+					reviewedRevision: proposal!.revision,
+				});
+				if (saved._nay) throw new Error(saved._nay.message);
+				const source = await create("/source", "folder");
+				const threadId = await t.run((ctx) => seed_chat_thread({ ctx, ...scope }));
+				const moved = await run_agent_move_for_test(
+					{ t, asUser, ...scope },
+					{ target: source.target, destName: "destination", threadId },
+				);
+				expect(moved.activity, moved.activity.errorMessage ?? "Expected folder Move").toMatchObject({
+					status: "succeeded",
+				});
+			}
+			const child = await create("/destination/child.txt", "file");
+
+			const view = await asUser.query(api.files_pending_target.get_file_pending_target, {
+				membershipId: scope.membershipId,
+				target: child.target,
+			});
+			expect(view?.requiredParents).toMatchObject([{ path: "/destination", hasPendingMove: parentMoves }]);
+		},
+	);
+
 	test.each(["single", "review"] as const)(
 		"keeps a late saved child when a private folder replacement uses %s Save",
 		async (saveMode) => {

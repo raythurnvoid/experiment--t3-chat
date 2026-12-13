@@ -6134,7 +6134,7 @@ export const FilesSidebar = memo(function FilesSidebar(props: FilesSidebar_Props
 			const trimmedValue = value.trim();
 			const itemId = renamedItem.getId();
 			// The box can stay open while the tree changes. Read the item again, and stop if it is gone or
-			// is no longer where the person saw it.
+			// is no longer where and what the person saw: another folder or another name.
 			if (confirmedMove && (membershipId !== confirmedMove.membershipId || !treeItems?.itemById.has(itemId))) {
 				toast.info(`Rename canceled. ${confirmedMove.name} changed while the box was open. Rename it again.`);
 				return;
@@ -6143,10 +6143,15 @@ export const FilesSidebar = memo(function FilesSidebar(props: FilesSidebar_Props
 			const itemData = item.getItemData();
 
 			if (!is_open_node(itemData)) {
+				// The item became a locked row while the box was open: a folder above it was restricted.
+				if (confirmedMove) {
+					toast.info(`Rename canceled. You can no longer edit ${confirmedMove.name}.`);
+					return;
+				}
 				console.error("[FilesSidebar.handleRename] item is not a node", { itemId, itemData });
 				return;
 			}
-			if (confirmedMove && itemData.parentId !== confirmedMove.parentId) {
+			if (confirmedMove && (itemData.parentId !== confirmedMove.parentId || itemData.name !== confirmedMove.name)) {
 				toast.info(`Rename canceled. ${confirmedMove.name} changed while the box was open. Rename it again.`);
 				return;
 			}
@@ -6246,6 +6251,12 @@ export const FilesSidebar = memo(function FilesSidebar(props: FilesSidebar_Props
 			const renameError = renameValidation.validationMessage;
 			if (renameError) {
 				renameValidation.cacheValidationMessage(renameError);
+				// After the box, rename mode is closed and its error tooltip cannot show, so say it in a toast.
+				// For example, someone made a folder with the typed path while the box was open.
+				if (confirmedMove) {
+					toast.error(`Rename canceled. ${renameError}`);
+					return;
+				}
 				setRenameError(itemId, renameError);
 				item.setFocused();
 				return;

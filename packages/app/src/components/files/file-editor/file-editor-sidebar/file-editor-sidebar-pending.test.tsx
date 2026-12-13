@@ -342,6 +342,7 @@ const requiredParentsById = new Map<
 		path: string;
 		pendingUpdateId: string;
 		reviewedRevision: number;
+		hasPendingMove?: boolean;
 		threadIds?: string[];
 	}>
 >();
@@ -1786,8 +1787,9 @@ describe("FileEditorSidebarPending", () => {
 			(element) => element.textContent,
 		);
 		expect(paths).toEqual(["zebra/notes.md", "alpha/intro.md"]);
-		// Text drafts move nothing, so no move note shows.
+		// Text drafts move nothing, so no move note shows, on the rows or next to Accept all.
 		expect(container.querySelector(".FileEditorSidebarPending-move-note")).toBeNull();
+		expect(container.querySelector(".FileEditorSidebarPending-header-move-note")).toBeNull();
 	});
 
 	test("shows a short message on a row too deep to load, and keeps the other rows working", () => {
@@ -2878,7 +2880,30 @@ describe("FileEditorSidebarPending", () => {
 				},
 			},
 		},
-	])("$name warns about access only when it moves (moves $moves)", ({ moves, update }) => {
+		// Accept saves the hidden parent folder too, so its move counts.
+		{
+			name: "a draft whose hidden parent folder replaces a saved folder",
+			moves: true,
+			parentMoves: true,
+			update: { privatePath: "/qa/pic.png", privateKind: "stored" as const },
+		},
+		{
+			name: "a draft whose hidden parent folder only creates a folder",
+			moves: false,
+			parentMoves: false,
+			update: { privatePath: "/qa/pic.png", privateKind: "stored" as const },
+		},
+	])("$name warns about access only when it moves (moves $moves)", ({ moves, update, ...testCase }) => {
+		if ("parentMoves" in testCase)
+			requiredParentsById.set("node_r", [
+				{
+					target: { kind: "private", id: "private_folder" },
+					path: "/qa",
+					pendingUpdateId: "pu_folder",
+					reviewedRevision: 3,
+					hasPendingMove: testCase.parentMoves,
+				},
+			]);
 		useQueryMock.mockReturnValue([makePendingUpdate({ id: "pu_replacement", fileNodeId: "node_r", ...update })]);
 		treeNodesMock.mockReturnValue([
 			makeNode({ id: "node_r", path: "/target.md" }),
@@ -2946,6 +2971,26 @@ describe("FileEditorSidebarPending", () => {
 			expect(actionMock).not.toHaveBeenCalled();
 		},
 	);
+
+	test("a stale row with a move shows no move note, because nothing here can accept it", () => {
+		useQueryMock.mockReturnValue([
+			makePendingUpdate({
+				id: "pu_stale",
+				fileNodeId: "node_a",
+				staged: "s",
+				unstaged: "u",
+				baseAssetId: "asset_old",
+				pendingMove: { destParentId: "root", destName: "a.md", fromPath: "/old-a.md" },
+			}),
+		]);
+		treeNodesMock.mockReturnValue([makeNode({ id: "node_a", path: "/a.md", nonCollaborative: true })]);
+
+		const { container } = render(<FileEditorSidebarPending />);
+
+		expect(container.querySelector(".FileEditorSidebarPending-item-caption")?.textContent).toBe("Review to update");
+		expect(container.querySelector(".FileEditorSidebarPending-move-note")).toBeNull();
+		expect(container.querySelector(".FileEditorSidebarPending-header-move-note")).toBeNull();
+	});
 
 	test("a stale row points to Review, refuses Accept, and is skipped by Accept all", async () => {
 		// Collaboration off on both files. /a.md was saved after its proposal: the node moved to

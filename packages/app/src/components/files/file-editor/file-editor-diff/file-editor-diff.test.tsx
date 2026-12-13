@@ -89,7 +89,7 @@ vi.mock("@/hooks/convex-hooks.ts", () => ({
 
 // Spy target: tests assert on the toasts the editor shows.
 vi.mock("sonner", () => ({
-	toast: { error: vi.fn(), warning: vi.fn(), success: vi.fn() },
+	toast: { error: vi.fn(), warning: vi.fn(), success: vi.fn(), info: vi.fn() },
 }));
 
 // Provider boundary: the real useContext throws without an AppTenantProvider mounted above.
@@ -1898,6 +1898,67 @@ describe("FileEditorDiff draft versions", () => {
 			vi.useRealTimers();
 		}
 	});
+
+	test("a move that first shows in the draft write reply waits for a new Save click", async () => {
+		vi.useFakeTimers();
+		try {
+			vi.mocked(files_fetch_file_yjs_state_and_text).mockResolvedValue({
+				text: Result({ _yay: "base\n" }),
+				yjsDoc: files_yjs_doc_create_plain_text_from_text({ text: "base\n" }),
+				yjsSequence: 0,
+				textKind: "plain_text",
+				yjsLastSequenceId: "sequence_live" as app_convex_Id<"files_yjs_docs_last_sequences">,
+				pendingContentVersion: 1,
+			});
+			// The query never shows a proposal. An agent's move reaches the server just before the draft write.
+			useStableQueryMock.mockReturnValue(null);
+			convexMutationMock.mockResolvedValue({ _yay: { operationBatchId: "batch_1" } });
+			convexActionMock.mockImplementation(async (reference: unknown) =>
+				reference === "upsert_file_pending_update"
+					? {
+							_yay: {
+								pendingUpdate: {
+									...nonCollabPendingUpdate,
+									revision: 2,
+									pendingMove: { destParent: { kind: "root" }, destName: "moved.txt", fromPath: "/old.txt" },
+								},
+								currentYjsLastSequenceId: "sequence_live",
+							},
+						}
+					: { _yay: { kind: "queued", runId: "run_1", activityId: "activity_1" } },
+			);
+			renderNonCollabProposalReview({
+				committedAssetId: "asset_1",
+				nonCollaborative: false,
+				yjsLastSequenceId: "sequence_live",
+				pendingUpdateId: null,
+			});
+			await flushNonCollabProposalMount();
+			await typeIntoModifiedPane("draft\n");
+			expect(document.querySelector(".FileEditorDiff-move-note")).toBeNull();
+			const saveCalls = () =>
+				convexActionMock.mock.calls.filter(([reference]) => reference !== "upsert_file_pending_update");
+
+			fireEvent.click(screen.getByRole("button", { name: "Accept all pending changes and save" }));
+			await flushNonCollabProposalMount();
+
+			// The click did not see the move, so nothing is saved. The note shows now.
+			expect(saveCalls(), "no Save before a click that saw the move").toHaveLength(0);
+			expect(toast.info).toHaveBeenCalledWith(
+				"This change now includes a move or rename. Read the note above the editor, then save again.",
+			);
+			expect(document.querySelector(".FileEditorDiff-move-note")?.textContent).toContain(
+				"Changing folders can change access",
+			);
+
+			fireEvent.click(screen.getByRole("button", { name: "Accept all pending changes and save" }));
+			await flushNonCollabProposalMount();
+			expect(saveCalls()).toHaveLength(1);
+			expect(saveCalls()[0]![1]).toMatchObject({ pendingUpdateId: PENDING_UPDATE_ID, reviewedRevision: 2 });
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 });
 
 describe("FileEditorDiff after a collaboration change", () => {
@@ -2886,6 +2947,25 @@ describe("FileEditorDiff with collaboration off", () => {
 			} as unknown as app_convex_Doc<"files_pending_updates">);
 			resolveStatePages({ base: "alpha\n", staged: "alpha\nstaged\n", unstaged: "alpha\nstaged\n" });
 			mockSaveDocQuery({ pendingUpdateRevision: null, nextDoc: null });
+			// The write reply carries the same move the screen shows, and Save queues a review for it.
+			if (moves)
+				convexActionMock.mockImplementation((reference: unknown) =>
+					Promise.resolve(
+						reference === "upsert_file_pending_update"
+							? {
+									_yay: {
+										pendingUpdate: {
+											...nonCollabPendingUpdate,
+											revision: 2,
+											updatedAt: 2,
+											pendingMove: { destParent: { kind: "root" }, destName: "moved.txt", fromPath: "/old.txt" },
+										},
+										currentYjsLastSequenceId: null,
+									},
+								}
+							: { _yay: { kind: "queued", runId: "run_1", activityId: "activity_1" } },
+					),
+				);
 			renderNonCollabProposalReview({ committedAssetId: "asset_1" });
 			await flushNonCollabProposalMount();
 

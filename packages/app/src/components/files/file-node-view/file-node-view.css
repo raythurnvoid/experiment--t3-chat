@@ -595,6 +595,15 @@
 		overflow-wrap: anywhere;
 	}
 
+	/* Its own row under the buttons too, like the parents above. */
+	.FileNodeViewPrivate-move-note {
+		flex-basis: 100%;
+		margin: 0;
+
+		font-size: 0.9375rem;
+		color: var(--color-fg-08);
+	}
+
 	.FileNodeViewPrivate-status {
 		font-size: 0.8125rem;
 		white-space: nowrap;

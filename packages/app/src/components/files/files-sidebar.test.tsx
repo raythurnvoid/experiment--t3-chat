@@ -603,8 +603,18 @@ describe("FilesSidebar", () => {
 		);
 	});
 
-	test("a confirmed path rename stops with a message when the item moved while the box was open", async () => {
+	const BRAVO_CHANGED = "Rename canceled. bravo changed while the box was open. Rename it again.";
+	const BRAVO_NO_EDIT = "Rename canceled. You can no longer edit bravo.";
+	test.each([
+		{ change: "moved", toast: BRAVO_CHANGED },
+		{ change: "renamed", toast: BRAVO_CHANGED },
+		{ change: "gone", toast: BRAVO_CHANGED },
+		{ change: "read only", toast: BRAVO_NO_EDIT },
+		{ change: "locked", toast: BRAVO_NO_EDIT },
+		{ change: "name taken", toast: null },
+	] as const)("a confirmed path rename stops with a message when the item is $change", async (testCase) => {
 		const infoToast = vi.spyOn(toast, "info").mockReturnValue("info");
+		const errorToast = vi.spyOn(toast, "error").mockReturnValue("error");
 		const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory() });
 		const view = render(<CreateSidebar router={router} selectedNodeId="alpha" />);
 		await view.findByRole("treeitem", { name: "bravo" });
@@ -616,24 +626,48 @@ describe("FilesSidebar", () => {
 		const moveDialog = await view.findByRole("dialog", { name: "Move items?" });
 
 		act(() => {
-			treeState.nodes = treeState.nodes.map((node) =>
-				node._id === "bravo"
-					? {
-							...node,
-							parentId: "alpha" as app_convex_Id<"files_nodes">,
-							path: "/alpha/bravo",
-							treePath: "/alpha/bravo/",
-							pathDepth: 2,
-						}
-					: node,
-			);
+			const bravo = treeState.nodes.find((node) => node._id === "bravo")!;
+			const others = treeState.nodes.filter((node) => node._id !== "bravo");
+			treeState.nodes =
+				testCase.change === "moved"
+					? [
+							...others,
+							{
+								...bravo,
+								parentId: "alpha" as app_convex_Id<"files_nodes">,
+								path: "/alpha/bravo",
+								treePath: "/alpha/bravo/",
+								pathDepth: 2,
+							},
+						]
+					: testCase.change === "renamed"
+						? [...others, { ...bravo, name: "bravo2", path: "/bravo2", treePath: "/bravo2/" }]
+						: testCase.change === "gone"
+							? others
+							: testCase.change === "read only"
+								? [...others, { ...bravo, canWrite: false }]
+								: testCase.change === "locked"
+									? // A folder above was restricted: the stream now gives a locked row.
+										[...others, { ...bravo, locked: true } as unknown as files_VisibleTreeNode]
+									: // Someone made the typed path meanwhile.
+										[
+											...treeState.nodes,
+											{
+												...bravo,
+												_id: "taken" as app_convex_Id<"files_nodes">,
+												parentId: "delta" as app_convex_Id<"files_nodes">,
+												path: "/delta/bravo",
+												treePath: "/delta/bravo/",
+												pathDepth: 2,
+											},
+										];
 			for (const listener of treeState.listeners) listener();
 		});
 		fireEvent.click(within(moveDialog).getByRole("button", { name: "Move" }));
 
-		await waitFor(() =>
-			expect(infoToast).toHaveBeenCalledWith("Rename canceled. bravo changed while the box was open. Rename it again."),
-		);
+		// Rename mode closed on Enter, so a toast is the only place that can say why nothing happened.
+		if (testCase.toast) await waitFor(() => expect(infoToast).toHaveBeenCalledWith(testCase.toast));
+		else await waitFor(() => expect(errorToast).toHaveBeenCalledWith(expect.stringMatching(/^Rename canceled\. ./)));
 		expect(createNode.mock.calls.length).toBe(0);
 	});
 

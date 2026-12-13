@@ -865,10 +865,10 @@ type FileEditorDiffInner_Props = FileEditorDiff_Props & {
 	 */
 	pendingUpdate: Pick<app_convex_Doc<"files_pending_updates">, "pendingMove" | "pendingArchive"> | null;
 	/**
-	 * Whether the file has a pending move, even when its doc has no text yet. Save approves the move
-	 * together with the text.
+	 * Show the move note: the file has a pending move, even when its doc has no text yet, or a Save
+	 * write reply just brought one. Save approves the move together with the text.
 	 */
-	hasPendingMove: boolean;
+	showMoveNote: boolean;
 	isDiscardingStaleProposal: boolean;
 	onRetryPreparation: (afterRestore?: boolean) => void;
 	onSave: (args: {
@@ -905,7 +905,7 @@ const FileEditorDiffInner = memo(function FileEditorDiffInner(props: FileEditorD
 		preparationError,
 		preparedRestoreUpdate,
 		pendingUpdate,
-		hasPendingMove,
+		showMoveNote,
 		isDiscardingStaleProposal,
 		topSafeArea,
 		onRetryPreparation,
@@ -2480,8 +2480,10 @@ const FileEditorDiffInner = memo(function FileEditorDiffInner(props: FileEditorD
 								? "Loading the updated proposal…"
 								: null}
 				</p>
-				{/* Save on a saved file approves its pending move too, so say what a move can change first. */}
-				{target.kind === "saved" && hasPendingMove ? (
+				{/* Save on a saved file approves its pending move too, so say what a move can change first. A
+				    private draft shows the same note once in its Save and Discard bar above, which is
+				    there in every view of the draft. */}
+				{target.kind === "saved" && showMoveNote ? (
 					<p className={"FileEditorDiff-move-note" satisfies FileEditorDiff_ClassNames}>
 						{files_PENDING_MOVE_ACCESS_NOTE}
 					</p>
@@ -2629,6 +2631,16 @@ export const FileEditorDiff = memo(function FileEditorDiff(props: FileEditorDiff
 		RemoteEditorContentState | "refused" | undefined
 	>(undefined);
 	const [isSaving, setIsSaving] = useState(false);
+	// A move can reach this screen first in the write reply of a Save. Keep it here until the doc query
+	// shows that revision, so the note is on screen before the next Save click.
+	const [replyMove, setReplyMove] = useState<{
+		pendingUpdateId: app_convex_Id<"files_pending_updates">;
+		revision: number;
+	} | null>(null);
+	const showMoveNote =
+		hasPendingMove ||
+		(replyMove != null &&
+			!(pendingUpdateResult?._id === replyMove.pendingUpdateId && pendingUpdateResult.revision >= replyMove.revision));
 	const [isSyncing, setIsSyncing] = useState(false);
 	const [isDiscardingStaleProposal, setIsDiscardingStaleProposal] = useState(false);
 	const [preparationError, setPreparationError] = useState<string | null>(null);
@@ -2721,6 +2733,7 @@ export const FileEditorDiff = memo(function FileEditorDiff(props: FileEditorDiff
 	const handleSave = useFn<FileEditorDiffInner_Props["onSave"]>(({ flushPendingUpdateUpsertIfNeeded }) => {
 		if (!editable || needsPreparation || isBranchReloading) return;
 		const savedDocumentId = fileDocumentId;
+		const moveNoteShownAtClick = showMoveNote;
 
 		setIsSaving(true);
 
@@ -2734,6 +2747,14 @@ export const FileEditorDiff = memo(function FileEditorDiff(props: FileEditorDiff
 			if (!isCurrentFileDocument(savedDocumentId)) return;
 			const savedPendingUpdate = syncedPendingUpdate.pendingUpdate;
 			if (!files_pending_update_has_content(savedPendingUpdate)) return;
+			// With no proposal loaded, the write sends no reviewed revision. So its reply can carry a move
+			// that an agent added just before, which the screen never showed. The click did not approve
+			// that move: keep the text as a draft, show the note, and wait for a new Save click.
+			if (savedPendingUpdate.pendingMove && !moveNoteShownAtClick) {
+				setReplyMove({ pendingUpdateId: savedPendingUpdate._id, revision: savedPendingUpdate.revision });
+				toast.info("This change now includes a move or rename. Read the note above the editor, then save again.");
+				return;
+			}
 
 			const savePendingResult = await convex.action(api.files_pending_updates.save_file_pending_update, {
 				membershipId,
@@ -3434,7 +3455,7 @@ export const FileEditorDiff = memo(function FileEditorDiff(props: FileEditorDiff
 			preparationError={preparationError}
 			preparedRestoreUpdate={preparedRestoreUpdate}
 			pendingUpdate={pendingUpdate}
-			hasPendingMove={hasPendingMove}
+			showMoveNote={showMoveNote}
 			isDiscardingStaleProposal={isDiscardingStaleProposal}
 			onRetryPreparation={handleRetryPreparation}
 			onSave={handleSave}

@@ -1370,13 +1370,15 @@ test("a file cannot start its own restriction or workspace view, and the refusal
 		membershipId: f.memberMembershipId,
 		nodeId: fileId,
 	});
+	expect(memberRestrict._nay?.message).toBe("Permission denied");
+	expect(await file_state()).toEqual(before);
 	await reset_rate_limits(f.t, [f.memberId]);
 	const memberView = await f.asMember.mutation(api.files_sharing.set_node_workspace_view, {
 		membershipId: f.memberMembershipId,
 		nodeId: fileId,
 		enabled: true,
 	});
-	expect([memberRestrict._nay?.message, memberView._nay?.message]).toEqual(["Permission denied", "Permission denied"]);
+	expect(memberView._nay?.message).toBe("Permission denied");
 	expect(await file_state()).toEqual(before);
 
 	// A manager gets the file refusals, and the invitation and the link stay as they were.

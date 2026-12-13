@@ -126,6 +126,7 @@ import {
 	files_get_upload_pipeline_state,
 	files_monaco_language_id_of_content_type,
 	files_node_has_editable_text_content,
+	files_PENDING_MOVE_ACCESS_NOTE,
 	files_pending_update_has_content,
 	files_resolve_effective_editor_view,
 	type files_EditorView,
@@ -1731,6 +1732,7 @@ type FileNodeViewPrivate_ClassNames =
 	| "FileNodeViewPrivate-actions"
 	| "FileNodeViewPrivate-status"
 	| "FileNodeViewPrivate-parents"
+	| "FileNodeViewPrivate-move-note"
 	| "FileNodeViewPrivate-body"
 	| "FileNodeViewPrivate-media"
 	| "FileNodeViewPrivate-table"
@@ -1841,6 +1843,13 @@ const FileNodeViewPrivateActions = memo(function FileNodeViewPrivateActions(prop
 					Save also creates: {view.requiredParents.map((parent) => parent.path).join(", ")}
 				</span>
 			)}
+			{/* Every Save of this draft, also from a text editor, saves its parent folders too. So show the
+			    note here once, for the draft's own move or replacement and for a parent folder's. */}
+			{pendingUpdate.pendingMove || view.requiredParents.some((parent) => parent.hasPendingMove) ? (
+				<p className={"FileNodeViewPrivate-move-note" satisfies FileNodeViewPrivate_ClassNames}>
+					{files_PENDING_MOVE_ACCESS_NOTE}
+				</p>
+			) : null}
 		</div>
 	);
 });

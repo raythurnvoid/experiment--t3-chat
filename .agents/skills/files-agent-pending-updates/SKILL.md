@@ -72,10 +72,15 @@ Structural state uses:
 
 - `pendingMove` for move or rename intent. Accepting a move can change who can open the item, so
   the Pending tab row, the sticky Accept all header (when a ready move is in the list) and the diff
-  view's Save show `files_PENDING_MOVE_ACCESS_NOTE` from `src/lib/files.ts`. Stale rows do not.
-  The note reads `pendingMove` on the doc, not the row kind: a replacement with a move, and a private
-  draft that replaces a saved file, show it too. The diff view shows it as soon as Save can approve
-  the move, also before the editor has loaded the text.
+  view's status line show `files_PENDING_MOVE_ACCESS_NOTE` from `src/lib/files.ts`. Stale Pending
+  rows do not, because nothing there can accept them. The note reads `pendingMove` on the doc, not
+  the row kind: a replacement with a move, and a private draft that replaces a saved file, show it
+  too. Saving a draft also saves its hidden parent folder drafts, so a parent's move counts: each
+  `requiredParents` entry of `get_file_pending_target` carries `hasPendingMove`. A private draft shows
+  the note once in its Save and Discard bar, in every view. The diff view of a saved file shows it
+  whenever the doc has a move, also before the editor has loaded the text. If the draft write of a
+  Save brings back a move the screen did not show at the click, Save stops, keeps the text, shows
+  the note and waits for a new click.
 - `copiedFrom` for copy or replace provenance.
 - `pendingArchive` for delete intent (bash `rm`): accepting moves the node to Trash; moving a folder to Trash includes its whole subtree, computed at accept time. Setting it clears `pendingMove` — a delete supersedes a move. Setting Delete keeps the content branches for Undo. Accept removes the whole proposal without saving its draft text. Discard restores the content branches as a Modified row. `rm --ignore-read-only` also sets `pendingArchive.ignoreReadOnly`; a later plain `rm` replaces it. See "Read-only" below.
 - `createIntent` for a private file or folder. Missing agent write and copy targets stay private until Save. Removing an owned private create discards that private identity and its approved pending work.

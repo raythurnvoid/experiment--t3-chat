@@ -128,6 +128,11 @@ const required_parents_validator = v.array(
 		path: v.string(),
 		pendingUpdateId: v.id("files_pending_updates"),
 		reviewedRevision: v.number(),
+		/**
+		 * The folder draft also moves or replaces a saved item. Saving this file saves that folder too,
+		 * so every action that includes it shows the move note.
+		 */
+		hasPendingMove: v.boolean(),
 		threadIds: v.optional(v.array(v.id("ai_chat_threads"))),
 	}),
 );
@@ -193,6 +198,7 @@ export async function files_pending_target_db_get_view(
 					path,
 					pendingUpdateId: proposal._id,
 					reviewedRevision: proposal.revision,
+					hasPendingMove: proposal.pendingMove != null,
 					...(proposal.threadIds ? { threadIds: proposal.threadIds } : {}),
 				});
 			}
@@ -284,6 +290,7 @@ export async function files_pending_target_db_get_view(
 				path: parentEntry.path,
 				pendingUpdateId: parentEntry.pendingUpdate._id,
 				reviewedRevision: parentEntry.pendingUpdate.revision,
+				hasPendingMove: parentEntry.pendingUpdate.pendingMove != null,
 				...(parentEntry.pendingUpdate.threadIds ? { threadIds: parentEntry.pendingUpdate.threadIds } : {}),
 			});
 		}
