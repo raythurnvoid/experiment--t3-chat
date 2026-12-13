@@ -2588,6 +2588,10 @@ describe("FileEditorSidebarPending", () => {
 		expect(container.querySelector(".FileEditorSidebarPending-item-caption")?.textContent).toBe("Moved");
 		expect(container.querySelector("details")).toBeNull();
 		expect(screen.getByText("Accept")).toBeTruthy();
+		// Accepting a move can change who can open the file, so the row warns first.
+		expect(container.querySelector(".FileEditorSidebarPending-move-note")?.textContent).toContain(
+			"Changing folders can change access",
+		);
 	});
 
 	test("move row into a folder the user can no longer read names no destination and keeps Accept off", () => {

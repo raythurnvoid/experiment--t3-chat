@@ -12,6 +12,7 @@ import {
 	test_mocks,
 	test_mocks_fill_db_with,
 	test_run_with_flush,
+	test_restrict_old_file,
 } from "./setup.test.ts";
 import { files_ROOT_ID } from "../server/files.ts";
 import { files_content_heads_db_wrap } from "../server/files-content-heads.ts";
@@ -363,8 +364,12 @@ export async function fixture(transactionLimits?: NonNullable<Parameters<typeof 
 		await settle();
 	};
 
-	const restrict = (node: Doc<"files_nodes">) =>
-		as_u(() => asU.mutation(api.files_sharing.restrict_node, { membershipId: db.membershipId, nodeId: node._id }));
+	const restrict = (node: Doc<"files_nodes">) => {
+		const args = { membershipId: db.membershipId, nodeId: node._id };
+		return as_u(() =>
+			node.kind === "file" ? test_restrict_old_file(asU, args) : asU.mutation(api.files_sharing.restrict_node, args),
+		);
+	};
 
 	const share = (
 		node: Doc<"files_nodes">,

@@ -24,6 +24,7 @@ import {
 	test_mocks_fill_db_with,
 	test_run_with_flush,
 	test_finish_file_index,
+	test_restrict_old_file,
 } from "./setup.test.ts";
 import { files_pending_update_index_revision, files_ROOT_ID, files_u8_to_array_buffer } from "../server/files.ts";
 import {
@@ -3221,8 +3222,7 @@ describe("list_tree_children_sorted filter", () => {
 		const hiddenId = await insert_child({ name: "a-hidden-task.md", kind: "file", updatedAt: 1 });
 		await set_metadata([[hiddenId, [{ key: "status", value: "ready" }]]]);
 		expect(
-			(await asOwner.mutation(api.files_sharing.restrict_node, { membershipId: db.membershipId, nodeId: hiddenId }))
-				._nay,
+			(await test_restrict_old_file(asOwner, { membershipId: db.membershipId, nodeId: hiddenId }))._nay,
 		).toBeUndefined();
 		expect(await read()).toEqual(before);
 	});

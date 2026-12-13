@@ -2837,6 +2837,8 @@ describe("FileEditorDiff with collaboration off", () => {
 		convexMutationMock.mockResolvedValue({ _yay: null });
 		renderNonCollabProposalReview({ committedAssetId: "asset_2" });
 		await flushNonCollabProposalMount();
+		// Save also accepts the move, which can change who can open the file, so the view warns first.
+		expect(screen.getByText(/Changing folders can change access/)).toBeTruthy();
 
 		fireEvent.click(screen.getByRole("button", { name: "Discard proposal" }));
 		await act(async () => {});

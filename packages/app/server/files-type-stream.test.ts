@@ -3,6 +3,7 @@ import { Workpool } from "@convex-dev/workpool";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { api, internal } from "../convex/_generated/api.js";
 import { access_control_db_ensure_role_assignment } from "../convex/access_control.ts";
+import { test_restrict_old_file } from "../convex/setup.test.ts";
 import { create_bash_runner, get_seeded_node_id, runner_as_user } from "./bash.setup.test.ts";
 import { test_create_saved_placement_fixture } from "./files-saved-placement.test-fixtures.ts";
 import { files_saved_placement_db_get_view } from "./files-saved-placement.ts";
@@ -123,14 +124,12 @@ test("keeps readable file boundaries and skips locked subtrees before reading th
 	});
 	const owner = runner_as_user(runner);
 	for (const path of ["/typed/a.txt", "/typed/b", "/typed/c.txt"]) {
-		expect(
-			(
-				await owner.mutation(api.files_sharing.restrict_node, {
-					membershipId: runner.seeded.membershipId,
-					nodeId: await get_seeded_node_id(runner, path),
-				})
-			)._nay,
-		).toBeUndefined();
+		const args = { membershipId: runner.seeded.membershipId, nodeId: await get_seeded_node_id(runner, path) };
+		const result =
+			path === "/typed/b"
+				? await owner.mutation(api.files_sharing.restrict_node, args)
+				: await test_restrict_old_file(owner, args);
+		expect(result._nay).toBeUndefined();
 	}
 	await runner.t.finishAllScheduledFunctions(vi.runAllTimers);
 	expect(

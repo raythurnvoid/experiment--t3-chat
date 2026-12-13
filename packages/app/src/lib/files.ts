@@ -61,6 +61,13 @@ export function files_resolve_effective_editor_view(args: {
 
 export const files_FILE_NODE_DRAG_DATA_TRANSFER_TYPE = "application/x-bonobo-senate-press-file-node-id";
 
+/**
+ * Shown before someone approves a pending move. Like the "Move items?" box, it reads no access list, so it
+ * says the same thing to everybody.
+ */
+export const files_PENDING_MOVE_ACCESS_NOTE =
+	"This change includes a move or rename. Changing folders can change access and end public links. Check direct invitations, workspace access and plugin approvals.";
+
 export function files_download_blob(args: { blob: Blob; filename: string }) {
 	const objectUrl = URL.createObjectURL(args.blob);
 	const anchor = document.createElement("a");

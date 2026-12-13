@@ -1,10 +1,9 @@
 import { R2 } from "@convex-dev/r2";
 import { Workpool } from "@convex-dev/workpool";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { api } from "../convex/_generated/api.js";
 import type { Id } from "../convex/_generated/dataModel.js";
 import type { MutationCtx } from "../convex/_generated/server.js";
-import { test_convex, test_mocks, test_mocks_fill_db_with } from "../convex/setup.test.ts";
+import { test_convex, test_mocks, test_mocks_fill_db_with, test_restrict_old_file } from "../convex/setup.test.ts";
 import { files_access_version_db_get, files_access_version_db_wrap } from "./files-access-version.ts";
 import {
 	channels_notifications_db_ensure_summary,
@@ -277,12 +276,12 @@ describe("Messages authority capture", () => {
 		});
 	});
 
-	test("the public Restrict door queues a held file's comment channel at once", async () => {
+	test("an old private file held by a Move queues its comment channel at once", async () => {
 		const f = await test_create_saved_placement_fixture();
 		const channelId = await f.t.run((ctx) => insert_file_channel(ctx, f.db, f.nodeId));
 		const before = await f.t.run((ctx) => channels_notifications_db_get_authority_pins(ctx.db, f.db));
 		expect(
-			await f.asUser.mutation(api.files_sharing.restrict_node, {
+			await test_restrict_old_file(f.asUser, {
 				membershipId: f.db.membershipId,
 				nodeId: f.nodeId,
 			}),

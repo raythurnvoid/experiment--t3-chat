@@ -62,6 +62,7 @@ import {
 	files_pending_update_content_is_stale,
 	files_pending_update_has_content,
 	files_PENDING_UPDATE_STALE_BASE_MESSAGE,
+	files_PENDING_MOVE_ACCESS_NOTE,
 	files_PENDING_PATH_TOO_DEEP_MESSAGE,
 	type files_YjsRootKind,
 	type files_VisibleEntry,
@@ -1089,6 +1090,15 @@ const FileEditorSidebarPendingItem = memo(function FileEditorSidebarPendingItem(
 			.finally(() => setIsBusy(false));
 	});
 
+	// Accepting a move can change who has access and end public links, so say so next to Accept. A stale
+	// row cannot be accepted from here, so it gets no note.
+	const moveNote =
+		(kind === "move" || kind === "content_and_move") && !isStale ? (
+			<p className={"FileEditorSidebarPending-move-note" satisfies FileEditorSidebarPending_ClassNames}>
+				{files_PENDING_MOVE_ACCESS_NOTE}
+			</p>
+		) : null;
+
 	// Plain moves have no content to diff. A delete without editable Yjs state also has nothing
 	// useful to preview. A new folder has nothing to open either. Size-only replacements are the
 	// exception: their accordion compares stored sizes. A ready stored draft opens its file details.
@@ -1180,6 +1190,7 @@ const FileEditorSidebarPendingItem = memo(function FileEditorSidebarPendingItem(
 					</span>
 				</div>
 				<FilePendingNotice recovery={props.recovery} copyDestination={props.copyDestination} />
+				{moveNote}
 			</li>
 		);
 	}
@@ -1338,6 +1349,7 @@ const FileEditorSidebarPendingItem = memo(function FileEditorSidebarPendingItem(
 					</div>
 				) : null}
 			</details>
+			{moveNote}
 		</li>
 	);
 });
@@ -1711,7 +1723,8 @@ export type FileEditorSidebarPending_ClassNames =
 	| "FileEditorSidebarPending-item-move-label-to"
 	| "FileEditorSidebarPending-item-caption"
 	| "FileEditorSidebarPending-item-path-text-added"
-	| "FileEditorSidebarPending-item-path-text-deleted";
+	| "FileEditorSidebarPending-item-path-text-deleted"
+	| "FileEditorSidebarPending-move-note";
 
 export type FileEditorSidebarPending_Props = {
 	/**
@@ -2315,6 +2328,12 @@ export const FileEditorSidebarPending = memo(function FileEditorSidebarPending(p
 				</div>
 				{pendingUpdatesStatus !== "Exhausted" || requestsStatus !== "Exhausted" ? (
 					<p>Actions apply to the changes shown below.</p>
+				) : null}
+				{/* Accept all skips stale rows, so only a move it would really approve shows the note. */}
+				{rows.some((row) => (row.kind === "move" || row.kind === "content_and_move") && !row.isStale) ? (
+					<p className={"FileEditorSidebarPending-move-note" satisfies FileEditorSidebarPending_ClassNames}>
+						{files_PENDING_MOVE_ACCESS_NOTE}
+					</p>
 				) : null}
 				{requests.some((request) => request.status === "queued" || request.status === "running") ? (
 					<p>Trash requests already in progress keep running. Use Stop or Discard on their row.</p>

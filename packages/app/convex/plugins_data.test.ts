@@ -26,6 +26,7 @@ import {
 	test_move_nodes,
 	test_mocks,
 	test_mocks_fill_db_with,
+	test_restrict_old_file,
 } from "./setup.test.ts";
 import { crypto_sha256_hex } from "../server/crypto-utils.ts";
 import type { access_control_SystemRole } from "../shared/access-control.ts";
@@ -2213,11 +2214,11 @@ describe("invoke file write preconditions", () => {
 				if (created._nay) throw new Error(created._nay.message);
 				restrictedNodeId = created._yay.nodeId;
 			}
+			const args = { membershipId: fixture.membershipId, nodeId: restrictedNodeId };
 			expect(
-				await fixture.asUser.mutation(api.files_sharing.restrict_node, {
-					membershipId: fixture.membershipId,
-					nodeId: restrictedNodeId,
-				}),
+				kind === "file"
+					? await test_restrict_old_file(fixture.asUser, args)
+					: await fixture.asUser.mutation(api.files_sharing.restrict_node, args),
 			).toEqual({ _yay: null });
 			await t.run(async (ctx) => {
 				await test_mocks_fill_db_with.plan(ctx, { userId: member.userId, plan: "Pay As You Go" });

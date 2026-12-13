@@ -22,6 +22,7 @@ import {
 	test_seed_folder_chain,
 	test_push_empty_yjs_update,
 	test_spy_handler,
+	test_restrict_old_file,
 } from "./setup.test.ts";
 import { files_ROOT_ID, files_u8_to_array_buffer } from "../server/files.ts";
 import { files_content_heads_db_wrap } from "../server/files-content-heads.ts";
@@ -4701,11 +4702,11 @@ describe("public files API", () => {
 						const result = await ctx.runQuery(...args);
 						if (!restricted && getFunctionName(args[0]) === "files_tree:list_children_by_field") {
 							restricted = true;
-							const done = await asOwner.mutation(api.files_sharing.restrict_node, {
+							const done = await test_restrict_old_file(asOwner, {
 								membershipId: owner.membershipId,
 								nodeId: cId,
 							});
-							if (done._nay) throw new Error(done._nay.message);
+							expect(done).toEqual({ _yay: null });
 						}
 						return result;
 					},

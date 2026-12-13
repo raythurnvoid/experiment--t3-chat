@@ -228,9 +228,18 @@ function press_key(args: { target: HTMLElement; key: string; ctrlKey?: boolean }
 	return result;
 }
 
+/**
+ * Press Paste. A Cut asks "Move items?" first, and this answers Move, like a person who read it.
+ */
 async function press_paste() {
 	await act(async () => {});
-	return press_key({ target: screen.getByRole("group", { name: "File navigation" }), key: "v" });
+	const result = press_key({ target: screen.getByRole("group", { name: "File navigation" }), key: "v" });
+	if (screen.queryByRole("dialog", { name: "Move items?" })) confirm_move();
+	return result;
+}
+
+function confirm_move() {
+	fireEvent.click(within(screen.getByRole("dialog", { name: "Move items?" })).getByRole("button", { name: "Move" }));
 }
 
 function FileNavigation(props: { blocked?: boolean }) {
@@ -385,6 +394,45 @@ describe("FilesClipboardProvider", () => {
 		press_key({ target: navigation, key: "x" });
 		expect(press_key({ target: navigation, key: "Escape", ctrlKey: false })).toBe(false);
 		expect(screen.getByLabelText("Clipboard sources").textContent).toBe("empty");
+	});
+
+	test("asks before a drag or a Cut Paste moves anything, and Cancel or Escape keeps the Cut", async () => {
+		render(<TestClipboard />);
+		await act(async () => {});
+		const navigation = screen.getByRole("group", { name: "File navigation" });
+		const moveDialog = () => screen.queryByRole("dialog", { name: "Move items?" });
+
+		fireEvent.click(screen.getByRole("button", { name: "Drag many sources" }));
+		expect(moveDialog()?.textContent).toContain("Moving a file to another folder ends its public link.");
+		expect(screen.getByLabelText("Paste busy").textContent, "a second Paste waits for the answer").toBe("true");
+		fireEvent.click(within(moveDialog()!).getByRole("button", { name: "Cancel" }));
+		await waitFor(() => expect(moveDialog()).toBeNull());
+		expect(intakeSaveMock).not.toHaveBeenCalled();
+
+		fireEvent.click(screen.getByRole("button", { name: "Cut sources" }));
+		press_key({ target: navigation, key: "v" });
+		fireEvent.keyDown(moveDialog()!, { key: "Escape", code: "Escape" });
+		await waitFor(() => expect(moveDialog()).toBeNull());
+		expect(intakeSaveMock).not.toHaveBeenCalled();
+		expect(screen.getByLabelText("Clipboard sources").textContent).toBe(`${SOURCE_ID},${SECOND_ID}`);
+
+		// A double click on Move starts one move.
+		press_key({ target: navigation, key: "v" });
+		const moveButton = within(moveDialog()!).getByRole("button", { name: "Move" });
+		fireEvent.click(moveButton);
+		fireEvent.click(moveButton);
+		await waitFor(() => expect(intakeSaveMock).toHaveBeenCalledOnce());
+		await act(async () => {});
+		expect(intakeSaveMock).toHaveBeenCalledOnce();
+	});
+
+	test("Copy and Paste does not ask", async () => {
+		render(<TestClipboard />);
+		await act(async () => {});
+		fireEvent.click(screen.getByRole("button", { name: "Copy source" }));
+		press_key({ target: screen.getByRole("group", { name: "File navigation" }), key: "v" });
+		expect(screen.queryByRole("dialog", { name: "Move items?" })).toBeNull();
+		await waitFor(() => expect(mutationMock).toHaveBeenCalled());
 	});
 
 	test("disables Paste without destination write permission", async () => {
@@ -544,6 +592,7 @@ describe("FilesClipboardProvider", () => {
 		await act(async () => {});
 		fireEvent.click(screen.getByRole("button", { name: "Copy another source" }));
 		fireEvent.click(screen.getByRole("button", { name: "Drag many sources" }));
+		confirm_move();
 		expect(intakeSaveMock).toHaveBeenCalledWith({
 			request: expect.objectContaining({
 				userId: "user",
@@ -1108,6 +1157,7 @@ describe("FilesClipboardProvider", () => {
 			expect(screen.getByLabelText("Paste busy").textContent, "a failed load does not block Paste").toBe("false"),
 		);
 		fireEvent.click(screen.getByRole("button", { name: "Drag many sources" }));
+		confirm_move();
 		await waitFor(() => expect(intakeSaveMock).toHaveBeenCalledOnce());
 		await waitFor(() =>
 			expect(screen.getByLabelText("Paste busy").textContent, "a failed Move save does not block Paste").toBe("false"),

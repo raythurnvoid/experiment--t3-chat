@@ -8,6 +8,9 @@
 // - `access_control_permission_grants` docs with `resourceKind: "file"` and the restricted node's id
 //   as `resourceId`. One doc holds one permission, so a share level is two or three docs.
 //
+// Only a folder can become restricted now. A few old files are still restricted. They keep their list
+// and can drop the restriction, but no file can gain one.
+//
 // Inside a restricted scope a role gives nothing: only a grant gets in, plus the organization owner.
 // That rule lives in `access_control.ts` and is what makes "restricted" mean restricted, including
 // against an admin. It also means the person who restricts something has to keep a way back in, so
@@ -587,7 +590,8 @@ export const get_node_share_state = query({
 			 * Whether the caller may turn this node into a restricted one. Stricter than `canManage`:
 			 * restricting writes the caller a `manage` grant, and nobody hands themselves a level they
 			 * could not hand to somebody else. A role holding "manage permissions" without write clears
-			 * `canManage` and fails this, so the dialog must not offer the action.
+			 * `canManage` and fails this, so the dialog must not offer the action. Always false for a file:
+			 * only a folder can start its own access limit.
 			 */
 			canRestrict: v.boolean(),
 			/**
@@ -724,9 +728,10 @@ export const get_node_share_state = query({
 		// `restrict_node` applies. Asked here so the dialog does not offer a button that always fails.
 		// The owner holds no grants and passes every check earlier than this one. Without manage the
 		// answer is no, so skip the check: on a deep path each permission costs a walk of the chain.
-		// `restrict_node` refuses an item in Trash for everybody.
+		// `restrict_node` refuses an item in Trash, and any file, for everybody.
 		const inTrash = node.archiveOperationId !== null;
 		const canRestrict =
+			node.kind === "folder" &&
 			!inTrash &&
 			(userAuth.id === organization.ownerUserId ||
 				(canManage &&
@@ -1520,6 +1525,13 @@ async function db_restrict_node(
 	if (node.archiveOperationId !== null) {
 		return Result({ _nay: { message: "This item is in Trash. Restore it before you change who can open it." } });
 	}
+	// Only a folder can start its own access limit. A file with its own limit drops out of filtered
+	// folder lists, so new ones are refused. Old private files keep theirs until the owner recreates them.
+	if (node.kind === "file") {
+		return Result({
+			_nay: { message: "Only folders can have their own access limits. Move the file to a private folder." },
+		});
+	}
 
 	const isOwner = userAuth.id === organization.ownerUserId;
 
@@ -1658,7 +1670,10 @@ export const restrict_node = mutation({
 /**
  * Turn "Everyone in this workspace can view" on or off for one item.
  *
- * Turning it on restricts the item first when it is open, in the same transaction, so nobody loses access in
+ * Only a folder can turn it on. A file cannot, because that would give the file its own restriction. An old
+ * restricted file can still turn it off.
+ *
+ * Turning it on restricts the folder first when it is open, in the same transaction, so nobody loses access in
  * between. Then each member reads it when their own workspace access could read an open item, and
  * only the people on the list can change it. Turning it off keeps the item restricted ("Only people added").
  *
@@ -1710,6 +1725,15 @@ export const set_node_workspace_view = mutation({
 		// restricted lands here too: such an item has no grant to remove.
 		if (has_workspace_view(grantsBefore) === args.enabled) {
 			return Result({ _yay: null });
+		}
+		// Turning this on makes the file private, or keeps an old private file private. Only folders may
+		// start that now. An old file can still turn it off.
+		if (args.enabled && node.kind === "file") {
+			return Result({
+				_nay: {
+					message: "You can no longer turn on workspace view for one file. Share it with people or roles instead.",
+				},
+			});
 		}
 
 		if (args.enabled) {

@@ -2,7 +2,12 @@ import { R2 } from "@convex-dev/r2";
 import { Workpool } from "@convex-dev/workpool";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api.js";
-import { test_save_file_pending_update, test_convex, test_mocks_fill_db_with } from "./setup.test.ts";
+import {
+	test_save_file_pending_update,
+	test_convex,
+	test_mocks_fill_db_with,
+	test_restrict_old_file,
+} from "./setup.test.ts";
 
 beforeEach(() => {
 	vi.spyOn(Workpool.prototype, "enqueueAction").mockResolvedValue("work_media_test" as never);
@@ -162,7 +167,7 @@ describe("get_media_by_reference", () => {
 			}),
 		).not.toBeNull();
 		expect(
-			await f.asOwner.mutation(api.files_sharing.restrict_node, {
+			await test_restrict_old_file(f.asOwner, {
 				membershipId: f.owner.membershipId,
 				nodeId: target.id,
 			}),

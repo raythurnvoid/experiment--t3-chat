@@ -4,7 +4,7 @@ import "./setup-env.test.ts";
 import { files_saved_content_db_hydrate_text_chunk } from "../server/files-saved-content.ts";
 import { test_convex } from "./setup-base.test.ts";
 import { expect, vi } from "vitest";
-import type { TestConvexRoot } from "convex-test";
+import type { TestConvexForDataModel, TestConvexRoot } from "convex-test";
 import type { FunctionArgs } from "convex/server";
 import { Result } from "common/errors-as-values-utils.ts";
 import { faker } from "@faker-js/faker";
@@ -18,6 +18,10 @@ import {
 } from "../server/files-pending-overlay.ts";
 import { files_move_reservations_db_wrap } from "../server/files-move-reservations.ts";
 import { files_content_heads_db_wrap } from "../server/files-content-heads.ts";
+import { files_access_version_db_wrap } from "../server/files-access-version.ts";
+import { files_nodes_db_set_restricted_scope } from "./files_sharing_db.ts";
+import { files_media_validation_db_advance_version } from "./files_media_validation.ts";
+import { access_control_FILE_SHARE_LEVELS, type access_control_FileShareLevel } from "../shared/access-control.ts";
 import type { ActionCtx, MutationCtx } from "./_generated/server";
 import {
 	organizations_db_create,
@@ -51,6 +55,72 @@ import { files_saved_placement_db_bump_search_generation } from "../server/files
 // #region helpers
 
 export { test_convex };
+
+/**
+ * Restrict a file the way `restrict_node` did before only folders could be restricted. The app has a
+ * few such old private files, and they keep working until the owner recreates them. Tests of those
+ * files seed them with this. It runs the same writes as the old door, through the same write wrappers,
+ * and answers like the door did.
+ *
+ * Pass `workspaceView` to also turn on "Everyone in this workspace can view", like the old
+ * `set_node_workspace_view` on a file.
+ */
+export async function test_restrict_old_file(
+	t: TestConvexForDataModel<DataModel>,
+	args: {
+		membershipId: Id<"organizations_workspaces_users">;
+		nodeId: Id<"files_nodes">;
+		workspaceView?: boolean;
+	},
+) {
+	await t.run(async (rawCtx) => {
+		const content = files_content_heads_db_wrap(rawCtx);
+		const access = files_access_version_db_wrap({ ...rawCtx, db: content.db });
+		const guarded = files_move_reservations_db_wrap({ ...rawCtx, runMutation: content.runMutation, db: access.db });
+		const ctx = { ...rawCtx, ...guarded, ...files_pending_overlay_db_wrap({ ...rawCtx, ...guarded }) };
+
+		const membership = await ctx.db.get("organizations_workspaces_users", args.membershipId);
+		const node = await ctx.db.get("files_nodes", args.nodeId);
+		if (!membership || node?.kind !== "file" || node.archiveOperationId !== null) {
+			throw new Error("test_restrict_old_file needs a live file and a membership");
+		}
+		const organization = (await ctx.db.get("organizations", membership.organizationId))!;
+		const tenant = { organizationId: membership.organizationId, workspaceId: membership.workspaceId };
+		const now = Date.now();
+		const insertGrants = async (
+			principal: { principalKind: "user"; userId: Id<"users"> } | { principalKind: "workspace" },
+			level: access_control_FileShareLevel,
+		) => {
+			for (const permission of access_control_FILE_SHARE_LEVELS[level].permissions) {
+				await ctx.db.insert("access_control_permission_grants", {
+					...tenant,
+					resourceKind: "file",
+					resourceId: String(node._id),
+					...principal,
+					permission,
+					createdAt: now,
+					updatedAt: now,
+				});
+			}
+		};
+
+		if (node.restrictedScopeNodeId !== node._id) {
+			await files_nodes_db_set_restricted_scope({ ctx, ...tenant, nodeId: node._id, restrictedScopeNodeId: node._id });
+			// The person restricting stays in with Manage. The owner holds no grants.
+			if (membership.userId !== organization.ownerUserId) {
+				await insertGrants({ principalKind: "user", userId: membership.userId }, "manage");
+			}
+		}
+		if (args.workspaceView) {
+			await insertGrants({ principalKind: "workspace" }, "read");
+		}
+		await files_media_validation_db_advance_version(ctx, tenant);
+
+		await files_pending_overlay_db_flush(ctx);
+		await access.flush();
+	});
+	return Result({ _yay: null });
+}
 
 export function test_hydrate_text_pages(db: MutationCtx["db"], pages: Doc<"files_text_chunks">[]) {
 	return Promise.all(pages.map((page) => files_saved_content_db_hydrate_text_chunk(db, page)));

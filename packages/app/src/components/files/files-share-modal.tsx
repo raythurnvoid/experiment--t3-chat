@@ -1344,6 +1344,15 @@ export const FilesShareModal = memo(function FilesShareModal(props: FilesShareMo
 				: null;
 		}
 
+		// A file cannot turn workspace view on again, so turning it off asks first.
+		if (change.kind === "workspace_view" && !change.enabled && shareState.nodeKind === "file") {
+			return {
+				title: "Turn off workspace view?",
+				lines: ["You cannot turn this back on for this file."],
+				action: "Turn off",
+			};
+		}
+
 		// Only the grant changes, so no link ends and nobody on the list loses their own level.
 		if (change.kind === "workspace_view") {
 			return null;
@@ -1375,6 +1384,10 @@ export const FilesShareModal = memo(function FilesShareModal(props: FilesShareMo
 			// workspace in, the members who are not on that folder's list lose access.
 			if (baseScope && workspaceView && !baseScope.workspaceView) {
 				lines.push(`People in this workspace who cannot open ${baseScope.name} lose access.`);
+			}
+			// A file cannot become restricted again, so removing its restriction always asks first.
+			if (shareState.nodeKind === "file") {
+				lines.push("If you remove this file’s restriction, you cannot put it back here.");
 			}
 			if (linkLine) lines.push(linkLine);
 			return lines.length > 0 ? { title: `Change to "${baseLabel}"?`, lines, action: "Change" } : null;
@@ -1470,26 +1483,39 @@ export const FilesShareModal = memo(function FilesShareModal(props: FilesShareMo
 		setAddPrincipalValue(value);
 	};
 
+	// Only a folder can start its own access limit. A file follows its folder, and an old private file can
+	// only drop workspace view or its restriction.
+	const isFile = shareState?.nodeKind === "file";
 	// Leaving the access from above restricts the item. A missing edit permission blocks it, and
 	// General access says why in text, not only in a tooltip.
 	const restrictBlocked = generalValue === "base" && !shareState?.canRestrict;
 	const generalNote = trash
 		? "Restore this item before changing its restriction."
-		: shareState?.canManage && restrictBlocked
-			? "You need Can edit here to restrict this."
-			: null;
+		: !shareState?.canManage
+			? null
+			: isFile && generalValue === "base"
+				? "To limit who can open this file, move it to a private folder. Check who already has access first."
+				: restrictBlocked
+					? "You need Can edit here to restrict this."
+					: null;
 	// "Can view" for the whole workspace only goes on where the workspace has access above: no restricted
 	// folder above, or one that the whole workspace can view too. Elsewhere it is offered only while it is
-	// already on, so it can be turned off.
+	// already on, so it can be turned off. A file never turns it on.
 	const workspaceInAbove = !trash?.restrictedFolderDeleted && (baseScope === null || baseScope.workspaceView === true);
 	// Trash keeps its restriction. An existing workspace-view grant can still change.
 	const generalOptions = [
 		{ value: "base" as const, label: baseLabel, disabled: Boolean(trash) },
-		...(workspaceInAbove || generalValue === "view"
+		...((!isFile && workspaceInAbove) || generalValue === "view"
 			? [{ value: "view" as const, label: "Everyone in this workspace can view", disabled: restrictBlocked }]
 			: []),
-		{ value: "people" as const, label: "Only people added", disabled: restrictBlocked },
+		...(isFile && generalValue === "base"
+			? []
+			: [{ value: "people" as const, label: "Only people added", disabled: restrictBlocked }]),
 	];
+	// A file shows its access as text when it has nothing it can change to. A folder keeps its select.
+	const generalEditable =
+		Boolean(shareState?.canManage) &&
+		(!isFile || generalOptions.some((option) => option.value !== generalValue && !option.disabled));
 
 	// A change that costs something asks first and says what. The box shows in the section whose
 	// control started the change, so it appears next to that control.
@@ -1753,7 +1779,7 @@ export const FilesShareModal = memo(function FilesShareModal(props: FilesShareMo
 													: "Everyone in this workspace can open this. Their workspace role decides if they can edit."
 								}
 								note={generalNote}
-								editable={shareState.canManage}
+								editable={generalEditable}
 								pending={pendingKey === "general"}
 								busy={busy}
 								onValueChange={handleGeneralChange}

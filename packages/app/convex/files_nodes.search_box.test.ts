@@ -13,6 +13,7 @@ import {
 	test_finish_file_index,
 	test_mocks_fill_db_with,
 	test_spy_handler,
+	test_restrict_old_file,
 } from "./setup.test.ts";
 import { search_saved } from "./files_nodes.ts";
 import { expect_under_convex_limits, transaction_cost } from "./files_pending_overlay_limits.setup.test.ts";
@@ -793,10 +794,11 @@ describe("search box locked hits", () => {
 		nodeId: Id<"files_nodes">,
 	) {
 		await reset_file_write_rate_limits(seeded.t, seeded.db.userId);
-		const restricted = await seeded.asOwner.mutation(api.files_sharing.restrict_node, {
-			membershipId: seeded.db.membershipId,
-			nodeId,
-		});
+		const args = { membershipId: seeded.db.membershipId, nodeId };
+		const restricted =
+			nodeId === seeded.openTaskId
+				? await test_restrict_old_file(seeded.asOwner, args)
+				: await seeded.asOwner.mutation(api.files_sharing.restrict_node, args);
 		if (restricted._nay) throw new Error(restricted._nay.message);
 	}
 

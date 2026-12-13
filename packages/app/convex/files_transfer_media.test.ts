@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
+import { test_restrict_old_file } from "./setup.test.ts";
 import { files_media_build_file_src, files_media_build_private_src } from "../shared/files-media.ts";
 import { mock_media_storage, save_media, fixture, map_refs } from "./files_transfer_media.setup.test.ts";
 
@@ -139,7 +140,7 @@ describe("files_transfer_media_db_map_refs", () => {
 		};
 		expect(await map_refs(f)).toEqual(kept);
 		expect(
-			await f.asOwner.mutation(api.files_sharing.restrict_node, {
+			await test_restrict_old_file(f.asOwner, {
 				membershipId: f.owner.membershipId,
 				nodeId: f.media.target.id as Id<"files_nodes">,
 			}),
@@ -150,7 +151,7 @@ describe("files_transfer_media_db_map_refs", () => {
 	test("keeps a selected link whose media became locked", async () => {
 		const f = await fixture();
 		expect(
-			await f.asOwner.mutation(api.files_sharing.restrict_node, {
+			await test_restrict_old_file(f.asOwner, {
 				membershipId: f.owner.membershipId,
 				nodeId: f.media.target.id as Id<"files_nodes">,
 			}),
@@ -173,7 +174,7 @@ describe("files_transfer_media_db_map_refs", () => {
 		});
 		await f.t.mutation(internal.files_transfer.advance, { runId: f.document.runId });
 		expect(
-			await f.asOwner.mutation(api.files_sharing.restrict_node, {
+			await test_restrict_old_file(f.asOwner, {
 				membershipId: f.owner.membershipId,
 				nodeId: f.media.target.id as Id<"files_nodes">,
 			}),

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
-import { test_create_saved_text_file, test_move_nodes } from "./setup.test.ts";
+import { test_create_saved_text_file, test_move_nodes, test_restrict_old_file } from "./setup.test.ts";
 import { files_subtree_ops_STEP_MAX_NODES } from "./files_subtree_ops_rebuild.ts";
 import {
 	fixture,
@@ -117,7 +117,8 @@ test("a second running op on the same root keeps the boundary until the newer op
 
 test("unrestricting a file removes its boundary at once", async () => {
 	const f = await fixture();
-	await set_restricted(f, f.nodeId, true);
+	const result = await test_restrict_old_file(f.asOwner, { membershipId: f.db.membershipId, nodeId: f.nodeId });
+	expect(result._nay).toBeUndefined();
 	expect((await get_node(f, f.nodeId)).parentScopeNodeId).toBe(null);
 
 	// A file gets no op, so nothing would remove the field later.

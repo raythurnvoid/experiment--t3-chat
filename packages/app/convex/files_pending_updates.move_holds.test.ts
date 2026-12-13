@@ -2,7 +2,13 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api.js";
 import type { Doc, Id } from "./_generated/dataModel.js";
 import { files_MOVE_WAIT_CODE, type files_PendingParent } from "../shared/files.ts";
-import { test_convex, test_finish_transfer_run, test_mocks_fill_db_with, test_run_with_flush } from "./setup.test.ts";
+import {
+	test_convex,
+	test_finish_transfer_run,
+	test_mocks_fill_db_with,
+	test_run_with_flush,
+	test_restrict_old_file,
+} from "./setup.test.ts";
 import {
 	mock_pending_updates_storage,
 	read_file_markdown_from_yjs,
@@ -619,9 +625,9 @@ test.each(["full", "structural", "content"] as const)(
 		const f = await fixture();
 		if (kind === "structural") expect((await f.move({ kind: "saved", id: f.otherId }))._nay).toBeUndefined();
 		else expect((await f.edit())._nay).toBeUndefined();
-		expect(
-			await f.mover.mutation(api.files_sharing.restrict_node, { membershipId: f.db.membershipId, nodeId: f.nodeId }),
-		).toEqual({ _yay: null });
+		expect(await test_restrict_old_file(f.mover, { membershipId: f.db.membershipId, nodeId: f.nodeId })).toEqual({
+			_yay: null,
+		});
 		expect(
 			await f.editor.query(api.files_pending_target.get_file_pending_target, {
 				membershipId: f.membership._id,

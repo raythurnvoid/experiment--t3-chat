@@ -324,6 +324,14 @@
 		color: var(--color-green-10);
 	}
 
+	/* Shown before approving a move, next to the row's Accept and above Accept all. */
+	.FileEditorSidebarPending-move-note {
+		margin: 4px 8px 8px;
+
+		font-size: 0.9375rem;
+		color: var(--color-fg-08);
+	}
+
 	.FileEditorSidebarPending-item-caption {
 		display: block;
 		min-width: 0;

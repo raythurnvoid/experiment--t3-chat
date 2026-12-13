@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { api, internal } from "./_generated/api.js";
+import { internal } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
+import { test_restrict_old_file } from "./setup.test.ts";
 import {
 	mock_media_storage,
 	create_media,
@@ -70,7 +71,7 @@ describe("copy_transfer_file media", () => {
 		).toEqual({ _yay: { offset: 3, isDone: false } });
 		const pendingVersions = await f.t.run((ctx) => ctx.db.query("files_pending_review_versions").collect());
 		expect(
-			await f.asOwner.mutation(api.files_sharing.restrict_node, {
+			await test_restrict_old_file(f.asOwner, {
 				membershipId: f.owner.membershipId,
 				nodeId: f.media.target.id as Id<"files_nodes">,
 			}),

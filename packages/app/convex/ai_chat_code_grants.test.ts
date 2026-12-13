@@ -12,6 +12,7 @@ import {
 	test_mocks_fill_db_with,
 	test_run_with_flush,
 	test_save_file_pending_update,
+	test_restrict_old_file,
 } from "./setup.test.ts";
 import { crypto_sha256_hex } from "../server/crypto-utils.ts";
 
@@ -276,7 +277,7 @@ describe("two-root code grants", () => {
 		const nodeId = await f.file({ workspace: "current", textContent: "hidden content" });
 		expect(
 			(
-				await f.asOwner.mutation(api.files_sharing.restrict_node, {
+				await test_restrict_old_file(f.asOwner, {
 					membershipId: f.owner.membershipId,
 					nodeId,
 				})

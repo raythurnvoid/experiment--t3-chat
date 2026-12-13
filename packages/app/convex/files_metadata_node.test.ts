@@ -12,7 +12,7 @@ import {
 	prepare_agent_replacement,
 	start_agent_copy,
 } from "./files_nodes_content.setup.test.ts";
-import { test_create_saved_text_file, test_meta_search } from "./setup.test.ts";
+import { test_create_saved_text_file, test_meta_search, test_restrict_old_file } from "./setup.test.ts";
 import { files_metadata_stringify_entries_yaml } from "../shared/files-metadata.ts";
 import { files_u8_to_array_buffer } from "../shared/files.ts";
 import { files_yjs_doc_update_from_text } from "../shared/files-tiptap.ts";
@@ -324,7 +324,7 @@ describe("full metadata reads", () => {
 		const asViewer = fixture.t.withIdentity({ issuer: "https://clerk.test", external_id: viewer.userId });
 		expect(
 			(
-				await fixture.asUser.mutation(api.files_sharing.restrict_node, {
+				await test_restrict_old_file(fixture.asUser, {
 					membershipId: fixture.db.membershipId,
 					nodeId: fixture.nodeId,
 				})
@@ -571,7 +571,7 @@ describe("full metadata reads", () => {
 		expect((await test_meta_search(fixture.t, { ...metadataArgs, userId: fixture.db.userId })).items).toEqual([]);
 		expect(
 			(
-				await fixture.asUser.mutation(api.files_sharing.restrict_node, {
+				await test_restrict_old_file(fixture.asUser, {
 					membershipId: fixture.db.membershipId,
 					nodeId: fixture.nodeId,
 				})
@@ -644,7 +644,7 @@ describe("full metadata reads", () => {
 		const asViewer = fixture.t.withIdentity({ issuer: "https://clerk.test", external_id: viewer.userId });
 		expect(
 			(
-				await fixture.asUser.mutation(api.files_sharing.restrict_node, {
+				await test_restrict_old_file(fixture.asUser, {
 					membershipId: fixture.db.membershipId,
 					nodeId: fixture.nodeId,
 				})

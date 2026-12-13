@@ -23,7 +23,7 @@ import {
 	file_editor_get_size_error_message,
 	file_editor_get_size_status_message,
 } from "@/lib/file-editor.ts";
-import type { files_PresenceStore } from "@/lib/files.ts";
+import { files_PENDING_MOVE_ACCESS_NOTE, type files_PresenceStore } from "@/lib/files.ts";
 import {
 	app_convex,
 	app_convex_api,
@@ -787,7 +787,8 @@ type FileEditorDiff_ClassNames =
 	| "FileEditorDiff-editor"
 	| "FileEditorDiff-refusal"
 	| "FileEditorDiff-stale"
-	| "FileEditorDiff-saved-draft";
+	| "FileEditorDiff-saved-draft"
+	| "FileEditorDiff-move-note";
 
 type FileEditorDiff_CssVars = {
 	"--FileEditorDiff-anchor-name": string;
@@ -2473,6 +2474,12 @@ const FileEditorDiffInner = memo(function FileEditorDiffInner(props: FileEditorD
 								? "Loading the updated proposal…"
 								: null}
 				</p>
+				{/* Save on a saved file approves its pending move too, so say what a move can change first. */}
+				{target.kind === "saved" && pendingUpdate?.pendingMove ? (
+					<p className={"FileEditorDiff-move-note" satisfies FileEditorDiff_ClassNames}>
+						{files_PENDING_MOVE_ACCESS_NOTE}
+					</p>
+				) : null}
 				{savedLocalDraft && (
 					<div className={"FileEditorDiff-saved-draft" satisfies FileEditorDiff_ClassNames}>
 						<p role="status">Your unsaved text was kept here while the proposal changed.</p>

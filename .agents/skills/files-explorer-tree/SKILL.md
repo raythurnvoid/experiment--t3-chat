@@ -863,6 +863,15 @@ and `find` also keep raw name order.
   and blocks another start while this member has an active run in the workspace. Run progress
   comes from `get` and `list_current`. Tree changes come from the live `list_tree_children` pages
   of the open folders.
+- Every manual move asks first: a drag, a Paste after Cut, and a rename to a path with `/` open the
+  "Move items?" box (`FilesMoveConfirmModal` in `files-clipboard.tsx`). It says that direct
+  invitations and a file's own restriction stay, that other people may gain or lose access, and that
+  public links end. Nothing starts before Move. Cancel or Escape keeps the Cut. While the box is
+  open, `isPasting` is true, so a second Paste or drag waits. A double click on Move starts one
+  move. Copy never asks. Before it starts, Move checks again that the membership, the busy state
+  and, for a Cut, the clipboard are the same; a changed Cut says "The cut items changed. Cut them
+  again, then paste." A path rename runs its checks again with the current tree. Decided 2026-12-13
+  (sharing release 1).
 - A Paste or drag Move shows a toast while it runs, `Moving 2 items…`, then its result. The
   progress dialog opens by itself only when the run needs a name conflict choice. View in the
   toast and the Activity card open it at any time (activities skill, "Job toasts").

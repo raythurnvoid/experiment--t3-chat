@@ -21,6 +21,7 @@ import {
 	test_finish_saved_scope_jobs,
 	test_mocks_fill_db_with,
 	test_run_with_flush,
+	test_restrict_old_file,
 } from "./setup.test.ts";
 import { crypto_sha256_hex } from "../server/crypto-utils.ts";
 import { files_ROOT_ID, files_u8_to_array_buffer } from "../server/files.ts";
@@ -2999,7 +3000,7 @@ describe("files/query", () => {
 			{ path: "listings/b-secret.md", metadata: [{ key: "status", value: "open" }] },
 			{ path: "listings/c.md", metadata: [{ key: "status", value: "open" }] },
 		]);
-		const restricted = await fixture.asOwner.mutation(api.files_sharing.restrict_node, {
+		const restricted = await test_restrict_old_file(fixture.asOwner, {
 			membershipId: fixture.membership.membershipId,
 			nodeId: secretId!,
 		});

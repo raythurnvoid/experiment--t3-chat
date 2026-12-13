@@ -34,6 +34,14 @@
 			padding: var(--FileEditorDiff-status-top-padding) 16px 8px;
 		}
 	}
+	/* Shown while Save would also approve a pending move. */
+	.FileEditorDiff-move-note {
+		margin: 0;
+		padding: 8px 16px;
+
+		font-size: 0.9375rem;
+		color: var(--color-fg-08);
+	}
 	.FileEditorDiff-saved-draft {
 		padding: 8px 16px;
 		display: flex;

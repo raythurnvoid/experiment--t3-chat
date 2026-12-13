@@ -13,6 +13,7 @@ import {
 	test_move_nodes,
 	test_max_chunks_markdown,
 	test_spy_handler,
+	test_restrict_old_file,
 } from "./setup.test.ts";
 import { search_saved_metadata_all, seed_billing_snapshot_for_user } from "./files_nodes.setup.test.ts";
 import { upsert_file_pending_update_public_for_test } from "./files_pending_updates.setup.test.ts";
@@ -1229,7 +1230,7 @@ test.each([false, true])("a restriction survives index publication and cleanup: 
 			generation: publishing.generation,
 		});
 	expect(
-		await f.asU.mutation(api.files_sharing.restrict_node, {
+		await test_restrict_old_file(f.asU, {
 			membershipId: f.db.membershipId,
 			nodeId: f.nodeId,
 		}),

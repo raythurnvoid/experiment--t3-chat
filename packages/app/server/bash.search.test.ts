@@ -6,7 +6,12 @@ import * as files_metadata from "../convex/files_metadata.ts";
 import { api, internal } from "../convex/_generated/api.js";
 import type { ai_chat_files_patch_thread_tmp_files_Args } from "../convex/ai_chat_files.ts";
 import { access_control_db_ensure_role_assignment } from "../convex/access_control.ts";
-import { test_convex, test_finish_file_index, test_mocks_fill_db_with } from "../convex/setup.test.ts";
+import {
+	test_convex,
+	test_finish_file_index,
+	test_mocks_fill_db_with,
+	test_restrict_old_file,
+} from "../convex/setup.test.ts";
 import { bash_COMMAND_EXIT_USAGE, bash_READ_INLINE_MAX_BYTES, bash_shell_arg_quote } from "./bash-utils.ts";
 import { ai_chat_tool_create_set_file_metadata } from "./server-ai-tools.ts";
 import {
@@ -2850,7 +2855,7 @@ describe("recursive reads stop at a locked folder", () => {
 		const { runner, owner, asOwner, seeded } = await seed_locked_docs();
 		expect(
 			(
-				await asOwner.mutation(api.files_sharing.restrict_node, {
+				await test_restrict_old_file(asOwner, {
 					membershipId: seeded.membershipId,
 					nodeId: await get_seeded_node_id(owner, "/reports/summary.md"),
 				})

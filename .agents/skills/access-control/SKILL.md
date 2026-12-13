@@ -1278,6 +1278,15 @@ doors live in `convex/files_sharing_db.ts`. See "Public file links" below.
 
 The model:
 
+- **Only folders start a restriction.** `restrict_node` and `set_node_workspace_view(true)` refuse a
+  file before any write: "Only folders can have their own access limits. Move the file to a private
+  folder." and "You can no longer turn on workspace view for one file. Share it with people or roles
+  instead." A file with its own restriction drops out of filtered folder lists, so no new ones are
+  made. `get_node_share_state` answers `canRestrict: false` for every file.
+
+  Old private files from before keep their list and still work. They can turn workspace view off
+  and drop the restriction, and a repeat restrict answers yes, but they cannot get either back.
+  Added people on a plain file are still allowed. Decided 2026-12-13 (sharing release 1).
 - A node is restricted exactly when `restrictedScopeNodeId === _id`. Everything under it points at
   the same id. `restrict_node` and `unrestrict_node` refuse an item in Trash (see
   [Trash and Restore](../files-read-only/SKILL.md#trash-and-restore)). They set the node's own scope
@@ -1340,6 +1349,8 @@ no id field, and only `content.read`. Decided 2026-10-27.
 - **Users only.** Service accounts and personal plugin pairs get nothing from this grant.
   A person can select a readable item in **My file permissions** for a personal plugin.
   The extended chain (added people) and the public-link checks never read this grant.
+- **Only folders turn it on.** A file cannot, because that would restrict the file (see "Only
+  folders start a restriction" above). An old private file can still turn it off.
 - **Only where the workspace has access above.** `set_node_workspace_view` turns it on only when
   the item's parent area is open, or is a restricted folder that has this grant too. Inside any
   other restricted folder it refuses: it would open the item past that folder's list, and members
@@ -1467,6 +1478,10 @@ inside it. Everybody who had access before keeps it: added people only add acces
   change, and a change that runs at once closes any other open box. Inside a plugin folder General access is plain text with the note "<plugin> decides who
   can open this folder.", and a caller without edit cannot restrict (note "You need Can edit here to
   restrict this.").
+- Files. A file that follows its folder shows General access as plain text, with the note "To limit
+  who can open this file, move it to a private folder. Check who already has access first." An old
+  private file keeps the select, without "can view" unless it is on. Turning "can view" off asks
+  first ("Turn off workspace view?"), and removing the restriction says it cannot be put back.
 - History: one-time migrations moved every old file grant onto a scope root. A
   grant on an open item made it an extended root; a grant on a plain item inside a restricted folder
   gave nothing (a dormant grant) and was deleted; a `manage` grant on an extended root was lowered to
@@ -1820,7 +1835,7 @@ not change. New nodes start not public, copies included. Writers: `files_nodes_d
 `files_nodes_db_restore_node`. So:
 
 - Restricting or unrestricting a folder clears the flag of every file inside when its job writes
-  that file. Restricting a file clears its own flag.
+  that file. Unrestricting an old private file clears its own flag (a file can no longer be restricted).
 - A Move keeps the flag only when the area stays the same.
 - Restore uses the same rule. Restore to the same place, or into the same area, keeps the flag.
 - Ending a link changes no public flag. The flag belongs to the file, not to a link, so other linked

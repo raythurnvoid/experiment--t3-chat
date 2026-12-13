@@ -20,6 +20,7 @@ import {
 	test_mocks_fill_db_with,
 	test_push_empty_yjs_update,
 	test_run_with_flush,
+	test_restrict_old_file,
 } from "./setup.test.ts";
 import {
 	plugins_REVIEW_POLICY_VERSION,
@@ -10012,7 +10013,7 @@ describe("plugins metadata file doors", () => {
 			} else {
 				const member = await seed_file_member(t, fixture);
 				expect(
-					await fixture.asOwner.mutation(api.files_sharing.restrict_node, {
+					await test_restrict_old_file(fixture.asOwner, {
 						membershipId: fixture.membership.membershipId,
 						nodeId: blocked._id,
 					}),

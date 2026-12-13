@@ -60,6 +60,11 @@ const FilesClipboardContext = createContext<{
 	clearClipboard: () => void;
 	paste: (targetParentId: app_convex_Doc<"files_nodes">["parentId"]) => void;
 	move: (sourceIds: app_convex_Id<"files_nodes">[], targetParentId: app_convex_Doc<"files_nodes">["parentId"]) => void;
+	/**
+	 * Ask "Move items?" first, then call `onConfirm` when the person picks Move. A rename to another folder
+	 * uses it too. `onConfirm` must check its own state again, because it can change while the box is open.
+	 */
+	confirmMove: (onConfirm: () => void) => void;
 	openRun: (runId: app_convex_Id<"files_transfer_runs">) => void;
 	watchRun: (args: FilesWatchedRun) => void;
 } | null>(null);
@@ -115,6 +120,10 @@ const FilesClipboardProvider = Object.assign(
 			}[]
 		>([]);
 		const [watchedRuns, setWatchedRuns] = useState<FilesWatchedRun[]>([]);
+		// The open "Move items?" box. Only one can be open, so a second Move start is refused. The ref holds
+		// the answer, so a double click on Move runs it once.
+		const [isMoveConfirmOpen, setIsMoveConfirmOpen] = useState(false);
+		const moveConfirmRef = useRef<(() => void) | null>(null);
 		const startPendingRef = useRef(false);
 		const mountedRef = useRef(true);
 		const startRequestRef = useRef<{
@@ -129,13 +138,15 @@ const FilesClipboardProvider = Object.assign(
 			storedMove?: FilesMoveIntake;
 		} | null>(null);
 		// A still-loading run list may hide an already-active run, so treat it as busy.
-		const isPasting =
+		const isTransferBusy =
 			isStarting ||
 			isRecovering ||
 			startError !== null ||
 			currentRuns === undefined ||
 			currentRuns.length > 0 ||
 			cutRuns.some((item) => !item.finished && item.revision === clipboard?.revision);
+		// An open "Move items?" box counts as busy too, so Paste, Escape and a second drag wait for its answer.
+		const isPasting = isTransferBusy || isMoveConfirmOpen;
 
 		useEffect(() => {
 			mountedRef.current = true;
@@ -441,14 +452,79 @@ const FilesClipboardProvider = Object.assign(
 
 		useEffect(() => recoverMove(), [recoverMove]);
 
+		const confirmMove = useFn((onConfirm: () => void) => {
+			if (moveConfirmRef.current) return;
+			moveConfirmRef.current = onConfirm;
+			setIsMoveConfirmOpen(true);
+		});
+
+		const answerMoveConfirm = useFn((confirmed: boolean) => {
+			const onConfirm = moveConfirmRef.current;
+			moveConfirmRef.current = null;
+			setIsMoveConfirmOpen(false);
+			if (confirmed) onConfirm?.();
+		});
+
+		/**
+		 * Start a Move the person confirmed. The box can stay open for a while, so check again that nothing
+		 * else started and that a Cut is still the same one. Never send a selection that changed.
+		 */
+		const startConfirmedMove = useFn(
+			(args: {
+				membershipId: app_convex_Id<"organizations_workspaces_users">;
+				sourceIds: app_convex_Id<"files_nodes">[];
+				revision: string | null;
+				targetParentId: app_convex_Doc<"files_nodes">["parentId"];
+			}) => {
+				if (
+					args.membershipId !== membershipId ||
+					isTransferBusy ||
+					startPendingRef.current ||
+					startRequestRef.current
+				) {
+					toast.error("Wait for the current file operation to finish.");
+					return;
+				}
+				if (
+					args.revision !== null &&
+					(clipboard?.mode !== "cut" ||
+						clipboard.revision !== args.revision ||
+						clipboard.sourceIds.length !== args.sourceIds.length)
+				) {
+					toast.error("The cut items changed. Cut them again, then paste.");
+					return;
+				}
+				startRequestRef.current = {
+					requestId: crypto.randomUUID(),
+					kind: "move",
+					sourceIds: args.sourceIds,
+					sourceCount: args.sourceIds.length,
+					revision: args.revision,
+					targetParentId: args.targetParentId,
+				};
+				sendPaste();
+			},
+		);
+
 		const paste = useFn((targetParentId: app_convex_Doc<"files_nodes">["parentId"]) => {
 			if (!clipboard || isPasting || startPendingRef.current || startRequestRef.current) return;
+			// A Move can change who has access and end public links, so it asks first. A Copy does not.
+			if (clipboard.mode === "cut") {
+				const selection = {
+					membershipId,
+					sourceIds: clipboard.sourceIds,
+					revision: clipboard.revision,
+					targetParentId,
+				};
+				confirmMove(() => startConfirmedMove(selection));
+				return;
+			}
 			startRequestRef.current = {
 				requestId: crypto.randomUUID(),
-				kind: clipboard.mode === "cut" ? "move" : "copy",
+				kind: "copy",
 				sourceIds: clipboard.sourceIds,
 				sourceCount: clipboard.sourceIds.length,
-				revision: clipboard.mode === "cut" ? clipboard.revision : null,
+				revision: null,
 				targetParentId,
 			};
 			sendPaste();
@@ -461,16 +537,8 @@ const FilesClipboardProvider = Object.assign(
 					toast.error("Wait for the current file operation to finish.");
 					return;
 				}
-				const selection = [...new Set(sourceIds)];
-				startRequestRef.current = {
-					requestId: crypto.randomUUID(),
-					kind: "move",
-					sourceIds: selection,
-					sourceCount: selection.length,
-					revision: null,
-					targetParentId,
-				};
-				sendPaste();
+				const selection = { membershipId, sourceIds: [...new Set(sourceIds)], revision: null, targetParentId };
+				confirmMove(() => startConfirmedMove(selection));
 			},
 		);
 
@@ -528,11 +596,17 @@ const FilesClipboardProvider = Object.assign(
 					clearClipboard,
 					paste,
 					move,
+					confirmMove,
 					openRun,
 					watchRun,
 				}}
 			>
 				{children}
+				<FilesMoveConfirmModal
+					open={isMoveConfirmOpen}
+					onCancel={() => answerMoveConfirm(false)}
+					onConfirm={() => answerMoveConfirm(true)}
+				/>
 				{watchedRuns.map((item) => (
 					<ActivityJobToast
 						key={item.runId}
@@ -720,6 +794,58 @@ function useFilesClipboardHotkeys(args: {
 	});
 }
 // #endregion provider
+
+// #region move confirm
+type FilesMoveConfirmModal_ClassNames = "FilesMoveConfirmModal" | "FilesMoveConfirmModal-text";
+
+type FilesMoveConfirmModal_Props = {
+	open: boolean;
+	onCancel: () => void;
+	onConfirm: () => void;
+};
+
+/**
+ * Asked before every manual Move. A Move keeps direct invitations and a file's own restriction, but the
+ * new folder can give or take access, and public links end. The text is the same for everybody, so it
+ * reads no access list and tells nothing about who has access.
+ */
+const FilesMoveConfirmModal = memo(function FilesMoveConfirmModal(props: FilesMoveConfirmModal_Props) {
+	const { open, onCancel, onConfirm } = props;
+
+	return (
+		<MyModal
+			open={open}
+			setOpen={(nextOpen) => {
+				if (!nextOpen) onCancel();
+			}}
+		>
+			<MyModalPopover className={"FilesMoveConfirmModal" satisfies FilesMoveConfirmModal_ClassNames} unmountOnHide>
+				<MyModalHeader>
+					<MyModalHeading>Move items?</MyModalHeading>
+					<MyModalDescription>Moving changes the path.</MyModalDescription>
+				</MyModalHeader>
+				<MyModalScrollableArea>
+					<p className={"FilesMoveConfirmModal-text" satisfies FilesMoveConfirmModal_ClassNames}>
+						Direct invitations and a file’s own restrictions stay. Everyone in the workspace may still be able to view
+						the file. Other people may gain or lose access.
+					</p>
+					<p className={"FilesMoveConfirmModal-text" satisfies FilesMoveConfirmModal_ClassNames}>
+						Moving a file to another folder ends its public link. Moving a folder ends public links inside it. Check
+						your plugin approvals.
+					</p>
+				</MyModalScrollableArea>
+				<MyModalFooter>
+					<MyButton variant="ghost" onClick={onCancel}>
+						Cancel
+					</MyButton>
+					<MyButton onClick={onConfirm}>Move</MyButton>
+				</MyModalFooter>
+				<MyModalCloseTrigger />
+			</MyModalPopover>
+		</MyModal>
+	);
+});
+// #endregion move confirm
 
 // #region menu items
 export const FilesClipboardMenuItems = memo(function FilesClipboardMenuItems(props: {

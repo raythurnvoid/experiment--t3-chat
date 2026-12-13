@@ -10,6 +10,7 @@ import {
 	test_convex,
 	test_create_saved_text_file,
 	test_mocks_fill_db_with,
+	test_restrict_old_file,
 } from "./setup.test.ts";
 import type { Id } from "./_generated/dataModel.js";
 import { quotas_db_ensure } from "./quotas.ts";
@@ -650,9 +651,7 @@ describe("get_file_read_source", () => {
 			saved._yay.target,
 		);
 
-		expect(
-			(await asOwner.mutation(api.files_sharing.restrict_node, { membershipId: scope.membershipId, nodeId }))._nay,
-		).toBeUndefined();
+		expect((await test_restrict_old_file(asOwner, { membershipId: scope.membershipId, nodeId }))._nay).toBeUndefined();
 		expect((await t.query(internal.files_nodes_content.get_file_read_source, memberRead))._nay).toBeDefined();
 		expect(
 			(
@@ -993,7 +992,7 @@ describe("fill_browser_chooser_from_files", () => {
 		const t = test_convex();
 		const { owner, first, second } = await seed_chooser_files(t);
 		const member = await add_workspace_member({ t, owner, role: "member", plan: "Pro" });
-		const restricted = await authed(t, owner.userId).mutation(api.files_sharing.restrict_node, {
+		const restricted = await test_restrict_old_file(authed(t, owner.userId), {
 			membershipId: owner.membershipId,
 			nodeId: second,
 		});

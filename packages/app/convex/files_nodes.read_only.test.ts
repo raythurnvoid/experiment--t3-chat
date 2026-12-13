@@ -25,6 +25,7 @@ import {
 	test_mocks_fill_db_with,
 	test_run_with_flush,
 	test_finish_archive_jobs,
+	test_restrict_old_file,
 } from "./setup.test.ts";
 import {
 	files_node_has_editable_yjs_state,
@@ -1584,9 +1585,9 @@ describe("get_visible_target_by_path", () => {
 		const { t, db, asOwner, folder, file, by_path } = await seed_paths();
 		const a = await folder("/a");
 		const secretId = await file(a, "/a", "secret.md");
-		expect(
-			await asOwner.mutation(api.files_sharing.restrict_node, { membershipId: db.membershipId, nodeId: secretId }),
-		).toEqual({ _yay: null });
+		expect(await test_restrict_old_file(asOwner, { membershipId: db.membershipId, nodeId: secretId })).toEqual({
+			_yay: null,
+		});
 		const member = await t.run(async (ctx) => {
 			const userId = await ctx.db.insert("users", { clerkUserId: "clerk_path_member" });
 			const membershipId = await ctx.db.insert("organizations_workspaces_users", {

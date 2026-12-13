@@ -15,6 +15,7 @@ import {
 	test_move_nodes,
 	test_progress_guard,
 	test_spy_handler,
+	test_restrict_old_file,
 } from "./setup.test.ts";
 import { create_fixture, create_folder, mock_move_scale_storage } from "./files_move_scale.setup.test.ts";
 import { files_saved_placement_db_get_view } from "../server/files-saved-placement.ts";
@@ -592,7 +593,7 @@ describe("Move unchanged plain chunks", () => {
 			const move = await start_move(f, f.nodeId);
 			await drive_to(f, move, phase);
 			expect(
-				await f.asUser.mutation(api.files_sharing.restrict_node, {
+				await test_restrict_old_file(f.asUser, {
 					membershipId: f.db.membershipId,
 					nodeId: f.nodeId,
 				}),

@@ -6,7 +6,7 @@ import { createCommandContext, InMemoryFs } from "just-bash/browser";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { encodeStateAsUpdate } from "yjs";
 import { api, internal } from "./_generated/api.js";
-import { test_convex, test_create_saved_text_file } from "./setup.test.ts";
+import { test_convex, test_create_saved_text_file, test_restrict_old_file } from "./setup.test.ts";
 import type { Id } from "./_generated/dataModel.js";
 import { files_yjs_doc_create_from_text } from "../shared/files-tiptap.ts";
 import { files_u8_to_array_buffer } from "../server/files.ts";
@@ -500,7 +500,7 @@ describe("start_browser", () => {
 
 			expect(
 				(
-					await asOwner.mutation(api.files_sharing.restrict_node, {
+					await test_restrict_old_file(asOwner, {
 						membershipId: fixture.membershipId,
 						nodeId: fixture.nodeId,
 					})

@@ -4,7 +4,7 @@ import type { Id } from "./_generated/dataModel.js";
 import { r2_server_side_copy } from "./r2_client.ts";
 import { files_media_dependencies_db_create, files_media_dependencies_db_seal } from "./files_media_dependencies.ts";
 import { files_media_validation_db_capture_versions } from "./files_media_validation.ts";
-import { test_create_saved_text_file, test_finish_saved_scope_jobs } from "./setup.test.ts";
+import { test_create_saved_text_file, test_finish_saved_scope_jobs, test_restrict_old_file } from "./setup.test.ts";
 import { crypto_sha256_hex } from "../server/crypto-utils.ts";
 import { files_media_build_file_src, files_media_build_private_src } from "../shared/files-media.ts";
 import { start_agent_transfer, start_transfer } from "./files_transfer.setup.test.ts";
@@ -107,7 +107,7 @@ describe("same-workspace document Copy", () => {
 			});
 			if (fault === "hidden") {
 				expect(
-					await f.asOwner.mutation(api.files_sharing.restrict_node, {
+					await test_restrict_old_file(f.asOwner, {
 						membershipId: f.owner.membershipId,
 						nodeId: mediaId!,
 					}),
@@ -362,7 +362,7 @@ describe("same-workspace document Copy", () => {
 		const saved = await save_proposal({ f, workspace: "current", target: media });
 		if (saved._nay || saved._yay.target.kind !== "saved") throw new Error("Expected saved media");
 		expect(
-			await f.asOwner.mutation(api.files_sharing.restrict_node, {
+			await test_restrict_old_file(f.asOwner, {
 				membershipId: f.owner.membershipId,
 				nodeId: saved._yay.target.id,
 			}),

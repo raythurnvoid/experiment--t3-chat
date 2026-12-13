@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, expectTypeOf, test, vi } from 
 
 import { api, components, internal } from "./_generated/api.js";
 import type { Doc, Id } from "./_generated/dataModel.js";
-import { test_convex, test_mocks_fill_db_with } from "./setup.test.ts";
+import { test_convex, test_mocks_fill_db_with, test_restrict_old_file } from "./setup.test.ts";
 import { activities_db_finish, activities_db_start } from "./activities_db.ts";
 import { plugins_schedules_db_cancel, plugins_scheduled_runs_workpool } from "./plugins_schedules_db.ts";
 import {
@@ -1709,7 +1709,7 @@ describe("list_run_history", () => {
 			file: { name: "private.png", path: "/private.png", size: 1_024 },
 		});
 		expect(
-			await f.asOwner.mutation(api.files_sharing.restrict_node, {
+			await test_restrict_old_file(f.asOwner, {
 				membershipId: f.owner.membershipId,
 				nodeId: upload._yay.nodeId,
 			}),

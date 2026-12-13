@@ -14,6 +14,7 @@ import {
 	test_mocks,
 	test_mocks_fill_db_with,
 	test_run_with_flush,
+	test_restrict_old_file,
 } from "./setup.test.ts";
 import { files_sort_text_key } from "../shared/files-sort.ts";
 import {
@@ -233,8 +234,7 @@ describe("list_folder_fields", () => {
 		await child({ name: "public.md", entries: [{ key: "public", value: true }] });
 		const hidden = await child({ name: "hidden.md", entries: [{ key: "hidden", value: "secret" }] });
 		expect(
-			(await asOwner.mutation(api.files_sharing.restrict_node, { membershipId: scope.membershipId, nodeId: hidden }))
-				._nay,
+			(await test_restrict_old_file(asOwner, { membershipId: scope.membershipId, nodeId: hidden }))._nay,
 		).toBeUndefined();
 		const read = async (
 			asWho: typeof asOwner,
@@ -512,7 +512,7 @@ describe("get_field_values", () => {
 	test("returns null for a hidden target, grants access, then removes it on revocation", async () => {
 		const { scope, asOwner, viewer, asViewer, child } = await fixture();
 		const nodeId = await child({ name: "hidden.md", entries: [{ key: "status", value: "secret" }] });
-		await asOwner.mutation(api.files_sharing.restrict_node, { membershipId: scope.membershipId, nodeId });
+		await test_restrict_old_file(asOwner, { membershipId: scope.membershipId, nodeId });
 		const args = {
 			membershipId: viewer.membershipId,
 			target: { kind: "saved" as const, id: nodeId },

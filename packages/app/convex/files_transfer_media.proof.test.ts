@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { getFunctionName } from "convex/server";
 import { api, internal } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
-import { test_spy_handler } from "./setup.test.ts";
+import { test_spy_handler, test_restrict_old_file } from "./setup.test.ts";
 import { copy_transfer_file } from "./files_nodes_content.ts";
 import {
 	mock_media_storage,
@@ -179,7 +179,7 @@ describe("copy_transfer_file media", () => {
 			}),
 		).toEqual({ _yay: { offset: 1, isDone: true } });
 		expect(
-			await f.asOwner.mutation(api.files_sharing.restrict_node, {
+			await test_restrict_old_file(f.asOwner, {
 				membershipId: f.owner.membershipId,
 				nodeId: f.media.target.id as Id<"files_nodes">,
 			}),
@@ -217,7 +217,7 @@ describe("copy_transfer_file media", () => {
 					) {
 						const changed =
 							change === "revoked"
-								? await f.asOwner.mutation(api.files_sharing.restrict_node, {
+								? await test_restrict_old_file(f.asOwner, {
 										membershipId: f.owner.membershipId,
 										nodeId: f.media.target.id as Id<"files_nodes">,
 									})

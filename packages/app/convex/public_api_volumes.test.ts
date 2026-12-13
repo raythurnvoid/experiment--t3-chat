@@ -11,6 +11,7 @@ import {
 	test_finish_file_index,
 	test_mocks_fill_db_with,
 	test_run_with_flush,
+	test_restrict_old_file,
 } from "./setup.test.ts";
 import { crypto_sha256_hex } from "../server/crypto-utils.ts";
 import { files_saved_content_collect, files_saved_content_db_text_chunks } from "../server/files-saved-content.ts";
@@ -1200,7 +1201,7 @@ describe("scheduled Files response authority", () => {
 			).toEqual({ _yay: null });
 		}
 		expect(
-			await f.asOwner.mutation(api.files_sharing.restrict_node, {
+			await test_restrict_old_file(f.asOwner, {
 				membershipId: f.owner.membershipId,
 				nodeId: file.nodeId,
 			}),
@@ -1324,7 +1325,7 @@ describe("scheduled Files response authority", () => {
 		if (kind === "list") {
 			// Root consent allows the list, but this restricted file still needs its own consent.
 			expect(
-				await f.asOwner.mutation(api.files_sharing.restrict_node, {
+				await test_restrict_old_file(f.asOwner, {
 					membershipId: f.owner.membershipId,
 					nodeId: file.nodeId,
 				}),

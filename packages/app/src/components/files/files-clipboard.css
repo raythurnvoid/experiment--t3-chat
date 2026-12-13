@@ -1,4 +1,14 @@
 @layer components {
+	/* #region move confirm */
+	.FilesMoveConfirmModal {
+		width: min(480px, calc(100vw - 32px));
+	}
+
+	.FilesMoveConfirmModal-text {
+		margin-block: 0 12px;
+	}
+	/* #endregion move confirm */
+
 	/* #region run modal */
 	.FilesTransferRunModal {
 		width: min(560px, calc(100vw - 32px));

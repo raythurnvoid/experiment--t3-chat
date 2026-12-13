@@ -5,6 +5,7 @@ import {
 	test_create_saved_text_file,
 	test_finish_file_index,
 	test_move_nodes,
+	test_restrict_old_file,
 	test_run_with_flush,
 	test_spy_handler,
 } from "./setup.test.ts";
@@ -1216,7 +1217,10 @@ test("an item everyone can view shows in a member's filtered table, and not in a
 			.filter((q) => q.eq(q.field("path"), "/v/x.md"))
 			.first(),
 	))!._id;
-	expect(await set_workspace_view(f, fileId, true)).toEqual({ _yay: null });
+	// New files cannot restrict themselves any more. Old private files from before can still exist.
+	expect(
+		await test_restrict_old_file(f.asOwner, { membershipId: f.db.membershipId, nodeId: fileId, workspaceView: true }),
+	).toEqual({ _yay: null });
 	// Write the metadata after the restrict: the field docs copy the node's flag.
 	await f.t.run(async (ctx) =>
 		files_metadata_db_write_entries(ctx, {
@@ -1316,4 +1320,112 @@ test("Everyone can view does not hand the caller a write level they never had", 
 	);
 	expect((await get_node(f, folderId)).restrictedScopeNodeId).toBeNull();
 	expect(await workspace_grants(f, folderId)).toEqual([]);
+});
+
+const FILE_RESTRICT_REFUSAL = "Only folders can have their own access limits. Move the file to a private folder.";
+const FILE_VIEW_REFUSAL =
+	"You can no longer turn on workspace view for one file. Share it with people or roles instead.";
+
+function file_at(f: Fixture, path: string) {
+	return f.t.run(
+		async (ctx) =>
+			(await ctx.db
+				.query("files_nodes")
+				.filter((q) => q.eq(q.field("path"), path))
+				.first())!._id,
+	);
+}
+
+async function restrict_as_owner(f: Fixture, nodeId: Id<"files_nodes">) {
+	await reset_rate_limits(f.t, [f.db.userId]);
+	return await f.asOwner.mutation(api.files_sharing.restrict_node, { membershipId: f.db.membershipId, nodeId });
+}
+
+test("a file cannot start its own restriction or workspace view, and the refusal writes nothing", async () => {
+	const f = await fixture();
+	await seed_folder(f, "/v");
+	const fileId = await file_at(f, "/v/x.md");
+
+	expect((await restrict_as_owner(f, fileId))._nay?.message).toBe(FILE_RESTRICT_REFUSAL);
+	expect((await set_workspace_view(f, fileId, true))._nay?.message).toBe(FILE_VIEW_REFUSAL);
+	expect((await get_node(f, fileId)).restrictedScopeNodeId).toBeNull();
+	expect(
+		await f.t.run((ctx) =>
+			ctx.db
+				.query("access_control_permission_grants")
+				.filter((q) => q.eq(q.field("resourceId"), fileId))
+				.collect(),
+		),
+	).toEqual([]);
+
+	const state = await f.asOwner.query(api.files_sharing.get_node_share_state, {
+		membershipId: f.db.membershipId,
+		nodeId: fileId,
+	});
+	expect(state?.canManage).toBe(true);
+	expect(state?.canRestrict).toBe(false);
+
+	// The permission check still answers first.
+	await set_member_permissions(f, ["content.read"]);
+	await reset_rate_limits(f.t, [f.memberId]);
+	const refused = await f.asMember.mutation(api.files_sharing.restrict_node, {
+		membershipId: f.memberMembershipId,
+		nodeId: fileId,
+	});
+	expect(refused._nay?.message).toBe("Permission denied");
+});
+
+test("an old private file can turn workspace view off and drop its restriction, but cannot get either back", async () => {
+	const f = await fixture();
+	await seed_folder(f, "/v");
+	const fileId = await file_at(f, "/v/x.md");
+	expect(
+		await test_restrict_old_file(f.asOwner, { membershipId: f.db.membershipId, nodeId: fileId, workspaceView: true }),
+	).toEqual({ _yay: null });
+	expect(await can(f, member(f), fileId)).toBe(true);
+
+	expect(await set_workspace_view(f, fileId, false)).toEqual({ _yay: null });
+	expect((await get_node(f, fileId)).restrictedScopeNodeId).toBe(fileId);
+	expect(await workspace_grants(f, fileId)).toEqual([]);
+	expect(await can(f, member(f), fileId)).toBe(false);
+	expect((await set_workspace_view(f, fileId, true))._nay?.message).toBe(FILE_VIEW_REFUSAL);
+
+	// It is still restricted, so a repeat answers yes, like a double click.
+	expect(await restrict_as_owner(f, fileId)).toEqual({ _yay: null });
+
+	await set_restricted(f, fileId, false);
+	await f.t.finishAllScheduledFunctions(vi.runAllTimers);
+	expect((await get_node(f, fileId)).restrictedScopeNodeId).toBeNull();
+	expect(await can(f, member(f), fileId)).toBe(true);
+	expect((await restrict_as_owner(f, fileId))._nay?.message).toBe(FILE_RESTRICT_REFUSAL);
+});
+
+test("an old file everyone can view keeps that and its direct invitations when it moves into a restricted folder", async () => {
+	const f = await fixture();
+	const { restrictedId } = await seed_restricted(f);
+	// `/r` already holds an `x.md`, so use another name.
+	const fileId = await test_create_saved_text_file(f.t, { membershipId: f.db.membershipId, path: "/v/y.md" });
+	expect(
+		await test_restrict_old_file(f.asOwner, { membershipId: f.db.membershipId, nodeId: fileId, workspaceView: true }),
+	).toEqual({ _yay: null });
+	expect((await share_with(f, fileId, "write"))._nay).toBeUndefined();
+
+	await reset_rate_limits(f.t, [f.db.userId]);
+	const moved = await test_move_nodes(f.t, f.asOwner, {
+		membershipId: f.db.membershipId,
+		itemIds: [fileId],
+		targetParentId: restrictedId,
+	});
+	expect(moved._nay).toBeUndefined();
+	await f.t.finishAllScheduledFunctions(vi.runAllTimers);
+
+	expect(await get_node(f, fileId)).toMatchObject({ treePath: "/r/y.md", restrictedScopeNodeId: fileId });
+	expect(await member_levels(f, fileId)).toEqual(["content.read", "content.write"]);
+	expect(await can(f, member(f), fileId, "content.write")).toBe(true);
+
+	// Without the invitation, workspace view alone still lets the member read it inside /r.
+	await unshare(f, fileId, { kind: "user", userId: f.memberId });
+	expect(await workspace_grants(f, fileId)).not.toEqual([]);
+	expect(await can(f, member(f), fileId)).toBe(true);
+	expect(await can(f, member(f), fileId, "content.write")).toBe(false);
 });

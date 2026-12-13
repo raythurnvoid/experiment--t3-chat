@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
-import { test_create_saved_text_file } from "./setup.test.ts";
+import { test_create_saved_text_file, test_restrict_old_file } from "./setup.test.ts";
 import type { access_control_Subject } from "./access_control.ts";
 import { files_db_get_path_access } from "../server/files.ts";
 import { fixture, mock_share_storage, reset_rate_limits, type Fixture } from "./files_share_links.setup.test.ts";
@@ -52,7 +52,11 @@ async function seed(f: Fixture) {
 test("a locked file answers locked, not missing", async () => {
 	const f = await fixture();
 	await seed(f);
-	await restrict(f, await node_at(f, "/open/a.md"));
+	const result = await test_restrict_old_file(f.asOwner, {
+		membershipId: f.db.membershipId,
+		nodeId: await node_at(f, "/open/a.md"),
+	});
+	expect(result._nay).toBeUndefined();
 
 	expect(await member_access(f, "/open/a.md")).toEqual({ status: "locked", name: "a.md" });
 });

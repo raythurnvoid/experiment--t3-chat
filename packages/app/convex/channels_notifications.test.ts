@@ -7,6 +7,7 @@ import {
 	test_mocks,
 	test_mocks_cancel_pending_home_file_seeds,
 	test_mocks_fill_db_with,
+	test_restrict_old_file,
 	test_run_with_flush,
 } from "./setup.test.ts";
 import {
@@ -707,9 +708,10 @@ describe("Messages access and identity", () => {
 		await settle(f);
 		const senderBefore = await summary(f, f.sender);
 		expect(await summary(f)).toMatchObject({ state: "delayed", mentionChannels: 1, unreadInbox: 1 });
-		const restricted = await f
-			.as(f.owner)
-			.mutation(api.files_sharing.restrict_node, { membershipId: f.owner.membershipId, nodeId: fileNodeId });
+		const restricted = await test_restrict_old_file(f.as(f.owner), {
+			membershipId: f.owner.membershipId,
+			nodeId: fileNodeId,
+		});
 		expect(restricted).toEqual({ _yay: null });
 		expect(await summary(f, f.sender), "other members keep their totals while one file is rechecked").toEqual(
 			senderBefore,

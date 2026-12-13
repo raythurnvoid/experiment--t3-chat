@@ -6,7 +6,13 @@ import type { Id } from "./_generated/dataModel.js";
 import { access_control_db_ensure_role_assignment } from "./access_control.ts";
 import { channels_db_purge_channel_batch } from "./files_purge_db.ts";
 import { r2_create_asset_key } from "./r2_assets.ts";
-import { test_convex, test_mocks, test_mocks_fill_db_with, test_run_with_flush } from "./setup.test.ts";
+import {
+	test_convex,
+	test_mocks,
+	test_mocks_fill_db_with,
+	test_run_with_flush,
+	test_restrict_old_file,
+} from "./setup.test.ts";
 
 // Fake timers keep the scheduled job rows, so the test sees every row the purge must delete.
 beforeEach(() => {
@@ -186,7 +192,7 @@ describe("channels_db_purge_channel_batch", () => {
 
 		// A sharing change on the file queues the channel's access job.
 		expect(
-			await as(f.owner).mutation(api.files_sharing.restrict_node, {
+			await test_restrict_old_file(as(f.owner), {
 				membershipId: f.owner.membershipId,
 				nodeId: fileNodeId!,
 			}),

@@ -16,6 +16,7 @@ import {
 	test_mocks_cancel_pending_home_file_seeds,
 	test_mocks_fill_db_with,
 	test_mocks,
+	test_restrict_old_file,
 } from "./setup.test.ts";
 import {
 	access_control_db_ensure_role_assignment,
@@ -11107,7 +11108,7 @@ describe("file sharing", () => {
 			});
 		});
 
-		const restricted = await fixture.asOwner.mutation(api.files_sharing.restrict_node, {
+		const restricted = await test_restrict_old_file(fixture.asOwner, {
 			membershipId: fixture.ownerMembershipId,
 			nodeId: noteId,
 		});
@@ -11293,7 +11294,7 @@ describe("file sharing", () => {
 			});
 		});
 
-		const restricted = await fixture.asOwner.mutation(api.files_sharing.restrict_node, {
+		const restricted = await test_restrict_old_file(fixture.asOwner, {
 			membershipId: fixture.ownerMembershipId,
 			nodeId: noteId,
 		});

@@ -5236,7 +5236,7 @@ export const FilesSidebar = memo(function FilesSidebar(props: FilesSidebar_Props
 	const convex = useConvex();
 	const { membershipId, organizationName, workspaceName } = AppTenantProvider.useContext();
 	const { openArchiveRun } = AppActivitiesProvider.useContext();
-	const { move, watchRun } = FilesClipboardProvider.useContext();
+	const { move, confirmMove, watchRun } = FilesClipboardProvider.useContext();
 
 	const [searchQuery, setSearchQuery] = useState(initialSearchQuery);
 	const [previousRouteQuery, setPreviousRouteQuery] = useState(initialSearchQuery);
@@ -6115,12 +6115,37 @@ export const FilesSidebar = memo(function FilesSidebar(props: FilesSidebar_Props
 	 */
 	const handleRename = useFn<NonNullable<Parameters<typeof useTree<FilesSidebarItem>>[0]["onRename"]>>(
 		(item, value) => {
+			renameItem(item, value, null);
+		},
+	);
+
+	/**
+	 * Rename an item. A name with folder segments moves it to another folder, so it asks "Move items?"
+	 * first. After the answer, it runs again with `confirmedMove`, so every check below sees the
+	 * current tree.
+	 */
+	const renameItem = useFn(
+		(
+			renamedItem: FilesSidebarTreeItem_Instance,
+			value: string,
+			/** The folder and workspace the person saw when they confirmed the move. */
+			confirmedMove: { parentId: string; membershipId: string } | null,
+		) => {
 			const trimmedValue = value.trim();
+			const itemId = renamedItem.getId();
+			// The box can stay open while the tree changes. Read the item again, and stop if it is gone or
+			// is no longer where the person saw it.
+			if (confirmedMove && (membershipId !== confirmedMove.membershipId || !treeItems?.itemById.has(itemId))) {
+				return;
+			}
+			const item = confirmedMove ? renamedItem.getTree().getItemInstance(itemId) : renamedItem;
 			const itemData = item.getItemData();
-			const itemId = item.getId();
 
 			if (!is_open_node(itemData)) {
 				console.error("[FilesSidebar.handleRename] item is not a node", { itemId, itemData });
+				return;
+			}
+			if (confirmedMove && itemData.parentId !== confirmedMove.parentId) {
 				return;
 			}
 			// Permission can change while rename mode is open, so recheck before starting the mutation.
@@ -6226,6 +6251,14 @@ export const FilesSidebar = memo(function FilesSidebar(props: FilesSidebar_Props
 			}
 
 			if (normalizedName === itemData.name) {
+				return;
+			}
+
+			// A path moves the item to another folder, so it asks first. The answer runs this again, and the
+			// checks above stop it when the item, its folder or the workspace changed meanwhile.
+			if (normalizedName.includes("/") && !confirmedMove) {
+				const seenMove = { parentId: itemData.parentId, membershipId };
+				confirmMove(() => renameItem(item, value, seenMove));
 				return;
 			}
 

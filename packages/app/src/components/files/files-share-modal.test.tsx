@@ -441,7 +441,7 @@ describe("FilesShareModal", () => {
 	});
 
 	test("General access says why it cannot restrict when the caller cannot", async () => {
-		mockShareState({ ...INSIDE_SHARE, canRestrict: false });
+		mockShareState({ ...INSIDE_SHARE, nodeKind: "folder", canRestrict: false });
 		renderModal();
 
 		expect(generalSection().textContent).toContain("You need Can edit here to restrict this.");
@@ -627,8 +627,8 @@ describe("FilesShareModal", () => {
 		expect(screen.getByText("Only people who can manage this can change access.")).toBeTruthy();
 	});
 
-	test("Everyone can view from the workspace asks only because the file's public link ends", async () => {
-		mockShareState({ ...FILE_SHARE, link: LINK });
+	test("Everyone can view from the workspace asks only because public links inside end", async () => {
+		mockShareState({ ...OPEN_SHARE, linksInside: true });
 		renderModal();
 		await chooseGeneral("Everyone in this workspace can view");
 
@@ -637,7 +637,7 @@ describe("FilesShareModal", () => {
 			'Change to "Everyone in this workspace can view"?',
 		);
 		expect(within(confirmBox).getByRole("alert").textContent).toBe(
-			"The public link turns off. Changing who can open this always turns it off. You can turn it on again after.",
+			"Any public links in this folder turn off. You can turn them on again after.",
 		);
 		expect(mutationMock).not.toHaveBeenCalled();
 
@@ -653,11 +653,65 @@ describe("FilesShareModal", () => {
 		mutationMock.mockClear();
 
 		// Without a link it goes at once.
-		mockShareState(FILE_SHARE);
+		mockShareState(OPEN_SHARE);
 		renderModal();
 		await chooseGeneral("Everyone in this workspace can view");
 		expect(document.querySelector("[data-share-confirm]")).toBeNull();
 		await waitFor(() => expect(mutationMock).toHaveBeenCalledTimes(1));
+	});
+
+	test("a file that follows its folder shows General access as text and says how to limit it", async () => {
+		for (const shareState of [FILE_SHARE, INSIDE_SHARE]) {
+			mockShareState({ ...shareState, canRestrict: false });
+			renderModal();
+			await waitForDialogFocus();
+
+			expect(screen.queryByRole("combobox", { name: "Who can open this" })).toBeNull();
+			expect(generalSection().textContent).toContain(
+				"To limit who can open this file, move it to a private folder. Check who already has access first.",
+			);
+			cleanup();
+		}
+	});
+
+	test("an old private file asks before it turns workspace view off or drops its restriction, and cannot turn view on", async () => {
+		const oldPrivateFile = {
+			...FILE_SHARE,
+			canRestrict: false,
+			scope: { nodeId: "node_1", name: "notes.md", path: "/notes.md", isSelf: true },
+			access: "restricted_root",
+		};
+		mockShareState({ ...oldPrivateFile, workspaceView: true });
+		renderModal();
+		await chooseGeneral("Only people added");
+
+		const viewBox = generalSection().querySelector('[data-share-confirm="workspace_view"]') as HTMLElement;
+		expect(within(viewBox).getByRole("heading").textContent).toBe("Turn off workspace view?");
+		expect(mutationMock).not.toHaveBeenCalled();
+		fireEvent.click(within(viewBox).getByRole("button", { name: "Turn off" }));
+		await waitFor(() =>
+			expect(mutationMock).toHaveBeenCalledWith("set_workspace_view", {
+				membershipId: "membership_1",
+				nodeId: "node_1",
+				enabled: false,
+			}),
+		);
+		cleanup();
+		mutationMock.mockClear();
+
+		mockShareState(oldPrivateFile);
+		renderModal();
+		await waitForDialogFocus();
+		fireEvent.click(screen.getByRole("combobox", { name: "Who can open this" }));
+		expect(await screen.findByRole("option", { name: "Everyone in this workspace" })).toBeTruthy();
+		expect(screen.queryByRole("option", { name: "Everyone in this workspace can view" })).toBeNull();
+		fireEvent.click(screen.getByRole("option", { name: "Everyone in this workspace" }));
+
+		const unrestrictBox = generalSection().querySelector('[data-share-confirm="unrestrict"]') as HTMLElement;
+		expect(within(unrestrictBox).getByRole("alert").textContent).toContain(
+			"If you remove this file’s restriction, you cannot put it back here.",
+		);
+		expect(mutationMock).not.toHaveBeenCalled();
 	});
 
 	test("Only people added on a view-only item turns the workspace grant off", async () => {
@@ -676,7 +730,7 @@ describe("FilesShareModal", () => {
 	});
 
 	test("Everyone can view is offered inside a restricted folder only when that folder has it on", async () => {
-		mockShareState(INSIDE_SHARE);
+		mockShareState({ ...INSIDE_SHARE, nodeKind: "folder" });
 		renderModal();
 		await waitForDialogFocus();
 		fireEvent.click(screen.getByRole("combobox", { name: "Who can open this" }));
