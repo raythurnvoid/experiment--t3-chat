@@ -978,6 +978,21 @@ describe("retire_restricted_file_finish", () => {
 			message: "new folder has a draft in it",
 		},
 		{
+			name: "a Move into the folder was drafted",
+			change: async (f, { folderId }) => {
+				const moved = await f.t.mutation(internal.files_pending_updates.upsert_file_pending_move_in_db, {
+					organizationId: f.db.organizationId,
+					workspaceId: f.db.workspaceId,
+					userId: f.db.userId,
+					target: { kind: "saved", id: f.nodeId },
+					destParent: { kind: "saved", id: folderId },
+					destName: "doc.md",
+				});
+				expect(moved._nay).toBeUndefined();
+			},
+			message: "new folder has a draft in it",
+		},
+		{
 			name: "workspace View was added",
 			change: async (f, { oldId }) =>
 				await f.t.run(async (ctx) => {
