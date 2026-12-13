@@ -86,6 +86,15 @@ Structural state uses:
   `start_single_save_review` compares them with the parents it would save and refuses with
   `needs_review` when they differ, so a parent moved or replaced after the screen loaded is never
   saved unseen. The text stays a draft, and the view shows the new parents for the next click.
+
+  Decided (2026-12-13): a saved parent folder is not compared. If someone moves the saved folder
+  that holds a draft (a normal, confirmed move) and the owner then saves or accepts the draft, the
+  new file is created in that folder at its new place. A new file takes its folder's access
+  (restricted and workspace scope, `files_move_cohorts.ts`) and has no link of its own. So it gets
+  exactly the access its siblings in the folder already have, and it can end no link. The mover saw
+  the move box for that folder. Dropbox and Google Drive behave the same way: a file saved into a
+  folder goes where the folder is now. The private parent check above exists because private
+  parents are created by this Save and their moves are proposals that nobody has confirmed yet.
 - `copiedFrom` for copy or replace provenance.
 - `pendingArchive` for delete intent (bash `rm`): accepting moves the node to Trash; moving a folder to Trash includes its whole subtree, computed at accept time. Setting it clears `pendingMove` — a delete supersedes a move. Setting Delete keeps the content branches for Undo. Accept removes the whole proposal without saving its draft text. Discard restores the content branches as a Modified row. `rm --ignore-read-only` also sets `pendingArchive.ignoreReadOnly`; a later plain `rm` replaces it. See "Read-only" below.
 - `createIntent` for a private file or folder. Missing agent write and copy targets stay private until Save. Removing an owned private create discards that private identity and its approved pending work.

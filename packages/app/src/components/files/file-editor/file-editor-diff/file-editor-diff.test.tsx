@@ -866,6 +866,10 @@ describe("FileEditorDiff draft versions", () => {
 		renderNonCollabProposalReview({
 			committedAssetId: "asset_1",
 			target: pendingUpdate.target,
+			privateRequiredParents: [
+				{ pendingUpdateId: "folder_a", reviewedRevision: 3 },
+				{ pendingUpdateId: "folder_b", reviewedRevision: 1 },
+			],
 			onTargetChange,
 		});
 		await flushNonCollabProposalMount();
@@ -881,7 +885,14 @@ describe("FileEditorDiff draft versions", () => {
 			target,
 			expectedPendingContentVersion: null,
 		});
-		expect(convexActionMock.mock.calls[1]?.[1]).toMatchObject({ target, reviewedRevision: 2 });
+		expect(convexActionMock.mock.calls[1]?.[1]).toMatchObject({
+			target,
+			reviewedRevision: 2,
+			reviewedParents: [
+				{ pendingUpdateId: "folder_a", reviewedRevision: 3 },
+				{ pendingUpdateId: "folder_b", reviewedRevision: 1 },
+			],
+		});
 		expect(watchReviewRunMock, "queued Save watches its job").toHaveBeenCalledWith({
 			runId: "run_1",
 			kind: "accept",
