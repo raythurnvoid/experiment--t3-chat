@@ -21,7 +21,6 @@ import { files_sharing_db_restrict_node, files_sharing_db_unrestrict_node } from
 import { internalMutation } from "./functions.ts";
 import app_convex_schema from "./schema.ts";
 import { convex_error, v_result } from "../server/convex-utils.ts";
-import { server_convex_get_user_fallback_to_anonymous } from "../server/server-utils.ts";
 import { files_check_name_and_path_length, files_normalize_name, files_ROOT_ID } from "../shared/files.ts";
 import { Result } from "common/errors-as-values-utils.ts";
 
@@ -496,11 +495,11 @@ export const check_restricted_file_retire = internalQuery({
 });
 
 /**
- * Step 2 of the runbook: make the owner-only folder `folderName` next to the file, as the calling owner,
- * only when the file still passes the `before_move` check and still matches the owner's approval. One
- * transaction checks, makes the folder with the same code as `create_folder_node`, and restricts it with
- * the same code as `restrict_node`. So nobody can save into the folder while it is still open. On any
- * difference it refuses and makes nothing.
+ * Step 2 of the runbook: make the owner-only folder `folderName` next to the file, acting as the owner's
+ * membership. It runs only when the file still passes the `before_move` check and still matches the owner's
+ * approval. One transaction checks, makes the folder with the same code as `create_folder_node`, and
+ * restricts it with the same code as `restrict_node`. So nobody can save into the folder while it is still
+ * open. On any difference it refuses and makes nothing.
  */
 export const retire_restricted_file_prepare = internalMutation({
 	args: {
@@ -512,10 +511,13 @@ export const retire_restricted_file_prepare = internalMutation({
 	},
 	returns: v_result({ _yay: v.object({ folderId: v.id("files_nodes") }) }),
 	handler: async (ctx, args) => {
-		const userAuth = await server_convex_get_user_fallback_to_anonymous(ctx);
-		if (!userAuth) {
-			return Result({ _nay: { message: "Unauthenticated" } });
+		// `convex run --identity` cannot call an internal function. So the operator passes the owner's
+		// membership, and this step acts as that member with the same permission checks as the app.
+		const membership = await ctx.db.get("organizations_workspaces_users", args.membershipId);
+		if (!membership || membership.active === false) {
+			return Result({ _nay: { message: "Unauthorized" } });
 		}
+		const userAuth = { id: membership.userId };
 
 		const checked = await db_check_retire(ctx.db, {
 			fileId: args.fileId,
@@ -554,10 +556,6 @@ export const retire_restricted_file_prepare = internalMutation({
 			return Result({ _nay: { message: `Not prepared: ${args.folderName} is taken: try the next suffix` } });
 		}
 
-		const membership = await ctx.db.get("organizations_workspaces_users", args.membershipId);
-		if (!membership || membership.userId !== userAuth.id || membership.active === false) {
-			return Result({ _nay: { message: "Unauthorized" } });
-		}
 		const writable = await access_control_db_authorize_file_write(ctx, {
 			userAuth,
 			membership,
@@ -594,9 +592,10 @@ export const retire_restricted_file_prepare = internalMutation({
 });
 
 /**
- * Step 4 of the runbook: end the file's own restriction, as the calling owner, only when the file still
- * passes the `after_move` check and still matches the owner's approval. Check and change run in one
- * transaction, so nothing can change in between. On any difference it refuses and changes nothing.
+ * Step 4 of the runbook: end the file's own restriction, acting as the owner's membership. It runs only
+ * when the file still passes the `after_move` check and still matches the owner's approval. Check and
+ * change run in one transaction, so nothing can change in between. On any difference it refuses and
+ * changes nothing.
  */
 export const retire_restricted_file_finish = internalMutation({
 	args: {
@@ -608,10 +607,13 @@ export const retire_restricted_file_finish = internalMutation({
 	},
 	returns: v_result({ _yay: v.null() }),
 	handler: async (ctx, args) => {
-		const userAuth = await server_convex_get_user_fallback_to_anonymous(ctx);
-		if (!userAuth) {
-			return Result({ _nay: { message: "Unauthenticated" } });
+		// `convex run --identity` cannot call an internal function. So the operator passes the owner's
+		// membership, and this step acts as that member with the same permission checks as the app.
+		const membership = await ctx.db.get("organizations_workspaces_users", args.membershipId);
+		if (!membership || membership.active === false) {
+			return Result({ _nay: { message: "Unauthorized" } });
 		}
+		const userAuth = { id: membership.userId };
 
 		const checked = await db_check_retire(ctx.db, {
 			fileId: args.fileId,

@@ -1371,15 +1371,19 @@ for any owner. The temporary tools in `convex/files_restricted_retire.ts` need t
   - `after_retire`: the file takes its access from the folder and keeps its people as added people.
     With `approval` it also compares the people with the approval.
 - `retire_restricted_file_prepare({ membershipId, fileId, originalParentId, folderName, approval })` is
-  step 2. Run it with the owner's identity. In one transaction it runs the `before_move` check with the
+  step 2. Pass the owner's `membershipId`. In one transaction it runs the `before_move` check with the
   approval, refuses a taken or wrong folder name, makes the folder with the same code as
   `files_nodes.create_folder_node` and restricts it with the same code as `files_sharing.restrict_node`.
   So nobody can save into the folder while it is still open. On any difference it refuses and makes
   nothing. Never make the folder with two separate calls.
 - `retire_restricted_file_finish({ membershipId, fileId, folderId, originalParentId, approval })` is
-  step 4. Run it with the owner's identity. In one transaction it runs the `after_move` check with the
+  step 4. Pass the owner's `membershipId`. In one transaction it runs the `after_move` check with the
   approval, and only when nothing differs does it call the same code as `files_sharing.unrestrict_node`.
   On any difference it refuses and changes nothing. Never run a bare `unrestrict_node` for this.
+
+Both steps act as the member of the passed `membershipId`, with the same permission checks as the app.
+Call them with the admin key and without `--identity`: `convex run --identity` cannot call an
+internal function, and answers "Could not find function" (seen 2026-12-13).
 
 Blockers stop the file until someone fixes them:
 

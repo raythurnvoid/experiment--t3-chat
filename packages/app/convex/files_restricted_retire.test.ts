@@ -113,7 +113,7 @@ type PrepareArgs = Omit<
 /** Runbook step 2 as the owner: the guarded owner-only folder. */
 async function prepare_folder(f: Fixture, args: PrepareArgs) {
 	await reset_rate_limits(f.t, [f.db.userId]);
-	const result = await f.asOwner.mutation(internal.files_restricted_retire.retire_restricted_file_prepare, {
+	const result = await f.t.mutation(internal.files_restricted_retire.retire_restricted_file_prepare, {
 		membershipId: f.db.membershipId,
 		...args,
 	});
@@ -648,7 +648,7 @@ describe("retire_restricted_file_finish", () => {
 
 	async function finish(f: Fixture, args: Awaited<ReturnType<typeof prepare>>["finishArgs"]) {
 		await reset_rate_limits(f.t, [f.db.userId]);
-		const result = await f.asOwner.mutation(internal.files_restricted_retire.retire_restricted_file_finish, {
+		const result = await f.t.mutation(internal.files_restricted_retire.retire_restricted_file_finish, {
 			membershipId: f.db.membershipId,
 			...args,
 		});
