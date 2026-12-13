@@ -1890,6 +1890,11 @@ lifecycle or access-control module, so every caller can import it without a cycl
 | An exact service-account `content.write` grant on the file is removed or lowered to View | `access_control_db_set_service_account_grant`, before it deletes the grant. This existing link-lifetime rule still applies |
 | Workspace or organization purge | The `data_deletion.ts` content purge drains `files_share_links` in batches, before grants and file nodes. The deletion request, or `pluginDataPurgeStartedAt` for a preserved-home data reset, already hides every link before the purge starts |
 
+Every manual move in Files asks first. The "Move items?" box says that a move to another folder ends
+the file's public link, and that a folder move ends the links inside it. See the "Every manual move
+asks first" rule in [files-explorer-tree](../files-explorer-tree/SKILL.md). The box is advice only:
+the server rules above still apply to every client.
+
 What keeps a link:
 
 - In-place content edits: human saves, `/api/v1/files/write` fills of an editable file
