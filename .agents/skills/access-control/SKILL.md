@@ -1276,7 +1276,8 @@ The model:
 
   Old private files from before keep their list and still work. They can turn workspace view off
   and drop the restriction, and a repeat restrict answers yes, but they cannot get either back.
-  Added people on a plain file are still allowed. Decided 2026-12-13 (sharing release 1).
+  Added people on a plain file are still allowed. Decided 2026-12-13 (sharing release 1). Release 3
+  replaces them: see "Retire old restricted files" below.
 - A node is restricted exactly when `restrictedScopeNodeId === _id`. Everything under it points at
   the same id. `restrict_node` and `unrestrict_node` refuse an item in Trash (see
   [Trash and Restore](../files-read-only/SKILL.md#trash-and-restore)). They set the node's own scope
@@ -1321,6 +1322,56 @@ The model:
   people" below). A grant on any other item makes that item an extended root first.
 - Three levels — `read`, `write`, `manage` — each a superset of the last, saved as one grant doc per
   permission. `access_control_FILE_SHARE_LEVELS` is the source of truth.
+
+### Retire old restricted files (sharing release 3, temporary)
+
+Old data can still hold files that are their own restricted root. Each one is replaced by a copy in a
+new restricted folder next to it, and then the old file is deleted. Remove this section, the two
+checks below and their tests ("release 3" in `files_sharing.extended.test.ts`) once every deployment
+has none.
+
+The rule: the new folder is **owner-only**. The old file's people are added to the **copy itself**
+(Add people), with the same levels. Do not put them on the folder: a folder grant also covers every
+later file in it, and lets an editor create files there and a manager control its Trash. An ordinary
+file cannot take workspace view or Can manage for another person, so an old file with either one is
+not replaced: leave it protected and ask the owner. Decided 2026-12-13.
+
+The copy gets a new id. Its comments, version history, public links, plugin choices and links to the
+old id do not follow it. A comment mark keeps its text but loses its thread.
+
+Two temporary operator checks in `convex/files_pending_overlay.ts`, run with `convex run`:
+
+- `check_restricted_files({ cursor })` pages every `files_nodes` row, then every `files_saved_places`
+  row, and lists each file whose flag is true or whose pointer is itself: live, in Trash, tagged
+  with a Move, or staged in a Move view. It also lists busy workspaces (a Move or index run, a
+  subtree op, an active archive, restore or purge run). It is a full table read, which is allowed
+  only because no user waits on it. Call it again with the returned cursor until the cursor is
+  null. "None left" needs a full walk with no row and no busy workspace, then a second full walk.
+- `check_restricted_file_retire({ oldFileId, newFileId })` reads one file and one folder, and lists
+  every problem: the copy is not alone in a live, owner-only restricted folder next to the old file
+  named `<base>-private` (or `-private-2`, ...); the copy's grants differ from the old file's; the
+  old file has workspace view, a manager, an open plugin choice, a draft of any user, a draft copy, a
+  public link or comments; the workspace has an active archive, restore or purge run. It also
+  returns content markers for both files.
+
+Steps for one file, as the org owner (the UI, or `convex run --identity` with the owner's
+`external_id` and email, see the `convex-admin-ops` skill). Stop at any difference. The old file stays
+protected until its last step.
+
+1. Run `check_restricted_files`. Pick the files to replace. Skip and list any file with workspace
+   view, a manager, plugin choices, other users' drafts, links or comments.
+2. `files_nodes.create_folder_node` with the old file's `parentId` and `path: "<base>-private"`,
+   then `files_sharing.restrict_node` on it. The folder must be empty and have no grants.
+3. Copy the old file into it: `files_transfer.accept_input` with the one source id, then `seal`.
+   Check the run's items: one new file, no conflict. Binaries need a paid plan and credit.
+4. `files_sharing.set_node_share_grant` on the copy for each person of the old file, same level.
+5. Run `check_restricted_file_retire`: no differences. Compare the content too (text for rich text,
+   size and hash of a download for a binary). Save both content markers.
+6. Run it again right before `files_nodes.archive_nodes` on the old id: the same markers. When the
+   archive run ends, run it again, then `files_nodes.purge_nodes` on the old id (never Empty Trash).
+   The purge deletes the old file's comment channel and drains its `channels_delivery_jobs` first.
+7. Check the old id is gone and the copy is intact. After the last file, `check_restricted_files`
+   must show none for that workspace.
 
 ### Everyone in this workspace can view
 

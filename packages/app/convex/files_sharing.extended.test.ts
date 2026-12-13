@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { api } from "./_generated/api.js";
+import { api, internal } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
 import {
 	test_create_saved_text_file,
+	test_db_hold_move_slot,
 	test_finish_file_index,
 	test_move_nodes,
 	test_restrict_old_file,
@@ -10,6 +11,7 @@ import {
 	test_spy_handler,
 } from "./setup.test.ts";
 import { get_node_share_state, restrict_node, set_node_workspace_view } from "./files_sharing.ts";
+import { check_restricted_file_retire } from "./files_pending_overlay.ts";
 import { files_metadata_db_write_entries } from "./files_metadata_db.ts";
 import { expect_under_convex_limits, transaction_cost } from "./files_pending_overlay_limits.setup.test.ts";
 import { access_control_ADDED_PEOPLE_LEVEL_MESSAGE } from "../shared/access-control.ts";
@@ -1513,4 +1515,171 @@ test("an old file everyone can view keeps that and its direct invitations when i
 	expect(await workspace_grants(f, fileId)).not.toEqual([]);
 	expect(await can(f, member(f), fileId)).toBe(true);
 	expect(await can(f, member(f), fileId, "content.write")).toBe(false);
+});
+
+// Temporary: the release 3 checks. Remove these tests with the release 3 cleanup.
+
+/** Page `check_restricted_files` to the end. */
+async function check_restricted_files(f: Fixture) {
+	const differences: string[] = [];
+	const busyWorkspaceIds: string[] = [];
+	let cursor: string | null = null;
+	do {
+		const page: { differences: string[]; busyWorkspaceIds: string[]; cursor: string | null } = await f.t.query(
+			internal.files_pending_overlay.check_restricted_files,
+			{ cursor },
+		);
+		differences.push(...page.differences);
+		busyWorkspaceIds.push(...page.busyWorkspaceIds);
+		cursor = page.cursor;
+	} while (cursor !== null);
+	return { differences, busyWorkspaceIds };
+}
+
+test("the release 3 gate lists every restricted file: live, in Trash, staged in a Move and with a stale flag", async () => {
+	const f = await fixture();
+	// Neither a restricted folder nor a file with added people counts.
+	await seed_restricted(f);
+	const sharedId = await test_create_saved_text_file(f.t, { membershipId: f.db.membershipId, path: "/v/shared.md" });
+	expect((await share_with(f, sharedId, "read"))._nay).toBeUndefined();
+	await f.t.finishAllScheduledFunctions(vi.runAllTimers);
+	expect(await check_restricted_files(f)).toEqual({ differences: [], busyWorkspaceIds: [] });
+
+	const oldId = await test_create_saved_text_file(f.t, { membershipId: f.db.membershipId, path: "/v/old.md" });
+	await test_restrict_old_file(f.asOwner, { membershipId: f.db.membershipId, nodeId: oldId });
+	const goneId = await test_create_saved_text_file(f.t, { membershipId: f.db.membershipId, path: "/v/gone.md" });
+	await test_restrict_old_file(f.asOwner, { membershipId: f.db.membershipId, nodeId: goneId });
+	await archive_file(f, "/v/gone.md");
+	await f.t.finishAllScheduledFunctions(vi.runAllTimers);
+
+	// More ordinary rows than one page, then a file whose flag says open but whose pointer is itself.
+	const staleId = await f.t.run(async (ctx) => {
+		const { _id, _creationTime, ...file } = (await ctx.db.get("files_nodes", sharedId))!;
+		for (let i = 0; i < 250; i++) {
+			await ctx.db.insert("files_nodes", { ...file, name: `s${i}.md`, path: `/v/s${i}.md`, treePath: `/v/s${i}.md` });
+		}
+		const id = await ctx.db.insert("files_nodes", {
+			...file,
+			name: "stale.md",
+			path: "/v/stale.md",
+			treePath: "/v/stale.md",
+		});
+		await ctx.db.patch("files_nodes", id, { restrictedScopeNodeId: id, isRestrictedScopeRoot: false });
+		return id;
+	});
+
+	// A Move that stages the old file somewhere else.
+	await f.t.run(async (ctx) => {
+		const cohortId = await test_db_hold_move_slot(ctx, f.db);
+		const {
+			_id,
+			_creationTime,
+			createdBy: _createdBy,
+			readOnly: _readOnly,
+			readOnlyDecisionId: _readOnlyDecisionId,
+			moveCohortId: _moveCohortId,
+			scopeOpId: _scopeOpId,
+			...header
+		} = (await ctx.db.get("files_nodes", oldId))!;
+		await ctx.db.insert("files_saved_places", {
+			...header,
+			organizationId: f.db.organizationId,
+			workspaceId: f.db.workspaceId,
+			cohortId,
+			nodeId: oldId,
+			nodeCreationTime: _creationTime,
+			contentId: null,
+			view: "after",
+		});
+	});
+
+	const found = await check_restricted_files(f);
+	expect(found.differences.filter((line) => line.startsWith("restricted file"))).toEqual([
+		expect.stringContaining(`restricted file ${oldId} (live)`),
+		expect.stringContaining(`restricted file ${goneId} (in Trash)`),
+		expect.stringContaining(`restricted file ${staleId} (live)`),
+		expect.stringContaining(`restricted file ${oldId} staged in Move`),
+	]);
+	expect(found.differences).toHaveLength(4);
+	expect(new Set(found.busyWorkspaceIds)).toEqual(new Set([f.db.workspaceId]));
+});
+
+test("the release 3 retire check passes a right copy and names each difference", async () => {
+	const f = await fixture();
+	const oldId = await test_create_saved_text_file(f.t, { membershipId: f.db.membershipId, path: "/v/old.md" });
+	await test_restrict_old_file(f.asOwner, { membershipId: f.db.membershipId, nodeId: oldId });
+	expect((await share_with(f, oldId, "read"))._nay).toBeUndefined();
+
+	// The copy in an owner-only restricted folder next to the old file, with the member added to the file.
+	const newId = await test_create_saved_text_file(f.t, {
+		membershipId: f.db.membershipId,
+		path: "/v/old-private/old.md",
+	});
+	const folderId = (await get_node(f, newId)).parentId as Id<"files_nodes">;
+	expect(await restrict_as_owner(f, folderId)).toEqual({ _yay: null });
+	await f.t.finishAllScheduledFunctions(vi.runAllTimers);
+	expect((await share_with(f, newId, "read"))._nay).toBeUndefined();
+	await f.t.finishAllScheduledFunctions(vi.runAllTimers);
+
+	const retire = async () =>
+		(
+			await f.t.query(internal.files_pending_overlay.check_restricted_file_retire, {
+				oldFileId: oldId,
+				newFileId: newId,
+			})
+		).differences;
+	expect(await retire()).toEqual([]);
+
+	// A higher level on the copy.
+	expect((await share_with(f, newId, "write"))._nay).toBeUndefined();
+	expect(await retire()).toEqual([`new file has extra user:${f.memberId}:content.write`]);
+	expect((await share_with(f, newId, "read"))._nay).toBeUndefined();
+
+	// The member on the folder would get the folder and every later file in it.
+	expect((await share_with(f, folderId, "read"))._nay).toBeUndefined();
+	expect(await retire()).toEqual([`new folder has people: user:${f.memberId}:content.read`]);
+	await unshare(f, folderId, { kind: "user", userId: f.memberId });
+	expect(await retire()).toEqual([]);
+
+	// Another file in the folder.
+	await test_create_saved_text_file(f.t, { membershipId: f.db.membershipId, path: "/v/old-private/other.md" });
+	expect(await retire()).toEqual(["new folder holds something other than the copy"]);
+});
+
+test("the release 3 retire check costs the same with 300 sibling files as with none", async () => {
+	const f = await fixture();
+	const plainId = await test_create_saved_text_file(f.t, { membershipId: f.db.membershipId, path: "/v/plain.md" });
+	const oldId = await test_create_saved_text_file(f.t, { membershipId: f.db.membershipId, path: "/v/old.md" });
+	await test_restrict_old_file(f.asOwner, { membershipId: f.db.membershipId, nodeId: oldId });
+	const newId = await test_create_saved_text_file(f.t, {
+		membershipId: f.db.membershipId,
+		path: "/v/old-private/old.md",
+	});
+	const folderId = (await get_node(f, newId)).parentId as Id<"files_nodes">;
+	expect(await restrict_as_owner(f, folderId)).toEqual({ _yay: null });
+	await f.t.finishAllScheduledFunctions(vi.runAllTimers);
+
+	const costs: Array<ReturnType<typeof transaction_cost>> = [];
+	test_spy_handler(check_restricted_file_retire, async (handler, ctx, args) => {
+		const before = await ctx.meta.getTransactionMetrics();
+		const result = await handler(ctx, args);
+		costs.push(transaction_cost(before, await ctx.meta.getTransactionMetrics()));
+		return result;
+	});
+	const retire = () =>
+		f.t.query(internal.files_pending_overlay.check_restricted_file_retire, { oldFileId: oldId, newFileId: newId });
+
+	expect((await retire()).differences).toEqual([]);
+	await f.t.run(async (ctx) => {
+		// Siblings of the old file and of the new folder, in /v.
+		const { _id, _creationTime, ...file } = (await ctx.db.get("files_nodes", plainId))!;
+		for (let i = 0; i < 300; i++) {
+			await ctx.db.insert("files_nodes", { ...file, name: `s${i}.md`, path: `/v/s${i}.md`, treePath: `/v/s${i}.md` });
+		}
+	});
+	expect((await retire()).differences).toEqual([]);
+
+	const [small, big] = costs;
+	expect(big!.documentsRead).toBe(small!.documentsRead);
+	expect(big!.databaseQueries).toBe(small!.databaseQueries);
 });
