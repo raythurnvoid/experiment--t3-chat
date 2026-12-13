@@ -1381,6 +1381,7 @@ describe("restore_snapshot_r2", () => {
 				target,
 				pendingUpdateId: pending._id,
 				reviewedRevision: pending.revision,
+				reviewedParents: [],
 			});
 			if (saved._nay) throw new Error(saved._nay.message);
 			if ("kind" in saved._yay) await test_finish_pending_update_run(asUser, saved._yay.runId);

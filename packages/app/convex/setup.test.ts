@@ -1057,6 +1057,23 @@ async function test_db_get_review_cohort(ctx: MutationCtx, runId: Id<"files_pend
 /**
  * Keep old body assertions, but send structural Save through the real public job.
  */
+/**
+ * The parent folder drafts the view shows now, as a Save click sends them.
+ */
+export async function test_reviewed_parents(
+	asUser: ReturnType<ReturnType<typeof test_convex>["withIdentity"]>,
+	args: { membershipId: Id<"organizations_workspaces_users">; target: files_PendingTarget },
+) {
+	const view = await asUser.query(api.files_pending_target.get_file_pending_target, {
+		membershipId: args.membershipId,
+		target: args.target,
+	});
+	return (view?.requiredParents ?? []).map((parent) => ({
+		pendingUpdateId: parent.pendingUpdateId,
+		reviewedRevision: parent.reviewedRevision,
+	}));
+}
+
 export async function test_save_file_pending_update(
 	asUser: ReturnType<ReturnType<typeof test_convex>["withIdentity"]>,
 	args: {
@@ -1073,7 +1090,10 @@ export async function test_save_file_pending_update(
 	const hadFakeTimers = vi.isFakeTimers();
 	if (!hadFakeTimers) vi.useFakeTimers();
 	try {
-		const queued = await asUser.action(api.files_pending_updates.save_file_pending_update, args);
+		const queued = await asUser.action(api.files_pending_updates.save_file_pending_update, {
+			...args,
+			reviewedParents: await test_reviewed_parents(asUser, args),
+		});
 		if (queued._nay) return Result({ _nay: queued._nay });
 		if (!("kind" in queued._yay)) return Result({ _yay: queued._yay });
 		const { runId, activityId } = queued._yay;

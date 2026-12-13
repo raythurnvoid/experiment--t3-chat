@@ -47,7 +47,7 @@ import { FileEditorCommentsSidebar } from "../file-editor-comments-sidebar.tsx";
 import { FileEditorPlainTextSkeleton } from "./file-editor-plain-text-skeleton.tsx";
 import { FileEditorMonacoTopViewZone } from "../file-editor-monaco-top-view-zone.tsx";
 import { useFn } from "@/hooks/utils-hooks.ts";
-import type { FileEditor_Ref } from "../file-editor.tsx";
+import type { FileEditor_Props, FileEditor_Ref } from "../file-editor.tsx";
 
 // #region toolbar
 type FileEditorPlainTextToolbarActions_ClassNames =
@@ -286,6 +286,7 @@ type FileEditorPlainTextInner_Props = {
 	isActive: boolean;
 	target: files_PendingTarget;
 	editable: boolean;
+	privateRequiredParents: NonNullable<FileEditor_Props["privateRequiredParents"]>;
 	editBlockReason?: "read_only" | "permission" | null;
 	/** The node's document shape, resolved by the snapshot fetch; Save/Sync dispatch on it. */
 	rootKind: files_YjsRootKind;
@@ -312,6 +313,7 @@ const FileEditorPlainTextInner = memo(function FileEditorPlainTextInner(props: F
 		initialData,
 		target,
 		editable,
+		privateRequiredParents,
 		rootKind,
 		monacoLanguageId,
 		topSafeArea,
@@ -648,6 +650,7 @@ const FileEditorPlainTextInner = memo(function FileEditorPlainTextInner(props: F
 					target,
 					pendingUpdateId: initialData.pendingUpdate._id,
 					reviewedRevision: reviewedRevisionRef.current,
+					requiredParents: privateRequiredParents,
 					text: localMarkdown,
 					onUpserted: (revision) => {
 						reviewedRevisionRef.current = revision;
@@ -1049,6 +1052,7 @@ export type FileEditorPlainText_Props = {
 	isActive?: boolean;
 	target: files_PendingTarget;
 	editable: boolean;
+	privateRequiredParents: NonNullable<FileEditor_Props["privateRequiredParents"]>;
 	editBlockReason?: "read_only" | "permission" | null;
 	/**
 	 * The Monaco language id derived from the node's content type (`files_monaco_language_id_of_content_type`).
@@ -1079,6 +1083,7 @@ export const FileEditorPlainText = memo(function FileEditorPlainText(props: File
 		isActive = true,
 		target,
 		editable,
+		privateRequiredParents,
 		monacoLanguageId,
 		nonCollaborative,
 		yjsLastSequenceId,
@@ -1184,6 +1189,7 @@ export const FileEditorPlainText = memo(function FileEditorPlainText(props: File
 					: `${target.kind}:${target.id}`
 			}
 			target={target}
+			privateRequiredParents={privateRequiredParents}
 			editable={editable}
 			editBlockReason={props.editBlockReason}
 			rootKind={fileContentData.rootKind}

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api.js";
 import {
 	test_save_file_pending_update,
+	test_reviewed_parents,
 	test_finish_pending_update_run,
 	test_apply_file_pending_move,
 	test_convex,
@@ -269,6 +270,7 @@ describe("files_pending_updates_action_prepare_content", () => {
 				target: draft.target,
 				pendingUpdateId: draft.pendingUpdateId,
 				reviewedRevision: draft.proposal.revision,
+				reviewedParents: await test_reviewed_parents(draft.asUser, draft),
 			});
 			if (queued._nay || !("kind" in queued._yay)) throw new Error("Expected queued parent and child Save");
 			const { runId, activityId } = queued._yay;

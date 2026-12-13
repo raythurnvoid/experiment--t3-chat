@@ -1574,6 +1574,7 @@ const FileNodeViewFile = memo(function FileNodeViewFile(props: FileNodeViewFile_
 				isActive={isEditorActive}
 				target={{ kind: "saved", id: node._id }}
 				editable={false}
+				privateRequiredParents={[]}
 				rootKind={retainedDraftRootKind}
 				monacoLanguageId={retainedDraftRootKind === "rich_text" ? "markdown" : "plaintext"}
 				pendingUpdateId={pendingUpdateId}
@@ -1733,6 +1734,7 @@ type FileNodeViewPrivate_ClassNames =
 	| "FileNodeViewPrivate-status"
 	| "FileNodeViewPrivate-parents"
 	| "FileNodeViewPrivate-move-note"
+	| "FileNodeViewPrivate-sticky"
 	| "FileNodeViewPrivate-notes"
 	| "FileNodeViewPrivate-body"
 	| "FileNodeViewPrivate-media"
@@ -1846,28 +1848,36 @@ const FileNodeViewPrivateActions = memo(function FileNodeViewPrivateActions(prop
 /**
  * The lines under the toolbar that say what Save of a private draft also does.
  */
-const FileNodeViewPrivateNotes = memo(function FileNodeViewPrivateNotes(props: { view: FileNodeViewPrivateView }) {
-	const { view } = props;
+const FileNodeViewPrivateNotes = memo(function FileNodeViewPrivateNotes(props: {
+	view: FileNodeViewPrivateView;
+	floatingSlot: ReactNode;
+}) {
+	const { view, floatingSlot } = props;
 	const showMoveNote =
 		view.entry.pendingUpdate.pendingMove != null || view.requiredParents.some((parent) => parent.hasPendingMove);
 
-	if (view.requiredParents.length === 0 && !showMoveNote) return null;
+	if (view.requiredParents.length === 0 && !showMoveNote) return floatingSlot;
 
 	// Keep these lines out of the toolbar. The toolbar has a fixed height and hides a second row.
+	// Pin them under the toolbar, so they stay on screen next to Save in a long draft. The floating
+	// pills come after them in the same pinned block, so the pills never cover the notes.
 	return (
-		<div className={"FileNodeViewPrivate-notes" satisfies FileNodeViewPrivate_ClassNames}>
-			{view.requiredParents.length > 0 && (
-				<span className={"FileNodeViewPrivate-parents" satisfies FileNodeViewPrivate_ClassNames}>
-					Save also creates: {view.requiredParents.map((parent) => parent.path).join(", ")}
-				</span>
-			)}
-			{/* Every Save of this draft, also from a text editor, saves its parent folders too. So show the
+		<div className={"FileNodeViewPrivate-sticky" satisfies FileNodeViewPrivate_ClassNames}>
+			<div className={"FileNodeViewPrivate-notes" satisfies FileNodeViewPrivate_ClassNames}>
+				{view.requiredParents.length > 0 && (
+					<span className={"FileNodeViewPrivate-parents" satisfies FileNodeViewPrivate_ClassNames}>
+						Save also creates: {view.requiredParents.map((parent) => parent.path).join(", ")}
+					</span>
+				)}
+				{/* Every Save of this draft, also from a text editor, saves its parent folders too. So show the
 			    note here once, for the draft's own move or replacement and for a parent folder's. */}
-			{showMoveNote ? (
-				<p className={"FileNodeViewPrivate-move-note" satisfies FileNodeViewPrivate_ClassNames}>
-					{files_PENDING_MOVE_ACCESS_NOTE}
-				</p>
-			) : null}
+				{showMoveNote ? (
+					<p className={"FileNodeViewPrivate-move-note" satisfies FileNodeViewPrivate_ClassNames}>
+						{files_PENDING_MOVE_ACCESS_NOTE}
+					</p>
+				) : null}
+			</div>
+			{floatingSlot}
 		</div>
 	);
 });
@@ -2190,6 +2200,7 @@ const FileNodeViewPrivateContent = memo(function FileNodeViewPrivateContent(prop
 			isActive={hasHtmlPreview ? isPrivateEditorVisible : !isPreview}
 			target={{ kind: "private", id: entry.node._id }}
 			privateCanEdit={view.canEdit}
+			privateRequiredParents={view.requiredParents}
 			writeBlockedReason={null}
 			pendingUpdateId={entry.pendingUpdate._id}
 			rootKind={textIntent.textKind}
@@ -6729,6 +6740,11 @@ export const FileNodeView = memo(function FileNodeView(props: FileNodeView_Props
 			}
 		/>
 	);
+	const topStickyFloatingContainer = (
+		<FileNodeViewTopStickyFloatingContainer innerScrollbar={topFloatingInnerScrollbar}>
+			{topStickyFloatingSlot}
+		</FileNodeViewTopStickyFloatingContainer>
+	);
 
 	const handleArchive = useFn<React.ComponentProps<typeof FilesSidebar>["onArchive"]>((itemId) => {
 		// When the selected node is archived, leave the user on the root folder instead of a stale node id.
@@ -7041,13 +7057,13 @@ export const FileNodeView = memo(function FileNodeView(props: FileNodeView_Props
 											}
 										/>
 										{privateEntry && privateTargetView ? (
-											<FileNodeViewPrivateNotes view={{ ...privateTargetView, entry: privateEntry }} />
-										) : null}
-										{topStickyFloatingSlot ? (
-											<FileNodeViewTopStickyFloatingContainer innerScrollbar={topFloatingInnerScrollbar}>
-												{topStickyFloatingSlot}
-											</FileNodeViewTopStickyFloatingContainer>
-										) : null}
+											<FileNodeViewPrivateNotes
+												view={{ ...privateTargetView, entry: privateEntry }}
+												floatingSlot={topStickyFloatingContainer}
+											/>
+										) : (
+											topStickyFloatingContainer
+										)}
 										{/* Mount both toolbar hosts before the content that fills them. */}
 										{toolbarPortalHost && viewSelectPortalHost && activeEditorTarget ? (
 											<FileEditorPresenceSupplier

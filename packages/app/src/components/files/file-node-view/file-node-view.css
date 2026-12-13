@@ -587,6 +587,23 @@
 		}
 	}
 
+	/* Pinned right under the sticky toolbar. It holds the notes and then the floating pills row, so
+	   the pills sit below the notes instead of on top of them. */
+	.FileNodeViewPrivate-sticky {
+		position: sticky;
+		top: calc(44px + var(--app-scrollbar-w) + 1px);
+		z-index: 25;
+	}
+
+	/* The file height in "file views" subtracts only the toolbar, so the notes row would push a Code or
+	   Review panel past the bottom. With notes, let the file take the height that is left instead. */
+	.FileNodeView-content-panel:has(.FileNodeViewPrivate-sticky) .FileNodeViewFile:not(.FileNodeViewFile-rich-text) {
+		flex: 1 0 0;
+
+		height: auto;
+		min-height: 480px;
+	}
+
 	/* The rows under the toolbar. The toolbar has a fixed height and hides a second row, so these
 	   lines cannot live inside it. */
 	.FileNodeViewPrivate-notes {
@@ -595,6 +612,8 @@
 		gap: 4px;
 
 		padding: 8px 16px;
+
+		background-color: var(--color-base-1-02);
 		border-bottom: 1px solid var(--color-fg-02);
 	}
 

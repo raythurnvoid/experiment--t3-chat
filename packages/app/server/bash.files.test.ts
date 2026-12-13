@@ -581,6 +581,7 @@ describe("bash_run_command", () => {
 				target: { kind: "private", id: draft.node._id },
 				pendingUpdateId: draft.pendingUpdate._id,
 				reviewedRevision: prepared.pendingUpdate.revision,
+				reviewedParents: [],
 			});
 			if (saved._nay || !("kind" in saved._yay)) throw new Error("Expected a queued private Save");
 			await test_finish_pending_update_run(asUser, saved._yay.runId, { stepwise: true });

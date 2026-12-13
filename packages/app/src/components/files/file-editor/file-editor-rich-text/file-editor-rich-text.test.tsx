@@ -13,6 +13,7 @@ test.each(["read_only", "permission"] as const)("keeps a live draft before acces
 		view.rerender(
 			<FileEditorRichTextNonCollab
 				target={{ kind: "saved", id: NODE_ID }}
+				privateRequiredParents={[]}
 				editable={false}
 				editBlockReason={reason}
 				presenceStore={presenceStore}
@@ -185,6 +186,7 @@ function renderNonCollabRichEditor(args?: {
 	const rendered = render(
 		<FileEditorRichTextNonCollab
 			target={args?.target ?? { kind: "saved", id: NODE_ID }}
+			privateRequiredParents={[]}
 			editable={args?.editable ?? true}
 			presenceStore={presenceStore}
 			commentsPortalHost={null}
@@ -329,6 +331,7 @@ describe("FileEditorRichTextNonCollab", () => {
 				target: PRIVATE_TARGET,
 				pendingUpdateId: pendingUpdate._id,
 				reviewedRevision: pendingUpdate.revision,
+				requiredParents: [],
 				text: text ? "alpha beta\n" : "",
 				onUpserted: expect.any(Function),
 				watchReviewRun: watchReviewRunMock,
@@ -493,6 +496,7 @@ describe("FileEditorRichTextNonCollab", () => {
 			view.rerender(
 				<FileEditorRichTextNonCollab
 					target={{ kind: "saved", id: NODE_ID }}
+					privateRequiredParents={[]}
 					editable={editable}
 					presenceStore={presenceStore}
 					commentsPortalHost={null}

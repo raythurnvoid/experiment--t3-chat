@@ -116,6 +116,7 @@ describe("save_file_pending_update", () => {
 			target: draft.target,
 			pendingUpdateId: draft.pendingUpdateId,
 			reviewedRevision: draft.proposal.revision,
+			reviewedParents: [],
 		});
 		if (queued._nay) throw new Error(queued._nay.message);
 		if (!("kind" in queued._yay)) throw new Error("Expected the public Save job");

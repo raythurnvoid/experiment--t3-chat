@@ -603,6 +603,59 @@ describe("private pending text", () => {
 		},
 	);
 
+	// The screen showed the parent folder as a plain new folder. An agent then moved it onto a saved
+	// folder, which can give the file other readers. That click did not approve the move.
+	test("refuses a private Save when a parent folder changed after the screen showed it", async () => {
+		const draft = await create_private_text_for_test({ path: "/source/child.txt", staged: "child\n" });
+		const { t, asUser, membershipId, target, proposal } = draft;
+		const destination = await asUser.mutation(api.files_nodes.create_folder_node, {
+			membershipId,
+			parentId: files_ROOT_ID,
+			path: "destination",
+		});
+		if (destination._nay) throw new Error(destination._nay.message);
+		const shown = await asUser.query(api.files_pending_target.get_file_pending_target, { membershipId, target });
+		expect(shown?.requiredParents).toMatchObject([{ path: "/source", hasPendingMove: false }]);
+
+		const threadId = await t.run((ctx) => seed_chat_thread({ ctx, ...draft }));
+		const moved = await run_agent_move_for_test(draft, {
+			target: shown!.requiredParents[0]!.target,
+			destName: "destination",
+			threadId,
+		});
+		expect(moved.activity, moved.activity.errorMessage ?? "Expected folder Move").toMatchObject({
+			status: "succeeded",
+		});
+		await finish_pending_job_review_holds_for_test(t, { kind: "files_transfer_run", id: moved._id });
+		const nodesBefore = await t.run((ctx) => ctx.db.query("files_nodes").collect());
+		const runsBefore = await t.run((ctx) => ctx.db.query("files_pending_update_runs").collect());
+
+		const refused = await asUser.action(api.files_pending_updates.save_file_pending_update, {
+			membershipId,
+			target,
+			pendingUpdateId: proposal._id,
+			reviewedRevision: proposal.revision,
+			reviewedParents: shown!.requiredParents.map((parent) => ({
+				pendingUpdateId: parent.pendingUpdateId,
+				reviewedRevision: parent.reviewedRevision,
+			})),
+		});
+		expect(refused._nay?.name, "the parent changed after the click").toBe("needs_review");
+		// No review started, and no saved file or folder changed, so nobody new can read anything.
+		expect(await t.run((ctx) => ctx.db.query("files_pending_update_runs").collect())).toEqual(runsBefore);
+		expect(await t.run((ctx) => ctx.db.query("files_nodes").collect())).toEqual(nodesBefore);
+		expect(await t.run((ctx) => ctx.db.get("files_pending_updates", proposal._id))).toEqual(proposal);
+
+		// A new click on the view that now shows the move saves the file.
+		const saved = await test_save_file_pending_update(asUser, {
+			membershipId,
+			target,
+			pendingUpdateId: proposal._id,
+			reviewedRevision: proposal.revision,
+		});
+		expect(saved._nay?.message).toBeUndefined();
+	});
+
 	test.each(["single", "review"] as const)(
 		"keeps a late saved child when a private folder replacement uses %s Save",
 		async (saveMode) => {
@@ -986,6 +1039,7 @@ describe("private pending text", () => {
 			target,
 			pendingUpdateId,
 			reviewedRevision: proposal.revision,
+			reviewedParents: [],
 		});
 		expect(replayed._nay).toBeUndefined();
 		if (replayed._nay || !("kind" in replayed._yay)) throw new Error("Expected the original Save job");

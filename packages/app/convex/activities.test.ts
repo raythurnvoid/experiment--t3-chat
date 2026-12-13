@@ -349,6 +349,7 @@ describe("cleanup_history", () => {
 				target: proposal.target,
 				pendingUpdateId: proposal._id,
 				reviewedRevision: proposal.revision,
+				reviewedParents: [],
 			});
 			if (queued._nay) throw new Error(queued._nay.message);
 			if (!("kind" in queued._yay)) throw new Error("Expected a queued Review");

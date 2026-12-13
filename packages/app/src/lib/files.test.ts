@@ -326,6 +326,10 @@ describe("files_save_private_file_pending_text", () => {
 		target: { kind: "private" as const, id: "private_node" as Id<"files_pending_nodes"> },
 		pendingUpdateId: "proposal" as Id<"files_pending_updates">,
 		reviewedRevision: 4,
+		// The screen also shows a path and more. Save sends only the id and the revision.
+		requiredParents: [
+			{ pendingUpdateId: "folder_a" as Id<"files_pending_updates">, reviewedRevision: 2, path: "/folder_a" },
+		],
 		text: "current text\n",
 		onUpserted: vi.fn(),
 		watchReviewRun: vi.fn(),
@@ -385,6 +389,7 @@ describe("files_save_private_file_pending_text", () => {
 					target: args.target,
 					pendingUpdateId: args.pendingUpdateId,
 					reviewedRevision: 5,
+					reviewedParents: [{ pendingUpdateId: "folder_a", reviewedRevision: 2 }],
 				},
 			],
 		]);

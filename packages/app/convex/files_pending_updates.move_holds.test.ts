@@ -476,6 +476,7 @@ test("public Save refuses proposal removal before publishing saved text", async 
 			target: f.target,
 			pendingUpdateId: before.proposal._id,
 			reviewedRevision: before.proposal.revision,
+			reviewedParents: [],
 		}),
 		"the public Save action returns typed busy",
 	).resolves.toMatchObject({ _nay: { name: "move_busy" } });
@@ -493,6 +494,7 @@ test("public Save refuses proposal removal before publishing saved text", async 
 				target: f.target,
 				pendingUpdateId: proposal._id,
 				reviewedRevision: proposal.revision,
+				reviewedParents: [],
 			})
 		)._nay,
 	).toBeUndefined();

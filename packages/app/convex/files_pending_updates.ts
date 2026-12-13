@@ -9597,6 +9597,9 @@ export const start_single_save_review = internalMutation({
 		target: files_pending_target_validator,
 		pendingUpdateId: v.id("files_pending_updates"),
 		reviewedRevision: v.number(),
+		reviewedParents: v.array(
+			v.object({ pendingUpdateId: v.id("files_pending_updates"), reviewedRevision: v.number() }),
+		),
 	},
 	returns: v_result({
 		_yay: v.union(
@@ -9667,6 +9670,24 @@ export const start_single_save_review = internalMutation({
 						view?.readiness === "preparing" ? "This draft is still preparing" : "This draft cannot be saved here",
 				},
 			});
+		// The review below saves the parent folders as they are now. An agent can move or replace one of
+		// them after the screen showed them, and then the file would land in another place with other
+		// readers. So save only when the parents match the ones the screen showed at the click.
+		if (
+			view.requiredParents.length !== args.reviewedParents.length ||
+			view.requiredParents.some(
+				(parent, index) =>
+					parent.pendingUpdateId !== args.reviewedParents[index]!.pendingUpdateId ||
+					parent.reviewedRevision !== args.reviewedParents[index]!.reviewedRevision,
+			)
+		)
+			return Result({
+				_nay: {
+					name: "needs_review",
+					message:
+						"A folder above this file changed. Your text is kept. Check the note above the editor, then save again.",
+				},
+			});
 		const rateLimit = await rate_limiter_limit_by_key(ctx, { name: "save_file_pending_update", key: args.userId });
 		if (rateLimit) return Result({ _nay: { name: "rate_limited", message: rateLimit.message } });
 		const items = [
@@ -9710,6 +9731,13 @@ export const save_file_pending_update = action({
 		target: files_pending_target_validator,
 		pendingUpdateId: v.id("files_pending_updates"),
 		reviewedRevision: v.number(),
+		/**
+		 * The private parent folders the screen showed at the click, root first, with their revisions.
+		 * Save refuses when they changed since. Empty for a saved file.
+		 */
+		reviewedParents: v.array(
+			v.object({ pendingUpdateId: v.id("files_pending_updates"), reviewedRevision: v.number() }),
+		),
 	},
 	returns: v_result({
 		_yay: v.union(
@@ -9737,8 +9765,12 @@ export const save_file_pending_update = action({
 		});
 		if (review._nay) return review;
 		if (review._yay) return review;
+		// Only a saved file without a move gets here, and a saved file has no private parents.
 		const prepared = await files_pending_updates_action_prepare_content(ctx, {
-			...args,
+			membershipId: args.membershipId,
+			target: args.target,
+			pendingUpdateId: args.pendingUpdateId,
+			reviewedRevision: args.reviewedRevision,
 			userId: userAuth.id,
 			reviewedPrivateParentIds: [],
 		});

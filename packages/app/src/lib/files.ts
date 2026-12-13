@@ -629,6 +629,10 @@ export async function files_save_private_file_pending_text(args: {
 	target: Extract<files_PendingTarget, { kind: "private" }>;
 	pendingUpdateId: app_convex_Id<"files_pending_updates">;
 	reviewedRevision: number;
+	/**
+	 * The parent folder drafts the screen showed at the click. Save refuses when they changed since.
+	 */
+	requiredParents: Array<{ pendingUpdateId: app_convex_Id<"files_pending_updates">; reviewedRevision: number }>;
 	text: string;
 	onUpserted: (revision: number) => void;
 	watchReviewRun: (args: {
@@ -658,6 +662,10 @@ export async function files_save_private_file_pending_text(args: {
 		target: args.target,
 		pendingUpdateId: pendingUpdate._id,
 		reviewedRevision: pendingUpdate.revision,
+		reviewedParents: args.requiredParents.map((parent) => ({
+			pendingUpdateId: parent.pendingUpdateId,
+			reviewedRevision: parent.reviewedRevision,
+		})),
 	});
 	if (saved._yay && "kind" in saved._yay) {
 		args.watchReviewRun({ runId: saved._yay.runId, kind: "accept", subject: "your changes" });

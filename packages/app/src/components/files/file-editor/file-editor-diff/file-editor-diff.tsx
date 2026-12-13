@@ -61,7 +61,7 @@ import { FileEditorSnapshotsModal } from "../file-editor-snapshots-modal.tsx";
 import { Result } from "common/errors-as-values-utils.ts";
 import { FileEditorDiffSkeleton } from "./file-editor-diff-skeleton.tsx";
 import { FileEditorMonacoTopViewZone } from "../file-editor-monaco-top-view-zone.tsx";
-import type { FileEditor_Ref } from "../file-editor.tsx";
+import type { FileEditor_Props, FileEditor_Ref } from "../file-editor.tsx";
 
 // #region toolbar
 type FileEditorDiffToolbarActions_ClassNames =
@@ -801,6 +801,7 @@ export type FileEditorDiff_Props = {
 	className?: string;
 	target: files_PendingTarget;
 	editable: boolean;
+	privateRequiredParents: NonNullable<FileEditor_Props["privateRequiredParents"]>;
 	editBlockReason?: "read_only" | "permission" | null;
 	/**
 	 * The node's document shape, threaded from the node the ROUTE already resolved — never from
@@ -2549,6 +2550,7 @@ export const FileEditorDiff = memo(function FileEditorDiff(props: FileEditorDiff
 		isActive = true,
 		target,
 		editable,
+		privateRequiredParents,
 		rootKind,
 		pendingUpdateId,
 		nonCollaborative,
@@ -2637,10 +2639,14 @@ export const FileEditorDiff = memo(function FileEditorDiff(props: FileEditorDiff
 		pendingUpdateId: app_convex_Id<"files_pending_updates">;
 		revision: number;
 	} | null>(null);
-	const showMoveNote =
-		hasPendingMove ||
-		(replyMove != null &&
-			!(pendingUpdateResult?._id === replyMove.pendingUpdateId && pendingUpdateResult.revision >= replyMove.revision));
+	const replyMoveCaughtUp =
+		replyMove != null &&
+		pendingUpdateResult?._id === replyMove.pendingUpdateId &&
+		pendingUpdateResult.revision >= replyMove.revision;
+	// Drop the reply copy once the query shows that revision. From then on the query decides, so a later
+	// Discard or Save hides the note again.
+	if (replyMoveCaughtUp) setReplyMove(null);
+	const showMoveNote = hasPendingMove || (replyMove != null && !replyMoveCaughtUp);
 	const [isSyncing, setIsSyncing] = useState(false);
 	const [isDiscardingStaleProposal, setIsDiscardingStaleProposal] = useState(false);
 	const [preparationError, setPreparationError] = useState<string | null>(null);
@@ -2734,6 +2740,11 @@ export const FileEditorDiff = memo(function FileEditorDiff(props: FileEditorDiff
 		if (!editable || needsPreparation || isBranchReloading) return;
 		const savedDocumentId = fileDocumentId;
 		const moveNoteShownAtClick = showMoveNote;
+		// This click read the reply copy of the move. The next click must see the move again, from the query
+		// or from a new reply.
+		setReplyMove(null);
+		// The private parent folders on screen at the click. The draft write below can take a moment.
+		const requiredParentsAtClick = privateRequiredParents;
 
 		setIsSaving(true);
 
@@ -2761,6 +2772,10 @@ export const FileEditorDiff = memo(function FileEditorDiff(props: FileEditorDiff
 				target,
 				pendingUpdateId: savedPendingUpdate._id,
 				reviewedRevision: savedPendingUpdate.revision,
+				reviewedParents: requiredParentsAtClick.map((parent) => ({
+					pendingUpdateId: parent.pendingUpdateId,
+					reviewedRevision: parent.reviewedRevision,
+				})),
 			});
 			if (!isCurrentFileDocument(savedDocumentId)) return;
 			if (savePendingResult._nay) {

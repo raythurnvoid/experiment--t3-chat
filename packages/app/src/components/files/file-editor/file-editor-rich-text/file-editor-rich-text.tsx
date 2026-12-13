@@ -81,6 +81,7 @@ import {
 import { Save, Sparkles } from "lucide-react";
 import { FileEditorRichTextDragHandle } from "./file-editor-rich-text-drag-handle.tsx";
 import type { EditorBubbleProps } from "../../../../../vendor/novel/packages/headless/src/components/editor-bubble.tsx";
+import type { FileEditor_Props } from "../file-editor.tsx";
 import { bubbleMenuReevaluateVisibility } from "../../../../../vendor/tiptap/packages/extension-bubble-menu/src/index.ts";
 import { useDebounce, useFn, useRenderPromise, useStateRef } from "../../../../hooks/utils-hooks.ts";
 import { useQueries, useQuery } from "convex/react";
@@ -1628,6 +1629,7 @@ type FileEditorRichTextNonCollabInner_Props = {
 	target: files_PendingTarget;
 	pendingUpdate: app_convex_Doc<"files_pending_updates"> | null;
 	editable: boolean;
+	privateRequiredParents: NonNullable<FileEditor_Props["privateRequiredParents"]>;
 	editBlockReason?: "read_only" | "permission" | null;
 	/**
 	 * The stored bytes the loader read; the mount-time baseline is re-serialized from them.
@@ -1651,6 +1653,7 @@ const FileEditorRichTextNonCollabInner = memo(function FileEditorRichTextNonColl
 		target,
 		pendingUpdate,
 		editable,
+		privateRequiredParents,
 		initialText,
 		initialJson,
 		presenceStore,
@@ -1823,6 +1826,7 @@ const FileEditorRichTextNonCollabInner = memo(function FileEditorRichTextNonColl
 					target,
 					pendingUpdateId: pendingUpdate._id,
 					reviewedRevision: reviewedRevisionRef.current,
+					requiredParents: privateRequiredParents,
 					text: textToSave,
 					onUpserted: (revision) => {
 						reviewedRevisionRef.current = revision;
@@ -2245,6 +2249,7 @@ const FileEditorRichTextNonCollabInner = memo(function FileEditorRichTextNonColl
 export type FileEditorRichTextNonCollab_Props = {
 	target: files_PendingTarget;
 	editable: boolean;
+	privateRequiredParents: NonNullable<FileEditor_Props["privateRequiredParents"]>;
 	editBlockReason?: "read_only" | "permission" | null;
 	presenceStore: files_PresenceStore;
 	commentsPortalHost: HTMLElement | null;
@@ -2265,6 +2270,7 @@ export const FileEditorRichTextNonCollab = memo(function FileEditorRichTextNonCo
 	const {
 		target,
 		editable,
+		privateRequiredParents,
 		presenceStore,
 		commentsPortalHost,
 		toolbarPortalHost,
@@ -2326,6 +2332,7 @@ export const FileEditorRichTextNonCollab = memo(function FileEditorRichTextNonCo
 				target={target}
 				pendingUpdate={fileContentData.pendingUpdate}
 				editable={editable}
+				privateRequiredParents={privateRequiredParents}
 				editBlockReason={props.editBlockReason}
 				initialText={fileContentData.text}
 				initialJson={fileContentData.initialJson}

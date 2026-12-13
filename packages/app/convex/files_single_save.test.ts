@@ -2,7 +2,12 @@ import { R2 } from "@convex-dev/r2";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
-import { test_convex, test_finish_pending_update_run, test_mocks_fill_db_with } from "./setup.test.ts";
+import {
+	test_convex,
+	test_finish_pending_update_run,
+	test_mocks_fill_db_with,
+	test_reviewed_parents,
+} from "./setup.test.ts";
 import { files_u8_to_array_buffer } from "../server/files.ts";
 import { files_saved_content_collect, files_saved_content_db_text_chunks } from "../server/files-saved-content.ts";
 import { files_saved_placement_db_get_slot } from "../server/files-saved-placement.ts";
@@ -85,6 +90,7 @@ async function fixture(path = "/draft.txt", kind: "file" | "folder" = "file") {
 		target: proposal.target,
 		pendingUpdateId: proposal._id,
 		reviewedRevision: proposal.revision,
+		reviewedParents: await test_reviewed_parents(asUser, { membershipId: db.membershipId, target: proposal.target }),
 	};
 	return { t, db, scope, asUser, proposal, args };
 }
@@ -168,6 +174,7 @@ test("saved structural Save queues the same cohort flow before changing the save
 		target,
 		pendingUpdateId: proposal._id,
 		reviewedRevision: proposal.revision,
+		reviewedParents: [],
 	});
 	if (queued._nay || !("kind" in queued._yay)) throw new Error("Expected queued structural Save");
 	const work = queued._yay;
@@ -233,6 +240,10 @@ test.each([
 			target: proposal.target,
 			pendingUpdateId: proposal._id,
 			reviewedRevision: proposal.revision,
+			reviewedParents: await test_reviewed_parents(f.asUser, {
+				membershipId: f.db.membershipId,
+				target: proposal.target,
+			}),
 		});
 		if (queued._nay || !("kind" in queued._yay)) throw new Error("Expected queued chain Save");
 		const runId = queued._yay.runId;

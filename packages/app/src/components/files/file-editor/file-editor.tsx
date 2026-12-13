@@ -408,6 +408,7 @@ type FileEditorRender_Props = {
 	yjsLastSequenceId?: app_convex_Id<"files_yjs_docs_last_sequences">;
 	editorMode: FileEditor_Mode;
 	editable: boolean;
+	privateRequiredParents: NonNullable<FileEditor_Props["privateRequiredParents"]>;
 	editBlockReason: files_yjs_EditBlockReason | null;
 	topSafeArea?: number;
 	presenceStore: files_PresenceStore | null;
@@ -436,6 +437,7 @@ function FileEditorRender(props: FileEditorRender_Props) {
 		editorMode,
 		editable,
 		editBlockReason,
+		privateRequiredParents,
 		topSafeArea,
 		presenceStore,
 		commentsPortalHost,
@@ -468,6 +470,7 @@ function FileEditorRender(props: FileEditorRender_Props) {
 				<FileEditorRichTextNonCollab
 					target={target}
 					editable={editable}
+					privateRequiredParents={privateRequiredParents}
 					editBlockReason={editBlockReason}
 					presenceStore={presenceStore}
 					commentsPortalHost={commentsPortalHost}
@@ -534,6 +537,7 @@ function FileEditorRender(props: FileEditorRender_Props) {
 				target={target}
 				editable={editable}
 				editBlockReason={editBlockReason}
+				privateRequiredParents={privateRequiredParents}
 				rootKind={rootKind}
 				monacoLanguageId={monacoLanguageId}
 				pendingUpdateId={pendingUpdateId}
@@ -559,6 +563,7 @@ function FileEditorRender(props: FileEditorRender_Props) {
 			ref={previewRef}
 			isActive={isActive}
 			target={target}
+			privateRequiredParents={privateRequiredParents}
 			yjsLastSequenceId={yjsLastSequenceId}
 			editable={editable}
 			editBlockReason={editBlockReason}
@@ -599,6 +604,7 @@ type FileEditorInner_Props = {
 	isActive: boolean;
 	target: files_PendingTarget;
 	privateCanEdit?: boolean;
+	privateRequiredParents?: FileEditor_Props["privateRequiredParents"];
 	writeBlockedReason: files_yjs_EditBlockReason | null;
 	pendingUpdateId?: app_convex_Id<"files_pending_updates">;
 	rootKind: files_YjsRootKind;
@@ -640,6 +646,7 @@ function FileEditorInner(props: FileEditorInner_Props) {
 		isActive,
 		target,
 		privateCanEdit,
+		privateRequiredParents,
 		writeBlockedReason,
 		pendingUpdateId,
 		rootKind,
@@ -830,6 +837,8 @@ function FileEditorInner(props: FileEditorInner_Props) {
 								editorMode={effectiveEditorMode}
 								editable={editable}
 								editBlockReason={editBlockReason}
+								// A saved file has no private parent folders.
+								privateRequiredParents={privateRequiredParents ?? []}
 								topSafeArea={topSafeArea}
 								presenceStore={presenceStore}
 								commentsPortalHost={commentsPortalHost}
@@ -871,6 +880,11 @@ export type FileEditor_Props = {
 	isActive?: boolean;
 	target: files_PendingTarget | null | undefined;
 	privateCanEdit?: boolean;
+	/**
+	 * The parent folder drafts the screen shows for a private file, root first. Save sends them, and the
+	 * server refuses when they changed since. Leave it out for a saved file.
+	 */
+	privateRequiredParents?: Array<{ pendingUpdateId: app_convex_Id<"files_pending_updates">; reviewedRevision: number }>;
 	writeBlockedReason: files_yjs_EditBlockReason | null;
 	pendingUpdateId?: app_convex_Id<"files_pending_updates">;
 	/** The node's document shape, from the route-resolved node the caller already holds. */
@@ -915,6 +929,7 @@ export function FileEditor(props: FileEditor_Props) {
 		isActive = true,
 		target,
 		privateCanEdit,
+		privateRequiredParents,
 		writeBlockedReason,
 		pendingUpdateId,
 		rootKind,
@@ -965,6 +980,7 @@ export function FileEditor(props: FileEditor_Props) {
 			isActive={isActive}
 			target={target}
 			privateCanEdit={privateCanEdit}
+			privateRequiredParents={privateRequiredParents}
 			writeBlockedReason={writeBlockedReason}
 			pendingUpdateId={pendingUpdateId}
 			rootKind={rootKind}

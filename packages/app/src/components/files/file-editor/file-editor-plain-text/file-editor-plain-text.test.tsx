@@ -14,6 +14,7 @@ test.each(["read_only", "permission"] as const)("keeps a live draft before acces
 	view.rerender(
 		<FileEditorPlainText
 			target={{ kind: "saved", id: NODE_ID }}
+			privateRequiredParents={[]}
 			editable={false}
 			editBlockReason={reason}
 			nonCollaborative={true}
@@ -240,6 +241,7 @@ function renderPlainTextEditor(args?: {
 		<FileEditorPlainText
 			ref={args?.ref}
 			target={args?.target ?? { kind: "saved", id: NODE_ID }}
+			privateRequiredParents={[]}
 			editable={args?.editable ?? true}
 			nonCollaborative={args?.nonCollaborative ?? false}
 			yjsLastSequenceId={args?.nonCollaborative || args?.withYjsLastSequenceId === false ? undefined : LAST_SEQUENCE_ID}
@@ -363,6 +365,7 @@ describe("FileEditorPlainText", () => {
 			target: PRIVATE_TARGET,
 			pendingUpdateId: pendingUpdate._id,
 			reviewedRevision: pendingUpdate.revision,
+			requiredParents: [],
 			text: currentText,
 			onUpserted: expect.any(Function),
 			watchReviewRun: watchReviewRunMock,
@@ -621,6 +624,7 @@ describe("FileEditorPlainText", () => {
 			rerender(
 				<FileEditorPlainText
 					target={{ kind: "saved", id: NODE_ID }}
+					privateRequiredParents={[]}
 					editable={true}
 					nonCollaborative={true}
 					monacoLanguageId="json"
@@ -637,6 +641,7 @@ describe("FileEditorPlainText", () => {
 			rerender(
 				<FileEditorPlainText
 					target={{ kind: "saved", id: NODE_ID }}
+					privateRequiredParents={[]}
 					editable={true}
 					nonCollaborative={false}
 					yjsLastSequenceId={lastSequenceB}
@@ -681,6 +686,7 @@ describe("FileEditorPlainText", () => {
 				<FileEditorPlainText
 					ref={ref}
 					target={{ kind: "saved", id: NODE_ID }}
+					privateRequiredParents={[]}
 					editable={true}
 					nonCollaborative={false}
 					yjsLastSequenceId={lastSequenceB}

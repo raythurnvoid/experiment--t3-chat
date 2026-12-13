@@ -341,6 +341,7 @@ describe("files_pending_overlay_list", () => {
 			target: parent.target,
 			pendingUpdateId: parent.pendingUpdateId,
 			reviewedRevision: 1,
+			reviewedParents: [],
 		});
 		if (saved._nay) throw new Error(saved._nay.message);
 

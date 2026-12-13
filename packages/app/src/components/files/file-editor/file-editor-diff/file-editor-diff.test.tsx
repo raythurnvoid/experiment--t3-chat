@@ -715,6 +715,7 @@ function renderNonCollabProposalReview(args: {
 	serverSequence?: number;
 	pendingUpdateId?: string | null;
 	target?: app_convex_Doc<"files_pending_updates">["target"];
+	privateRequiredParents?: Array<{ pendingUpdateId: string; reviewedRevision: number }>;
 	onExit?: () => void;
 	onTargetChange?: (target: app_convex_Doc<"files_pending_updates">["target"]) => void;
 }) {
@@ -734,6 +735,10 @@ function renderNonCollabProposalReview(args: {
 			onPreviewSnapshotChange={args.onPreviewSnapshotChange}
 			className={`render-${(renderCount += 1)}`}
 			target={args.target ?? { kind: "saved", id: NODE_ID }}
+			privateRequiredParents={(args.privateRequiredParents ?? []).map((parent) => ({
+				pendingUpdateId: parent.pendingUpdateId as app_convex_Id<"files_pending_updates">,
+				reviewedRevision: parent.reviewedRevision,
+			}))}
 			editable={true}
 			rootKind={overrides.rootKind ?? args.rootKind ?? "plain_text"}
 			monacoLanguageId="plaintext"
@@ -1927,7 +1932,7 @@ describe("FileEditorDiff draft versions", () => {
 						}
 					: { _yay: { kind: "queued", runId: "run_1", activityId: "activity_1" } },
 			);
-			renderNonCollabProposalReview({
+			const { rerenderWith } = renderNonCollabProposalReview({
 				committedAssetId: "asset_1",
 				nonCollaborative: false,
 				yjsLastSequenceId: "sequence_live",
@@ -1955,6 +1960,82 @@ describe("FileEditorDiff draft versions", () => {
 			await flushNonCollabProposalMount();
 			expect(saveCalls()).toHaveLength(1);
 			expect(saveCalls()[0]![1]).toMatchObject({ pendingUpdateId: PENDING_UPDATE_ID, reviewedRevision: 2 });
+
+			// The Save deleted the doc. The note must not come back for a file with nothing pending.
+			rerenderWith({});
+			await flushNonCollabProposalMount();
+			expect(document.querySelector(".FileEditorDiff-move-note"), "no note after Save").toBeNull();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	test("the reply move note follows the doc query once it catches up", async () => {
+		vi.useFakeTimers();
+		try {
+			vi.mocked(files_fetch_file_yjs_state_and_text).mockResolvedValue({
+				text: Result({ _yay: "base\n" }),
+				yjsDoc: files_yjs_doc_create_plain_text_from_text({ text: "base\n" }),
+				yjsSequence: 0,
+				textKind: "plain_text",
+				yjsLastSequenceId: "sequence_live" as app_convex_Id<"files_yjs_docs_last_sequences">,
+				pendingContentVersion: 1,
+			});
+			useStableQueryMock.mockReturnValue(null);
+			convexMutationMock.mockResolvedValue({ _yay: { operationBatchId: "batch_1" } });
+			const pendingMove = { destParent: { kind: "root" }, destName: "moved.txt", fromPath: "/old.txt" };
+			let replyRevision = 2;
+			convexActionMock.mockImplementation(async (reference: unknown) =>
+				reference === "upsert_file_pending_update"
+					? {
+							_yay: {
+								pendingUpdate: { ...nonCollabPendingUpdate, revision: replyRevision, pendingMove },
+								currentYjsLastSequenceId: "sequence_live",
+							},
+						}
+					: { _yay: { kind: "queued", runId: "run_1", activityId: "activity_1" } },
+			);
+			const { rerenderWith } = renderNonCollabProposalReview({
+				committedAssetId: "asset_1",
+				nonCollaborative: false,
+				yjsLastSequenceId: "sequence_live",
+				pendingUpdateId: null,
+			});
+			await flushNonCollabProposalMount();
+			await typeIntoModifiedPane("draft\n");
+			const saveCalls = () =>
+				convexActionMock.mock.calls.filter(([reference]) => reference !== "upsert_file_pending_update");
+			const moveNote = () => document.querySelector(".FileEditorDiff-move-note");
+
+			// The reply brings the move first.
+			fireEvent.click(screen.getByRole("button", { name: "Accept all pending changes and save" }));
+			await flushNonCollabProposalMount();
+			expect(moveNote(), "note from the reply").not.toBeNull();
+
+			// The query catches up with the same revision.
+			useStableQueryMock.mockReturnValue({
+				...nonCollabPendingUpdate,
+				target: { kind: "saved", id: NODE_ID },
+				revision: 2,
+				pendingMove,
+			});
+			rerenderWith({});
+			await flushNonCollabProposalMount();
+			expect(moveNote(), "note from the query").not.toBeNull();
+
+			// Another tab discards the proposal. Nothing is pending, so no note.
+			useStableQueryMock.mockReturnValue(null);
+			rerenderWith({});
+			await flushNonCollabProposalMount();
+			expect(moveNote(), "no note without a proposal").toBeNull();
+
+			// A plain edit whose reply brings a new move must still stop before Save.
+			replyRevision = 3;
+			await typeIntoModifiedPane("draft again\n");
+			fireEvent.click(screen.getByRole("button", { name: "Accept all pending changes and save" }));
+			await flushNonCollabProposalMount();
+			expect(saveCalls(), "the unseen move stop still works").toHaveLength(0);
+			expect(moveNote()).not.toBeNull();
 		} finally {
 			vi.useRealTimers();
 		}
@@ -2893,6 +2974,7 @@ describe("FileEditorDiff with collaboration off", () => {
 			target: { kind: "saved", id: NODE_ID },
 			pendingUpdateId: PENDING_UPDATE_ID,
 			reviewedRevision: 2,
+			reviewedParents: [],
 		});
 		expect(toast.success).toHaveBeenCalledWith("Changes saved");
 		// The action result is in, but the cache still shows the old doc: the view stays busy and
