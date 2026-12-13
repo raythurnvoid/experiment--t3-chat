@@ -1326,55 +1326,91 @@ The model:
 ### Retire old restricted files (sharing release 3, temporary)
 
 Old data can still hold files that are their own restricted root. Each one is replaced by a copy in a
-new restricted folder next to it, and then the old file is deleted. Remove this section, the two
-checks below and their tests ("release 3" in `files_sharing.extended.test.ts`) once every deployment
-has none.
+new restricted folder next to it, and then the old file is deleted. Remove this section,
+`convex/files_restricted_retire.ts` and its test file once every deployment has none.
 
 The rule: the new folder is **owner-only**. The old file's people are added to the **copy itself**
 (Add people), with the same levels. Do not put them on the folder: a folder grant also covers every
 later file in it, and lets an editor create files there and a manager control its Trash. An ordinary
-file cannot take workspace view or Can manage for another person, so an old file with either one is
-not replaced: leave it protected and ask the owner. Decided 2026-12-13.
+file cannot take workspace view or Can manage for another person, so those are losses the owner must
+accept (see below). Decided 2026-12-13.
 
 The copy gets a new id. Its comments, version history, public links, plugin choices and links to the
 old id do not follow it. A comment mark keeps its text but loses its thread.
 
-Two temporary operator checks in `convex/files_pending_overlay.ts`, run with `convex run`:
+Temporary operator tools in `convex/files_restricted_retire.ts`, run with `convex run` (admin key):
 
-- `check_restricted_files({ cursor })` pages every `files_nodes` row, then every `files_saved_places`
-  row, and lists each file whose flag is true or whose pointer is itself: live, in Trash, tagged
-  with a Move, or staged in a Move view. It also lists busy workspaces (a Move or index run, a
-  subtree op, an active archive, restore or purge run). It is a full table read, which is allowed
-  only because no user waits on it. Call it again with the returned cursor until the cursor is
-  null. "None left" needs a full walk with no row and no busy workspace, then a second full walk.
-- `check_restricted_file_retire({ oldFileId, newFileId })` reads one file and one folder, and lists
-  every problem: the copy is not alone in a live, owner-only restricted folder next to the old file
-  named `<base>-private` (or `-private-2`, ...); the copy's grants differ from the old file's; the
-  old file has workspace view, a manager, an open plugin choice, a draft of any user, a draft copy, a
-  public link or comments; the workspace has an active archive, restore or purge run. It also
-  returns content markers for both files.
+- `check_restricted_files({ cursor })` (the gate) pages every `files_nodes` row, every
+  `files_saved_places` row, then every workspace. It lists each file whose flag is true or whose
+  pointer is itself (live, in Trash, tagged with a Move, or staged in a Move view), and each busy
+  workspace (a Move or index run, a subtree job, an active archive, restore or purge run). It is a
+  full table read, allowed only because no user waits on it. Call it again with the returned cursor
+  until the cursor is null.
+- `check_restricted_file_retire({ oldFileId, newFolderId?, newFileId? })` writes nothing and costs no
+  credit. With the old file only, it returns its people, its losses, its blockers (differences) and
+  its content version. With `newFolderId` it also checks the empty owner-only folder. With
+  `newFileId` it also checks the copy: before the old file is in Trash the copy must have no people,
+  after it the copy must have exactly the old file's people.
+- `retire_restricted_file({ oldFileId, newFileId, oldContentVersion, newContentVersion, acceptLosses })`
+  runs every check again and moves the old file to Trash **in the same transaction**. It refuses
+  when a content version changed, an edit waits for the background save, or a loss is not in
+  `acceptLosses`. If the move to Trash would go on as a background job, it throws and nothing changes.
+- `purge_retired_file({ oldFileId, newFileId, oldContentVersion })` runs the checks again (the copy
+  must have its people) and deletes the old file from Trash in the same transaction. It is needed
+  because the app still takes edits to a file in Trash from an editor that has it open.
 
-Steps for one file, as the org owner (the UI, or `convex run --identity` with the owner's
-`external_id` and email, see the `convex-admin-ops` skill). Stop at any difference. The old file stays
-protected until its last step.
+Blockers stop the file until someone fixes them: a draft of any user on the old file, a draft that
+copies it, a draft that replaces it (Move with Replace), unsaved edits, a busy workspace, a Move tag,
+a person who left, a revoked service account, a deleted role, a public grant.
 
-1. Run `check_restricted_files`. Pick the files to replace. Skip and list any file with workspace
-   view, a manager, plugin choices, other users' drafts, links or comments.
-2. `files_nodes.create_folder_node` with the old file's `parentId` and `path: "<base>-private"`,
-   then `files_sharing.restrict_node` on it. The folder must be empty and have no grants.
-3. Copy the old file into it: `files_transfer.accept_input` with the one source id, then `seal`.
-   Check the run's items: one new file, no conflict. Binaries need a paid plan and credit.
-4. `files_sharing.set_node_share_grant` on the copy for each person of the old file, same level.
-5. Run `check_restricted_file_retire`: no differences. Compare the content too: the saved text for
-   rich text (the copy writes Markdown again and adds a final newline), the size and MD5 of a download
-   for a binary (`wrangler r2 object get`; a single-part upload's ETag is its MD5). Save both content
-   markers.
-6. Run it again right before `files_nodes.archive_nodes` on the old id: the same markers. When the
-   archive run ends, run it again: only the old file's `updatedAt` may change (the archive writes it),
-   and the copy's marker must not change. Then `files_nodes.purge_nodes` on the old id (never Empty Trash).
-   The purge deletes the old file's comment channel and drains its `channels_delivery_jobs` first.
-7. Check the old id is gone and the copy is intact. After the last file, `check_restricted_files`
-   must show none for that workspace.
+Losses the owner may accept, one by one, in `acceptLosses`:
+
+- `comments`: the old file's comment threads, open and resolved, are deleted with it.
+- `public_link`: the old file's public link stops working. The owner can make a new one on the copy.
+- `public_embed`: the old file is shown on a public page (`isPublic`). Images and videos are embedded
+  by id, so that page loses it. The owner turns public on for the copy and fixes the page.
+- `plugin_choice`: a plugin's choice on the old file ends. The plugin asks again for the copy.
+- `workspace_view`: only the listed people keep access. The rest of the workspace loses it.
+- `manager`: a person with Can manage keeps Can edit on the copy.
+
+Write the owner's decision for each loss in the run's handoff file (who, when, which losses) before
+`retire_restricted_file`.
+
+Steps for one file. Stop at any difference.
+
+1. Run the gate. For each file, run `check_restricted_file_retire({ oldFileId })`. Fix blockers. Ask
+   the owner about losses and record the answer. Save `oldContentVersion` and the people list.
+2. As the owner (UI, or `convex run --identity` with the owner's `external_id` and email, see the
+   `convex-admin-ops` skill): `files_nodes.create_folder_node` with `path: "<base>-private"` next to
+   the old file, then `files_sharing.restrict_node` on it. Check with `newFolderId`.
+3. Copy the old file into it: `files_transfer.accept_input` with the one source id, then `seal`. Check
+   the run's items: one new file, no conflict. Binaries need a paid plan and credit. Check with
+   `newFileId`. Compare the content: the saved text for rich text (the copy writes Markdown again and
+   adds a final newline), the size and MD5 of a download for a binary (`wrangler r2 object get`). Save
+   `newContentVersion`.
+4. `retire_restricted_file` with the saved versions and the accepted losses.
+5. As the owner, `files_sharing.set_node_share_grant` on the copy for each person in the expected
+   list, same level. Check with `newFileId`: no differences.
+6. After the last file of a workspace, run the gate twice in full. It may list only retired files in
+   Trash, and no busy workspace. Then `purge_retired_file` for each one.
+7. Run the gate twice more in full: nothing left. Only then may phase B (removing the old code paths)
+   start. While any file stays, phase B waits.
+
+Cases the steps do not cover:
+
+- **In Trash, not retired:** the owner either restores it (then use the steps) or accepts losing it.
+  Record that, then delete it from Trash with `files_nodes.purge_nodes` as the owner.
+- **Staged in a Move or tagged with a Move:** wait for the Move to end and run the gate again.
+- **Stale flag or pointer:** run `check_restricted_scopes`. The tools accept a file with either sign.
+
+Recovery:
+
+- A check fails before step 4: the copy has no people, so nobody sees two files. Fix the problem and
+  check again, or delete the copy and the folder (Trash, then `purge_nodes`) and start again.
+- A check fails after step 4: fix the copy's people and check again. To undo, Restore the old file,
+  then delete the copy and the folder.
+- `purge_retired_file` refuses because the old file changed in Trash: Restore it and start again from
+  step 1 with a new copy.
 
 ### Everyone in this workspace can view
 
