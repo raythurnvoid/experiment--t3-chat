@@ -712,8 +712,24 @@ leaf module `server/files-metadata-catalog.ts` holds the rules; its header is th
   move between `parent` and `parent_restricted`. It waits while Move or index publication owns those
   docs. Descendant scope work uses the same paged refresh when an item has many docs.
   The `key` and `value` rows do not change. A grant change writes nothing here.
-  The schema still lists the old `area_*` families. Nothing writes or reads them. Remove them after
-  `migrations:run_delete_area_catalog_rows` has run on both deployments.
+  The schema still lists the old `area_*` families. Nothing writes or reads them, and the compactor
+  drops any old `area_*` or `check_area_*` change it still finds (an old queued delta, or an old
+  rebuild job that resumes after the deploy).
+- **Rollout of the owner-only change (sharing release 2, temporary until the cleanup below).**
+  - Deploy order: the new backend refuses the `folderPath` argument that the old frontend still sends
+    to `list_search_fields`, `get_search_field` and `list_search_values`. So between the backend
+    deploy and the frontend publish, suggestions show their error row for everyone. Publish the new
+    frontend right after the backend. Release 1 needs the backend first (`reviewedParents`), so
+    deploy the backend, then publish at once.
+  - On each deployment, run `migrations:run_delete_area_catalog_rows` after the deploy. When every
+    rebuild job and the compactor have drained, check that `files_metadata_catalog` and
+    `files_metadata_catalog_deltas` hold no row whose `family` starts with `area_` or `check_area_`.
+    If one is left, run the migration again from the start.
+  - **Follow-up, open:** after it has run on both deployments (self-hosted: done 2026-12-13; cloud
+    `grand-finch-267`: not yet), remove the migration and its runner in `convex/migrations.ts`, the
+    four `area_*` literals and their schema comment, the compactor's `area_*` filter in
+    `server/files-metadata-catalog.ts` and its test ("drops old area changes..."), and this rollout
+    note.
 - **Move views.** A doc tagged with a Move cohort's `moveView` counts in the rows of that view, like share
   rows. Readers merge the normal rows with the visible view's rows, so a key never disappears or doubles
   while a Move stages, publishes, cleans up or aborts. Publication writes nothing here.
@@ -755,10 +771,11 @@ leaf module `server/files-metadata-catalog.ts` holds the rules; its header is th
   never a value), and run mode
   `clear_check` to delete the shadows. Suggestion reads never read the `check_*` families.
 - **Cost.** About one delta insert per changed row, then one row write per distinct row per compactor
-  batch. At the largest node (896 docs, 160-character keys, 1,024-byte values) a full replacement in one
-  transaction measured 5,889 writes and 6.1 MB written, a restrict of that node 3,201 writes, and a
-  compactor run 2,002 docs read and 1,000 writes (`files_pending_overlay_limits.test.ts`, "metadata
-  catalog").
+  batch. At the largest node (896 docs, 160-character keys, 1,024-byte values, so 1,152 catalog rows) a
+  full replacement in one transaction measured 4,609 writes and 4.4 MB written. A restrict of that
+  node wrote 2 docs in its own mutation, and each saved scope job page at most 429 writes (512 changed
+  rows: each key moves from `parent` to `parent_restricted`). A compactor run read 2,002 docs and wrote
+  1,000 (`files_pending_overlay_limits.test.ts`, "metadata catalog", measured 2026-12-13).
 - **Who reads it.** Only the organization owner, every family. Rows carry no access data. See
   "Suggestions".
 - **Late counts.** After a restrict, an item inside keeps its old access until the scope job reaches it
@@ -784,8 +801,9 @@ same at any workspace size.
   - Pages hold at most 50 rows (`SEARCH_PAGE_MAX_ITEMS`). A prefix longer than 160 characters (keys) or
     200 (values) matches nothing and gets an empty, done page. So does a membership that is not the caller's.
   - **Owner only (decided 2026-12-13, sharing release 2).** Every door gives rows to the organization
-    owner only. Anyone else (admins, members, guests, API keys and plugins) gets the empty, done page or
-    null, the same reply whatever the workspace holds. Reason: the counts change late after a restrict
+    owner only. Anyone else (admins, members and guests) gets the empty, done page or null, the same
+    reply whatever the workspace holds. A plugin session gets `Unauthenticated` (it cannot act as a
+    member on these doors), and API keys cannot call them at all. Reason: the counts change late after a restrict
     ("Late counts" in "Catalog"), so a member could see a value of a file they can no longer open, and
     edits in areas they cannot open would change their hints. The owner opens every file, so their
     hints are safe. Admins are left out because they cannot open restricted areas they are not in.
@@ -793,9 +811,17 @@ same at any workspace size.
     filter bar list the keys the typed text names (`files_metadata_catalog_typed_keys`: `status` gives
     `frontmatter.status` and `metadata.status`) and one hint row,
     `files_metadata_catalog_MANUAL_HINT_MESSAGE` ("Type a field name, like metadata.status, then a
-    value."). The search box offers `*`, `true` and `false` as values, with the hint when none match.
-    The filter bar shows only the hint for values. Columns lists the fields its search text names and
-    shows the hint as a status line, so they add a column by typing its field name. Typed filters and
+    value."). At the value step the search box offers `*`, `true` and `false`, and the filter bar
+    `true` and `false` (its `:*` is under How to compare), each with
+    `files_metadata_catalog_MANUAL_VALUE_HINT_MESSAGE` ("Type the value to match, like open."). The
+    filter bar picks `true` and `false` as booleans (`metadata.done:true`), never as quoted text.
+    Columns says "Add a column by field name" in its search box, lists the fields its search text names
+    and shows `files_metadata_catalog_MANUAL_FIELD_HINT_MESSAGE` ("Type a field name, like
+    metadata.status.") as a status line.
+  - **Give-up (decided 2026-12-13):** in the search box a non-owner's plain word is never "unmatched",
+    because only the catalog can say that no key starts with it. So the list offers the keys the word
+    names, and picking one replaces the word. To keep the word and add a filter, they type a space
+    first. Typed filters and
     sorts work as before. The owner check is `FilesTreeProvider.useIsOwner()` in the filter bar and
     Columns, and `useFilesMetadataIsOwner` in the search box, which also runs in the palette. While it
     loads, the lists show skeleton rows.

@@ -221,6 +221,16 @@ export function useFilesMetadataFolderKeys(args: {
 export const files_metadata_catalog_MANUAL_HINT_MESSAGE = "Type a field name, like metadata.status, then a value.";
 
 /**
+ * The same hint at the value step, where the field name is already typed.
+ */
+export const files_metadata_catalog_MANUAL_VALUE_HINT_MESSAGE = "Type the value to match, like open.";
+
+/**
+ * The same hint in Columns, which needs only a field name.
+ */
+export const files_metadata_catalog_MANUAL_FIELD_HINT_MESSAGE = "Type a field name, like metadata.status.";
+
+/**
  * Whether the caller owns the organization, or null while that loads. Only the owner has every
  * permission ("all"), and only the owner reads suggestions.
  */

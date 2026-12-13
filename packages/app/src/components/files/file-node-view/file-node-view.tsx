@@ -92,7 +92,7 @@ import { MySpinner } from "@/components/my-spinner.tsx";
 import { PluginsUiFrame, type PluginsUiFrame_Props, type PluginsUiFrame_Ref } from "@/components/plugins-ui-frame.tsx";
 import {
 	files_metadata_catalog_key_prefixes,
-	files_metadata_catalog_MANUAL_HINT_MESSAGE,
+	files_metadata_catalog_MANUAL_FIELD_HINT_MESSAGE,
 	files_metadata_catalog_typed_keys,
 	useFilesMetadataFolderKeys,
 } from "@/hooks/files-metadata-catalog-hooks.ts";
@@ -4741,7 +4741,7 @@ const FileNodeViewFolderExplorerColumnsFields = memo(function FileNodeViewFolder
 				/>
 			)}
 			{isOwner === false ? (
-				<p role="status">{files_metadata_catalog_MANUAL_HINT_MESSAGE}</p>
+				<p role="status">{files_metadata_catalog_MANUAL_FIELD_HINT_MESSAGE}</p>
 			) : (
 				!isDisabled &&
 				fields.length === 0 &&
@@ -4778,6 +4778,8 @@ const FileNodeViewFolderExplorerColumns = memo(function FileNodeViewFolderExplor
 }) {
 	const { columns, open, folderId, onColumnsChange, onOpenChange } = props;
 	const { membershipId } = AppTenantProvider.useContext();
+	// Only the owner gets a list of folder keys. Everyone else adds a column by typing its name.
+	const isOwner = FilesTreeProvider.useIsOwner();
 	const id = `FileNodeViewFolderExplorerColumns-${useId()}`;
 	const [searchText, setSearchText] = useState("");
 	const [selectedAtOpen, setSelectedAtOpen] = useState<string[]>([]);
@@ -4829,7 +4831,7 @@ const FileNodeViewFolderExplorerColumns = memo(function FileNodeViewFolderExplor
 						<MyInputControl
 							autoFocus
 							aria-label="Search columns"
-							placeholder="Search columns"
+							placeholder={isOwner === false ? "Add a column by field name" : "Search columns"}
 							value={searchText}
 							onChange={(event) => setSearchText(event.currentTarget.value)}
 						/>

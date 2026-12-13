@@ -56,7 +56,12 @@ async function create_folder(t: T, scope: Scope, path: string) {
  * Another member of the workspace. The `member` role reads the whole workspace except restricted
  * folders; with no role they read only what is shared with them.
  */
-async function seed_member(t: T, db: Awaited<ReturnType<typeof seed>>["db"], name: string, role: "member" | null) {
+async function seed_member(
+	t: T,
+	db: Awaited<ReturnType<typeof seed>>["db"],
+	name: string,
+	role: "admin" | "member" | null,
+) {
 	const member = await seed_grant_only_member({ t, db, suffix: name });
 	if (role)
 		await t.run((ctx) =>
@@ -428,6 +433,44 @@ describe("catalog hook and compactor", () => {
 		expect(await t.run(async (ctx) => await ctx.db.query("files_metadata_catalog_compactors").collect())).toEqual([]);
 	});
 
+	// Temporary (sharing release 2): remove with the `area_*` schema entries and the migration.
+	test("drops old area changes that were queued before the deploy", async () => {
+		const { t, scope } = await seed();
+		const base = {
+			organizationId: scope.organizationId,
+			workspaceId: scope.workspaceId,
+			fieldPathLower: "metadata.status",
+			fieldPath: "metadata.status",
+		};
+		await t.run(async (ctx) => {
+			await ctx.db.insert("files_metadata_catalog_deltas", {
+				...base,
+				family: "area_key",
+				parentId: "root",
+				count: 1,
+				kindCounts: { ...NO_KINDS, string: 1 },
+			});
+			await ctx.db.insert("files_metadata_catalog_deltas", {
+				...base,
+				family: "check_area_value",
+				parentId: "root",
+				stringValue: "open",
+				count: 1,
+			});
+			await ctx.db.insert("files_metadata_catalog_deltas", { ...base, family: "key", count: 1, kindCounts: NO_KINDS });
+			await ctx.db.insert("files_metadata_catalog_compactors", {
+				organizationId: scope.organizationId,
+				workspaceId: scope.workspaceId,
+				phase: "draining",
+			});
+		});
+		await test_compact_metadata_catalog(t);
+		expect(await list_rows(t)).toEqual([
+			{ family: "key", fieldPath: "metadata.status", count: 1, kindCounts: NO_KINDS },
+		]);
+		expect(await list_deltas(t)).toEqual([]);
+	});
+
 	test("drift clamps to zero and logs one line without values", async () => {
 		const { t, scope } = await seed();
 		const errors = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -654,8 +697,10 @@ describe("catalog doors", () => {
 		expect(
 			(await asOwner.mutation(api.files_sharing.restrict_node, { membershipId: db.membershipId, nodeId: acme }))._nay,
 		).toBeUndefined();
-		// Mia reads the open area, Bob also /Clients/Acme, and Gus only the file shared with him.
+		// Mia reads the open area, Bob also /Clients/Acme, and Gus only the file shared with him. Ada is an
+		// admin, who still cannot open /Clients/Acme.
 		const mia = await seed_member(t, db, "mia", "member");
+		const ada = await seed_member(t, db, "ada", "admin");
 		const bob = await seed_member(t, db, "bob", "member");
 		const gus = await seed_member(t, db, "gus", null);
 		await share(t, ana, acme, bob.userId);
@@ -668,16 +713,22 @@ describe("catalog doors", () => {
 			{ as: mia.asMember, membershipId: mia.membershipId },
 			{ as: bob.asMember, membershipId: bob.membershipId },
 			{ as: gus.asMember, membershipId: gus.membershipId },
+			{ as: ada.asMember, membershipId: ada.membershipId },
 		];
+		const all_refused = readers.map(() => refused);
 		const all_readers = async () => await Promise.all(readers.map((who) => suggestions(who, acme)));
-		expect(await all_readers(), "a settled workspace").toEqual([refused, refused, refused]);
+		expect(await all_readers(), "a settled workspace").toEqual(all_refused);
 
 		// A short value saved inside the restricted folder, while its catalog delta still waits.
 		await set_metadata(t, ana, plan, "status: Secret\n");
 		expect(await list_deltas(t)).not.toEqual([]);
-		expect(await all_readers(), "a queued private edit").toEqual([refused, refused, refused]);
+		expect(await all_readers(), "a queued private edit").toEqual(all_refused);
+		// The compactor stalls: the delta stays past the compactor delay and the recovery wait.
+		vi.setSystemTime(Date.now() + 11 * 60_000);
+		expect(await list_deltas(t)).not.toEqual([]);
+		expect(await all_readers(), "a stalled compactor").toEqual(all_refused);
 		await settle_catalog(t);
-		expect(await all_readers(), "after the compactor").toEqual([refused, refused, refused]);
+		expect(await all_readers(), "after the compactor").toEqual(all_refused);
 
 		// The owner reads the whole workspace.
 		const owner = await suggestions(ana, acme);

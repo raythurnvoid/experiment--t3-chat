@@ -8,8 +8,7 @@
 // - `value`: one row per field path and string value of at most 1,024 encoded bytes.
 // - `parent`: one row per folder (or `"root"`) and field path of its open children's field docs.
 // - `parent_restricted`: the same for the children that are their own restricted root
-//   (`isRestrictedScopeRoot`). A field doc without the flag counts here too, so a missing flag hides
-//   a key instead of showing it.
+//   (`isRestrictedScopeRoot`). A field doc without the flag counts here too (fail closed).
 // Only saved, active (not archived) docs of real workspaces count, and only fields the search grammar
 // can name in at most 160 characters. A restrict or an unrestrict patches the flag on the node's
 // field docs, so their keys move between `parent` and `parent_restricted`. A doc of a Move cohort
@@ -178,7 +177,7 @@ function add_doc(changes: files_metadata_catalog_Changes, doc: Source | null, si
 	const kindCounts: KindCounts = { string: 0, number: 0, boolean: 0, maybe_date: 0 };
 	if (doc.docKind === "field") {
 		add_change(changes, { ...base, family: "key", count: sign, kindCounts });
-		// Fail closed: only a doc that says it is open counts in the `parent` rows every folder reader sees.
+		// Fail closed: only a doc that says it is open counts in the `parent` rows.
 		if (doc.parentId !== undefined)
 			add_change(changes, {
 				...base,
@@ -318,6 +317,11 @@ export async function files_metadata_catalog_db_compact(
 	let firstDrift: Row | null = null;
 	for (const change of sums.values()) {
 		if (is_zero(change)) continue;
+		// Temporary (sharing release 2): drop old `area_*` and `check_area_*` changes. A delta queued
+		// before the deploy, or an old rebuild job that resumes after it, can still carry them. Every
+		// row write passes here, so no old area row comes back. Remove this together with the `area_*`
+		// schema entries and the `delete_area_catalog_rows` migration.
+		if (change.family.startsWith("area_") || change.family.startsWith("check_area_")) continue;
 		const row = await db_get_row(ctx, change);
 		let count = (row?.count ?? 0) + change.count;
 		let drift = count < 0;

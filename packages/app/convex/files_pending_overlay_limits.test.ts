@@ -793,14 +793,14 @@ describe("metadata catalog", () => {
 		await measure("catalog/create", async (ctx) => {
 			for (const doc of docs(0)) await ctx.db.insert("files_metadata_docs", doc);
 		});
-		expect(await count("files_metadata_catalog_deltas")).toBe(2048);
+		expect(await count("files_metadata_catalog_deltas")).toBe(1152);
 		await compact();
-		expect(await count("files_metadata_catalog")).toBe(2048);
+		expect(await count("files_metadata_catalog")).toBe(1152);
 		await measure("catalog/replace", async (ctx) => {
 			for (const doc of await all_docs(ctx)) await ctx.db.delete("files_metadata_docs", doc._id);
 			for (const doc of docs(1)) await ctx.db.insert("files_metadata_docs", doc);
 		});
-		expect(await count("files_metadata_catalog_deltas")).toBe(4096);
+		expect(await count("files_metadata_catalog_deltas")).toBe(2304);
 		await compact();
 		// Each archive or restore patch reads its doc first, like the scope helper's own query.
 		await measure("catalog/archive", async (ctx) => {
@@ -814,9 +814,9 @@ describe("metadata catalog", () => {
 				await ctx.db.patch("files_metadata_docs", doc._id, { archiveOperationId: undefined });
 		});
 		await compact();
-		expect(await count("files_metadata_catalog")).toBe(2048);
-		// A restrict of the node itself: every doc moves to the node's area, and its keys to
-		// `parent_restricted`.
+		expect(await count("files_metadata_catalog")).toBe(1152);
+		// A restrict of the node itself: its keys move from `parent` to `parent_restricted`. The
+		// `key` and `value` rows do not change.
 		test_spy_handler(run_overlay_job, async (handler, ctx, args) => {
 			const before = await ctx.meta.getTransactionMetrics();
 			const result = await handler(ctx, args);
@@ -839,9 +839,9 @@ describe("metadata catalog", () => {
 		const deltas = await t.run((ctx) => ctx.db.query("files_metadata_catalog_deltas").collect());
 		expect(
 			new Set(deltas.map((row) => JSON.stringify([row.family, row.parentId, row.fieldPath, row.stringValue]))).size,
-		).toBe(2304);
+		).toBe(512);
 		await compact();
-		expect(await count("files_metadata_catalog")).toBe(2048);
+		expect(await count("files_metadata_catalog")).toBe(1152);
 		console.info("metadata catalog peaks at maximum delta sizes", JSON.stringify(Object.fromEntries(peaks)));
 		expect(peaks.get("catalog/compactor")?.measured.documentsRead).toBeGreaterThan(1000);
 	}, 600_000);

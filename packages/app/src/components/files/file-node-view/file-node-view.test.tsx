@@ -2467,10 +2467,10 @@ describe("FileNodeView folder columns", () => {
 		renderFileView({ nodeId: node._id });
 		fireEvent.click(await screen.findByRole("button", { name: "Columns" }));
 		const chooser = await screen.findByRole("dialog", { name: "Columns" });
-		expect(within(chooser).getByRole("status").textContent).toBe(
-			"Type a field name, like metadata.status, then a value.",
-		);
-		fireEvent.change(within(chooser).getByLabelText("Search columns"), { target: { value: "status" } });
+		expect(within(chooser).getByRole("status").textContent).toBe("Type a field name, like metadata.status.");
+		const search = within(chooser).getByLabelText("Search columns");
+		expect(search.getAttribute("placeholder")).toBe("Add a column by field name");
+		fireEvent.change(search, { target: { value: "status" } });
 		fireEvent.click(await within(chooser).findByRole("checkbox", { name: "metadata.status" }));
 		expect(within(chooser).getByRole("checkbox", { name: "frontmatter.status" })).toBeTruthy();
 		expect(

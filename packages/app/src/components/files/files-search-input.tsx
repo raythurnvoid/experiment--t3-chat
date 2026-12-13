@@ -49,6 +49,7 @@ import {
 	files_metadata_catalog_key_order,
 	files_metadata_catalog_key_prefixes,
 	files_metadata_catalog_MANUAL_HINT_MESSAGE,
+	files_metadata_catalog_MANUAL_VALUE_HINT_MESSAGE,
 	files_metadata_catalog_typed_keys,
 	useFilesMetadataCatalogPages,
 	useFilesMetadataIsOwner,
@@ -455,11 +456,9 @@ const FilesSearchInputValueRows = memo(function FilesSearchInputValueRows(props:
 				</MyComboboxItem>
 			))}
 			{isOwner === false ? (
-				rows.length === 0 && (
-					<FilesSearchInputSuggestionsMessage>
-						{files_metadata_catalog_MANUAL_HINT_MESSAGE}
-					</FilesSearchInputSuggestionsMessage>
-				)
+				<FilesSearchInputSuggestionsMessage>
+					{files_metadata_catalog_MANUAL_VALUE_HINT_MESSAGE}
+				</FilesSearchInputSuggestionsMessage>
 			) : isDisabled ? null : rows.length === 0 && values.status === "Exhausted" ? (
 				<FilesSearchInputSuggestionsMessage>{`No saved values start with ${prefix}`}</FilesSearchInputSuggestionsMessage>
 			) : null}

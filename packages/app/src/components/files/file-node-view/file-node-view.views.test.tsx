@@ -1053,12 +1053,14 @@ describe("FileNodeView folder filter", () => {
 		consoleError.mockRestore();
 	});
 
-	test("for anyone but the owner the bar offers the keys their text names and the hint, and reads no suggestion", async () => {
+	test("for anyone but the owner the bar offers the keys their text names, true, false and the hint, and reads no suggestion", async () => {
 		workspacePermissions = ["content.read"];
 		isOwner = false;
 		const hint = "Type a field name, like metadata.status, then a value.";
+		const valueHint = "Type the value to match, like open.";
+		const onNavigateSearch = vi.fn();
 		// Render by hand: the debounce writes from an effect, and the harness would rerender inside it.
-		render(<FileNodeView searchParams={{ nodeId: node._id }} onNavigateSearch={vi.fn()} />, {
+		render(<FileNodeView searchParams={{ nodeId: node._id }} onNavigateSearch={onNavigateSearch} />, {
 			wrapper: ({ children }) => (
 				<AppActivitiesProvider membershipId={tenantContextMock().membershipId}>
 					<FilesClipboardProvider
@@ -1076,9 +1078,24 @@ describe("FileNodeView folder filter", () => {
 		expect(await screen.findByRole("option", { name: "metadata.stat metadata" })).toBeTruthy();
 		expect(screen.getByRole("option", { name: hint })).toBeTruthy();
 
-		fireEvent.change(input, { target: { value: "metadata.status:" } });
-		await waitFor(() => expect(screen.queryByRole("option", { name: "metadata.stat metadata" })).toBeNull());
-		expect(screen.getByRole("option", { name: hint })).toBeTruthy();
+		// `true` and `false` are booleans, not the quoted text a saved value would get.
+		for (const value of ["true", "false"]) {
+			// A pick closes the menu. Focus again to reopen it.
+			act(() => input.blur());
+			act(() => input.focus());
+			fireEvent.change(input, { target: { value: "metadata.done:" } });
+			await waitFor(() => expect(screen.queryByRole("option", { name: "metadata.stat metadata" })).toBeNull());
+			expect(screen.getByRole("option", { name: valueHint })).toBeTruthy();
+			fireEvent.click(screen.getByRole("option", { name: value }));
+			expect(onNavigateSearch).toHaveBeenLastCalledWith(expect.objectContaining({ filter: `metadata.done:${value}` }), {
+				replace: false,
+			});
+		}
+		act(() => input.blur());
+		act(() => input.focus());
+		fireEvent.change(input, { target: { value: "metadata.done:f" } });
+		await waitFor(() => expect(screen.queryByRole("option", { name: "true" })).toBeNull());
+		expect(screen.getByRole("option", { name: "false" })).toBeTruthy();
 		expect(
 			queryMock.mock.calls.filter(
 				([reference, args]) =>

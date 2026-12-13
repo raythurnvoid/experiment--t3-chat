@@ -238,6 +238,7 @@ describe("FilesSearchInput", () => {
 	test("anyone but the owner gets the keys their text names, fixed values and the hint, and no door is called", async () => {
 		test_catalog.permissions = ["files.read", "content.read"];
 		const hint = "Type a field name, like metadata.status, then a value.";
+		const valueHint = "Type the value to match, like open.";
 		render(<FilesSearchInput {...props} />);
 		const input = screen.getByRole<HTMLInputElement>("combobox");
 		act(() => input.focus());
@@ -249,13 +250,18 @@ describe("FilesSearchInput", () => {
 
 		fireEvent.change(input, { target: { value: "metadata.status:" } });
 		await waitFor(() => expect(test_labels("Values for metadata.status")).toEqual(["* (any value)", "true", "false"]));
+		expect(
+			within(screen.getByRole("group", { name: "Values for metadata.status" })).getByRole("option", {
+				name: valueHint,
+			}),
+		).toBeTruthy();
 		fireEvent.change(input, { target: { value: "metadata.status:op" } });
 		await waitFor(() =>
 			expect(
 				within(screen.getByRole("group", { name: "Values for metadata.status" }))
 					.getAllByRole("option")
 					.map((option) => option.textContent),
-			).toEqual([hint]),
+			).toEqual([valueHint]),
 		);
 		expect(test_catalog.requests).toEqual([]);
 	});

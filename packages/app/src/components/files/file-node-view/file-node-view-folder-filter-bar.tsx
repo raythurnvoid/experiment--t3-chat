@@ -45,6 +45,7 @@ import {
 } from "@/components/my-input.tsx";
 import {
 	files_metadata_catalog_MANUAL_HINT_MESSAGE,
+	files_metadata_catalog_MANUAL_VALUE_HINT_MESSAGE,
 	files_metadata_catalog_typed_keys,
 	useFilesMetadataCatalogPages,
 	useFilesMetadataFolderKeys,
@@ -362,10 +363,15 @@ const FileNodeViewFolderFilterBarValueRows = memo(function FileNodeViewFolderFil
 	typed: string;
 	stale: boolean;
 	onPick: (value: string) => void;
+	/**
+	 * Pick `true` or `false` as a boolean, not as text. Only non-owners get these fixed rows.
+	 */
+	onPickBoolean: (value: "true" | "false") => void;
 }) {
-	const { membershipId, fieldPath, prefix, typed, stale, onPick } = props;
+	const { membershipId, fieldPath, prefix, typed, stale, onPick, onPickBoolean } = props;
 
-	// Only the owner gets saved values. Everyone else types the value, under the hint.
+	// Only the owner gets saved values. Everyone else gets the fixed `true` and `false` rows and
+	// types any other value, under the hint.
 	const isOwner = FilesTreeProvider.useIsOwner();
 	const values = useFilesMetadataCatalogPages({
 		query: app_convex_api.files_metadata.list_search_values,
@@ -385,9 +391,30 @@ const FileNodeViewFolderFilterBarValueRows = memo(function FileNodeViewFolderFil
 	}
 	if (isOwner === false) {
 		return (
-			<FileNodeViewFolderFilterBarSuggestionsMessage>
-				{files_metadata_catalog_MANUAL_HINT_MESSAGE}
-			</FileNodeViewFolderFilterBarSuggestionsMessage>
+			<>
+				{(["true", "false"] as const)
+					.filter((value) => value.startsWith(typed))
+					.map((value) => (
+						<MyComboboxItem
+							key={value}
+							value={value}
+							setValueOnClick={false}
+							className={cn("FileNodeViewFolderFilterBar-suggestion" satisfies FileNodeViewFolderFilterBar_ClassNames)}
+							onClick={() => onPickBoolean(value)}
+						>
+							<span
+								className={cn(
+									"FileNodeViewFolderFilterBar-suggestion-label" satisfies FileNodeViewFolderFilterBar_ClassNames,
+								)}
+							>
+								{value}
+							</span>
+						</MyComboboxItem>
+					))}
+				<FileNodeViewFolderFilterBarSuggestionsMessage>
+					{files_metadata_catalog_MANUAL_VALUE_HINT_MESSAGE}
+				</FileNodeViewFolderFilterBarSuggestionsMessage>
+			</>
 		);
 	}
 
@@ -1129,6 +1156,7 @@ export const FileNodeViewFolderFilterBar = memo(function FileNodeViewFolderFilte
 											onPick={(value) =>
 												pickToken(`${stage.field}:${files_folder_table_query_format_text_value(value)}`)
 											}
+											onPickBoolean={(value) => pickToken(`${stage.field}:${value}`)}
 										/>
 									</CatchBoundary>
 								</MyComboboxGroup>
