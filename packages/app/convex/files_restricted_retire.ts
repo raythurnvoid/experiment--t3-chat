@@ -4,15 +4,23 @@
  * owner-only restricted folder next to it, then ends its own restriction, so its people stay as added
  * people on the same file. The runbook is "Retire old restricted files" in the access-control skill.
  *
- * Only `convex run` with the admin key can call these. They only read. The changes go through the
- * app's own doors, as the owner. Remove this module, its tests and the runbook with the release 3
- * cleanup.
+ * Only `convex run` with the admin key can call these. The checks only read. The Move goes through the
+ * app's own door, as the owner. The last step, `retire_restricted_file_finish`, checks the file again
+ * and then calls the same code as `unrestrict_node` in one transaction. Remove this module, its tests
+ * and the runbook with the release 3 cleanup.
  */
 
 import { v, type Infer } from "convex/values";
+import { doc } from "convex-helpers/validators";
 import type { Doc, Id } from "./_generated/dataModel.js";
 import { internalQuery, type QueryCtx } from "./_generated/server.js";
-import { files_normalize_name } from "../shared/files.ts";
+import { files_sharing_db_unrestrict_node } from "./files_sharing.ts";
+import { internalMutation } from "./functions.ts";
+import app_convex_schema from "./schema.ts";
+import { v_result } from "../server/convex-utils.ts";
+import { server_convex_get_user_fallback_to_anonymous } from "../server/server-utils.ts";
+import { files_check_name_and_path_length, files_normalize_name } from "../shared/files.ts";
+import { Result } from "common/errors-as-values-utils.ts";
 
 /**
  * Rows per page of `check_restricted_files`. A workspace row costs three more reads.
@@ -26,33 +34,27 @@ const CHECK_PAGE_SIZE = 100;
 const CHECK_PHASES = ["nodes", "places", "workspaces"] as const;
 
 /**
- * Losses the owner may accept for one file. The runbook says what each one means for people.
- */
-const loss_kind_validator = v.union(
-	v.literal("public_link"),
-	v.literal("public_embed"),
-	v.literal("workspace_view"),
-	v.literal("manager"),
-);
-
-/**
  * Why the workspace is busy, or null. Rows can change under a check while a Move or index run, a
- * subtree op or an archive, restore or purge run is active.
+ * subtree op, an archive, restore or purge run, or the deletion of the workspace is active.
  */
 async function db_get_busy_reason(
-	ctx: QueryCtx,
+	db: QueryCtx["db"],
 	args: { organizationId: Id<"organizations">; workspaceId: Id<"organizations_workspaces"> },
 ) {
 	const { organizationId, workspaceId } = args;
 
-	const slot = await ctx.db
+	// A workspace that is being deleted or reset can have no job row while its files are drained.
+	const workspace = await db.get("organizations_workspaces", workspaceId);
+	if (workspace?.pluginDataPurgeStartedAt !== undefined) return "its deletion";
+
+	const slot = await db
 		.query("files_move_workspace_slots")
 		.withIndex("by_workspace", (q) => q.eq("organizationId", organizationId).eq("workspaceId", workspaceId))
 		.unique();
 	if (slot?.cohortId) return `a Move (${slot.cohortId})`;
 	if (slot !== null && "indexRunId" in slot) return "an index run";
 
-	const op = await ctx.db
+	const op = await db
 		.query("files_subtree_ops")
 		.withIndex("by_organization_workspace_kind", (q) =>
 			q.eq("organizationId", organizationId).eq("workspaceId", workspaceId),
@@ -60,7 +62,7 @@ async function db_get_busy_reason(
 		.first();
 	if (op) return `a ${op.kind} job`;
 
-	const run = await ctx.db
+	const run = await db
 		.query("files_archive_runs")
 		.withIndex("by_organization_workspace_active_kind", (q) =>
 			q.eq("organizationId", organizationId).eq("workspaceId", workspaceId).eq("active", true),
@@ -124,7 +126,7 @@ export const check_restricted_files = internalQuery({
 		} else {
 			const workspaces = await ctx.db.query("organizations_workspaces").paginate(paginationOpts);
 			for (const workspace of workspaces.page) {
-				const busy = await db_get_busy_reason(ctx, {
+				const busy = await db_get_busy_reason(ctx.db, {
 					organizationId: workspace.organizationId,
 					workspaceId: workspace._id,
 				});
@@ -145,178 +147,357 @@ export const check_restricted_files = internalQuery({
 });
 
 /**
- * Check one restricted file and its new folder, before the Move and after `unrestrict_node`. Return
- * each problem as a difference, and each thing the owner may accept losing as a loss. Write nothing.
- *
- * - Before the Move, without `newFolderId`: the file's blockers, losses and people. Nothing is made yet.
- * - Before the Move, with `newFolderId`: also an empty owner-only restricted folder next to the file.
- * - After the Move and `unrestrict_node`: the file sits in the folder, takes its access from it, and
- *   keeps its people as added people. The folder holds only this file.
+ * Losses the owner may accept for one file. The runbook says what each one means for people.
+ */
+const loss_kind_validator = v.union(
+	v.literal("public_link"),
+	v.literal("public_embed"),
+	v.literal("workspace_view"),
+	v.literal("manager"),
+	v.literal("plugin_choice"),
+	v.literal("move_out"),
+);
+
+/**
+ * Where the runbook is: before the Move (step 1 and 2), after the Move (step 3), after the finish (step 4).
+ */
+const stage_validator = v.union(v.literal("before_move"), v.literal("after_move"), v.literal("after_retire"));
+
+/**
+ * What the owner approves before the Move. The check returns it, and the finish refuses when the file
+ * no longer matches it.
+ */
+const approval_validator = v.object({
+	/** `<kind>:<id>:<permission>`, with `:revoked` for a revoked service account. */
+	people: v.array(v.string()),
+	links: v.array(v.id("files_share_links")),
+	isPublic: v.boolean(),
+	/** Open plugin choices on the file. */
+	fileChoices: v.array(v.id("plugins_file_consents")),
+});
+
+type Approval = Infer<typeof approval_validator>;
+
+/**
+ * Check one restricted file and its new folder at one stage of the runbook. Return each problem as a
+ * difference, each thing the owner may accept losing as a loss, and the current approval state.
  *
  * It reads one file, one folder and their small lists, so it costs the same in any folder. A file has
- * few grants: sharing limits the people of one item when they are added.
+ * few grants, links and plugin choices: sharing limits the people of one item when they are added.
+ */
+async function db_check_retire(
+	db: QueryCtx["db"],
+	args: {
+		fileId: Id<"files_nodes">;
+		folderId: Id<"files_nodes"> | null;
+		originalParentId: Doc<"files_nodes">["parentId"];
+		stage: Infer<typeof stage_validator>;
+		approval: Approval | null;
+	},
+) {
+	const { stage } = args;
+	const differences: string[] = [];
+	const losses: Array<{ kind: Infer<typeof loss_kind_validator>; text: string }> = [];
+	const empty = { people: [], links: [], isPublic: false, fileChoices: [] };
+
+	const file = await db.get("files_nodes", args.fileId);
+	if (!file) return { differences: ["file is missing"], losses, approval: empty, retired: false };
+	const organizationId = db.normalizeId("organizations", file.organizationId);
+	const workspaceId = db.normalizeId("organizations_workspaces", file.workspaceId);
+	if (!organizationId || !workspaceId)
+		return { differences: ["file is not in an app workspace"], losses, approval: empty, retired: false };
+
+	const grantsOf = async (nodeId: Id<"files_nodes">) =>
+		await db
+			.query("access_control_permission_grants")
+			.withIndex("by_resource_permission", (q) =>
+				q
+					.eq("organizationId", organizationId)
+					.eq("workspaceId", workspaceId)
+					.eq("resourceKind", "file")
+					.eq("resourceId", nodeId),
+			)
+			.collect();
+	const openChoicesOf = async (nodeId: Id<"files_nodes">) =>
+		await db
+			.query("plugins_file_consents")
+			.withIndex("by_rootNode_open", (q) => q.eq("rootNodeId", nodeId).eq("open", true))
+			.collect();
+
+	const grants = await grantsOf(file._id);
+	// A revoked account has no access today, and `unrestrict_node` deletes all its grants. So it is
+	// marked, and the result check expects it gone.
+	const revoked = new Set<string>();
+	for (const grant of grants) {
+		if (grant.principalKind !== "service_account" || !grant.serviceAccountId) continue;
+		const account = await db.get("access_control_service_accounts", grant.serviceAccountId);
+		if (account?.revokedAt !== null) revoked.add(grant.serviceAccountId);
+	}
+	const key_of = (grant: Doc<"access_control_permission_grants">) =>
+		`${grant.principalKind}:${grant.userId ?? grant.role ?? grant.serviceAccountId ?? ""}:${grant.permission}${grant.serviceAccountId && revoked.has(grant.serviceAccountId) ? ":revoked" : ""}`;
+	const links = await db
+		.query("files_share_links")
+		.withIndex("by_organization_workspace_node", (q) =>
+			q.eq("organizationId", organizationId).eq("workspaceId", workspaceId).eq("nodeId", file._id),
+		)
+		.collect();
+	const approval: Approval = {
+		people: grants.map(key_of).sort(),
+		links: links.map((link) => link._id).sort(),
+		isPublic: file.isPublic === true,
+		fileChoices: (await openChoicesOf(file._id)).map((choice) => choice._id).sort(),
+	};
+
+	const flag = file.isRestrictedScopeRoot;
+	const pointsAtItself = file.restrictedScopeNodeId === file._id;
+	const retired = !flag && !pointsAtItself;
+	const hasWorkspaceView = grants.some((grant) => grant.principalKind === "workspace");
+	const isManager = (grant: Doc<"access_control_permission_grants">) =>
+		grant.permission === "content.permissions.manage" &&
+		grant.principalKind !== "workspace" &&
+		!(grant.serviceAccountId && revoked.has(grant.serviceAccountId));
+
+	// Blockers at every stage.
+	if (file.kind !== "file") differences.push("not a file");
+	// A file in Trash cannot end its restriction (`unrestrict_node` refuses it). The owner restores it
+	// and retires it like any other file, or deletes it for good in the app as their own decision.
+	if (file.archiveOperationId !== null)
+		differences.push("file is in Trash: the owner restores it first, or deletes it for good in the app");
+	// One sign without the other is a damaged row. The access check follows the pointer, so the
+	// people who can open the file today are not clear. Repair it on its own first.
+	if (flag !== pointsAtItself)
+		differences.push(
+			`stale restriction: flag ${flag}, pointer ${file.restrictedScopeNodeId}: ask a developer to repair it first`,
+		);
+	for (const grant of grants) {
+		if (grant.principalKind === "public")
+			differences.push(`file has a public grant (${key_of(grant)}): ask a developer`);
+	}
+	if (file.moveCohortId) differences.push(`file is held by a Move (${file.moveCohortId}): wait and check again`);
+	const busy = await db_get_busy_reason(db, { organizationId, workspaceId });
+	if (busy) differences.push(`workspace is busy with ${busy}: wait and check again`);
+
+	// Where the file must be at this stage.
+	if (stage === "after_retire") {
+		if (!retired) differences.push("file is still restricted");
+	} else if (retired) {
+		differences.push("file is not restricted");
+	}
+	if (stage === "before_move") {
+		if (file.parentId !== args.originalParentId) differences.push("file is not in its original folder");
+	} else if (!args.folderId) {
+		differences.push("pass the new folder");
+	} else if (file.parentId !== args.folderId) {
+		differences.push("file is not in the new folder");
+	}
+
+	// What the finish will end. A Move ends a public link already (step 3); `unrestrict_node` keeps
+	// `isPublic` only inside the same area, drops workspace View and lowers Can manage to Can edit.
+	if (!retired) {
+		if (approval.links.length > 0)
+			losses.push({
+				kind: "public_link",
+				text: "file has a public link: it stops working at the Move, and a Move back does not bring it back",
+			});
+		if (approval.isPublic)
+			losses.push({ kind: "public_embed", text: "file is shown on a public page: that page loses it" });
+		if (hasWorkspaceView)
+			losses.push({ kind: "workspace_view", text: "file has workspace View: only the listed people keep access" });
+		for (const grant of grants) {
+			if (isManager(grant))
+				losses.push({ kind: "manager", text: `file has a manager (${key_of(grant)}): they keep Can edit only` });
+		}
+		if (hasWorkspaceView && approval.fileChoices.length > 0)
+			losses.push({
+				kind: "plugin_choice",
+				text: `file has ${approval.fileChoices.length} open plugin choices: a choice ends when its person reads the file only through workspace View`,
+			});
+		losses.push({
+			kind: "move_out",
+			text: "after the finish only the owner can Move the file out of its new folder: people with Can edit can still rename it",
+		});
+	}
+
+	// The new folder's name and the file's path after the Move must fit the Files limits. Check before
+	// anything is made. A taken name gets `-2`, `-3`, ..., which is a few characters longer.
+	const folderName = files_normalize_name("folder", `${file.name.replace(/\.[^.]*$/, "")}-private`);
+	if (folderName._nay) {
+		differences.push(`the file name gives no folder name: ${folderName._nay.message}`);
+	} else if (stage === "before_move") {
+		const folderPath = `${file.path.slice(0, file.path.lastIndexOf("/"))}/${folderName._yay}`;
+		for (const fits of [
+			files_check_name_and_path_length({ names: [folderName._yay], path: folderPath }),
+			files_check_name_and_path_length({ path: `${folderPath}/${file.name}`, oldPathLength: file.path.length }),
+		]) {
+			if (fits._nay)
+				differences.push(`${fits._nay.message} Agree a shorter folder name or another place with the owner.`);
+		}
+	}
+
+	// The folder: a live owner-only folder in the file's original folder, named after the file, with no
+	// people and no plugin choice. Before the Move it is empty. After it, it holds only the file.
+	if (args.folderId) {
+		const folder = await db.get("files_nodes", args.folderId);
+		if (!folder) {
+			differences.push("new folder is missing");
+		} else {
+			if (
+				folder.kind !== "folder" ||
+				folder.archiveOperationId !== null ||
+				folder.moveCohortId ||
+				!folder.isRestrictedScopeRoot ||
+				folder.restrictedScopeNodeId !== folder._id ||
+				folder.organizationId !== organizationId ||
+				folder.workspaceId !== workspaceId
+			)
+				differences.push("new folder is not a live restricted folder in the same workspace");
+			if (folder.parentId !== args.originalParentId)
+				differences.push("new folder is not in the file's original folder");
+
+			if (!folderName._nay) {
+				const suffix = folder.name.startsWith(folderName._yay) ? folder.name.slice(folderName._yay.length) : null;
+				if (suffix === null || !/^(-[2-9]|-[1-9]\d+)?$/.test(suffix))
+					differences.push(`new folder is named ${folder.name}, not ${folderName._yay}`);
+			}
+
+			// Saved children only. Drafts aimed at the folder are the runbook's job (ask their author).
+			const children = await db
+				.query("files_nodes")
+				.withIndex("by_organization_workspace_parent_name", (q) =>
+					q
+						.eq("organizationId", organizationId)
+						.eq("workspaceId", workspaceId)
+						.eq("moveCohortId", undefined)
+						.eq("parentId", folder._id),
+				)
+				.take(2);
+			const expectedChildren = stage === "before_move" ? [] : [file._id];
+			if (children.length !== expectedChildren.length || children.some((child, i) => child._id !== expectedChildren[i]))
+				differences.push(
+					stage === "before_move" ? "new folder is not empty" : "new folder holds something other than the file",
+				);
+
+			const folderGrants = (await grantsOf(folder._id)).map(key_of).sort();
+			if (folderGrants.length > 0) differences.push(`new folder has people: ${folderGrants.join(", ")}`);
+			if ((await openChoicesOf(folder._id)).length > 0)
+				differences.push("new folder has a plugin choice: end it first");
+		}
+	}
+
+	// After the finish: the file takes its access from the folder. Its people reach it only through its
+	// own added-people root, so both pointers must say so.
+	if (stage === "after_retire" && retired) {
+		if (file.restrictedScopeNodeId !== args.folderId)
+			differences.push("file does not take its access from the new folder");
+		const kept = grants.filter((grant) => grant.principalKind !== "public");
+		if (kept.length > 0 && (file.extendedScopeNodeId !== file._id || file.parentExtendedScopeNodeId !== null))
+			differences.push("file's people do not reach it: its added-people pointers are wrong");
+		if (hasWorkspaceView) differences.push("file still has workspace View");
+		for (const grant of grants) {
+			if (grant.permission === "content.permissions.manage" && grant.principalKind !== "workspace")
+				differences.push(`file still has a manager (${key_of(grant)})`);
+		}
+	}
+
+	// The owner approved one state. Before the finish nothing may differ, except the public link that the
+	// Move ends. After it, the people are the approved ones without workspace View, Can manage and revoked
+	// accounts, and a plugin choice may have closed.
+	if (args.approval) {
+		const expected =
+			stage === "after_retire"
+				? {
+						people: args.approval.people.filter(
+							(key) =>
+								!key.startsWith("workspace:") &&
+								!key.endsWith(":revoked") &&
+								!key.endsWith(":content.permissions.manage"),
+						),
+						isPublic: false,
+					}
+				: { people: args.approval.people, isPublic: args.approval.isPublic };
+		if (JSON.stringify(approval.people) !== JSON.stringify(expected.people))
+			differences.push(`people differ from the approval: now ${approval.people.join(", ") || "nobody"}`);
+		if (approval.isPublic !== expected.isPublic) differences.push("the public page flag differs from the approval");
+		if (approval.links.some((linkId) => !args.approval!.links.includes(linkId)))
+			differences.push("file has a public link that was not approved");
+		const choicesKept = approval.fileChoices.every((choiceId) => args.approval!.fileChoices.includes(choiceId));
+		const choicesSame = JSON.stringify(approval.fileChoices) === JSON.stringify(args.approval.fileChoices);
+		if (stage === "after_retire" ? !choicesKept : !choicesSame)
+			differences.push("plugin choices on the file differ from the approval");
+	}
+
+	return { differences, losses, approval, retired };
+}
+
+/**
+ * Check one restricted file at one stage of the runbook. Write nothing.
+ *
+ * - `before_move`: the file's blockers, losses and people, and its approval state. With `newFolderId`,
+ *   also an empty owner-only restricted folder in the file's original folder.
+ * - `after_move`: the file sits in that folder and is still restricted. This is what the finish checks.
+ * - `after_retire`: the file takes its access from the folder and keeps its people as added people.
+ *
+ * Pass the recorded `approval` to compare with it.
  */
 export const check_restricted_file_retire = internalQuery({
 	args: {
 		fileId: v.id("files_nodes"),
 		newFolderId: v.optional(v.id("files_nodes")),
+		originalParentId: doc(app_convex_schema, "files_nodes").fields.parentId,
+		stage: stage_validator,
+		approval: v.optional(approval_validator),
 	},
 	returns: v.object({
 		differences: v.array(v.string()),
 		losses: v.array(v.object({ kind: loss_kind_validator, text: v.string() })),
-		people: v.array(v.string()),
+		approval: approval_validator,
 		retired: v.boolean(),
 	}),
+	handler: async (ctx, args) =>
+		await db_check_retire(ctx.db, {
+			fileId: args.fileId,
+			folderId: args.newFolderId ?? null,
+			originalParentId: args.originalParentId,
+			stage: args.stage,
+			approval: args.approval ?? null,
+		}),
+});
+
+/**
+ * Step 4 of the runbook: end the file's own restriction, as the calling owner, only when the file still
+ * passes the `after_move` check and still matches the owner's approval. Check and change run in one
+ * transaction, so nothing can change in between. On any difference it refuses and changes nothing.
+ */
+export const retire_restricted_file_finish = internalMutation({
+	args: {
+		membershipId: v.id("organizations_workspaces_users"),
+		fileId: v.id("files_nodes"),
+		folderId: v.id("files_nodes"),
+		originalParentId: doc(app_convex_schema, "files_nodes").fields.parentId,
+		approval: approval_validator,
+	},
+	returns: v_result({ _yay: v.null() }),
 	handler: async (ctx, args) => {
-		const differences: string[] = [];
-		const losses: Array<{ kind: Infer<typeof loss_kind_validator>; text: string }> = [];
-
-		const file = await ctx.db.get("files_nodes", args.fileId);
-		if (!file) return { differences: ["file is missing"], losses, people: [], retired: false };
-		const organizationId = ctx.db.normalizeId("organizations", file.organizationId);
-		const workspaceId = ctx.db.normalizeId("organizations_workspaces", file.workspaceId);
-		if (!organizationId || !workspaceId)
-			return { differences: ["file is not in an app workspace"], losses, people: [], retired: false };
-
-		const grantsOf = async (nodeId: Id<"files_nodes">) =>
-			await ctx.db
-				.query("access_control_permission_grants")
-				.withIndex("by_resource_permission", (q) =>
-					q
-						.eq("organizationId", organizationId)
-						.eq("workspaceId", workspaceId)
-						.eq("resourceKind", "file")
-						.eq("resourceId", nodeId),
-				)
-				.collect();
-		const key_of = (grant: Doc<"access_control_permission_grants">) =>
-			`${grant.principalKind}:${grant.userId ?? grant.role ?? grant.serviceAccountId ?? ""}:${grant.permission}`;
-
-		const grants = await grantsOf(file._id);
-		const people = grants.map(key_of).sort();
-		const flag = file.isRestrictedScopeRoot;
-		const pointsAtItself = file.restrictedScopeNodeId === file._id;
-		const retired = !flag && !pointsAtItself;
-
-		if (file.kind !== "file") differences.push("not a file");
-		// A file in Trash cannot end its restriction (`unrestrict_node` refuses it). Purging it discards
-		// every draft of it, and the owner cannot accept that for another person.
-		if (file.archiveOperationId !== null) {
-			differences.push("file is in Trash: see the runbook case for files in Trash");
-			const draft = await ctx.db
-				.query("files_pending_updates")
-				.withIndex("by_target", (q) => q.eq("target.kind", "saved").eq("target.id", file._id))
-				.first();
-			if (draft) differences.push(`file in Trash has a draft of user ${draft.userId}: they save or discard it first`);
-		}
-		// One sign without the other is a damaged row. The access check follows the pointer, so the
-		// people who can open the file today are not clear. Repair it on its own first.
-		if (flag !== pointsAtItself)
-			differences.push(
-				`stale restriction: flag ${flag}, pointer ${file.restrictedScopeNodeId}: ask a developer to repair it first`,
-			);
-
-		// Before `unrestrict_node`: what it will end. It deletes public links when the access changes,
-		// keeps `isPublic` only inside the same area, drops workspace View and lowers Can manage to Can edit.
-		if (!retired) {
-			const link = await ctx.db
-				.query("files_share_links")
-				.withIndex("by_organization_workspace_node", (q) =>
-					q.eq("organizationId", organizationId).eq("workspaceId", workspaceId).eq("nodeId", file._id),
-				)
-				.first();
-			if (link) losses.push({ kind: "public_link", text: "file has a public link: it stops working" });
-			if (file.isPublic)
-				losses.push({ kind: "public_embed", text: "file is shown on a public page: that page loses it" });
-			if (grants.some((grant) => grant.principalKind === "workspace"))
-				losses.push({ kind: "workspace_view", text: "file has workspace View: only the listed people keep access" });
-			for (const grant of grants) {
-				if (grant.permission === "content.permissions.manage" && grant.principalKind !== "workspace")
-					losses.push({ kind: "manager", text: `file has a manager (${key_of(grant)}): they keep Can edit only` });
-			}
-		}
-		for (const grant of grants) {
-			if (grant.principalKind === "public")
-				differences.push(`file has a public grant (${key_of(grant)}): ask a developer`);
+		const userAuth = await server_convex_get_user_fallback_to_anonymous(ctx);
+		if (!userAuth) {
+			return Result({ _nay: { message: "Unauthenticated" } });
 		}
 
-		// The folder: a live restricted folder, named after the file, with no people and no plugin choice.
-		// Before the Move it sits next to the file and is empty. After it, it holds only the file. Folder
-		// names follow the Files name rules, so `notes.md` gets `notes-private`, then `notes-private-2`
-		// when that name is taken.
-		if (args.newFolderId) {
-			const folder = await ctx.db.get("files_nodes", args.newFolderId);
-			const moved = file.parentId === args.newFolderId;
-			if (!folder) {
-				differences.push("new folder is missing");
-			} else {
-				if (
-					folder.kind !== "folder" ||
-					folder.archiveOperationId !== null ||
-					folder.moveCohortId ||
-					!folder.isRestrictedScopeRoot ||
-					folder.restrictedScopeNodeId !== folder._id ||
-					folder.organizationId !== organizationId ||
-					folder.workspaceId !== workspaceId
-				)
-					differences.push("new folder is not a live restricted folder in the same workspace");
-				if (!moved && folder.parentId !== file.parentId) differences.push("new folder is not next to the file");
-
-				const folderName = files_normalize_name("folder", `${file.name.replace(/\.[^.]*$/, "")}-private`);
-				if (folderName._nay) {
-					differences.push(`the file name gives no folder name: ${folderName._nay.message}`);
-				} else {
-					const suffix = folder.name.startsWith(folderName._yay) ? folder.name.slice(folderName._yay.length) : null;
-					if (suffix === null || !/^(-[2-9]|-[1-9]\d+)?$/.test(suffix))
-						differences.push(`new folder is named ${folder.name}, not ${folderName._yay}`);
-				}
-
-				const children = await ctx.db
-					.query("files_nodes")
-					.withIndex("by_organization_workspace_parent_name", (q) =>
-						q
-							.eq("organizationId", organizationId)
-							.eq("workspaceId", workspaceId)
-							.eq("moveCohortId", undefined)
-							.eq("parentId", folder._id),
-					)
-					.take(2);
-				const expectedChildren = moved ? [file._id] : [];
-				if (
-					children.length !== expectedChildren.length ||
-					children.some((child, i) => child._id !== expectedChildren[i])
-				)
-					differences.push(moved ? "new folder holds something other than the file" : "new folder is not empty");
-
-				const folderGrants = (await grantsOf(folder._id)).map(key_of).sort();
-				if (folderGrants.length > 0) differences.push(`new folder has people: ${folderGrants.join(", ")}`);
-				const folderChoice = await ctx.db
-					.query("plugins_file_consents")
-					.withIndex("by_rootNode_open", (q) => q.eq("rootNodeId", folder._id).eq("open", true))
-					.first();
-				if (folderChoice) differences.push("new folder has a plugin choice: end it first");
-			}
-
-			// After `unrestrict_node`: the file takes its access from the folder. Its people reach it only
-			// through its own added-people root, so both pointers must say so.
-			if (retired) {
-				if (!moved) differences.push("file is not restricted, but it is not in the new folder");
-				if (file.restrictedScopeNodeId !== args.newFolderId)
-					differences.push("file does not take its access from the new folder");
-				const kept = grants.filter((grant) => grant.principalKind !== "public");
-				if (kept.length > 0 && (file.extendedScopeNodeId !== file._id || file.parentExtendedScopeNodeId !== null))
-					differences.push("file's people do not reach it: its added-people pointers are wrong");
-				if (grants.some((grant) => grant.principalKind === "workspace"))
-					differences.push("file still has workspace View");
-				for (const grant of grants) {
-					if (grant.permission === "content.permissions.manage" && grant.principalKind !== "workspace")
-						differences.push(`file still has a manager (${key_of(grant)})`);
-				}
-			}
-		} else if (retired) {
-			differences.push("file is not restricted: pass newFolderId to check the result");
+		const checked = await db_check_retire(ctx.db, {
+			fileId: args.fileId,
+			folderId: args.folderId,
+			originalParentId: args.originalParentId,
+			stage: "after_move",
+			approval: args.approval,
+		});
+		if (checked.differences.length > 0) {
+			return Result({ _nay: { message: `Not finished: ${checked.differences.join("; ")}` } });
 		}
 
-		return { differences, losses, people, retired };
+		return await files_sharing_db_unrestrict_node(ctx, {
+			userAuth,
+			membershipId: args.membershipId,
+			nodeId: args.fileId,
+		});
 	},
 });

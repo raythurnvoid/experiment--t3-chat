@@ -1790,6 +1790,114 @@ export const set_node_workspace_view = mutation({
 	},
 });
 
+/**
+ * End an item's own restriction for a caller with Can manage on it. The item then takes the access of
+ * its folder, and keeps its people as added people.
+ *
+ * The temporary release 3 retire guard (`files_restricted_retire.ts`) calls this too, in the same
+ * transaction as its own checks, so both callers follow the same rules.
+ */
+export async function files_sharing_db_unrestrict_node(
+	ctx: MutationCtx,
+	args: {
+		userAuth: { id: Id<"users"> };
+		membershipId: Id<"organizations_workspaces_users">;
+		nodeId: Id<"files_nodes">;
+	},
+) {
+	const { userAuth } = args;
+
+	const rateLimit = await rate_limiter_limit_by_key(ctx, { name: "files_sharing_write", key: userAuth.id });
+	if (rateLimit) {
+		return Result({ _nay: { message: rateLimit.message } });
+	}
+
+	const authorized = await authorize_node_sharing(ctx, {
+		userAuth,
+		membershipId: args.membershipId,
+		nodeId: args.nodeId,
+		permission: "content.permissions.manage",
+	});
+	if (authorized._nay) {
+		return authorized;
+	}
+	const { membership, node } = authorized._yay;
+	// A Trash item follows the area of its folder. See `db_restrict_node`.
+	if (node.archiveOperationId !== null) {
+		return Result({ _nay: { message: "This item is in Trash. Restore it before you change who can open it." } });
+	}
+	if (node.restrictedScopeNodeId !== node._id) {
+		return Result({ _nay: { message: "This is not restricted" } });
+	}
+
+	// Back to whatever the folder above says. That is usually nothing, and then the workspace roles
+	// decide again, but a restricted folder inside another restricted folder falls back to the outer
+	// one instead of becoming open to everybody.
+	const parentScopeNodeId = await files_nodes_db_resolve_parent_restricted_scope(ctx, {
+		parentId: node.parentId,
+	});
+
+	await files_nodes_db_set_restricted_scope({
+		ctx,
+		organizationId: membership.organizationId,
+		workspaceId: membership.workspaceId,
+		nodeId: node._id,
+		restrictedScopeNodeId: parentScopeNodeId,
+	});
+	await files_media_validation_db_advance_version(ctx, {
+		organizationId: membership.organizationId,
+		workspaceId: membership.workspaceId,
+	});
+
+	const grants = await db_list_scope_grants(ctx, {
+		organizationId: membership.organizationId,
+		workspaceId: membership.workspaceId,
+		scopeNodeId: node._id,
+	});
+	// Named shares and open plugin selections keep this anchor. Added people can view or edit only,
+	// so a kept manage becomes edit.
+	if (await files_nodes_db_has_extended_grants(ctx, { nodeId: node._id })) {
+		await files_nodes_db_set_extended_scope(ctx, { nodeId: node._id, extended: true });
+	}
+	for (const grant of grants) {
+		// An open item lets the workspace in anyway. Kept, the grant would come back with the next restrict.
+		if (grant.principalKind === "workspace") {
+			await ctx.db.delete("access_control_permission_grants", grant._id);
+			continue;
+		}
+		if (grant.permission !== "content.permissions.manage") continue;
+		// Service account grants go through the account writer, like every account grant change.
+		// A revoked account cannot get a new level, so its grant goes.
+		if (grant.principalKind === "service_account" && grant.serviceAccountId) {
+			const account = await ctx.db.get("access_control_service_accounts", grant.serviceAccountId);
+			const lowered = await access_control_db_set_service_account_grant(ctx, {
+				organizationId: membership.organizationId,
+				workspaceId: membership.workspaceId,
+				serviceAccountId: grant.serviceAccountId,
+				resource: { kind: "file", nodeId: node._id },
+				level: account?.revokedAt === null ? "write" : null,
+			});
+			if (lowered._nay) throw convex_error(lowered._nay);
+			continue;
+		}
+		// A manage level is the edit docs plus this one, so deleting it leaves edit.
+		await ctx.db.delete("access_control_permission_grants", grant._id);
+	}
+
+	// One op gives the items inside both the new scope and the new chain.
+	await files_subtree_ops_db_start_rebuild(ctx, {
+		organizationId: membership.organizationId,
+		workspaceId: membership.workspaceId,
+		userId: userAuth.id,
+		membership,
+		roots: [node],
+		budget: { nodes: files_subtree_ops_STEP_MAX_NODES, hasPaginated: false },
+		now: Date.now(),
+	});
+
+	return Result({ _yay: null });
+}
+
 export const unrestrict_node = mutation({
 	args: {
 		membershipId: v.id("organizations_workspaces_users"),
@@ -1802,95 +1910,7 @@ export const unrestrict_node = mutation({
 			return Result({ _nay: { message: "Unauthenticated" } });
 		}
 
-		const rateLimit = await rate_limiter_limit_by_key(ctx, { name: "files_sharing_write", key: userAuth.id });
-		if (rateLimit) {
-			return Result({ _nay: { message: rateLimit.message } });
-		}
-
-		const authorized = await authorize_node_sharing(ctx, {
-			userAuth,
-			membershipId: args.membershipId,
-			nodeId: args.nodeId,
-			permission: "content.permissions.manage",
-		});
-		if (authorized._nay) {
-			return authorized;
-		}
-		const { membership, node } = authorized._yay;
-		// A Trash item follows the area of its folder. See `db_restrict_node`.
-		if (node.archiveOperationId !== null) {
-			return Result({ _nay: { message: "This item is in Trash. Restore it before you change who can open it." } });
-		}
-		if (node.restrictedScopeNodeId !== node._id) {
-			return Result({ _nay: { message: "This is not restricted" } });
-		}
-
-		// Back to whatever the folder above says. That is usually nothing, and then the workspace roles
-		// decide again, but a restricted folder inside another restricted folder falls back to the outer
-		// one instead of becoming open to everybody.
-		const parentScopeNodeId = await files_nodes_db_resolve_parent_restricted_scope(ctx, {
-			parentId: node.parentId,
-		});
-
-		await files_nodes_db_set_restricted_scope({
-			ctx,
-			organizationId: membership.organizationId,
-			workspaceId: membership.workspaceId,
-			nodeId: node._id,
-			restrictedScopeNodeId: parentScopeNodeId,
-		});
-		await files_media_validation_db_advance_version(ctx, {
-			organizationId: membership.organizationId,
-			workspaceId: membership.workspaceId,
-		});
-
-		const grants = await db_list_scope_grants(ctx, {
-			organizationId: membership.organizationId,
-			workspaceId: membership.workspaceId,
-			scopeNodeId: node._id,
-		});
-		// Named shares and open plugin selections keep this anchor. Added people can view or edit only,
-		// so a kept manage becomes edit.
-		if (await files_nodes_db_has_extended_grants(ctx, { nodeId: node._id })) {
-			await files_nodes_db_set_extended_scope(ctx, { nodeId: node._id, extended: true });
-		}
-		for (const grant of grants) {
-			// An open item lets the workspace in anyway. Kept, the grant would come back with the next restrict.
-			if (grant.principalKind === "workspace") {
-				await ctx.db.delete("access_control_permission_grants", grant._id);
-				continue;
-			}
-			if (grant.permission !== "content.permissions.manage") continue;
-			// Service account grants go through the account writer, like every account grant change.
-			// A revoked account cannot get a new level, so its grant goes.
-			if (grant.principalKind === "service_account" && grant.serviceAccountId) {
-				const account = await ctx.db.get("access_control_service_accounts", grant.serviceAccountId);
-				const lowered = await access_control_db_set_service_account_grant(ctx, {
-					organizationId: membership.organizationId,
-					workspaceId: membership.workspaceId,
-					serviceAccountId: grant.serviceAccountId,
-					resource: { kind: "file", nodeId: node._id },
-					level: account?.revokedAt === null ? "write" : null,
-				});
-				if (lowered._nay) throw convex_error(lowered._nay);
-				continue;
-			}
-			// A manage level is the edit docs plus this one, so deleting it leaves edit.
-			await ctx.db.delete("access_control_permission_grants", grant._id);
-		}
-
-		// One op gives the items inside both the new scope and the new chain.
-		await files_subtree_ops_db_start_rebuild(ctx, {
-			organizationId: membership.organizationId,
-			workspaceId: membership.workspaceId,
-			userId: userAuth.id,
-			membership,
-			roots: [node],
-			budget: { nodes: files_subtree_ops_STEP_MAX_NODES, hasPaginated: false },
-			now: Date.now(),
-		});
-
-		return Result({ _yay: null });
+		return await files_sharing_db_unrestrict_node(ctx, { userAuth, ...args });
 	},
 });
 

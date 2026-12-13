@@ -1,5 +1,6 @@
 // Temporary (sharing release 3). Remove this file with `files_restricted_retire.ts` in the release 3 cleanup.
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { FunctionArgs } from "convex/server";
 import { api, internal } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
 import { access_control_db_can_act_on_file_node } from "./access_control.ts";
@@ -34,14 +35,13 @@ function get_node(f: Fixture, nodeId: Id<"files_nodes">) {
 	return f.t.run(async (ctx) => (await ctx.db.get("files_nodes", nodeId))!);
 }
 
-/** The owner adds a person, a role or an account to an item with one level. */
+/** The owner adds a person or an account to an item with one level. */
 async function share(
 	f: Fixture,
 	nodeId: Id<"files_nodes">,
 	level: "read" | "write" | "manage",
 	principal:
 		| { kind: "user"; userId: Id<"users"> }
-		| { kind: "role"; role: "member" }
 		| { kind: "service_account"; serviceAccountId: Id<"access_control_service_accounts"> } = {
 		kind: "user",
 		userId: f.memberId,
@@ -83,12 +83,12 @@ async function seed_old_file(f: Fixture, options: { workspaceView?: boolean } = 
 }
 
 /** The empty owner-only folder `/v/old-private`, made and restricted through the app doors. */
-async function make_folder(f: Fixture, name = "old-private") {
+async function make_folder(f: Fixture, name = "old-private", parentPath = "/v") {
 	await reset_rate_limits(f.t, [f.db.userId]);
 	const created = await f.asOwner.mutation(api.files_nodes.create_folder_node, {
 		membershipId: f.db.membershipId,
 		parentId: "root",
-		path: `/v/${name}`,
+		path: `${parentPath}/${name}`,
 	});
 	if (created._nay) throw new Error(created._nay.message);
 	await reset_rate_limits(f.t, [f.db.userId]);
@@ -101,8 +101,23 @@ async function make_folder(f: Fixture, name = "old-private") {
 	return created._yay.nodeId;
 }
 
-function check(f: Fixture, args: { fileId: Id<"files_nodes">; newFolderId?: Id<"files_nodes"> }) {
+function check(f: Fixture, args: FunctionArgs<typeof internal.files_restricted_retire.check_restricted_file_retire>) {
 	return f.t.query(internal.files_restricted_retire.check_restricted_file_retire, args);
+}
+
+/** An active service account of the workspace. */
+function insert_account(f: Fixture) {
+	return f.t.run((ctx) =>
+		ctx.db.insert("access_control_service_accounts", {
+			organizationId: f.db.organizationId,
+			workspaceId: f.db.workspaceId,
+			name: "Robot",
+			createdBy: f.db.userId,
+			createdAt: Date.now(),
+			updatedAt: Date.now(),
+			revokedAt: null,
+		}),
+	);
 }
 
 /** An open plugin choice of the owner on one item. */
@@ -309,9 +324,31 @@ describe("check_restricted_file_retire", () => {
 		},
 		{ name: "workspace View", setup: async () => {}, workspaceView: true, losses: ["workspace_view"] },
 		{
+			name: "workspace View and a plugin choice on the file",
+			setup: async (f, { oldId }) => await insert_choice(f, oldId),
+			workspaceView: true,
+			losses: ["workspace_view", "plugin_choice"],
+		},
+		{
 			name: "a manager",
 			setup: async (f, { oldId }) => await share(f, oldId, "manage"),
 			losses: ["manager"],
+		},
+		{
+			name: "a revoked service account with Can manage",
+			setup: async (f, { oldId }) => {
+				const accountId = await insert_account(f);
+				await share(f, oldId, "manage", { kind: "service_account", serviceAccountId: accountId });
+				await f.t.run((ctx) => ctx.db.patch("access_control_service_accounts", accountId, { revokedAt: Date.now() }));
+			},
+		},
+		{
+			name: "a workspace that is being deleted",
+			setup: async (f) =>
+				void (await f.t.run((ctx) =>
+					ctx.db.patch("organizations_workspaces", f.db.workspaceId, { pluginDataPurgeStartedAt: Date.now() }),
+				)),
+			differences: ["workspace is busy with its deletion"],
 		},
 	];
 
@@ -320,10 +357,36 @@ describe("check_restricted_file_retire", () => {
 		const ids = await seed_old_file(f, { workspaceView });
 		await setup(f, ids);
 
-		const result = await check(f, { fileId: ids.oldId });
+		const result = await check(f, { fileId: ids.oldId, originalParentId: ids.parentId, stage: "before_move" });
 		expect(result.differences).toEqual(differences.map((text) => expect.stringContaining(text)));
-		expect(result.losses.map((loss) => loss.kind)).toEqual(losses);
-		expect(result.people).toContain(`user:${f.memberId}:content.read`);
+		// Every file loses the right of its editors to Move it out.
+		expect(result.losses.map((loss) => loss.kind)).toEqual([...losses, "move_out"]);
+		expect(result.approval.people).toContain(`user:${f.memberId}:content.read`);
+	});
+
+	test("file: a revoked account is marked in the people list", async () => {
+		const f = await fixture();
+		const { oldId, parentId } = await seed_old_file(f);
+		const accountId = await insert_account(f);
+		await share(f, oldId, "manage", { kind: "service_account", serviceAccountId: accountId });
+		await f.t.run((ctx) => ctx.db.patch("access_control_service_accounts", accountId, { revokedAt: Date.now() }));
+
+		const { people } = (await check(f, { fileId: oldId, originalParentId: parentId, stage: "before_move" })).approval;
+		expect(people).toContain(`service_account:${accountId}:content.permissions.manage:revoked`);
+	});
+
+	test("file: a name that gives a folder name or path over the limits", async () => {
+		const f = await fixture();
+		const oldId = await test_create_saved_text_file(f.t, {
+			membershipId: f.db.membershipId,
+			path: `/v/${"a".repeat(248)}.md`,
+		});
+		await test_restrict_old_file(f.asOwner, { membershipId: f.db.membershipId, nodeId: oldId });
+		const { parentId } = await get_node(f, oldId);
+
+		expect((await check(f, { fileId: oldId, originalParentId: parentId, stage: "before_move" })).differences).toEqual([
+			expect.stringContaining("Names can have at most 255 characters."),
+		]);
 	});
 
 	// Checks of the new folder before the Move.
@@ -353,34 +416,53 @@ describe("check_restricted_file_retire", () => {
 
 	test.each(folderCases)("folder: $name", async ({ setup, differences }) => {
 		const f = await fixture();
-		const { oldId } = await seed_old_file(f);
+		const { oldId, parentId } = await seed_old_file(f);
 		const folderId = await make_folder(f);
 		await setup(f, folderId);
 
-		expect((await check(f, { fileId: oldId, newFolderId: folderId })).differences).toEqual(
-			differences.map((text) => expect.stringContaining(text)),
-		);
+		expect(
+			(await check(f, { fileId: oldId, newFolderId: folderId, originalParentId: parentId, stage: "before_move" }))
+				.differences,
+		).toEqual(differences.map((text) => expect.stringContaining(text)));
 	});
 
-	test("folder: a folder with a wrong name or not restricted", async () => {
+	test("folder: a wrong name, another place, or not restricted", async () => {
 		const f = await fixture();
-		const { oldId } = await seed_old_file(f);
+		const { oldId, parentId } = await seed_old_file(f);
 		const folderId = await make_folder(f, "other");
-		expect((await check(f, { fileId: oldId, newFolderId: folderId })).differences).toEqual([
-			"new folder is named other, not old-private",
+		const args = { fileId: oldId, newFolderId: folderId, originalParentId: parentId, stage: "before_move" as const };
+		expect((await check(f, args)).differences).toEqual(["new folder is named other, not old-private"]);
+
+		await test_create_saved_text_file(f.t, { membershipId: f.db.membershipId, path: "/w/keep.md" });
+		const elsewhereId = await make_folder(f, "old-private", "/w");
+		expect((await check(f, { ...args, newFolderId: elsewhereId })).differences).toEqual([
+			"new folder is not in the file's original folder",
 		]);
+
 		await reset_rate_limits(f.t, [f.db.userId]);
 		await f.asOwner.mutation(api.files_sharing.unrestrict_node, { membershipId: f.db.membershipId, nodeId: folderId });
 		await f.t.finishAllScheduledFunctions(vi.runAllTimers);
-		expect((await check(f, { fileId: oldId, newFolderId: folderId })).differences).toContain(
+		expect((await check(f, args)).differences).toContain(
 			"new folder is not a live restricted folder in the same workspace",
 		);
 	});
 
+	test("the after-Move check fails before the Move", async () => {
+		const f = await fixture();
+		const { oldId, parentId } = await seed_old_file(f);
+		const folderId = await make_folder(f);
+
+		expect(
+			(await check(f, { fileId: oldId, newFolderId: folderId, originalParentId: parentId, stage: "after_move" }))
+				.differences,
+		).toEqual(["file is not in the new folder", "new folder holds something other than the file"]);
+	});
+
 	test("costs the same with 300 sibling files as with none", async () => {
 		const f = await fixture();
-		const { oldId } = await seed_old_file(f);
+		const { oldId, parentId } = await seed_old_file(f);
 		const folderId = await make_folder(f);
+		const args = { fileId: oldId, newFolderId: folderId, originalParentId: parentId, stage: "before_move" as const };
 
 		const costs: Array<ReturnType<typeof transaction_cost>> = [];
 		test_spy_handler(check_restricted_file_retire, async (handler, ctx, args) => {
@@ -390,7 +472,7 @@ describe("check_restricted_file_retire", () => {
 			return result;
 		});
 
-		expect((await check(f, { fileId: oldId, newFolderId: folderId })).differences).toEqual([]);
+		expect((await check(f, args)).differences).toEqual([]);
 		await f.t.run(async (ctx) => {
 			// Siblings of the file and of the new folder.
 			const { _id, _creationTime, ...file } = (await ctx.db.get("files_nodes", oldId))!;
@@ -405,7 +487,7 @@ describe("check_restricted_file_retire", () => {
 				});
 			}
 		});
-		expect((await check(f, { fileId: oldId, newFolderId: folderId })).differences).toEqual([]);
+		expect((await check(f, args)).differences).toEqual([]);
 
 		const [small, big] = costs;
 		expect(big!.documentsRead).toBe(small!.documentsRead);
@@ -413,47 +495,74 @@ describe("check_restricted_file_retire", () => {
 	});
 });
 
-describe("retire in place", () => {
-	/** The runbook through the app doors: the owner-only folder, the Move, then `unrestrict_node`. */
-	async function retire(f: Fixture, oldId: Id<"files_nodes">) {
+describe("retire_restricted_file_finish", () => {
+	/** Runbook steps 1 to 3 through the app doors: approval, owner-only folder, Move. */
+	async function prepare(f: Fixture, ids: { oldId: Id<"files_nodes">; parentId: Id<"files_nodes"> }) {
+		const { oldId, parentId } = ids;
+		const { approval } = await check(f, { fileId: oldId, originalParentId: parentId, stage: "before_move" });
 		const folderId = await make_folder(f);
-		expect((await check(f, { fileId: oldId, newFolderId: folderId })).differences).toEqual([]);
+		expect(
+			(await check(f, { fileId: oldId, newFolderId: folderId, originalParentId: parentId, stage: "before_move" }))
+				.differences,
+		).toEqual([]);
 
 		await reset_rate_limits(f.t, [f.db.userId]);
-		const moved = await test_move_nodes(f.t, f.asOwner, {
-			membershipId: f.db.membershipId,
-			itemIds: [oldId],
-			targetParentId: folderId,
-		});
-		expect(moved._nay).toBeUndefined();
+		expect(
+			(
+				await test_move_nodes(f.t, f.asOwner, {
+					membershipId: f.db.membershipId,
+					itemIds: [oldId],
+					targetParentId: folderId,
+				})
+			)._nay,
+		).toBeUndefined();
 		await f.t.finishAllScheduledFunctions(vi.runAllTimers);
 
-		// Between the two doors the file is still its own restricted root, now inside the folder. So
-		// its people keep it, and nobody else gains it.
-		const between = await check(f, { fileId: oldId, newFolderId: folderId });
+		// Between the Move and the finish the file is still its own restricted root, now inside the
+		// folder. So its people keep it, and nobody else gains it.
+		const between = await check(f, {
+			fileId: oldId,
+			newFolderId: folderId,
+			originalParentId: parentId,
+			stage: "after_move",
+			approval,
+		});
 		expect([between.retired, between.differences]).toEqual([false, []]);
 		expect(await can_read(f, f.memberId, oldId)).toBe(true);
 		expect(await can_read(f, f.memberId, folderId)).toBe(false);
+		return {
+			folderId,
+			approval,
+			finishArgs: { fileId: oldId, folderId, originalParentId: parentId, approval },
+			afterArgs: {
+				fileId: oldId,
+				newFolderId: folderId,
+				originalParentId: parentId,
+				approval,
+				stage: "after_retire" as const,
+			},
+		};
+	}
 
+	async function finish(f: Fixture, args: Awaited<ReturnType<typeof prepare>>["finishArgs"]) {
 		await reset_rate_limits(f.t, [f.db.userId]);
-		const unrestricted = await f.asOwner.mutation(api.files_sharing.unrestrict_node, {
+		const result = await f.asOwner.mutation(internal.files_restricted_retire.retire_restricted_file_finish, {
 			membershipId: f.db.membershipId,
-			nodeId: oldId,
+			...args,
 		});
-		expect(unrestricted._nay).toBeUndefined();
 		await f.t.finishAllScheduledFunctions(vi.runAllTimers);
-		return folderId;
+		return result;
 	}
 
 	test("keeps the file's id, content and people, and opens it to nobody else", async () => {
 		const f = await fixture();
-		const { oldId } = await seed_old_file(f);
-		const before = await get_node(f, oldId);
-		const people = (await check(f, { fileId: oldId })).people;
+		const ids = await seed_old_file(f);
+		const before = await get_node(f, ids.oldId);
 
-		const folderId = await retire(f, oldId);
+		const { folderId, approval, finishArgs, afterArgs } = await prepare(f, ids);
+		expect((await finish(f, finishArgs))._nay).toBeUndefined();
 
-		const after = await get_node(f, oldId);
+		const after = await get_node(f, ids.oldId);
 		expect({
 			parent: after.parentId,
 			flag: after.isRestrictedScopeRoot,
@@ -465,44 +574,157 @@ describe("retire in place", () => {
 			parent: folderId,
 			flag: false,
 			pointer: folderId,
-			extended: oldId,
+			extended: ids.oldId,
 			parentExtended: null,
 			content: before.yjsLastSequenceId,
 		});
-		const result = await check(f, { fileId: oldId, newFolderId: folderId });
-		expect([result.retired, result.differences, result.people]).toEqual([true, [], people]);
-		expect(await can_read(f, f.memberId, oldId)).toBe(true);
+		const result = await check(f, afterArgs);
+		expect([result.retired, result.differences, result.approval.people]).toEqual([true, [], approval.people]);
+		expect(await can_read(f, f.memberId, ids.oldId)).toBe(true);
 		expect(await can_read(f, f.memberId, folderId)).toBe(false);
 	});
 
-	test("ends workspace View and lowers a manager to Can edit, as listed before", async () => {
+	test("ends workspace View, lowers a manager to Can edit and drops a revoked account, as approved", async () => {
 		const f = await fixture();
-		const { oldId } = await seed_old_file(f, { workspaceView: true });
-		await share(f, oldId, "manage");
-		expect((await check(f, { fileId: oldId })).losses.map((loss) => loss.kind)).toEqual(["workspace_view", "manager"]);
+		const ids = await seed_old_file(f, { workspaceView: true });
+		await share(f, ids.oldId, "manage");
+		const accountId = await insert_account(f);
+		await share(f, ids.oldId, "manage", { kind: "service_account", serviceAccountId: accountId });
+		await f.t.run((ctx) => ctx.db.patch("access_control_service_accounts", accountId, { revokedAt: Date.now() }));
 
-		const folderId = await retire(f, oldId);
+		const { finishArgs, afterArgs } = await prepare(f, ids);
+		expect((await finish(f, finishArgs))._nay).toBeUndefined();
 
-		const result = await check(f, { fileId: oldId, newFolderId: folderId });
+		const result = await check(f, afterArgs);
 		expect([result.differences, result.losses]).toEqual([[], []]);
-		expect(result.people.some((key) => key.startsWith("workspace:"))).toBe(false);
-		expect(result.people).not.toContain(`user:${f.memberId}:content.permissions.manage`);
-		expect(result.people).toContain(`user:${f.memberId}:content.write`);
+		expect(result.approval.people).toContain(`user:${f.memberId}:content.write`);
+		expect(result.approval.people.some((key) => key.startsWith("workspace:") || key.includes(accountId))).toBe(false);
 	});
 
-	test("finds a wrong result after the doors", async () => {
+	test("lets only the owner Move the file out afterwards", async () => {
 		const f = await fixture();
-		const { oldId } = await seed_old_file(f);
-		const folderId = await retire(f, oldId);
+		const ids = await seed_old_file(f);
+		await share(f, ids.oldId, "write");
+		const { finishArgs } = await prepare(f, ids);
+		expect((await finish(f, finishArgs))._nay).toBeUndefined();
 
-		await f.t.run((ctx) => ctx.db.patch("files_nodes", oldId, { extendedScopeNodeId: null }));
+		await reset_rate_limits(f.t, [f.memberId]);
+		const moved = await test_move_nodes(f.t, f.asMember, {
+			membershipId: f.memberMembershipId,
+			itemIds: [ids.oldId],
+			targetParentId: ids.parentId,
+		});
+		expect(moved._nay).toBeDefined();
+		expect((await get_node(f, ids.oldId)).parentId).toBe(finishArgs.folderId);
+	});
+
+	test("finds a wrong result after the finish", async () => {
+		const f = await fixture();
+		const ids = await seed_old_file(f);
+		const { finishArgs, afterArgs } = await prepare(f, ids);
+		expect((await finish(f, finishArgs))._nay).toBeUndefined();
+
+		await f.t.run((ctx) => ctx.db.patch("files_nodes", ids.oldId, { extendedScopeNodeId: null }));
 		await test_create_saved_text_file(f.t, { membershipId: f.db.membershipId, path: "/v/old-private/x.md" });
-		expect((await check(f, { fileId: oldId, newFolderId: folderId })).differences).toEqual([
+		expect((await check(f, afterArgs)).differences).toEqual([
 			"new folder holds something other than the file",
 			"file's people do not reach it: its added-people pointers are wrong",
 		]);
-		expect((await check(f, { fileId: oldId })).differences).toEqual([
-			"file is not restricted: pass newFolderId to check the result",
+	});
+
+	// Each case changes something after the Move. The finish must refuse and change nothing.
+	const refusals: Array<{
+		name: string;
+		change: (
+			f: Fixture,
+			ids: { oldId: Id<"files_nodes">; parentId: Id<"files_nodes">; folderId: Id<"files_nodes"> },
+		) => Promise<void>;
+		message: string;
+	}> = [
+		{
+			name: "the file was moved back",
+			change: async (f, { oldId, parentId }) => {
+				await reset_rate_limits(f.t, [f.db.userId]);
+				const moved = await test_move_nodes(f.t, f.asOwner, {
+					membershipId: f.db.membershipId,
+					itemIds: [oldId],
+					targetParentId: parentId,
+				});
+				expect(moved._nay).toBeUndefined();
+				await f.t.finishAllScheduledFunctions(vi.runAllTimers);
+			},
+			message: "file is not in the new folder",
+		},
+		{
+			name: "the folder was moved",
+			change: async (f, { folderId }) => {
+				await reset_rate_limits(f.t, [f.db.userId]);
+				const moved = await test_move_nodes(f.t, f.asOwner, {
+					membershipId: f.db.membershipId,
+					itemIds: [folderId],
+					targetParentId: "root",
+				});
+				expect(moved._nay).toBeUndefined();
+				await f.t.finishAllScheduledFunctions(vi.runAllTimers);
+			},
+			message: "new folder is not in the file's original folder",
+		},
+		{
+			name: "a Move is running",
+			change: async (f) => void (await f.t.run((ctx) => test_db_hold_move_slot(ctx, f.db))),
+			message: "workspace is busy with a Move",
+		},
+		{
+			name: "the workspace is being deleted",
+			change: async (f) =>
+				void (await f.t.run((ctx) =>
+					ctx.db.patch("organizations_workspaces", f.db.workspaceId, { pluginDataPurgeStartedAt: Date.now() }),
+				)),
+			message: "workspace is busy with its deletion",
+		},
+		{
+			name: "a person was added",
+			change: async (f, { oldId }) => await share(f, oldId, "write"),
+			message: "people differ from the approval",
+		},
+		{
+			name: "a public link was made",
+			change: async (f, { oldId }) => void (await insert_link(f, oldId)),
+			message: "file has a public link that was not approved",
+		},
+		{
+			name: "workspace View was added",
+			change: async (f, { oldId }) =>
+				await f.t.run(async (ctx) => {
+					await ctx.db.insert("access_control_permission_grants", {
+						organizationId: f.db.organizationId,
+						workspaceId: f.db.workspaceId,
+						resourceKind: "file",
+						resourceId: String(oldId),
+						principalKind: "workspace",
+						permission: "content.read",
+						createdAt: Date.now(),
+						updatedAt: Date.now(),
+					});
+				}),
+			message: "people differ from the approval",
+		},
+	];
+
+	test.each(refusals)("refuses when $name", async ({ change, message }) => {
+		const f = await fixture();
+		const ids = await seed_old_file(f);
+		const { folderId, finishArgs } = await prepare(f, ids);
+		await change(f, { ...ids, folderId });
+		const before = await get_node(f, ids.oldId);
+
+		const result = await finish(f, finishArgs);
+		expect(result._nay?.message).toContain(message);
+		const after = await get_node(f, ids.oldId);
+		expect([after.isRestrictedScopeRoot, after.restrictedScopeNodeId, after.parentId]).toEqual([
+			true,
+			ids.oldId,
+			before.parentId,
 		]);
 	});
 });
