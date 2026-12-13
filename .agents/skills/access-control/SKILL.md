@@ -1221,23 +1221,13 @@ them resolve the reader with `files_nodes_db_get_tree_reader`. A node the caller
   parent, or has another flag: a background job copies the node's scope onto its docs later, so the
   page can be short. A node of another workspace still throws. The share streams
   need no such guard: they check every row.
-- `files_metadata.list_folder_fields` checks active membership and folder `content.read`, then reads
-  one range of the metadata catalog's `parent` family. The root needs workspace read; a grant-only
-  member gets an empty, done page there. A readable trashed folder, a missing folder and a denied
-  folder get the same empty, done page. Like the folder table, it has a restricted twin
-  (`restricted: true`, the `parent_restricted` family) that only the owner reads. So the keys of a
-  restricted child show to the owner only, also when the child is shared with a member. A field doc
-  without the `isRestrictedScopeRoot` copy counts in the twin (fail closed).
-- **Metadata suggestions read one area.** `list_search_fields`, `get_search_field` and
-  `list_search_values` read the metadata catalog, which counts saved keys and values with no access
-  data, so the door picks the rows. The owner reads the whole workspace (`key`, `value`). A member
-  reads the `area_*` rows of the area their `folderPath` is in: the open area (needs workspace read),
-  or a restricted area R (needs `content.read` on R itself, so added people inside R get nothing).
-  One area per call; a member never reads rows of an area they cannot open, and every refusal gets
-  the same empty answer. A grant change writes no catalog row. After a restrict the area rows follow
-  late: the scope job patches each item's docs when it reaches the item (or the item's saved scope job
-  does), then the compactor applies the counts ("late is fine"). `list_folder_fields` shows restricted
-  children's keys to the owner only (see above). See the `file-metadata` skill, "Suggestions".
+- **Metadata suggestions are owner-only (decided 2026-12-13).** `list_search_fields`,
+  `get_search_field`, `list_search_values` and `list_folder_fields` read the metadata catalog, which
+  counts saved keys and values with no access data. Its counts follow a restrict late: the scope job
+  patches each item's docs when it reaches the item, then the compactor applies the counts. So only
+  the organization owner, who opens every file, gets rows. Everyone else, admins included, gets the
+  same empty answer whatever the workspace holds, and types field names by hand. A grant change
+  writes no catalog row. See the `file-metadata` skill, "Suggestions".
 - `files_metadata.list_node_fields` and `get_field_values` check the node on every call: they load
   the saved node, check tenant and active state, then `access_control_db_authorize_membership(...,
   { fileNode })` with `content.read`. A private target or a refusal returns null, including after a

@@ -10,6 +10,7 @@ import {
 import type { files_IndexStream } from "../../shared/files.ts";
 import { useFilesSavedIndexView } from "./files-saved-view-hooks.ts";
 import { useFilesPaginatedQuery } from "./files-paginated-query-hooks.ts";
+import { files_search_query_field_path_is_valid } from "../../shared/files-search-query.ts";
 import { files_merge_sorted_streams } from "./files-search-hooks.ts";
 import { useDebounce } from "./utils-hooks.ts";
 
@@ -29,6 +30,14 @@ export function files_metadata_catalog_key_prefixes(typed: string) {
 		return [typed];
 	}
 	return namespaces.map((namespace) => (namespace.startsWith(lower) ? namespace : `${namespace}${typed}`));
+}
+
+/**
+ * The full keys a typed text names, for a reader who gets no suggestions. `status` names
+ * `frontmatter.status` and `metadata.status`. Text that names no valid key gives no row.
+ */
+export function files_metadata_catalog_typed_keys(typed: string) {
+	return files_metadata_catalog_key_prefixes(typed).filter(files_search_query_field_path_is_valid);
 }
 
 /**
@@ -170,7 +179,8 @@ export function useFilesMetadataCatalogPages<Query extends PaginatedQueryReferen
 
 /**
  * Keys on a folder's children that start with the typed text, for the Columns menu and the folder
- * filter bar. The owner also reads the keys of the restricted children.
+ * filter bar. Only the owner reads them, so nothing loads for anyone else, and `noRowsYet` stays
+ * true until the reader is known.
  */
 export function useFilesMetadataFolderKeys(args: {
 	membershipId: app_convex_Id<"organizations_workspaces_users">;
@@ -183,53 +193,36 @@ export function useFilesMetadataFolderKeys(args: {
 }) {
 	const { membershipId, folderId, prefix, isOwner } = args;
 
-	return useFilesMetadataCatalogPages({
+	const keys = useFilesMetadataCatalogPages({
 		query: app_convex_api.files_metadata.list_folder_fields,
 		membershipId,
-		requests: files_metadata_catalog_key_prefixes(prefix).map((keyPrefix) => ({
-			membershipId,
-			parentId: folderId,
-			restricted: false,
-			prefix: keyPrefix,
-		})),
+		requests:
+			isOwner === true
+				? files_metadata_catalog_key_prefixes(prefix).map((keyPrefix) => ({
+						membershipId,
+						parentId: folderId,
+						restricted: false,
+						prefix: keyPrefix,
+					}))
+				: null,
 		scope: `${membershipId}\n${folderId}`,
 		order: files_metadata_catalog_key_order,
 		rowKey: (fieldPath) => fieldPath,
-		// Like the tree's twin, read it until the reader is known not to be the owner, so the owner does
-		// not see restricted keys late. Anyone else gets an empty page.
-		restricted: isOwner !== false,
+		restricted: true,
 	});
+	return { ...keys, noRowsYet: keys.noRowsYet || isOwner === null };
 }
 
 /**
- * Shown to a member without workspace read when a suggestion page is empty. The server gives them
- * nothing at the root, in an open folder, or in a restricted folder whose root they cannot open.
+ * Shown in place of suggestions to everyone but the organization owner. Suggestions come from
+ * workspace counts that change late after a restrict, so only the owner, who can open every file,
+ * gets them. See the file-metadata skill, "Suggestions".
  */
-export const files_metadata_catalog_NO_WORKSPACE_READ_MESSAGE =
-	"Suggestions need access to the whole workspace or to the restricted folder you are in. You can still type a filter, like metadata.status:open.";
-
-/**
- * Shown to a member under the value suggestions: a member reads the values of one area only.
- */
-export const files_metadata_catalog_AREA_VALUES_MESSAGE =
-	"Suggestions show values from files everyone can open, or from the restricted folder you are in.";
-
-/**
- * Whether the caller reads the whole workspace, or null while that loads. At the root (and in an
- * open folder) `list_search_fields`, `get_search_field` and `list_search_values` read the open
- * area, which needs workspace read, so a member without it (a guest) gets empty pages there.
- */
-export function useFilesMetadataHasWorkspaceRead(workspaceId: app_convex_Id<"organizations_workspaces">) {
-	const organizationList = useQuery(app_convex_api.organizations_directory.list);
-	const permissions = organizationList?.workspaceIdsPermissionsDict[workspaceId];
-	return organizationList === undefined
-		? null
-		: permissions === "all" || permissions?.includes("content.read") === true;
-}
+export const files_metadata_catalog_MANUAL_HINT_MESSAGE = "Type a field name, like metadata.status, then a value.";
 
 /**
  * Whether the caller owns the organization, or null while that loads. Only the owner has every
- * permission ("all"), and only the owner reads the suggestions of the whole workspace.
+ * permission ("all"), and only the owner reads suggestions.
  */
 export function useFilesMetadataIsOwner(workspaceId: app_convex_Id<"organizations_workspaces">) {
 	const organizationList = useQuery(app_convex_api.organizations_directory.list);

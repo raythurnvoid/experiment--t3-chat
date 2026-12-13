@@ -92,6 +92,8 @@ import { MySpinner } from "@/components/my-spinner.tsx";
 import { PluginsUiFrame, type PluginsUiFrame_Props, type PluginsUiFrame_Ref } from "@/components/plugins-ui-frame.tsx";
 import {
 	files_metadata_catalog_key_prefixes,
+	files_metadata_catalog_MANUAL_HINT_MESSAGE,
+	files_metadata_catalog_typed_keys,
 	useFilesMetadataFolderKeys,
 } from "@/hooks/files-metadata-catalog-hooks.ts";
 import { useDebounce, useFn } from "@/hooks/utils-hooks.ts";
@@ -2971,10 +2973,6 @@ function useFolderColumnValues(args: {
 
 type FileNodeViewFolder_Props = {
 	folderItemId: app_convex_Doc<"files_nodes">["parentId"];
-	/**
-	 * The folder's path, `/` at the root.
-	 */
-	folderPath: string;
 	fileNodesList: FileNodeViewContent_Props["fileNodesList"];
 	protectedDescendantIds: ReadonlySet<app_convex_Id<"files_nodes">>;
 	pendingUpdateId?: app_convex_Id<"files_pending_updates">;
@@ -3009,7 +3007,6 @@ type FileNodeViewFolder_Props = {
 const FileNodeViewFolder = memo(function FileNodeViewFolder(props: FileNodeViewFolder_Props) {
 	const {
 		folderItemId,
-		folderPath,
 		fileNodesList,
 		protectedDescendantIds,
 		pendingUpdateId,
@@ -3359,7 +3356,6 @@ const FileNodeViewFolder = memo(function FileNodeViewFolder(props: FileNodeViewF
 					hasMoreChildItems={hiddenChildItemsCount > 0 || (sortedChildren.rows !== undefined && !sortedChildren.isDone)}
 					isDone={sortedChildren.isDone}
 					folderId={folderItemId}
-					folderPath={folderPath}
 					columns={columns}
 					columnsOpen={columnsOpen.scope === folderScope && columnsOpen.open}
 					committedQuery={committedQuery}
@@ -4685,7 +4681,8 @@ const FileNodeViewFolderExplorerColumnsSkeleton = memo(function FileNodeViewFold
  * The column groups of the Columns menu. Built-in holds the fixed columns that match the search
  * text. Metadata holds the keys on the folder's children that start with the search text, in pages,
  * then the chosen metadata columns that match it. Rows from an older text stay, disabled, until the
- * new first page arrives.
+ * new first page arrives. Only the owner gets the folder's keys. Everyone else gets the keys the
+ * search text names, so they add a column by typing its field name.
  *
  * Until the first page arrives, skeleton rows stand in for every row, built-in ones too. So the
  * rows show all at once, and the menu keeps its size or grows.
@@ -4710,7 +4707,9 @@ const FileNodeViewFolderExplorerColumnsFields = memo(function FileNodeViewFolder
 
 	const keys = useFilesMetadataFolderKeys({ membershipId, folderId, prefix, isOwner });
 	const isDisabled = stale || keys.updating;
-	const fields = [...new Set([...keys.rows, ...chosenFields])];
+	const fields = [
+		...new Set([...(isOwner === false ? files_metadata_catalog_typed_keys(prefix) : keys.rows), ...chosenFields]),
+	];
 
 	if (keys.noRowsYet) {
 		return (
@@ -4741,8 +4740,15 @@ const FileNodeViewFolderExplorerColumnsFields = memo(function FileNodeViewFolder
 					onColumnsChange={onColumnsChange}
 				/>
 			)}
-			{!isDisabled && fields.length === 0 && builtInRows === 0 && keys.status === "Exhausted" && (
-				<p role="status">{prefix === "" ? "No fields match" : `No fields start with ${prefix}`}</p>
+			{isOwner === false ? (
+				<p role="status">{files_metadata_catalog_MANUAL_HINT_MESSAGE}</p>
+			) : (
+				!isDisabled &&
+				fields.length === 0 &&
+				builtInRows === 0 &&
+				keys.status === "Exhausted" && (
+					<p role="status">{prefix === "" ? "No fields match" : `No fields start with ${prefix}`}</p>
+				)
 			)}
 			{(keys.status === "CanLoadMore" || keys.status === "LoadingMore") && (
 				<MyButton
@@ -5189,10 +5195,6 @@ type FileNodeViewFolderExplorer_Props = {
 	 * The folder of the table. Columns and the bar list the keys on its children.
 	 */
 	folderId: app_convex_Doc<"files_nodes">["parentId"];
-	/**
-	 * The folder's path, `/` at the root.
-	 */
-	folderPath: string;
 	columns: string[];
 	columnsOpen: boolean;
 	/**
@@ -5269,7 +5271,6 @@ const FileNodeViewFolderExplorer = memo(function FileNodeViewFolderExplorer(prop
 		isSortBusy,
 		isDone,
 		folderId,
-		folderPath,
 		columns,
 		columnsOpen,
 		committedQuery,
@@ -5445,7 +5446,6 @@ const FileNodeViewFolderExplorer = memo(function FileNodeViewFolderExplorer(prop
 						committedQuery={committedQuery}
 						viewQuery={viewQuery}
 						folderId={folderId}
-						folderPath={folderPath}
 						disabled={isFilterBarDisabled}
 						onChange={onQueryChange}
 					/>
@@ -5951,7 +5951,6 @@ const FileNodeViewContent = memo(function FileNodeViewContent(props: FileNodeVie
 				/>
 				<FileNodeViewFolder
 					folderItemId={files_ROOT_ID}
-					folderPath="/"
 					fileNodesList={fileNodesList}
 					protectedDescendantIds={protectedDescendantIds}
 					pendingUpdateId={pendingUpdateId}
@@ -5994,7 +5993,6 @@ const FileNodeViewContent = memo(function FileNodeViewContent(props: FileNodeVie
 				/>
 				<FileNodeViewFolder
 					folderItemId={node._id}
-					folderPath={node.path}
 					fileNodesList={fileNodesList}
 					protectedDescendantIds={protectedDescendantIds}
 					pendingUpdateId={pendingUpdateId}

@@ -72,7 +72,7 @@ async function seed_member(t: T, db: Awaited<ReturnType<typeof seed>>["db"], nam
 }
 
 /**
- * Run the scope ops, the saved scope jobs and the compactor, so every area row is current.
+ * Run the scope ops, the saved scope jobs and the compactor, so every catalog row is current.
  */
 async function settle_catalog(t: T) {
 	await t.finishAllScheduledFunctions(vi.runAllTimers);
@@ -175,14 +175,6 @@ describe("catalog hook and compactor", () => {
 		]);
 		await test_compact_metadata_catalog(t);
 		expect(await list_rows(t)).toEqual([
-			{
-				family: "area_key",
-				fieldPath: "metadata.Status",
-				parentId: "root",
-				count: 2,
-				kindCounts: { ...NO_KINDS, string: 2, number: 1 },
-			},
-			{ family: "area_value", fieldPath: "metadata.Status", parentId: "root", stringValue: "open", count: 2 },
 			{ family: "key", fieldPath: "metadata.Status", count: 2, kindCounts: { ...NO_KINDS, string: 2, number: 1 } },
 			{ family: "parent", fieldPath: "metadata.Status", parentId: "root", count: 2 },
 			{ family: "value", fieldPath: "metadata.Status", stringValue: "open", count: 2 },
@@ -226,7 +218,6 @@ describe("catalog hook and compactor", () => {
 		});
 		await test_compact_metadata_catalog(t);
 		expect(await list_rows(t)).toEqual([
-			{ family: "area_key", fieldPath: "metadata.status", parentId: "root", count: 3, kindCounts: NO_KINDS },
 			{ family: "key", fieldPath: "metadata.status", count: 3, kindCounts: NO_KINDS },
 			{ family: "parent", fieldPath: "metadata.status", parentId: "root", count: 1 },
 			{ family: "parent_restricted", fieldPath: "metadata.status", parentId: "root", count: 2 },
@@ -295,7 +286,7 @@ describe("catalog hook and compactor", () => {
 
 		await insert_docs(t, [metadata_doc(scope, a, { fieldPath: `metadata.${"k".repeat(151)}` })]);
 		await test_compact_metadata_catalog(t);
-		expect((await list_rows(t)).map((row) => row.fieldPath.length)).toEqual([160, 160, 160]);
+		expect((await list_rows(t)).map((row) => row.fieldPath.length)).toEqual([160, 160]);
 	});
 
 	test("long string values count in the string kind but get no value row", async () => {
@@ -344,7 +335,7 @@ describe("catalog hook and compactor", () => {
 			for (const id of ids) await ctx.db.patch("files_metadata_docs", id, { archiveOperationId: undefined });
 		});
 		await test_compact_metadata_catalog(t);
-		expect(await list_rows(t)).toHaveLength(5);
+		expect(await list_rows(t)).toHaveLength(3);
 	});
 
 	test("two writes of one doc in one Promise.all count the doc once", async () => {
@@ -377,17 +368,15 @@ describe("catalog hook and compactor", () => {
 		});
 		expect((await list_deltas(t)).map((delta) => [delta.family, delta.count])).toEqual([
 			["key", 1],
-			["area_key", 1],
 			["parent", 1],
 			["key", 1],
-			["area_key", 1],
 			["parent", 1],
 		]);
 		expect(await t.run(async (ctx) => await ctx.db.query("files_metadata_catalog_compactors").collect())).toHaveLength(
 			1,
 		);
 		await test_compact_metadata_catalog(t);
-		expect((await list_rows(t)).map((row) => row.count)).toEqual([2, 2, 2]);
+		expect((await list_rows(t)).map((row) => row.count)).toEqual([2, 2]);
 	});
 
 	test("the compactor takes old deltas only and keeps running while deltas remain", async () => {
@@ -399,16 +388,8 @@ describe("catalog hook and compactor", () => {
 		// A young delta, inserted after the old ones.
 		await insert_docs(t, [metadata_doc(scope, a, { fieldPath: "metadata.second" })]);
 		await t.mutation(internal.files_pending_overlay.compact_metadata_catalog, { markerId: marker!._id });
-		expect((await list_rows(t)).map((row) => row.fieldPath)).toEqual([
-			"metadata.first",
-			"metadata.first",
-			"metadata.first",
-		]);
-		expect((await list_deltas(t)).map((delta) => delta.fieldPath)).toEqual([
-			"metadata.second",
-			"metadata.second",
-			"metadata.second",
-		]);
+		expect((await list_rows(t)).map((row) => row.fieldPath)).toEqual(["metadata.first", "metadata.first"]);
+		expect((await list_deltas(t)).map((delta) => delta.fieldPath)).toEqual(["metadata.second", "metadata.second"]);
 		// The saver did not touch the marker, and the run kept it for the young delta.
 		expect(await t.run(async (ctx) => await ctx.db.get("files_metadata_catalog_compactors", marker!._id))).toEqual(
 			marker,
@@ -425,7 +406,7 @@ describe("catalog hook and compactor", () => {
 		expect(Math.max(...scheduled.map((job) => job.scheduledTime)) - young._creationTime).toBeCloseTo(5001, 0);
 		// The scheduler runs the chain to its end: every delta applied, and the marker gone.
 		await t.finishAllScheduledFunctions(vi.runAllTimers);
-		expect(await list_rows(t)).toHaveLength(6);
+		expect(await list_rows(t)).toHaveLength(4);
 		expect(await t.run(async (ctx) => await ctx.db.query("files_metadata_catalog_compactors").collect())).toEqual([]);
 	});
 
@@ -505,9 +486,9 @@ describe("catalog hook and compactor", () => {
 		vi.setSystemTime(Date.now() + 5001);
 		await t.mutation(internal.files_pending_overlay.compact_metadata_catalog, { markerId: old!._id });
 		expect(await list_rows(t)).toEqual([]);
-		expect(await list_deltas(t)).toHaveLength(6);
+		expect(await list_deltas(t)).toHaveLength(4);
 		await test_compact_metadata_catalog(t);
-		expect((await list_rows(t)).map((row) => row.count)).toEqual([2, 2, 2]);
+		expect((await list_rows(t)).map((row) => row.count)).toEqual([2, 2]);
 	});
 
 	test("the recover cron restarts a marker whose oldest delta waited too long", async () => {
@@ -600,27 +581,6 @@ describe("catalog doors", () => {
 	});
 
 	type Who = { as: ReturnType<T["withIdentity"]>; membershipId: Id<"organizations_workspaces_users"> };
-	const values = async (who: Who, fieldPath: string, folderPath?: string) =>
-		(
-			await who.as.query(api.files_metadata.list_search_values, {
-				membershipId: who.membershipId,
-				folderPath,
-				fieldPath,
-				prefix: "",
-				paginationOpts,
-			})
-		).page;
-	const keys = async (who: Who, prefix: string, folderPath?: string) =>
-		(
-			await who.as.query(api.files_metadata.list_search_fields, {
-				membershipId: who.membershipId,
-				folderPath,
-				prefix,
-				paginationOpts,
-			})
-		).page.map((key) => key.fieldPath);
-	const field = async (who: Who, fieldPath: string, folderPath?: string) =>
-		await who.as.query(api.files_metadata.get_search_field, { membershipId: who.membershipId, folderPath, fieldPath });
 
 	async function set_metadata(
 		t: T,
@@ -650,32 +610,39 @@ describe("catalog doors", () => {
 		expect(granted._nay).toBeUndefined();
 	}
 
-	test("a member gets no key or value of a restricted file they cannot open", async () => {
-		const { t, db, asOwner, scope } = await seed();
-		const ana = { as: asOwner, membershipId: db.membershipId, userId: db.userId };
-		const hr = await create_folder(t, scope, "/HR");
-		const review = await create_folder(t, scope, "/HR/review");
-		await set_metadata(t, ana, review, "pip_status: active\n");
-		expect(
-			(await asOwner.mutation(api.files_sharing.restrict_node, { membershipId: db.membershipId, nodeId: hr }))._nay,
-		).toBeUndefined();
-		const mia = await seed_member(t, db, "mia", "member");
-		await settle_catalog(t);
+	/**
+	 * Every suggestion door's full reply for one reader: keys, one key's kinds, its values, and the
+	 * Columns keys of the root and of a restricted folder.
+	 */
+	async function suggestions(who: Who, folderId: Id<"files_nodes">) {
+		const args = { membershipId: who.membershipId };
+		return {
+			keys: await who.as.query(api.files_metadata.list_search_fields, { ...args, prefix: "", paginationOpts }),
+			field: await who.as.query(api.files_metadata.get_search_field, { ...args, fieldPath: "metadata.status" }),
+			values: await who.as.query(api.files_metadata.list_search_values, {
+				...args,
+				fieldPath: "metadata.status",
+				prefix: "",
+				paginationOpts,
+			}),
+			rootColumns: await who.as.query(api.files_metadata.list_folder_fields, {
+				...args,
+				parentId: "root",
+				restricted: false,
+				prefix: "",
+				paginationOpts,
+			}),
+			folderColumns: await who.as.query(api.files_metadata.list_folder_fields, {
+				...args,
+				parentId: folderId,
+				restricted: false,
+				prefix: "",
+				paginationOpts,
+			}),
+		};
+	}
 
-		const miaWho = { as: mia.asMember, membershipId: mia.membershipId };
-		expect(await values(miaWho, "metadata.pip_status"), "the open area has no value of /HR").not.toContain("active");
-		expect(await keys(miaWho, "metadata.pip")).toEqual([]);
-		expect(await field(miaWho, "metadata.pip_status")).toBeNull();
-		// Mia cannot open /HR, so its area answers like a refusal.
-		expect(await values(miaWho, "metadata.pip_status", "/HR")).toEqual([]);
-		// The owner reads the whole workspace, with or without a folder.
-		expect(await values(ana, "metadata.pip_status")).toEqual(["active"]);
-		expect(await values(ana, "metadata.pip_status", "/HR")).toEqual(["active"]);
-		expect(await keys(ana, "metadata.pip")).toEqual(["metadata.pip_status"]);
-		expect(await field(ana, "metadata.pip_status")).toEqual({ valueKinds: ["string"] });
-	});
-
-	test("inside a restricted folder a member gets that area's values", async () => {
+	test("only the owner gets suggestions, and no private work changes what anyone else gets", async () => {
 		const { t, db, asOwner, scope } = await seed();
 		const ana = { as: asOwner, membershipId: db.membershipId, userId: db.userId };
 		await create_folder(t, scope, "/Clients");
@@ -687,92 +654,37 @@ describe("catalog doors", () => {
 		expect(
 			(await asOwner.mutation(api.files_sharing.restrict_node, { membershipId: db.membershipId, nodeId: acme }))._nay,
 		).toBeUndefined();
-		const bob = await seed_member(t, db, "bob", "member");
-		await share(t, ana, acme, bob.userId);
-		await settle_catalog(t);
-
-		const bobWho = { as: bob.asMember, membershipId: bob.membershipId };
-		expect(await values(bobWho, "metadata.status", "/Clients/Acme")).toEqual(["Done"]);
-		expect(await values(bobWho, "metadata.status", "/Clients/Acme/plan")).toEqual(["Done"]);
-		expect(await keys(bobWho, "metadata.", "/Clients/Acme")).toEqual(["metadata.status"]);
-		expect(await field(bobWho, "metadata.status", "/Clients/Acme")).toEqual({ valueKinds: ["string"] });
-		// `/Clients` is in the open area: only its open child's value.
-		expect(await values(bobWho, "metadata.status", "/Clients")).toEqual(["Open"]);
-		expect(await values(bobWho, "metadata.status")).toEqual(["Open"]);
-		// A path that is not a folder answers like a refusal.
-		expect(await values(bobWho, "metadata.status", "/Clients/missing")).toEqual([]);
-	});
-
-	test("a member who cannot open the area root gets nothing there", async () => {
-		const { t, db, asOwner, scope } = await seed();
-		const ana = { as: asOwner, membershipId: db.membershipId, userId: db.userId };
-		const design = await create_folder(t, scope, "/Design");
-		await set_metadata(t, ana, design, "tone: calm\n");
-		const vault = await create_folder(t, scope, "/Vault");
-		const inside = await create_folder(t, scope, "/Vault/inside");
-		await set_metadata(t, ana, inside, "tone: secret\n");
-		expect(
-			(await asOwner.mutation(api.files_sharing.restrict_node, { membershipId: db.membershipId, nodeId: vault }))._nay,
-		).toBeUndefined();
-		// Gus has no workspace read. Add people gives him `/Design` and `/Vault/inside`, not their areas.
-		const gus = await seed_member(t, db, "gus", null);
-		await share(t, ana, design, gus.userId);
-		await share(t, ana, inside, gus.userId);
-		await settle_catalog(t);
-
-		const gusWho = { as: gus.asMember, membershipId: gus.membershipId };
-		expect(await values(gusWho, "metadata.tone", "/Design")).toEqual([]);
-		expect(await values(gusWho, "metadata.tone", "/Vault/inside")).toEqual([]);
-		expect(await keys(gusWho, "metadata.", "/Vault/inside")).toEqual([]);
-		expect(await field(gusWho, "metadata.tone", "/Vault/inside")).toBeNull();
-		expect(await values(gusWho, "metadata.tone")).toEqual([]);
-	});
-
-	test("a member who opens a restricted folder gets nothing in a nested restricted folder they have no grant on", async () => {
-		const { t, db, asOwner, scope } = await seed();
-		const ana = { as: asOwner, membershipId: db.membershipId, userId: db.userId };
-		const outer = await create_folder(t, scope, "/R");
-		const plan = await create_folder(t, scope, "/R/plan");
-		const nested = await create_folder(t, scope, "/R/N");
-		const inner = await create_folder(t, scope, "/R/N/inner");
-		await set_metadata(t, ana, plan, "tone: outer\n");
-		await set_metadata(t, ana, inner, "tone: inner\n");
-		for (const nodeId of [outer, nested])
-			expect(
-				(await asOwner.mutation(api.files_sharing.restrict_node, { membershipId: db.membershipId, nodeId }))._nay,
-			).toBeUndefined();
-		const bob = await seed_member(t, db, "bob", "member");
-		await share(t, ana, outer, bob.userId);
-		await settle_catalog(t);
-
-		const bobWho = { as: bob.asMember, membershipId: bob.membershipId };
-		expect(await values(bobWho, "metadata.tone", "/R")).toEqual(["outer"]);
-		expect(await values(bobWho, "metadata.tone", "/R/N")).toEqual([]);
-		expect(await values(bobWho, "metadata.tone", "/R/N/inner")).toEqual([]);
-		expect(await values(ana, "metadata.tone", "/R/N")).toEqual(["inner", "outer"]);
-	});
-
-	test("an archived folder path gets nothing", async () => {
-		const { t, db, asOwner, scope } = await seed();
-		const ana = { as: asOwner, membershipId: db.membershipId, userId: db.userId };
-		const open = await create_folder(t, scope, "/open");
-		const old = await create_folder(t, scope, "/old");
-		await set_metadata(t, ana, open, "tone: calm\n");
+		// Mia reads the open area, Bob also /Clients/Acme, and Gus only the file shared with him.
 		const mia = await seed_member(t, db, "mia", "member");
+		const bob = await seed_member(t, db, "bob", "member");
+		const gus = await seed_member(t, db, "gus", null);
+		await share(t, ana, acme, bob.userId);
+		await share(t, ana, open, gus.userId);
 		await settle_catalog(t);
-		const miaWho = { as: mia.asMember, membershipId: mia.membershipId };
-		expect(await values(miaWho, "metadata.tone", "/old")).toEqual(["calm"]);
 
-		await t.mutation(components.rate_limiter.lib.resetRateLimit, { name: "files_tree_write", key: db.userId });
-		const archived = await asOwner.mutation(api.files_nodes.archive_nodes, {
-			membershipId: db.membershipId,
-			nodeIds: [old],
-		});
-		expect(archived._nay).toBeUndefined();
+		const empty = { page: [], isDone: true, continueCursor: "" };
+		const refused = { keys: empty, field: null, values: empty, rootColumns: empty, folderColumns: empty };
+		const readers = [
+			{ as: mia.asMember, membershipId: mia.membershipId },
+			{ as: bob.asMember, membershipId: bob.membershipId },
+			{ as: gus.asMember, membershipId: gus.membershipId },
+		];
+		const all_readers = async () => await Promise.all(readers.map((who) => suggestions(who, acme)));
+		expect(await all_readers(), "a settled workspace").toEqual([refused, refused, refused]);
+
+		// A short value saved inside the restricted folder, while its catalog delta still waits.
+		await set_metadata(t, ana, plan, "status: Secret\n");
+		expect(await list_deltas(t)).not.toEqual([]);
+		expect(await all_readers(), "a queued private edit").toEqual([refused, refused, refused]);
 		await settle_catalog(t);
-		expect(await values(miaWho, "metadata.tone", "/old")).toEqual([]);
-		expect(await keys(miaWho, "metadata.", "/old")).toEqual([]);
-		expect(await field(miaWho, "metadata.tone", "/old")).toBeNull();
+		expect(await all_readers(), "after the compactor").toEqual([refused, refused, refused]);
+
+		// The owner reads the whole workspace.
+		const owner = await suggestions(ana, acme);
+		expect(owner.values.page).toEqual(["Open", "Secret"]);
+		expect(owner.keys.page.map((key) => key.fieldPath)).toEqual(["metadata.status"]);
+		expect(owner.field).toEqual({ valueKinds: ["string"] });
+		expect(owner.folderColumns.page).toEqual(["metadata.status"]);
 	});
 
 	test("a grant change writes no catalog delta", async () => {
@@ -892,20 +804,6 @@ describe("catalog rebuild and check", () => {
 		const expected = await list_rows(t);
 		expect(expected.filter((row) => !row.family.endsWith("value"))).toEqual([
 			{
-				family: "area_key",
-				fieldPath: "metadata.status",
-				parentId: "root",
-				count: 2,
-				kindCounts: { string: 2, number: 1, boolean: 1, maybe_date: 0 },
-			},
-			{
-				family: "area_key",
-				fieldPath: "metadata.tags",
-				parentId: "root",
-				count: 1,
-				kindCounts: { ...NO_KINDS, string: 130 },
-			},
-			{
 				family: "key",
 				fieldPath: "metadata.status",
 				count: 2,
@@ -917,7 +815,7 @@ describe("catalog rebuild and check", () => {
 			{ family: "parent", fieldPath: "metadata.tags", parentId: "root", count: 1 },
 		]);
 		// More rows than one clear job deletes.
-		expect(expected).toHaveLength(269);
+		expect(expected).toHaveLength(136);
 
 		// Drift: a wrong count, a lost row and an extra row.
 		await t.run(async (ctx) => {
@@ -935,10 +833,10 @@ describe("catalog rebuild and check", () => {
 			const marker = await t.run(async (ctx) => await ctx.db.query("files_metadata_catalog_compactors").first());
 			phases.push(marker?.phase ?? "none");
 		});
-		// Three clear jobs, then two seed pages. A seeding marker stays while no delta waits. The last page
+		// Two clear jobs, then two seed pages. A seeding marker stays while no delta waits. The last page
 		// sets it to draining, and the run after it applied deltas, so the marker stays for one more run.
-		expect(jobs).toBe(5);
-		expect(phases).toEqual(["clearing", "clearing", "reading_fields", "reading_fields", "draining"]);
+		expect(jobs).toBe(4);
+		expect(phases).toEqual(["clearing", "reading_fields", "reading_fields", "draining"]);
 		expect(await list_rows(t)).toEqual(expected);
 		expect(errors.mock.calls.filter(([message]) => message === "files_metadata_catalog drift")).toEqual([]);
 
@@ -963,13 +861,6 @@ describe("catalog rebuild and check", () => {
 		await test_compact_metadata_catalog(t);
 		const expected = await list_rows(t);
 		expect(expected).toEqual([
-			{
-				family: "area_key",
-				fieldPath: "metadata.big",
-				parentId: "root",
-				count: 1,
-				kindCounts: { ...NO_KINDS, string: 4 },
-			},
 			{ family: "key", fieldPath: "metadata.big", count: 1, kindCounts: { ...NO_KINDS, string: 4 } },
 			{ family: "parent", fieldPath: "metadata.big", parentId: "root", count: 1 },
 		]);
@@ -1025,62 +916,6 @@ describe("catalog rebuild and check", () => {
 			(await asOwner.mutation(api.files_sharing.unrestrict_node, { membershipId: db.membershipId, nodeId: a }))._nay,
 		).toBeUndefined();
 		expect(await parentRows()).toEqual([`parent:${src}:1`]);
-		await rebuild(t, scope, "check");
-		expect(await check(t, scope)).toEqual([]);
-	});
-
-	test("restrict moves a subtree's values out of the open area after the scope jobs, and unrestrict brings them back", async () => {
-		const { t, db, asOwner, scope } = await seed();
-		const team = await create_folder(t, scope, "/Team");
-		const plan = await create_folder(t, scope, "/Team/plan");
-		await t.mutation(components.rate_limiter.lib.resetRateLimit, { name: "files_tree_write", key: db.userId });
-		expect(
-			await asOwner.mutation(api.files_metadata.set_entries, {
-				membershipId: db.membershipId,
-				fileNodeId: plan,
-				metadataYaml: "level: secret\n",
-			}),
-		).toEqual({ _yay: null });
-		// Each area's string values, after the scope op, the saved scope jobs and the compactor.
-		const areaValues = async () => {
-			await t.finishAllScheduledFunctions(vi.runAllTimers);
-			await test_finish_saved_scope_jobs(t);
-			await test_compact_metadata_catalog(t);
-			return (await list_rows(t))
-				.filter((row) => row.family === "area_value")
-				.map((row) => `${row.parentId}:${row.stringValue}`);
-		};
-		expect(await areaValues()).toEqual(["root:secret"]);
-		// Mia reads the whole workspace except restricted folders. She asks at the root.
-		const mia = await seed_member(t, db, "mia", "member");
-		const miaValues = async () =>
-			(
-				await mia.asMember.query(api.files_metadata.list_search_values, {
-					membershipId: mia.membershipId,
-					fieldPath: "metadata.level",
-					prefix: "",
-					paginationOpts: { numItems: 50, cursor: null },
-				})
-			).page;
-		expect(await miaValues()).toEqual(["secret"]);
-
-		expect(
-			(await asOwner.mutation(api.files_sharing.restrict_node, { membershipId: db.membershipId, nodeId: team }))._nay,
-		).toBeUndefined();
-		const restricted = await areaValues();
-		expect(await miaValues()).not.toContain("secret");
-		expect(restricted, "the open area no longer has the value").not.toContain("root:secret");
-		expect(restricted, "the restricted area has it").toEqual([`${team}:secret`]);
-		await rebuild(t, scope, "check");
-		expect(await check(t, scope)).toEqual([]);
-		await rebuild(t, scope, "clear_check");
-
-		await t.mutation(components.rate_limiter.lib.resetRateLimit, { name: "files_tree_write", key: db.userId });
-		expect(
-			(await asOwner.mutation(api.files_sharing.unrestrict_node, { membershipId: db.membershipId, nodeId: team }))._nay,
-		).toBeUndefined();
-		expect(await areaValues()).toEqual(["root:secret"]);
-		expect(await miaValues()).toEqual(["secret"]);
 		await rebuild(t, scope, "check");
 		expect(await check(t, scope)).toEqual([]);
 	});
@@ -1339,15 +1174,11 @@ describe("catalog lifecycle", () => {
 		for (const nodeId of [a, b]) await set_status(t, db, nodeId);
 		const before = await visible_rows(t, scope);
 		expect(before).toEqual([
-			"area_key:root:metadata.status:=2",
-			"area_value:root:metadata.status:open=2",
 			"key::metadata.status:=2",
 			`parent:${src}:metadata.status:=2`,
 			"value::metadata.status:open=2",
 		]);
 		const after = [
-			"area_key:root:metadata.status:=2",
-			"area_value:root:metadata.status:open=2",
 			"key::metadata.status:=2",
 			`parent:${dst}:metadata.status:=1`,
 			`parent:${src}:metadata.status:=1`,
@@ -1467,10 +1298,7 @@ describe("catalog lifecycle", () => {
 		expect(
 			(await asOwner.mutation(api.files_sharing.restrict_node, { membershipId: db.membershipId, nodeId: a }))._nay,
 		).toBeUndefined();
-		// The area rows stay: the folder is its own area.
 		const rows = (parentId: Id<"files_nodes">) => [
-			`area_key:${a}:metadata.status:=1`,
-			`area_value:${a}:metadata.status:open=1`,
 			"key::metadata.status:=1",
 			`parent_restricted:${parentId}:metadata.status:=1`,
 			"value::metadata.status:open=1",
@@ -1502,7 +1330,7 @@ describe("catalog lifecycle", () => {
 		expect(await door_rows(asOwner, db.membershipId, [src, dst])).toEqual(doors(dst));
 	});
 
-	test("a Move into a restricted folder moves the values to that area in the after view and keeps them for the owner at every step", async () => {
+	test("a Move into a restricted folder moves the parent rows in the after view and keeps the values for the owner at every step", async () => {
 		const { t, db, asOwner, scope } = await seed();
 		const src = await create_folder(t, scope, "/src");
 		const a = await create_folder(t, scope, "/src/a");
@@ -1511,15 +1339,9 @@ describe("catalog lifecycle", () => {
 		expect(
 			(await asOwner.mutation(api.files_sharing.restrict_node, { membershipId: db.membershipId, nodeId: dst }))._nay,
 		).toBeUndefined();
-		const rows = (area: Id<"files_nodes"> | "root", parentId: Id<"files_nodes">) =>
-			[
-				`area_key:${area}:metadata.status:=1`,
-				`area_value:${area}:metadata.status:open=1`,
-				"key::metadata.status:=1",
-				`parent:${parentId}:metadata.status:=1`,
-				"value::metadata.status:open=1",
-			].sort();
-		expect(await visible_rows(t, scope)).toEqual(rows("root", src));
+		const rows = (parentId: Id<"files_nodes">) =>
+			["key::metadata.status:=1", `parent:${parentId}:metadata.status:=1`, "value::metadata.status:open=1"].sort();
+		expect(await visible_rows(t, scope)).toEqual(rows(src));
 		const doors = (parentId: Id<"files_nodes">) =>
 			["field:string", "key:metadata.status:string", `parent:${parentId}:metadata.status`, "value:open"].sort();
 		expect(await door_rows(asOwner, db.membershipId, [src, dst])).toEqual(doors(src));
@@ -1531,14 +1353,14 @@ describe("catalog lifecycle", () => {
 			targetParentId: dst,
 			onStep: async () => {
 				const visible = await visible_rows(t, scope);
-				expect([JSON.stringify(rows("root", src)), JSON.stringify(rows(dst, dst))]).toContain(JSON.stringify(visible));
+				expect([JSON.stringify(rows(src)), JSON.stringify(rows(dst))]).toContain(JSON.stringify(visible));
 				expect([JSON.stringify(doors(src)), JSON.stringify(doors(dst))]).toContain(
 					JSON.stringify(await door_rows(asOwner, db.membershipId, [src, dst])),
 				);
 			},
 		});
 		expect(moved._nay).toBeUndefined();
-		expect(await visible_rows(t, scope)).toEqual(rows(dst, dst));
+		expect(await visible_rows(t, scope)).toEqual(rows(dst));
 		expect(await door_rows(asOwner, db.membershipId, [src, dst])).toEqual(doors(dst));
 	});
 
@@ -1568,8 +1390,6 @@ describe("catalog lifecycle", () => {
 		for (const index of indexes) await test_finish_file_index(t, index.fileNodeId);
 		expect(await visible_rows(t, scope)).toEqual(
 			[
-				"area_key:root:metadata.status:=2",
-				"area_value:root:metadata.status:open=2",
 				"key::metadata.status:=2",
 				`parent:${dst}:metadata.status:=1`,
 				`parent:${src}:metadata.status:=1`,
@@ -1747,14 +1567,6 @@ describe("catalog lifecycle", () => {
 		}
 		await test_compact_metadata_catalog(t);
 		expect(await list_rows(t)).toEqual([
-			{
-				family: "area_key",
-				fieldPath: "metadata.status",
-				parentId: "root",
-				count: 6,
-				kindCounts: { ...NO_KINDS, string: 6 },
-			},
-			{ family: "area_value", fieldPath: "metadata.status", parentId: "root", stringValue: "open", count: 6 },
 			{ family: "key", fieldPath: "metadata.status", count: 6, kindCounts: { ...NO_KINDS, string: 6 } },
 			{ family: "parent", fieldPath: "metadata.status", parentId: shared, count: 5 },
 			{ family: "parent", fieldPath: "metadata.status", parentId: "root", count: 1 },
@@ -1773,14 +1585,6 @@ describe("catalog lifecycle", () => {
 		expect(keyDeltas.reduce((sum, delta) => sum + delta.count, 0)).toBe(-5);
 		await test_compact_metadata_catalog(t);
 		expect(await list_rows(t)).toEqual([
-			{
-				family: "area_key",
-				fieldPath: "metadata.status",
-				parentId: "root",
-				count: 1,
-				kindCounts: { ...NO_KINDS, string: 1 },
-			},
-			{ family: "area_value", fieldPath: "metadata.status", parentId: "root", stringValue: "open", count: 1 },
 			{ family: "key", fieldPath: "metadata.status", count: 1, kindCounts: { ...NO_KINDS, string: 1 } },
 			{ family: "parent", fieldPath: "metadata.status", parentId: "root", count: 1 },
 			{ family: "value", fieldPath: "metadata.status", stringValue: "open", count: 1 },
@@ -1795,7 +1599,7 @@ describe("catalog lifecycle", () => {
 		expect(restored._nay).toBeUndefined();
 		await test_finish_saved_scope_jobs(t);
 		await test_compact_metadata_catalog(t);
-		expect((await list_rows(t)).map((row) => row.count)).toEqual([6, 6, 6, 5, 1, 6]);
+		expect((await list_rows(t)).map((row) => row.count)).toEqual([6, 5, 1, 6]);
 	});
 });
 
@@ -1863,14 +1667,6 @@ describe("compactor drift", () => {
 		await test_compact_metadata_catalog(t);
 		expect(errors.mock.calls.filter(([message]) => message === "files_metadata_catalog drift")).toEqual([]);
 		expect(await list_rows(t)).toEqual([
-			{
-				family: "area_key",
-				fieldPath: "metadata.status",
-				parentId: "root",
-				count: 1,
-				kindCounts: { ...NO_KINDS, string: 1 },
-			},
-			{ family: "area_value", fieldPath: "metadata.status", parentId: "root", stringValue: "open", count: 1 },
 			{ family: "key", fieldPath: "metadata.status", count: 1, kindCounts: { ...NO_KINDS, string: 1 } },
 			{ family: "parent", fieldPath: "metadata.status", parentId: "root", count: 1 },
 			{ family: "value", fieldPath: "metadata.status", stringValue: "open", count: 1 },
@@ -1889,10 +1685,9 @@ describe("compactor drift", () => {
 		});
 		await test_compact_metadata_catalog(t);
 		expect(errors.mock.calls.filter(([message]) => message === "files_metadata_catalog drift")).toEqual([
-			["files_metadata_catalog drift", expect.objectContaining({ fieldPath: "metadata.status", driftRows: 4 })],
+			["files_metadata_catalog drift", expect.objectContaining({ fieldPath: "metadata.status", driftRows: 2 })],
 		]);
 		expect(await list_rows(t)).toEqual([
-			{ family: "area_key", fieldPath: "metadata.status", parentId: "root", count: 1, kindCounts: NO_KINDS },
 			{ family: "key", fieldPath: "metadata.status", count: 1, kindCounts: NO_KINDS },
 			{ family: "parent", fieldPath: "metadata.status", parentId: "root", count: 1 },
 		]);

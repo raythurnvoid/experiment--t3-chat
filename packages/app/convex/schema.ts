@@ -900,6 +900,9 @@ const files_metadata_catalog_row_fields = {
 	/**
 	 * The `check_*` families are shadow copies that only the audit writes and reads
 	 * (`check_metadata_catalog`); suggestion reads never read them.
+	 *
+	 * Nothing writes or reads the `area_*` families any more. Remove them, and `check_area_*`, after
+	 * the `delete_area_catalog_rows` migration has run on both deployments.
 	 */
 	family: v.union(
 		v.literal("key"),
@@ -918,17 +921,16 @@ const files_metadata_catalog_row_fields = {
 	/**
 	 * Families `parent` and `parent_restricted`: the folder whose children have the key. `parent`
 	 * counts the open children, `parent_restricted` the children that are their own restricted root.
-	 * Families `area_key` and `area_value`: the area, a restricted root, or `"root"` for the open area.
 	 */
 	parentId: v.optional(v.union(v.id("files_nodes"), v.literal("root"))),
 	/** `fieldPath` lowered one character at a time (`files_metadata_catalog_lower`), so a key prefix matches without case. */
 	fieldPathLower: v.string(),
 	fieldPath: v.string(),
-	/** Families `value` and `area_value` (and their `check_*`) only. */
+	/** Family `value` (and `check_value`) only. */
 	stringValue: v.optional(v.string()),
-	/** Field docs (`key`, `parent`, `parent_restricted`, `area_key`) or string value docs (`value`, `area_value`). */
+	/** Field docs (`key`, `parent`, `parent_restricted`) or string value docs (`value`). */
 	count: v.number(),
-	/** Families `key` and `area_key` (and their `check_*`) only: value docs of each kind. */
+	/** Family `key` (and `check_key`) only: value docs of each kind. */
 	kindCounts: v.optional(
 		v.object({ string: v.number(), number: v.number(), boolean: v.number(), maybe_date: v.number() }),
 	),
@@ -4900,15 +4902,12 @@ const app_convex_schema = defineSchema({
 	/**
 	 * The metadata catalog: saved metadata keys and short string values of one workspace, counted, so
 	 * suggestion reads are one index range. Families: `key` (one row per key, with its kinds), `value`
-	 * (one row per key and string value), `area_key` and `area_value` (the same, per area: the open
-	 * area or one restricted root), `parent` (one row per folder and key of its open children) and
-	 * `parent_restricted` (the same for its restricted children). Rows of a Move cohort's view carry
-	 * its `moveView`, like share rows.
+	 * (one row per key and string value), `parent` (one row per folder and key of its open children)
+	 * and `parent_restricted` (the same for its restricted children). Rows of a Move cohort's view
+	 * carry its `moveView`, like share rows.
 	 *
 	 * Derived docs: only the compactor writes them. Savers insert deltas instead. Rows carry no
-	 * access data, so the reader picks the family: the owner reads `key`, `value` and
-	 * `parent_restricted`, a member reads `area_*` rows of one area they can open, and a folder reader
-	 * reads its `parent` rows. See `server/files-metadata-catalog.ts`.
+	 * access data, so only the organization owner reads them. See `server/files-metadata-catalog.ts`.
 	 */
 	files_metadata_catalog: defineTable(files_metadata_catalog_row_fields).index(
 		"by_org_ws_family_parent_lower_field_value",

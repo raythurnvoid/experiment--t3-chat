@@ -499,7 +499,7 @@ beforeEach(() => {
 	lockedRows = [];
 	hasDrafts = false;
 	workspacePermissions = "all";
-	isOwner = null;
+	isOwner = true;
 	folderSort = { sort: [{ field: "name", direction: "asc" }], canSave: true };
 	browserSession = null;
 	anagraphic = null;
@@ -1053,63 +1053,40 @@ describe("FileNodeView folder filter", () => {
 		consoleError.mockRestore();
 	});
 
-	test("the bar reads the folder's area for values, says why a member without workspace read gets none, and hints where a member's values come from", async () => {
-		workspacePermissions = ["files.read"];
-		isOwner = false;
-		// Like the server, a member without workspace read gets an empty page here.
-		let values: string[] = [];
-		const previousQuery = queryMock.getMockImplementation()!;
-		queryMock.mockImplementation((reference, args) =>
-			getFunctionName(reference) === "files_metadata:list_search_values"
-				? { results: values, status: "Exhausted" }
-				: previousQuery(reference, args),
-		);
-		const message =
-			"Suggestions need access to the whole workspace or to the restricted folder you are in. You can still type a filter, like metadata.status:open.";
-		const hint = "Suggestions show values from files everyone can open, or from the restricted folder you are in.";
-		const typeValue = async (nodeId: string) => {
-			// Render by hand: the debounce writes from an effect, and the harness would rerender inside it.
-			render(<FileNodeView searchParams={{ nodeId }} onNavigateSearch={vi.fn()} />, {
-				wrapper: ({ children }) => (
-					<AppActivitiesProvider membershipId={tenantContextMock().membershipId}>
-						<FilesClipboardProvider
-							userId={"user_1" as app_convex_Id<"users">}
-							membershipId={tenantContextMock().membershipId}
-						>
-							{children}
-						</FilesClipboardProvider>
-					</AppActivitiesProvider>
-				),
-			});
-			const input = await screen.findByRole("combobox", { name: "Filter and sort this folder" });
-			act(() => input.focus());
-			fireEvent.change(input, { target: { value: "metadata.status:" } });
-		};
-
-		// A guest in `/Docs`, an open folder: the reason, not "No saved values" or the hint.
-		await typeValue(node._id);
-		expect(await screen.findByRole("option", { name: message })).toBeTruthy();
-		expect(screen.queryByRole("option", { name: "No saved values" })).toBeNull();
-		expect(screen.queryByRole("option", { name: hint })).toBeNull();
-		expect(queryMock).toHaveBeenCalledWith(
-			expect.anything(),
-			expect.objectContaining({ fieldPath: "metadata.status", folderPath: "/Docs" }),
-		);
-		cleanup();
-
-		// The same at the root.
-		await typeValue("root");
-		expect(await screen.findByRole("option", { name: message })).toBeTruthy();
-		expect(screen.queryByRole("option", { name: hint })).toBeNull();
-		cleanup();
-
-		// A member who gets values sees the hint under them.
+	test("for anyone but the owner the bar offers the keys their text names and the hint, and reads no suggestion", async () => {
 		workspacePermissions = ["content.read"];
-		values = ["open"];
-		await typeValue(node._id);
-		expect(await screen.findByRole("option", { name: hint })).toBeTruthy();
-		expect(screen.getByRole("option", { name: "open" })).toBeTruthy();
-		expect(screen.queryByRole("option", { name: message })).toBeNull();
+		isOwner = false;
+		const hint = "Type a field name, like metadata.status, then a value.";
+		// Render by hand: the debounce writes from an effect, and the harness would rerender inside it.
+		render(<FileNodeView searchParams={{ nodeId: node._id }} onNavigateSearch={vi.fn()} />, {
+			wrapper: ({ children }) => (
+				<AppActivitiesProvider membershipId={tenantContextMock().membershipId}>
+					<FilesClipboardProvider
+						userId={"user_1" as app_convex_Id<"users">}
+						membershipId={tenantContextMock().membershipId}
+					>
+						{children}
+					</FilesClipboardProvider>
+				</AppActivitiesProvider>
+			),
+		});
+		const input = await screen.findByRole("combobox", { name: "Filter and sort this folder" });
+		act(() => input.focus());
+		fireEvent.change(input, { target: { value: "stat" } });
+		expect(await screen.findByRole("option", { name: "metadata.stat metadata" })).toBeTruthy();
+		expect(screen.getByRole("option", { name: hint })).toBeTruthy();
+
+		fireEvent.change(input, { target: { value: "metadata.status:" } });
+		await waitFor(() => expect(screen.queryByRole("option", { name: "metadata.stat metadata" })).toBeNull());
+		expect(screen.getByRole("option", { name: hint })).toBeTruthy();
+		expect(
+			queryMock.mock.calls.filter(
+				([reference, args]) =>
+					["files_metadata:list_folder_fields", "files_metadata:list_search_values"].includes(
+						getFunctionName(reference),
+					) && args !== "skip",
+			),
+		).toHaveLength(0);
 	});
 
 	test.each([

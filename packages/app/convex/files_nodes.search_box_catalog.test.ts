@@ -210,7 +210,7 @@ describe("search box doors", () => {
 		expect(await byPath()).toBeNull();
 		// The member has no role, so their search of the whole workspace is refused.
 		expect(await search()).toEqual(new Set([files_search_query_GUEST_FIELD_PROBLEM]));
-		// Suggestions need workspace read, so a member without it gets none.
+		// Suggestions are for the owner only, so the member gets none.
 		expect(await fields()).toEqual([]);
 		expect(await values()).toEqual([]);
 		expect((await set())._nay).toBeDefined();
@@ -232,7 +232,7 @@ describe("search box doors", () => {
 			target: { kind: "saved", id: seeded.tasksFolderId },
 			fields: ["metadata.folder-secret"],
 		});
-		// The grant opens the folder, but not the search of the whole workspace or its suggestions.
+		// The grant opens the folder, but not the search of the whole workspace. Suggestions stay owner-only.
 		expect(await search()).toEqual(new Set([files_search_query_GUEST_FIELD_PROBLEM]));
 		expect(await fields()).toEqual([]);
 		expect(await values()).toEqual([]);
@@ -256,7 +256,7 @@ describe("search box doors", () => {
 		expect(await entries()).toEqual([{ key: "folder-secret", value: "agent-edit" }]);
 	});
 
-	test("list_search_fields lists every saved key with its kinds, to members with workspace read", async () => {
+	test("list_search_fields lists every saved key with its kinds, to the owner only", async () => {
 		const t = test_convex();
 		const seeded = await seed_search_box_fixture(t);
 
@@ -312,8 +312,7 @@ describe("search box doors", () => {
 		expect(ownerFieldsWithDraft.map((field) => field.fieldPath)).not.toContain("frontmatter.draft-key");
 		expect(ownerFieldsWithDraft.map((field) => field.fieldPath)).toContain("frontmatter.regression");
 
-		// A member with no role reads no workspace, so they get no keys: the catalog would show keys of
-		// files they cannot open.
+		// Anyone but the owner gets no keys: the catalog would show keys of files they cannot open.
 		const member = await seed_grant_only_member({ t, db: seeded.db, suffix: "fields" });
 		const memberField = () =>
 			member.asMember.query(api.files_metadata.get_search_field, {
@@ -323,8 +322,7 @@ describe("search box doors", () => {
 		expect(await list_keys({ t, asWho: member.asMember, membershipId: member.membershipId })).toEqual([]);
 		expect(await memberField()).toBeNull();
 
-		// As a viewer they read the workspace, so they get the same saved keys as the owner. The draft
-		// key stays out.
+		// A viewer reads the workspace, but still gets no keys.
 		await t.run(async (ctx) =>
 			access_control_db_ensure_role_assignment(ctx, {
 				organizationId: seeded.db.organizationId,
@@ -334,8 +332,8 @@ describe("search box doors", () => {
 				now: Date.now(),
 			}),
 		);
-		expect(await list_keys({ t, asWho: member.asMember, membershipId: member.membershipId })).toEqual(ownerFields);
-		expect(await memberField()).toEqual({ valueKinds: ["string"] });
+		expect(await list_keys({ t, asWho: member.asMember, membershipId: member.membershipId })).toEqual([]);
+		expect(await memberField()).toBeNull();
 	});
 
 	test("the key and value doors page through every row, one range per page", async () => {
@@ -533,7 +531,7 @@ describe("search box doors", () => {
 		).toEqual([]);
 	});
 
-	test("list_search_values lists distinct saved values that start with the prefix, to members with workspace read", async () => {
+	test("list_search_values lists distinct saved values that start with the prefix, to the owner only", async () => {
 		const t = test_convex();
 		const seeded = await seed_search_box_fixture(t);
 		const values = (fieldPath: string, prefix: string) =>
@@ -553,7 +551,7 @@ describe("search box doors", () => {
 		expect(await values(`frontmatter.${"a".repeat(160)}`, "")).toEqual([]);
 		expect(await values("frontmatter.status", "o".repeat(201))).toEqual([]);
 
-		// A member with no role reads no workspace, so they get no values.
+		// Anyone but the owner gets no values.
 		const member = await seed_grant_only_member({ t, db: seeded.db, suffix: "values" });
 		expect(
 			await list_values({
@@ -566,7 +564,7 @@ describe("search box doors", () => {
 		).toEqual([]);
 	});
 
-	test("a member with workspace read still needs the grant for a restricted folder", async () => {
+	test("a member with workspace read still needs the grant for a restricted folder, and never gets suggestions", async () => {
 		const t = test_convex();
 		const seeded = await seed_search_box_fixture(t);
 		const member = await seed_grant_only_member({ t, db: seeded.db, suffix: "reader" });
@@ -590,29 +588,21 @@ describe("search box doors", () => {
 
 		const search = () =>
 			search_saved_plans({ asWho: member.asMember, membershipId: member.membershipId, plans: statusOpenPlans });
-		const keys = (folderPath?: string) =>
-			list_keys({ t, asWho: member.asMember, membershipId: member.membershipId, folderPath }).then((fields) =>
-				fields.map((field) => field.fieldPath),
-			);
-		const statusValues = (folderPath?: string) =>
+		const keys = () => list_keys({ t, asWho: member.asMember, membershipId: member.membershipId });
+		const statusValues = () =>
 			list_values({
 				t,
 				asWho: member.asMember,
 				membershipId: member.membershipId,
-				folderPath,
 				fieldPath: "frontmatter.status",
 				prefix: "",
 			});
 
 		// The role reads the whole workspace except the restricted `/tasks`: only the archive file is
-		// found, and the suggestions at the root come from the open area only.
+		// found. Suggestions are owner-only, so the member gets none.
 		expect(await search()).toEqual(new Set([seeded.archivedTaskId]));
-		expect(await statusValues()).toEqual(["open"]);
-		const keysBefore = await keys();
-		expect(keysBefore).toContain("frontmatter.legacy");
-		expect(keysBefore).not.toContain("frontmatter.regression");
-		expect(keysBefore).not.toContain("metadata.status");
-		expect(await statusValues("/tasks")).toEqual([]);
+		expect(await keys()).toEqual([]);
+		expect(await statusValues()).toEqual([]);
 
 		await reset_file_write_rate_limits(t, seeded.db.userId);
 		const granted = await seeded.asOwner.mutation(api.files_sharing.set_node_share_grant, {
@@ -623,11 +613,10 @@ describe("search box doors", () => {
 		});
 		if (granted._nay) throw new Error(granted._nay.message);
 
-		// With the grant, `/tasks` suggests its own area's keys and values.
+		// The grant opens `/tasks` to the search. Suggestions stay empty.
 		expect(await search()).toEqual(new Set([seeded.openTaskId, seeded.fixedTaskId, seeded.archivedTaskId]));
-		expect(await statusValues()).toEqual(["open"]);
-		expect(await statusValues("/tasks")).toEqual(["fixed", "open"]);
-		expect(await keys("/tasks")).toContain("metadata.status");
+		expect(await keys()).toEqual([]);
+		expect(await statusValues()).toEqual([]);
 	});
 
 	test("list_search_values keeps the saved value while the owner has a draft", async () => {

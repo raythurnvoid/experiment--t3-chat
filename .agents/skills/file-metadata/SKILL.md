@@ -391,12 +391,10 @@ the `files-explorer-tree` skill, "Saved-only lists").
   ignoring case. It is one range of one family in one stream (see "Suggestions" for streams). Like
   the folder table, it has an open stream and a restricted twin: `restricted: false` reads the
   `parent` family (children that are not their own restricted root), `restricted: true` the
-  `parent_restricted` family. Only the owner gets twin rows; anyone else gets an empty, done page.
-  `useFilesMetadataFolderKeys` merges the twin in once `FilesTreeProvider.useIsOwner()` is true. So
-  a member never sees the keys of a restricted child, also one shared with them, like a metadata
-  sort or filter never shows it. The folder must be a readable, active folder of the membership's
-  workspace; `"root"` needs workspace-wide `content.read`. Every refusal gives the same empty, done
-  page.
+  `parent_restricted` family. Only the owner gets rows, like every suggestion door (see
+  "Suggestions"); anyone else gets an empty, done page. `useFilesMetadataFolderKeys` sends no request
+  until `FilesTreeProvider.useIsOwner()` is true, then reads both streams. The folder must be an
+  active folder of the membership's workspace. Every refusal gives the same empty, done page.
 - `list_node_fields({ membershipId, target, cursor })` returns
   `{ fields, continueCursor, isDone }`. It seeks distinct committed field paths of one saved node,
   so a 400-item list costs one key candidate. The cursor belongs to the membership and target.
@@ -686,8 +684,7 @@ The doors sit in the search box region of `convex/files_metadata.ts`, except `se
 - Contents, paths, node ids and links still check each hit with the readable-nodes filter for the
   caller. A member whose role reads the workspace never gets a
   file of a restricted folder from `search_saved` or `search_saved_metadata` until it is shared with them. The suggestion
-  doors follow the same rule by area: a member reads the keys and values of one area they can open
-  (the area rule in "Suggestions"), so a value of a file they cannot open is never suggested.
+  doors answer the owner only (see "Suggestions"), so a value of a file a member cannot open is never suggested.
 - Moving a file to Trash removes it from every door: `search_saved_metadata` reads `archiveOperationId: undefined`
   docs only, and the catalog counts active docs only, so a trashed file's keys and values
   disappear with it (after the catalog lag). `search_saved` reads saved, active rows only, so the
@@ -700,9 +697,7 @@ suggestion read can be one index range at any size. Convex has no "distinct valu
 leaf module `server/files-metadata-catalog.ts` holds the rules; its header is the full description.
 
 - **Families.** `key`: one row per field path, with `count` (field docs) and `kindCounts` (value docs per
-  kind). `value`: one row per field path and string value. `area_key` and `area_value`: the same, per
-  area; `parentId` holds the area, the doc's `restrictedScopeNodeId` or `"root"` for the open area. Every
-  saved doc has the field. `parent`: one row per folder (or `"root"`) and
+  kind). `value`: one row per field path and string value. `parent`: one row per folder (or `"root"`) and
   field path of its open children's field docs, for the folder Columns menu. `parent_restricted`: the
   same for the children that are their own restricted root, from the field doc's
   `isRestrictedScopeRoot` copy. A field doc without the flag counts there too (fail closed). Each row
@@ -716,8 +711,9 @@ leaf module `server/files-metadata-catalog.ts` holds the rules; its header is th
   on the node first. Small metadata sets follow inline; a saved scope job copies larger sets in pages, so keys
   move between `parent` and `parent_restricted`. It waits while Move or index publication owns those
   docs. Descendant scope work uses the same paged refresh when an item has many docs.
-Their `area_*` counts move to the new area. The `key` and `value` docs
-  do not change. A grant change writes nothing here.
+  The `key` and `value` rows do not change. A grant change writes nothing here.
+  The schema still lists the old `area_*` families. Nothing writes or reads them. Remove them after
+  `migrations:run_delete_area_catalog_rows` has run on both deployments.
 - **Move views.** A doc tagged with a Move cohort's `moveView` counts in the rows of that view, like share
   rows. Readers merge the normal rows with the visible view's rows, so a key never disappears or doubles
   while a Move stages, publishes, cleans up or aborts. Publication writes nothing here.
@@ -753,7 +749,7 @@ Their `area_*` counts move to the new area. The `key` and `value` docs
   its last doc, so no key row shows kinds without its field count between two pages. The compactor runs between pages and
   keeps a `reading_fields` marker. The last page sets it to `draining`. Mode `catalog` replaces every row and
   fixes drift. Mode `check` counts into the shadow families `check_key`, `check_value`,
-  `check_parent`, `check_parent_restricted`, `check_area_key` and `check_area_value`; then page
+  `check_parent` and `check_parent_restricted`; then page
   `check_metadata_catalog` to the end (it
   compares each row with its shadow and each shadow with its row, and names ids, paths and counts,
   never a value), and run mode
@@ -763,54 +759,46 @@ Their `area_*` counts move to the new area. The `key` and `value` docs
   transaction measured 5,889 writes and 6.1 MB written, a restrict of that node 3,201 writes, and a
   compactor run 2,002 docs read and 1,000 writes (`files_pending_overlay_limits.test.ts`, "metadata
   catalog").
-- **Who reads which family.** Rows carry no access data, so each door picks the family: the owner reads
-  `key`, `value` and `parent_restricted`; a member reads the `area_*` rows of one area they can open; a
-  member who reads a folder reads its `parent` rows. See "Suggestions".
-- **Late is fine.** After a restrict, an item inside keeps its old access until the scope job reaches it
-  (`AGENTS.md`). Its docs, and so its area rows, follow a few seconds later: the scope job (or the
-  item's saved scope job, when it has many docs), then the compactor. Until then the open area still
-  suggests the moved values. The catalog has counts, not rows, so it cannot check each doc's node like a
-  search can.
+- **Who reads it.** Only the organization owner, every family. Rows carry no access data. See
+  "Suggestions".
+- **Late counts.** After a restrict, an item inside keeps its old access until the scope job reaches it
+  (`AGENTS.md`). Its docs follow a few seconds later: the scope job (or the item's saved scope job, when
+  it has many docs), then the compactor. The catalog has counts, not rows, so it cannot check each doc's
+  node like a search can. This lag is why only the owner reads it.
 
 # Suggestions
 
 The search box, the global search palette, the folder filter bar and the Columns menu suggest keys
-and values from the catalog. Each read is one index range, so it costs the same at any workspace size.
+and values from the catalog to the organization owner. Each read is one index range, so it costs the
+same at any workspace size.
 
 - **Doors** (search box region of `convex/files_metadata.ts`, plus `list_folder_fields` above):
-  - `list_search_fields({ membershipId, savedStream?, folderPath?, prefix, paginationOpts })` → a page of
-    `{ fieldPath, valueKinds }` from the `key` family (owner) or `area_key` (member).
-  - `get_search_field({ membershipId, folderPath?, fieldPath })` → `{ valueKinds }` or null. It reads the
+  - `list_search_fields({ membershipId, savedStream?, prefix, paginationOpts })` → a page of
+    `{ fieldPath, valueKinds }` from the `key` family.
+  - `get_search_field({ membershipId, fieldPath })` → `{ valueKinds }` or null. It reads the
     exact key row in the normal stream and the visible Move view. The search box uses it to offer `true` and `false`.
-  - `list_search_values({ membershipId, savedStream?, folderPath?, fieldPath, prefix, paginationOpts })` →
-    a page of string values from the `value` family (owner) or `area_value` (member).
+  - `list_search_values({ membershipId, savedStream?, fieldPath, prefix, paginationOpts })` →
+    a page of string values from the `value` family.
   - `list_folder_fields` (see "Folder Table Fields") → a page of keys from the `parent` family, or
-    for the owner's restricted twin from `parent_restricted`.
+    for the restricted twin from `parent_restricted`.
   - Pages hold at most 50 rows (`SEARCH_PAGE_MAX_ITEMS`). A prefix longer than 160 characters (keys) or
     200 (values) matches nothing and gets an empty, done page. So does a membership that is not the caller's.
-  - **Area rule** (`db_get_search_catalog_rows`). One area per call; a member never reads rows of an
-    area they cannot open. The owner reads `key` and `value` (the whole workspace) with or without a
-    folder. A member reads the area `folderPath` is in, found from the folder's saved row like
-    `search_saved`: no folder, `/` or a folder of the open area reads `area_*` with `parentId: "root"`
-    and needs workspace-wide `content.read` (the tree reader's `hasWorkspaceRead`); a folder in a
-    restricted area R reads `parentId: R` and needs `content.read` on R itself. Added people inside R
-    open only part of R, so they get nothing there, like a guest in an open folder. A missing path or
-    one that is not a folder gets the same empty, done page or null. A typed filter still searches
-    inside a folder the caller can open; a guest's search of the whole workspace is refused (see
-    "Search Box"). `list_folder_fields` keeps its folder gate, so a guest keeps the
-    Columns keys of a shared folder.
-  - **Folder sent by the browser.** The search box sends the folder of its `file.path` chip
-    (`search_path_filter`, `/` without one); the folder filter bar sends the table folder's path.
-  - **Texts.** When a page comes back empty for a member without workspace read (the root, an open
-    folder, or a restricted folder whose root they cannot open), the search box keys and values and the
-    folder filter bar values show `files_metadata_catalog_NO_WORKSPACE_READ_MESSAGE` ("Suggestions need
-    access to the whole workspace or to the restricted folder you are in. You can still type a filter,
-    like metadata.status:open.") instead of the no-match row. Otherwise every member who is not the
-    owner sees one more row under value lists: `files_metadata_catalog_AREA_VALUES_MESSAGE`
-    ("Suggestions show values from files everyone can open, or from the restricted folder you are
-    in."). Workspace read comes from `organizations.list` (`useFilesMetadataHasWorkspaceRead`); the
-    owner check is `FilesTreeProvider.useIsOwner()` in the filter bar and `useFilesMetadataIsOwner` in
-    the search box, which also runs in the palette where the tree may not know the owner yet.
+  - **Owner only (decided 2026-12-13, sharing release 2).** Every door gives rows to the organization
+    owner only. Anyone else (admins, members, guests, API keys and plugins) gets the empty, done page or
+    null, the same reply whatever the workspace holds. Reason: the counts change late after a restrict
+    ("Late counts" in "Catalog"), so a member could see a value of a file they can no longer open, and
+    edits in areas they cannot open would change their hints. The owner opens every file, so their
+    hints are safe. Admins are left out because they cannot open restricted areas they are not in.
+  - **Manual entry for everyone else.** The browser calls no door for them. The search box and the
+    filter bar list the keys the typed text names (`files_metadata_catalog_typed_keys`: `status` gives
+    `frontmatter.status` and `metadata.status`) and one hint row,
+    `files_metadata_catalog_MANUAL_HINT_MESSAGE` ("Type a field name, like metadata.status, then a
+    value."). The search box offers `*`, `true` and `false` as values, with the hint when none match.
+    The filter bar shows only the hint for values. Columns lists the fields its search text names and
+    shows the hint as a status line, so they add a column by typing its field name. Typed filters and
+    sorts work as before. The owner check is `FilesTreeProvider.useIsOwner()` in the filter bar and
+    Columns, and `useFilesMetadataIsOwner` in the search box, which also runs in the palette. While it
+    loads, the lists show skeleton rows.
 - **Matching.** A key matches by its start, ignoring case (`fieldPathLower`,
   `files_metadata_catalog_lower`). A value matches by its start in exact case: `d` does not list
   `Denys`. Rows come in index order; `files_metadata_catalog_key_order` gives the same order in the
@@ -844,23 +832,9 @@ and values from the catalog. Each read is one index range, so it costs the same 
   `usePaginatedQuery`, because the hook throws query errors. The error view says "Could not load
   suggestions." (Columns: "Fields could not be loaded") with a Retry that resets the boundary. The
   boundary also resets when the request changes. The typed text stays.
-- **What a member does not get.** Values of other restricted areas they can open show only inside a
-  folder of that area, not at the root; they can still type them. After a restrict, the open area keeps
-  suggesting the moved values until the scope job and the compactor reach them ("Late is fine" in
-  "Catalog"). A search engine could merge every area a caller can open; then delete the catalog
-  tables, the leaf module, the overlay hook, the compactor, its cron, the rebuild and check tools and
-  the data deletion pass. "Starts with" can become "contains" again.
-- **Accepted Columns gap until the search engine (user, 2026-10-11).** Columns lists keys of a
-  folder's direct children only. A child that is its own restricted root counts in
-  `parent_restricted`, which only the owner reads. So a member misses the keys of such a child even
-  when it is shared with them. Example: `/projects/budget.xlsx` is restricted, shared with Ana, and
-  has `metadata.salary_band`; Ana's Columns in `/projects` does not offer `salary_band`. Keys of
-  files inside a shared restricted folder still show when Ana opens that folder. The gain of fixing
-  it is small: a member's metadata sort lists that child in the trailing restricted group, by name,
-  and a member's metadata filter matches it through the share streams (`files-explorer-tree`). Do not build a per-scope catalog (decision 6 stage 3) for this: it needs a
-  read budget and a hand-merged cursor inside one query, which the scan rules forbid, and a
-  per-principal table would multiply writes by shares (up to about 12,800 per save). The search
-  engine fixes it; add the Ana case to its acceptance tests.
+- **Later.** A search engine indexed by area could give members suggestions again. Then delete the
+  catalog tables, the leaf module, the overlay hook, the compactor, its cron, the rebuild and check
+  tools and the data deletion pass. "Starts with" can become "contains" again.
 
 # Dialog Reconciliation
 

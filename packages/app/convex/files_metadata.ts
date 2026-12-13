@@ -74,7 +74,6 @@ import {
 import {
 	files_search_query_field_path_is_valid,
 	files_search_query_FIELD_PATH_MAX_LENGTH,
-	files_search_query_FOLDER_PATH_MAX_LENGTH,
 } from "../shared/files-search-query.ts";
 import { organizations_is_global_organization_id } from "../shared/organizations.ts";
 import { files_db_get_visible_node_by_path, files_db_patch_pending_update } from "../server/files.ts";
@@ -314,57 +313,6 @@ function search_field_path_is_valid(fieldPath: string) {
 	);
 }
 
-/**
- * The catalog rows a suggestion door reads, or null when the caller gets none. The owner reads the
- * whole workspace (`key` and `value`). A member reads the `area_*` rows of the area `folderPath` is
- * in: the open area at the root or in an open folder (needs workspace read), or a restricted
- * folder's area (needs read on that area's restricted root).
- */
-async function db_get_search_catalog_rows(
-	ctx: QueryCtx,
-	args: {
-		reader: NonNullable<Awaited<ReturnType<typeof files_nodes_db_get_tree_reader>>>;
-		folderPath: string | undefined;
-	},
-) {
-	const { reader, folderPath } = args;
-	if (reader.isOwner) {
-		return { keyFamily: "key", valueFamily: "value", parentId: undefined } as const;
-	}
-
-	// The folder comes from its saved row, like `search_saved`. A missing folder answers like a refusal.
-	let area: Id<"files_nodes"> | null = null;
-	if (folderPath !== undefined && folderPath !== "/") {
-		const folder =
-			folderPath.startsWith("/") && folderPath.length <= files_search_query_FOLDER_PATH_MAX_LENGTH
-				? await files_db_get_visible_node_by_path(ctx, {
-						organizationId: reader.membership.organizationId,
-						workspaceId: reader.membership.workspaceId,
-						path: folderPath,
-					})
-				: null;
-		if (folder?.kind !== "folder") return null;
-		area = folder.restrictedScopeNodeId;
-	}
-
-	// One area per call: a member never reads rows of an area they cannot open. Added people inside
-	// the area open only part of it, so the check is on the area's root, not on the folder.
-	if (area === null) {
-		return reader.hasWorkspaceRead
-			? ({ keyFamily: "area_key", valueFamily: "area_value", parentId: "root" } as const)
-			: null;
-	}
-	const areaRoot = await files_saved_placement_db_get_node(ctx.db, area);
-	if (!areaRoot) return null;
-	const readable = await access_control_db_authorize_membership(ctx, {
-		userAuth: reader.userAuth,
-		membership: reader.membership,
-		permission: "content.read",
-		fileNode: areaRoot,
-	});
-	return readable._nay ? null : ({ keyFamily: "area_key", valueFamily: "area_value", parentId: area } as const);
-}
-
 /** Read the selected workspace or area in (kind, value, path, time, id) order. */
 export function files_metadata_db_query_saved_plan(
 	ctx: QueryCtx,
@@ -399,10 +347,6 @@ export const list_search_fields = query({
 	args: {
 		membershipId: v.id("organizations_workspaces_users"),
 		savedStream: v.optional(files_index_stream_validator),
-		/**
-		 * The exact path of the folder the search is in. A member gets the keys of its area only.
-		 */
-		folderPath: v.optional(v.string()),
 		prefix: v.string(),
 		paginationOpts: paginationOptsValidator,
 	},
@@ -415,17 +359,15 @@ export const list_search_fields = query({
 		}),
 	),
 	handler: async (ctx, args) => {
-		// The catalog has no access data, so the reader picks the rows: the owner the whole workspace, a
-		// member one area they can open. Every refusal gives the same empty, done page. See the
-		// file-metadata skill, "Suggestions".
+		// The catalog has no access data, and its counts change late after a restrict. So only the owner,
+		// who can open every file, reads it. Everyone else gets the same empty, done page, whatever the
+		// workspace holds. See the file-metadata skill, "Suggestions".
 		const refused = { page: [], isDone: true, continueCursor: "" };
 		const reader = await files_nodes_db_get_tree_reader(ctx, args);
 		// No key is longer than this, so a longer prefix matches nothing.
-		if (!reader || args.prefix.length > files_search_query_FIELD_PATH_MAX_LENGTH) {
+		if (!reader?.isOwner || args.prefix.length > files_search_query_FIELD_PATH_MAX_LENGTH) {
 			return refused;
 		}
-		const catalogRows = await db_get_search_catalog_rows(ctx, { reader, folderPath: args.folderPath });
-		if (!catalogRows) return refused;
 
 		const { membership } = reader;
 		const { tag } = await files_saved_index_db_get_stream(ctx.db, membership, args.savedStream);
@@ -439,8 +381,8 @@ export const list_search_fields = query({
 					.eq("workspaceId", membership.workspaceId)
 					.eq("moveView.cohortId", tag?.cohortId)
 					.eq("moveView.view", tag?.view)
-					.eq("family", catalogRows.keyFamily)
-					.eq("parentId", catalogRows.parentId)
+					.eq("family", "key")
+					.eq("parentId", undefined)
 					.gte("fieldPathLower", lower);
 				return upperBound === null ? keys : keys.lt("fieldPathLower", upperBound);
 			})
@@ -466,8 +408,6 @@ export const list_search_fields = query({
 export const get_search_field = query({
 	args: {
 		membershipId: v.id("organizations_workspaces_users"),
-		/** Like `list_search_fields`. */
-		folderPath: v.optional(v.string()),
 		fieldPath: v.string(),
 	},
 	returns: v.union(
@@ -479,13 +419,11 @@ export const get_search_field = query({
 		v.null(),
 	),
 	handler: async (ctx, args) => {
-		// Like `list_search_fields`: the owner reads the whole workspace, a member one area.
+		// Like `list_search_fields`: only the owner reads the catalog.
 		const reader = await files_nodes_db_get_tree_reader(ctx, args);
-		if (!reader || !search_field_path_is_valid(args.fieldPath)) {
+		if (!reader?.isOwner || !search_field_path_is_valid(args.fieldPath)) {
 			return null;
 		}
-		const catalogRows = await db_get_search_catalog_rows(ctx, { reader, folderPath: args.folderPath });
-		if (!catalogRows) return null;
 
 		const { membership } = reader;
 		const moveView = await files_saved_index_db_get_view(ctx.db, membership);
@@ -500,8 +438,8 @@ export const get_search_field = query({
 								.eq("workspaceId", membership.workspaceId)
 								.eq("moveView.cohortId", view?.cohortId)
 								.eq("moveView.view", view?.view)
-								.eq("family", catalogRows.keyFamily)
-								.eq("parentId", catalogRows.parentId)
+								.eq("family", "key")
+								.eq("parentId", undefined)
 								.eq("fieldPathLower", files_metadata_catalog_lower(args.fieldPath))
 								.eq("fieldPath", args.fieldPath)
 								.eq("stringValue", undefined),
@@ -527,22 +465,22 @@ export const list_search_values = query({
 	args: {
 		membershipId: v.id("organizations_workspaces_users"),
 		savedStream: v.optional(files_index_stream_validator),
-		/** Like `list_search_fields`. */
-		folderPath: v.optional(v.string()),
 		fieldPath: v.string(),
 		prefix: v.string(),
 		paginationOpts: paginationOptsValidator,
 	},
 	returns: paginationResultValidator(v.string()),
 	handler: async (ctx, args) => {
-		// Like `list_search_fields`: the owner reads the whole workspace, a member one area.
+		// Like `list_search_fields`: only the owner reads the catalog.
 		const refused = { page: [], isDone: true, continueCursor: "" };
 		const reader = await files_nodes_db_get_tree_reader(ctx, args);
-		if (!reader || !search_field_path_is_valid(args.fieldPath) || args.prefix.length > SEARCH_VALUE_PREFIX_MAX_LENGTH) {
+		if (
+			!reader?.isOwner ||
+			!search_field_path_is_valid(args.fieldPath) ||
+			args.prefix.length > SEARCH_VALUE_PREFIX_MAX_LENGTH
+		) {
 			return refused;
 		}
-		const catalogRows = await db_get_search_catalog_rows(ctx, { reader, folderPath: args.folderPath });
-		if (!catalogRows) return refused;
 
 		const { membership } = reader;
 		const { tag } = await files_saved_index_db_get_stream(ctx.db, membership, args.savedStream);
@@ -555,8 +493,8 @@ export const list_search_values = query({
 					.eq("workspaceId", membership.workspaceId)
 					.eq("moveView.cohortId", tag?.cohortId)
 					.eq("moveView.view", tag?.view)
-					.eq("family", catalogRows.valueFamily)
-					.eq("parentId", catalogRows.parentId)
+					.eq("family", "value")
+					.eq("parentId", undefined)
 					.eq("fieldPathLower", files_metadata_catalog_lower(args.fieldPath))
 					.eq("fieldPath", args.fieldPath)
 					.gte("stringValue", args.prefix);
@@ -657,9 +595,10 @@ export async function files_metadata_db_get_table_node(
  * (`savedStream`).
  *
  * Like `list_tree_children`, the keys come in an open stream and a restricted twin. The open stream
- * (`parent` rows) holds the keys of the children that are not their own restricted root. Only the
- * owner reads the twin (`parent_restricted` rows), so a member never sees the keys of a restricted
- * child, also one shared with them. The client merges the streams.
+ * (`parent` rows) holds the keys of the children that are not their own restricted root, the twin
+ * (`parent_restricted` rows) the others. The client merges the streams.
+ *
+ * Only the owner gets rows, like the search box doors. Everyone else types a field name by hand.
  */
 export const list_folder_fields = query({
 	args: {
@@ -667,7 +606,7 @@ export const list_folder_fields = query({
 		savedStream: v.optional(files_index_stream_validator),
 		parentId: doc(app_convex_schema, "files_nodes").fields.parentId,
 		/**
-		 * Read the keys of the children that are their own restricted root. Only the owner gets rows.
+		 * Read the keys of the children that are their own restricted root.
 		 */
 		restricted: v.boolean(),
 		prefix: v.string(),
@@ -679,20 +618,15 @@ export const list_folder_fields = query({
 		// missing, foreign, or locked folder would tell the caller which one it is.
 		const refused = { page: [], isDone: true, continueCursor: "" };
 		const reader = await files_nodes_db_get_tree_reader(ctx, args);
+		// Only the owner reads the catalog: its counts change late after a restrict, so a member could see
+		// the key of a child that is no longer open to them. The owner opens every folder, so no access
+		// check follows. See the file-metadata skill, "Suggestions".
 		// No key is longer than this, so a longer prefix matches nothing.
-		if (!reader || args.prefix.length > files_search_query_FIELD_PATH_MAX_LENGTH) {
+		if (!reader?.isOwner || args.prefix.length > files_search_query_FIELD_PATH_MAX_LENGTH) {
 			return refused;
 		}
-		// Only the owner reads the restricted twin. Refuse before the folder read, so it costs nothing.
-		// So a member never sees the keys of a restricted child shared with them. Accepted until the
-		// search engine; see "Accepted Columns gap" in the file-metadata skill.
-		if (args.restricted && !reader.isOwner) {
-			return refused;
-		}
-		const { membership, userAuth } = reader;
-		if (args.parentId === "root") {
-			if (!reader.hasWorkspaceRead) return refused;
-		} else {
+		const { membership } = reader;
+		if (args.parentId !== "root") {
 			const folder = await files_saved_placement_db_get_node(ctx.db, args.parentId);
 			if (
 				!folder ||
@@ -702,13 +636,6 @@ export const list_folder_fields = query({
 				folder.archiveOperationId !== null
 			)
 				return refused;
-			const readable = await access_control_db_authorize_membership(ctx, {
-				userAuth,
-				membership,
-				permission: "content.read",
-				fileNode: folder,
-			});
-			if (readable._nay) return refused;
 		}
 
 		const { tag } = await files_saved_index_db_get_stream(ctx.db, membership, args.savedStream);

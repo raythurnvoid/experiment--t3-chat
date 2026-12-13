@@ -44,11 +44,10 @@ import {
 	type MyInputArea_Props,
 } from "@/components/my-input.tsx";
 import {
-	files_metadata_catalog_AREA_VALUES_MESSAGE,
-	files_metadata_catalog_NO_WORKSPACE_READ_MESSAGE,
+	files_metadata_catalog_MANUAL_HINT_MESSAGE,
+	files_metadata_catalog_typed_keys,
 	useFilesMetadataCatalogPages,
 	useFilesMetadataFolderKeys,
-	useFilesMetadataHasWorkspaceRead,
 } from "@/hooks/files-metadata-catalog-hooks.ts";
 import { useDebounce, useFn } from "@/hooks/utils-hooks.ts";
 import { app_convex_api, type app_convex_Doc, type app_convex_Id } from "@/lib/app-convex-client.ts";
@@ -270,7 +269,8 @@ const FileNodeViewFolderFilterBarKeyRows = memo(function FileNodeViewFolderFilte
 
 	const keys = useFilesMetadataFolderKeys({ membershipId, folderId, prefix, isOwner });
 	const isDisabled = stale || keys.updating;
-	const rows = keys.rows.filter(canPick);
+	// Only the owner gets the folder's keys. Everyone else gets the keys their text names, and the hint.
+	const rows = (isOwner === false ? files_metadata_catalog_typed_keys(prefix) : keys.rows).filter(canPick);
 
 	if (keys.noRowsYet) {
 		return (
@@ -323,7 +323,11 @@ const FileNodeViewFolderFilterBarKeyRows = memo(function FileNodeViewFolderFilte
 						</span>
 					</MyComboboxItem>
 				))}
-				{isDisabled ? null : keyFrame.knownRows.length === 0 && rows.length === 0 && keys.status === "Exhausted" ? (
+				{isOwner === false ? (
+					<FileNodeViewFolderFilterBarSuggestionsMessage>
+						{files_metadata_catalog_MANUAL_HINT_MESSAGE}
+					</FileNodeViewFolderFilterBarSuggestionsMessage>
+				) : isDisabled ? null : keyFrame.knownRows.length === 0 && rows.length === 0 && keys.status === "Exhausted" ? (
 					<FileNodeViewFolderFilterBarSuggestionsMessage>
 						{prefix === "" ? "No folder keys yet" : `No keys start with ${prefix}`}
 					</FileNodeViewFolderFilterBarSuggestionsMessage>
@@ -350,10 +354,6 @@ const FileNodeViewFolderFilterBarKeyRows = memo(function FileNodeViewFolderFilte
  */
 const FileNodeViewFolderFilterBarValueRows = memo(function FileNodeViewFolderFilterBarValueRows(props: {
 	membershipId: app_convex_Id<"organizations_workspaces_users">;
-	/**
-	 * The table folder's path, `/` at the root. A member gets the values of its area only.
-	 */
-	folderPath: string;
 	fieldPath: string;
 	prefix: string;
 	/**
@@ -363,31 +363,31 @@ const FileNodeViewFolderFilterBarValueRows = memo(function FileNodeViewFolderFil
 	stale: boolean;
 	onPick: (value: string) => void;
 }) {
-	const { membershipId, folderPath, fieldPath, prefix, typed, stale, onPick } = props;
+	const { membershipId, fieldPath, prefix, typed, stale, onPick } = props;
 
-	const { workspaceId } = AppTenantProvider.useContext();
-	const hasWorkspaceRead = useFilesMetadataHasWorkspaceRead(workspaceId);
+	// Only the owner gets saved values. Everyone else types the value, under the hint.
 	const isOwner = FilesTreeProvider.useIsOwner();
 	const values = useFilesMetadataCatalogPages({
 		query: app_convex_api.files_metadata.list_search_values,
 		membershipId,
-		requests: [{ membershipId, folderPath, fieldPath, prefix }],
-		scope: `${membershipId}\n${folderPath}\n${fieldPath}`,
+		requests: isOwner === true ? [{ membershipId, fieldPath, prefix }] : null,
+		scope: `${membershipId}\n${fieldPath}`,
 		order: (value) => value,
 		rowKey: (value) => value,
 	});
 	const isDisabled = stale || values.updating;
 	// A held row of an older text may not start with the typed text any more.
 	const rows = values.rows.filter((value) => value.startsWith(typed));
-	// The server gives a member without workspace read nothing at the root, in an open folder, or in a
-	// restricted folder whose root they cannot open. Its page is then empty: say why, not "No saved values".
-	const isNoAccess = hasWorkspaceRead === false && values.rows.length === 0 && values.status === "Exhausted";
 
-	// The page always shows one row: a value, Show more, or a message. A member who can read the
-	// workspace also gets the area note under it.
-	if (values.noRowsYet) {
+	// The page always shows one row: a value, Show more, or a message.
+	if (values.noRowsYet || isOwner === null) {
+		return <FileNodeViewFolderFilterBarSuggestionsSkeleton rows={1} />;
+	}
+	if (isOwner === false) {
 		return (
-			<FileNodeViewFolderFilterBarSuggestionsSkeleton rows={isOwner === false && hasWorkspaceRead !== false ? 2 : 1} />
+			<FileNodeViewFolderFilterBarSuggestionsMessage>
+				{files_metadata_catalog_MANUAL_HINT_MESSAGE}
+			</FileNodeViewFolderFilterBarSuggestionsMessage>
 		);
 	}
 
@@ -415,11 +415,7 @@ const FileNodeViewFolderFilterBarValueRows = memo(function FileNodeViewFolderFil
 					</span>
 				</MyComboboxItem>
 			))}
-			{isDisabled ? null : isNoAccess ? (
-				<FileNodeViewFolderFilterBarSuggestionsMessage>
-					{files_metadata_catalog_NO_WORKSPACE_READ_MESSAGE}
-				</FileNodeViewFolderFilterBarSuggestionsMessage>
-			) : rows.length === 0 && values.status === "Exhausted" ? (
+			{isDisabled ? null : rows.length === 0 && values.status === "Exhausted" ? (
 				<FileNodeViewFolderFilterBarSuggestionsMessage>
 					{prefix === "" ? "No saved values" : `No saved values start with ${prefix}`}
 				</FileNodeViewFolderFilterBarSuggestionsMessage>
@@ -435,11 +431,6 @@ const FileNodeViewFolderFilterBarValueRows = memo(function FileNodeViewFolderFil
 						}
 					}}
 				/>
-			) : null}
-			{isOwner === false && !isNoAccess ? (
-				<FileNodeViewFolderFilterBarSuggestionsMessage>
-					{files_metadata_catalog_AREA_VALUES_MESSAGE}
-				</FileNodeViewFolderFilterBarSuggestionsMessage>
 			) : null}
 		</>
 	);
@@ -484,10 +475,6 @@ export type FileNodeViewFolderFilterBar_Props = {
 	 * The folder whose children's keys the suggestions list.
 	 */
 	folderId: app_convex_Doc<"files_nodes">["parentId"];
-	/**
-	 * The folder's path, `/` at the root. Value suggestions read this folder's area.
-	 */
-	folderPath: string;
 	/**
 	 * True when there is nothing to filter or sort, such as in an empty folder.
 	 */
@@ -589,7 +576,7 @@ function read_text_tokens(text: string) {
 export const FileNodeViewFolderFilterBar = memo(function FileNodeViewFolderFilterBar(
 	props: FileNodeViewFolderFilterBar_Props,
 ) {
-	const { ref, committedQuery, viewQuery, folderId, folderPath, disabled, onChange } = props;
+	const { ref, committedQuery, viewQuery, folderId, disabled, onChange } = props;
 
 	const { membershipId } = AppTenantProvider.useContext();
 
@@ -1134,7 +1121,6 @@ export const FileNodeViewFolderFilterBar = memo(function FileNodeViewFolderFilte
 									>
 										<FileNodeViewFolderFilterBarValueRows
 											membershipId={membershipId}
-											folderPath={folderPath}
 											fieldPath={valueFieldPath}
 											prefix={typedValueDebounced}
 											typed={typedValue}

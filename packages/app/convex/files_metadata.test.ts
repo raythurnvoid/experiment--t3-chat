@@ -229,7 +229,7 @@ describe("list_folder_fields", () => {
 		expect((await catalog()).page).toEqual(["metadata.late"]);
 	});
 
-	test("lists the keys of restricted children only to the owner, in the restricted twin", async () => {
+	test("lists folder keys only to the owner, with restricted children in the restricted twin", async () => {
 		const { scope, asOwner, viewer, asViewer, parentId, child, catalog } = await fixture();
 		await child({ name: "public.md", entries: [{ key: "public", value: true }] });
 		const hidden = await child({ name: "hidden.md", entries: [{ key: "hidden", value: "secret" }] });
@@ -253,8 +253,8 @@ describe("list_folder_fields", () => {
 
 		expect((await catalog()).page).toEqual(["metadata.public"]);
 		expect(await read(asOwner, scope.membershipId, true)).toEqual(["metadata.hidden"]);
-		// A viewer reads the folder, but not the keys of a child they cannot open.
-		expect(await read(asViewer, viewer.membershipId, false)).toEqual(["metadata.public"]);
+		// A viewer reads the folder, but suggestions are owner-only.
+		expect(await read(asViewer, viewer.membershipId, false)).toEqual([]);
 		expect(await read(asViewer, viewer.membershipId, true)).toEqual([]);
 	});
 
@@ -290,7 +290,7 @@ describe("list_folder_fields", () => {
 	});
 
 	test("gives one empty page to every folder it refuses", async () => {
-		const { t, scope, viewer, asViewer, parentId, child } = await fixture();
+		const { t, scope, asOwner, viewer, asViewer, parentId, child } = await fixture();
 		const fileId = await child({ name: "file.md", entries: [{ key: "status", value: "open" }] });
 		const other = await t.run((ctx) => test_mocks_fill_db_with.membership(ctx, { organizationName: "other-org" }));
 		const created = await t.mutation(internal.files_nodes.create_folder_node_by_path, {
@@ -300,8 +300,12 @@ describe("list_folder_fields", () => {
 			path: "/foreign",
 		});
 		if (created._nay) throw new Error(created._nay.message);
-		const read = (membershipId: Id<"organizations_workspaces_users">, folderId: Id<"files_nodes"> | "root") =>
-			asViewer.query(api.files_metadata.list_folder_fields, {
+		const read = (
+			asWho: typeof asOwner,
+			membershipId: Id<"organizations_workspaces_users">,
+			folderId: Id<"files_nodes"> | "root",
+		) =>
+			asWho.query(api.files_metadata.list_folder_fields, {
 				membershipId,
 				parentId: folderId,
 				restricted: false,
@@ -314,21 +318,14 @@ describe("list_folder_fields", () => {
 			await ctx.db.delete("files_nodes", id);
 			return id;
 		});
+		// Even the owner gets nothing for a file, a folder of another org, or a deleted folder.
 		for (const folderId of [fileId, created._yay.nodeId, deletedId])
-			expect(await read(viewer.membershipId, folderId)).toEqual(refused);
+			expect(await read(asOwner, scope.membershipId, folderId)).toEqual(refused);
 		// Somebody else's membership.
-		expect(await read(scope.membershipId, parentId)).toEqual(refused);
-
-		// A grant-only member reads neither the root nor an unshared folder.
-		await t.run(async (ctx) => {
-			const role = await ctx.db
-				.query("access_control_role_assignments")
-				.withIndex("by_user_organization_workspace", (q) => q.eq("userId", viewer.userId))
-				.first();
-			if (role) await ctx.db.delete("access_control_role_assignments", role._id);
-		});
-		expect(await read(viewer.membershipId, "root")).toEqual(refused);
-		expect(await read(viewer.membershipId, parentId)).toEqual(refused);
+		expect(await read(asViewer, scope.membershipId, parentId)).toEqual(refused);
+		// Anyone but the owner, at the root or in a folder they can open.
+		expect(await read(asViewer, viewer.membershipId, "root")).toEqual(refused);
+		expect(await read(asViewer, viewer.membershipId, parentId)).toEqual(refused);
 	});
 
 	test("returns empty for a readable archived folder and ignores the caller's draft delete", async () => {

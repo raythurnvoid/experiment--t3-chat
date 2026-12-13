@@ -195,8 +195,7 @@ vi.mock("@/lib/files-tree-context.tsx", async () => {
 			},
 			// `useFolders` already serves every row.
 			useLoadedNode: () => undefined,
-			// Unknown, so the folder table reads every stream.
-			useIsOwner: () => null,
+			useIsOwner: () => isOwner,
 		},
 	};
 });
@@ -434,6 +433,8 @@ let lockedRows: (typeof NODE)[];
 let hasDrafts: boolean;
 // The caller's permissions in `workspace_1`, from `organizations_directory.list`.
 let workspacePermissions: "all" | string[];
+// What `FilesTreeProvider.useIsOwner` answers.
+let isOwner: boolean | null;
 let folderSort: unknown;
 let privateView:
 	| {
@@ -491,6 +492,7 @@ beforeEach(() => {
 	lockedRows = [];
 	hasDrafts = false;
 	workspacePermissions = "all";
+	isOwner = true;
 	folderSort = { sort: [{ field: "name", direction: "asc" }], canSave: true };
 	browserSession = null;
 	anagraphic = null;
@@ -2458,23 +2460,24 @@ describe("FileNodeView folder columns", () => {
 		expect(document.activeElement).toBe(trigger);
 	});
 
-	test("Columns reads the restricted twin until the reader is known not to be the owner", async () => {
+	test("Columns gives anyone but the owner the fields their text names, and reads no folder key", async () => {
 		node = { ...NODE, _id: "folder_1", name: "Docs", path: "/Docs", kind: "folder" };
 		treeNodes = [node];
-		const previousQuery = queryMock.getMockImplementation()!;
-		queryMock.mockImplementation((reference, args) =>
-			getFunctionName(reference) === "files_metadata:list_folder_fields"
-				? // Like the server for the owner: only the twin holds the restricted child's key.
-					args !== "skip" && args.restricted
-					? ["metadata.secret"]
-					: []
-				: previousQuery(reference, args),
-		);
+		isOwner = false;
 		renderFileView({ nodeId: node._id });
 		fireEvent.click(await screen.findByRole("button", { name: "Columns" }));
 		const chooser = await screen.findByRole("dialog", { name: "Columns" });
-		// `useIsOwner` is still null here, so the owner sees the key without waiting for it.
-		expect(await within(chooser).findByRole("checkbox", { name: "metadata.secret" })).toBeTruthy();
+		expect(within(chooser).getByRole("status").textContent).toBe(
+			"Type a field name, like metadata.status, then a value.",
+		);
+		fireEvent.change(within(chooser).getByLabelText("Search columns"), { target: { value: "status" } });
+		fireEvent.click(await within(chooser).findByRole("checkbox", { name: "metadata.status" }));
+		expect(within(chooser).getByRole("checkbox", { name: "frontmatter.status" })).toBeTruthy();
+		expect(
+			queryMock.mock.calls.filter(
+				([reference, args]) => getFunctionName(reference) === "files_metadata:list_folder_fields" && args !== "skip",
+			),
+		).toHaveLength(0);
 	});
 
 	test("searches folder keys on the server, pages them on Show more fields, and retries a failed read", async () => {

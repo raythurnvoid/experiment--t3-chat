@@ -6,29 +6,21 @@
 // Families:
 // - `key`: one row per field path. `count` is its field docs, `kindCounts` its value docs by kind.
 // - `value`: one row per field path and string value of at most 1,024 encoded bytes.
-// - `area_key` and `area_value`: the same as `key` and `value`, per area. `parentId` holds the area:
-//   the doc's `restrictedScopeNodeId`, or `"root"` for the open area.
 // - `parent`: one row per folder (or `"root"`) and field path of its open children's field docs.
 // - `parent_restricted`: the same for the children that are their own restricted root
 //   (`isRestrictedScopeRoot`). A field doc without the flag counts here too, so a missing flag hides
 //   a key instead of showing it.
 // Only saved, active (not archived) docs of real workspaces count, and only fields the search grammar
 // can name in at most 160 characters. A restrict or an unrestrict patches the flag on the node's
-// field docs, so their keys move between `parent` and `parent_restricted`. It also patches the area
-// on the node's docs, and the scope op patches it on the docs of each item inside when it reaches the
-// item, or starts a saved scope job for an item with many docs. A doc of a
-// Move cohort counts in the rows of its own view (`moveView`), like share rows
-// (`server/files-share-rows.ts`), and readers merge the normal rows with the visible view's rows.
+// field docs, so their keys move between `parent` and `parent_restricted`. A doc of a Move cohort
+// counts in the rows of its own view (`moveView`), like share rows (`server/files-share-rows.ts`), and
+// readers merge the normal rows with the visible view's rows.
 //
-// Rows carry no access data, so each reader reads only rows it may see: the owner reads `key`,
-// `value` and `parent_restricted` (like the folder table's restricted twin), a member reads the
-// `area_*` rows of one area they can open, and a member who reads a folder reads its `parent` rows.
-//
-// Late is fine: after a restrict, an item inside keeps its old access until the scope job reaches it
-// (`AGENTS.md`: a file is restricted once the background job has reached it). Its docs, and so its
-// area rows, follow a few seconds later: the scope op (or the item's saved scope job, when it has many
-// docs), then the compactor. The catalog has counts, not rows, so it cannot check each doc's node like
-// a search can.
+// Rows carry no access data, and their counts change late: after a restrict, the field docs follow
+// the node only when the scope op or a saved scope job reaches them, and the counts only after the
+// compactor. The catalog has counts, not rows, so it cannot check each doc's node like a search can.
+// So only the organization owner reads it, because the owner can open every file. Everyone else
+// types field names by hand.
 //
 // Writes: the overlay wrapper (`server/files-pending-overlay.ts`) adds each metadata doc write to a
 // change map, and every flush inserts one delta per changed row and clears the map. Savers never
@@ -127,14 +119,10 @@ const CHECK_PAIRS = [
 	["value", "check_value"],
 	["parent", "check_parent"],
 	["parent_restricted", "check_parent_restricted"],
-	["area_key", "check_area_key"],
-	["area_value", "check_area_value"],
 	["check_key", "key"],
 	["check_value", "value"],
 	["check_parent", "parent"],
 	["check_parent_restricted", "parent_restricted"],
-	["check_area_key", "area_key"],
-	["check_area_value", "area_value"],
 ] as const;
 
 /**
@@ -188,10 +176,8 @@ function add_doc(changes: files_metadata_catalog_Changes, doc: Source | null, si
 		fieldPath: doc.fieldPath,
 	};
 	const kindCounts: KindCounts = { string: 0, number: 0, boolean: 0, maybe_date: 0 };
-	const area = { parentId: doc.restrictedScopeNodeId ?? ("root" as const) };
 	if (doc.docKind === "field") {
 		add_change(changes, { ...base, family: "key", count: sign, kindCounts });
-		add_change(changes, { ...base, ...area, family: "area_key", count: sign, kindCounts });
 		// Fail closed: only a doc that says it is open counts in the `parent` rows every folder reader sees.
 		if (doc.parentId !== undefined)
 			add_change(changes, {
@@ -206,14 +192,12 @@ function add_doc(changes: files_metadata_catalog_Changes, doc: Source | null, si
 	// `count` counts field docs, so a value doc adds to its key's kinds only.
 	const valueKinds = { ...kindCounts, [doc.valueKind]: sign };
 	add_change(changes, { ...base, family: "key", count: 0, kindCounts: valueKinds });
-	add_change(changes, { ...base, ...area, family: "area_key", count: 0, kindCounts: valueKinds });
 	if (
 		doc.valueKind === "string" &&
 		typeof doc.searchValue === "string" &&
 		files_metadata_catalog_value_is_short(doc.searchValue)
 	) {
 		add_change(changes, { ...base, family: "value", stringValue: doc.searchValue, count: sign });
-		add_change(changes, { ...base, ...area, family: "area_value", stringValue: doc.searchValue, count: sign });
 	}
 }
 
@@ -437,7 +421,7 @@ export async function files_metadata_catalog_db_rebuild(
  * compactor applies them meanwhile. The last page sets the marker to `draining`, so the compactor
  * deletes it when no delta is left. A missing marker, or one in another phase, ends the chain.
  *
- * A file's `key` and `area_key` deltas wait until its last doc is read (`keys` carries them to the next
+ * A file's `key` deltas wait until its last doc is read (`keys` carries them to the next
  * job), so no key row shows value kinds without its field count between two pages. Value and parent
  * deltas go out at once. A file has a few hundred key rows at most, of at most 160-character paths.
  */
@@ -525,11 +509,11 @@ export async function files_metadata_catalog_db_rebuild_step(
 		files_metadata_catalog_add_write(contribution, null, doc);
 		for (const row of contribution.values())
 			add_change(
-				row.family === "key" || row.family === "area_key" ? keys : changes,
+				row.family === "key" ? keys : changes,
 				args.mode === "check"
 					? {
 							...row,
-							family: `check_${row.family as "key" | "value" | "parent" | "parent_restricted" | "area_key" | "area_value"}`,
+							family: `check_${row.family as "key" | "value" | "parent" | "parent_restricted"}`,
 						}
 					: row,
 			);

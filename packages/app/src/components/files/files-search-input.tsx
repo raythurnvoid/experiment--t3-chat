@@ -46,12 +46,11 @@ import {
 } from "@/components/my-input.tsx";
 import { MySkeleton } from "@/components/my-skeleton.tsx";
 import {
-	files_metadata_catalog_AREA_VALUES_MESSAGE,
 	files_metadata_catalog_key_order,
 	files_metadata_catalog_key_prefixes,
-	files_metadata_catalog_NO_WORKSPACE_READ_MESSAGE,
+	files_metadata_catalog_MANUAL_HINT_MESSAGE,
+	files_metadata_catalog_typed_keys,
 	useFilesMetadataCatalogPages,
-	useFilesMetadataHasWorkspaceRead,
 	useFilesMetadataIsOwner,
 } from "@/hooks/files-metadata-catalog-hooks.ts";
 import { useCachedQuery } from "@/hooks/convex-hooks.ts";
@@ -243,10 +242,6 @@ const FilesSearchInputSuggestionsError = memo(function FilesSearchInputSuggestio
  */
 const FilesSearchInputKeyRows = memo(function FilesSearchInputKeyRows(props: {
 	membershipId: app_convex_Id<"organizations_workspaces_users">;
-	/**
-	 * The `file.path` chip's folder, `/` without one. A member gets the keys of its area only.
-	 */
-	folderPath: string;
 	prefix: string;
 	/**
 	 * The typed text is newer than `prefix`.
@@ -258,25 +253,26 @@ const FilesSearchInputKeyRows = memo(function FilesSearchInputKeyRows(props: {
 	 */
 	onUnmatched: (prefix: string) => void;
 }) {
-	const { membershipId, folderPath, prefix, stale, onPick, onUnmatched } = props;
+	const { membershipId, prefix, stale, onPick, onUnmatched } = props;
 	const fileFields = use(FilesSearchInputFileFieldsContext);
 
 	const { workspaceId } = AppTenantProvider.useContext();
-	const hasWorkspaceRead = useFilesMetadataHasWorkspaceRead(workspaceId);
+	// Only the owner gets saved keys. Everyone else gets the keys their text names, and the hint.
+	const isOwner = useFilesMetadataIsOwner(workspaceId);
 	const keys = useFilesMetadataCatalogPages({
 		query: app_convex_api.files_metadata.list_search_fields,
 		membershipId,
-		requests: files_metadata_catalog_key_prefixes(prefix).map((keyPrefix) => ({
-			membershipId,
-			folderPath,
-			prefix: keyPrefix,
-		})),
-		scope: `${membershipId}\n${folderPath}`,
+		requests:
+			isOwner === true
+				? files_metadata_catalog_key_prefixes(prefix).map((keyPrefix) => ({ membershipId, prefix: keyPrefix }))
+				: null,
+		scope: membershipId,
 		order: (row) => files_metadata_catalog_key_order(row.fieldPath),
 		rowKey: (row) => row.fieldPath,
 	});
 	const isDisabled = stale || keys.updating;
-	const isUnmatched = !isDisabled && keys.status === "Exhausted" && keys.rows.length === 0 && prefix !== "";
+	const isUnmatched =
+		isOwner === true && !isDisabled && keys.status === "Exhausted" && keys.rows.length === 0 && prefix !== "";
 
 	useEffect(() => {
 		if (isUnmatched) {
@@ -293,8 +289,10 @@ const FilesSearchInputKeyRows = memo(function FilesSearchInputKeyRows(props: {
 		}
 		kindsByKey.set(row.fieldPath, kinds);
 	}
+	const fieldPaths =
+		isOwner === true ? keys.rows.map((key) => key.fieldPath) : files_metadata_catalog_typed_keys(prefix);
 
-	if (keys.noRowsYet) {
+	if (keys.noRowsYet || isOwner === null) {
 		return (
 			<>
 				<MyComboboxGroup heading="Properties">
@@ -313,30 +311,30 @@ const FilesSearchInputKeyRows = memo(function FilesSearchInputKeyRows(props: {
 	return (
 		<>
 			<MyComboboxGroup heading="Properties">
-				{keys.rows.map((key) => {
-					const kinds = [...(kindsByKey.get(key.fieldPath) ?? [])]
+				{fieldPaths.map((fieldPath) => {
+					const kinds = [...(kindsByKey.get(fieldPath) ?? [])]
 						.map((kind) => FilesSearchInput_VALUE_KIND_LABELS[kind])
 						.join(", ");
-					const metadataKind = key.fieldPath.startsWith(files_metadata_FRONTMATTER_FIELD_PREFIX)
+					const metadataKind = fieldPath.startsWith(files_metadata_FRONTMATTER_FIELD_PREFIX)
 						? "frontmatter"
 						: "metadata";
 					return (
 						<MyComboboxItem
-							key={key.fieldPath}
-							value={key.fieldPath}
+							key={fieldPath}
+							value={fieldPath}
 							disabled={isDisabled}
 							hideOnClick={false}
 							setValueOnClick={false}
 							className={cn("FilesSearchInput-suggestion" satisfies FilesSearchInput_ClassNames)}
-							title={`${kinds} · ${metadataKind}`}
+							title={kinds ? `${kinds} · ${metadataKind}` : metadataKind}
 							onClick={() => {
 								if (!isDisabled) {
-									onPick(key.fieldPath);
+									onPick(fieldPath);
 								}
 							}}
 						>
 							<span className={cn("FilesSearchInput-suggestion-label" satisfies FilesSearchInput_ClassNames)}>
-								{key.fieldPath}
+								{fieldPath}
 							</span>
 							<span className={cn("FilesSearchInput-suggestion-hint" satisfies FilesSearchInput_ClassNames)}>
 								{kinds}
@@ -344,12 +342,11 @@ const FilesSearchInputKeyRows = memo(function FilesSearchInputKeyRows(props: {
 						</MyComboboxItem>
 					);
 				})}
-				{isDisabled ? null : hasWorkspaceRead === false && keys.rows.length === 0 ? (
-					// A member without workspace read gets keys only in a restricted folder they can open. Say why.
+				{isOwner === false ? (
 					<FilesSearchInputSuggestionsMessage>
-						{files_metadata_catalog_NO_WORKSPACE_READ_MESSAGE}
+						{files_metadata_catalog_MANUAL_HINT_MESSAGE}
 					</FilesSearchInputSuggestionsMessage>
-				) : keys.rows.length === 0 ? (
+				) : isDisabled ? null : keys.rows.length === 0 ? (
 					<FilesSearchInputSuggestionsMessage>
 						{prefix === "" ? "No saved keys yet" : `No keys start with ${prefix}`}
 					</FilesSearchInputSuggestionsMessage>
@@ -378,10 +375,6 @@ const FilesSearchInputKeyRows = memo(function FilesSearchInputKeyRows(props: {
  */
 const FilesSearchInputValueRows = memo(function FilesSearchInputValueRows(props: {
 	membershipId: app_convex_Id<"organizations_workspaces_users">;
-	/**
-	 * Like `FilesSearchInputKeyRows`.
-	 */
-	folderPath: string;
 	fieldPath: string;
 	prefix: string;
 	/**
@@ -391,25 +384,26 @@ const FilesSearchInputValueRows = memo(function FilesSearchInputValueRows(props:
 	stale: boolean;
 	onPick: (value: string) => void;
 }) {
-	const { membershipId, folderPath, fieldPath, prefix, typed, stale, onPick } = props;
+	const { membershipId, fieldPath, prefix, typed, stale, onPick } = props;
 
 	const { workspaceId } = AppTenantProvider.useContext();
-	const hasWorkspaceRead = useFilesMetadataHasWorkspaceRead(workspaceId);
+	// Like the key rows: only the owner gets saved values. Everyone else gets `*`, `true` and `false`.
 	const isOwner = useFilesMetadataIsOwner(workspaceId);
 	const values = useFilesMetadataCatalogPages({
 		query: app_convex_api.files_metadata.list_search_values,
 		membershipId,
-		requests: [{ membershipId, folderPath, fieldPath, prefix }],
-		scope: `${membershipId}\n${folderPath}\n${fieldPath}`,
+		requests: isOwner === true ? [{ membershipId, fieldPath, prefix }] : null,
+		scope: `${membershipId}\n${fieldPath}`,
 		order: (value) => value,
 		rowKey: (value) => value,
 	});
 	// The exact key's kinds, not a prefix page, decide the boolean hint. Cache it like the values'
 	// first page, because the rows wait for it.
-	const field = useCachedQuery(app_convex_api.files_metadata.get_search_field, { membershipId, folderPath, fieldPath });
+	const field = useCachedQuery(
+		app_convex_api.files_metadata.get_search_field,
+		isOwner === true ? { membershipId, fieldPath } : "skip",
+	);
 	const isDisabled = stale || values.updating;
-	// Like the key rows: an empty page for a member without workspace read gets the reason, not the hint.
-	const isNoAccess = hasWorkspaceRead === false && values.rows.length === 0 && values.status === "Exhausted";
 
 	const rows: Array<{ value: string; label: string }> = [];
 	const push = (value: string, label = value) => {
@@ -422,7 +416,7 @@ const FilesSearchInputValueRows = memo(function FilesSearchInputValueRows(props:
 	if (typed.length === 0) {
 		push("*", "* (any value)");
 	}
-	if (field?.valueKinds.includes("boolean")) {
+	if (isOwner === false || field?.valueKinds.includes("boolean")) {
 		push("true");
 		push("false");
 	}
@@ -431,12 +425,11 @@ const FilesSearchInputValueRows = memo(function FilesSearchInputValueRows(props:
 	}
 
 	// Wait for the key's kinds too, so `true` and `false` do not show after the other rows.
-	// The page always shows one row: `*`, a value, Show more, or a message. A member who can read
-	// the workspace also gets the area note under it.
-	if (values.noRowsYet || field === undefined) {
+	// The page always shows one row: `*`, a value, Show more, or a message.
+	if (isOwner === null || (isOwner && (values.noRowsYet || field === undefined))) {
 		return (
 			<MyComboboxGroup heading={`Values for ${fieldPath}`}>
-				<FilesSearchInputSuggestionsSkeleton rows={isOwner === false && hasWorkspaceRead !== false ? 2 : 1} />
+				<FilesSearchInputSuggestionsSkeleton rows={1} />
 			</MyComboboxGroup>
 		);
 	}
@@ -461,11 +454,13 @@ const FilesSearchInputValueRows = memo(function FilesSearchInputValueRows(props:
 					</span>
 				</MyComboboxItem>
 			))}
-			{isDisabled ? null : isNoAccess ? (
-				<FilesSearchInputSuggestionsMessage>
-					{files_metadata_catalog_NO_WORKSPACE_READ_MESSAGE}
-				</FilesSearchInputSuggestionsMessage>
-			) : rows.length === 0 && values.status === "Exhausted" ? (
+			{isOwner === false ? (
+				rows.length === 0 && (
+					<FilesSearchInputSuggestionsMessage>
+						{files_metadata_catalog_MANUAL_HINT_MESSAGE}
+					</FilesSearchInputSuggestionsMessage>
+				)
+			) : isDisabled ? null : rows.length === 0 && values.status === "Exhausted" ? (
 				<FilesSearchInputSuggestionsMessage>{`No saved values start with ${prefix}`}</FilesSearchInputSuggestionsMessage>
 			) : null}
 			{values.status === "CanLoadMore" || values.status === "LoadingMore" ? (
@@ -479,11 +474,6 @@ const FilesSearchInputValueRows = memo(function FilesSearchInputValueRows(props:
 						}
 					}}
 				/>
-			) : null}
-			{isOwner === false && !isNoAccess ? (
-				<FilesSearchInputSuggestionsMessage>
-					{files_metadata_catalog_AREA_VALUES_MESSAGE}
-				</FilesSearchInputSuggestionsMessage>
 			) : null}
 		</MyComboboxGroup>
 	);
@@ -621,15 +611,6 @@ export const FilesSearchInput = memo(function FilesSearchInput(props: FilesSearc
 		? files_search_query_FILE_FIELDS.map((field) => `file.${field}`)
 		: matchingFileFields;
 	const keyPrefix = isNewFilter ? "" : typedKeyDebounced;
-
-	// Key and value suggestions read the area of the `file.path` chip's folder, like the search. A
-	// folder chip alone has a problem until words or a filter join it, so read its folder anyway.
-	const folderPath =
-		filters.flatMap((filter) =>
-			filter.key.namespace === "file" && filter.key.name === "path" && filter.match.op === "folder"
-				? [filter.match.path]
-				: [],
-		)[0] ?? "/";
 
 	// A range value (`>2`) has nothing to complete. A `file.*` key completes from the rows below.
 	const valueFieldPath =
@@ -1044,13 +1025,12 @@ export const FilesSearchInput = memo(function FilesSearchInput(props: FilesSearc
 									}}
 								>
 									<CatchBoundary
-										getResetKey={() => `${membershipId}\n${folderPath}\n${keyPrefix}`}
+										getResetKey={() => `${membershipId}\n${keyPrefix}`}
 										onCatch={handleSuggestionsError}
 										errorComponent={FilesSearchInputSuggestionsError}
 									>
 										<FilesSearchInputKeyRows
 											membershipId={membershipId}
-											folderPath={folderPath}
 											prefix={keyPrefix}
 											stale={!isNewFilter && typedKey !== typedKeyDebounced}
 											onPick={pickKey}
@@ -1078,13 +1058,12 @@ export const FilesSearchInput = memo(function FilesSearchInput(props: FilesSearc
 							) : null}
 							{valueFieldPath !== null ? (
 								<CatchBoundary
-									getResetKey={() => `${membershipId}\n${folderPath}\n${valueFieldPath}\n${typedValueDebounced}`}
+									getResetKey={() => `${membershipId}\n${valueFieldPath}\n${typedValueDebounced}`}
 									onCatch={handleSuggestionsError}
 									errorComponent={FilesSearchInputSuggestionsError}
 								>
 									<FilesSearchInputValueRows
 										membershipId={membershipId}
-										folderPath={folderPath}
 										fieldPath={valueFieldPath}
 										prefix={typedValueDebounced}
 										typed={typedValue}
