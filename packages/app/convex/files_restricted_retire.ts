@@ -14,10 +14,11 @@
 import { v, type Infer } from "convex/values";
 import { doc } from "convex-helpers/validators";
 import type { Doc, Id } from "./_generated/dataModel.js";
-import { internalQuery, type QueryCtx } from "./_generated/server.js";
+import { internalQuery, type MutationCtx, type QueryCtx } from "./_generated/server.js";
 import { access_control_db_authorize_file_write } from "./access_control.ts";
 import { files_nodes_db_create_node_recursively_at_path } from "./files_nodes_create_db.ts";
 import { files_sharing_db_restrict_node, files_sharing_db_unrestrict_node } from "./files_sharing.ts";
+import { files_nodes_db_has_extended_grants } from "./files_sharing_db.ts";
 import { internalMutation } from "./functions.ts";
 import app_convex_schema from "./schema.ts";
 import { convex_error, v_result } from "../server/convex-utils.ts";
@@ -193,6 +194,20 @@ function folder_base_name(fileName: string) {
 	return files_normalize_name("folder", `${fileName.replace(/\.[^.]*$/, "")}-private`);
 }
 
+/**
+ * Why the folder `folderName` next to the file, or the file's path after the Move, would break the
+ * Files limits. Empty when both fit.
+ */
+function folder_fit_problems(file: Doc<"files_nodes">, folderName: string) {
+	const folderPath = `${file.path.slice(0, file.path.lastIndexOf("/"))}/${folderName}`;
+	return [
+		files_check_name_and_path_length({ names: [folderName], path: folderPath }),
+		files_check_name_and_path_length({ path: `${folderPath}/${file.name}`, oldPathLength: file.path.length }),
+	].flatMap((fits) =>
+		fits._nay ? [`${fits._nay.message} Rename the file or move it higher with the owner, then start again.`] : [],
+	);
+}
+
 function is_folder_name(name: string, baseName: string) {
 	return name.startsWith(baseName) && /^(-[2-9]|-[1-9]\d+)?$/.test(name.slice(baseName.length));
 }
@@ -206,7 +221,7 @@ function is_folder_name(name: string, baseName: string) {
  * plugin choices of one file, so it only asks whether one is open.
  */
 async function db_check_retire(
-	db: QueryCtx["db"],
+	ctx: QueryCtx | MutationCtx,
 	args: {
 		fileId: Id<"files_nodes">;
 		folderId: Id<"files_nodes"> | null;
@@ -215,6 +230,7 @@ async function db_check_retire(
 		approval: Approval | null;
 	},
 ) {
+	const { db } = ctx;
 	const { stage } = args;
 	const differences: string[] = [];
 	const losses: Array<{ kind: Infer<typeof loss_kind_validator>; text: string }> = [];
@@ -329,7 +345,7 @@ async function db_check_retire(
 				text: "file has a public link: it stops working at the Move, and a Move back does not bring it back",
 			});
 		if (approval.isPublic)
-			losses.push({ kind: "public_embed", text: "file is shown on a public page: that page loses it" });
+			losses.push({ kind: "public_embed", text: "file is shown on a public page: a page may lose the embed" });
 		if (hasWorkspaceView)
 			losses.push({ kind: "workspace_view", text: "file has workspace View: only the listed people keep access" });
 		for (const grant of grants) {
@@ -348,19 +364,12 @@ async function db_check_retire(
 	}
 
 	// The new folder's name and the file's path after the Move must fit the Files limits. Check before
-	// anything is made. A taken name gets `-2`, `-3`, ..., which is a few characters longer.
+	// anything is made. Step 2 checks again with the real name, which can end in `-2`, `-3`, ...
 	const folderName = folder_base_name(file.name);
 	if (folderName._nay) {
 		differences.push(`the file name gives no folder name: ${folderName._nay.message}`);
 	} else if (stage === "before_move") {
-		const folderPath = `${file.path.slice(0, file.path.lastIndexOf("/"))}/${folderName._yay}`;
-		for (const fits of [
-			files_check_name_and_path_length({ names: [folderName._yay], path: folderPath }),
-			files_check_name_and_path_length({ path: `${folderPath}/${file.name}`, oldPathLength: file.path.length }),
-		]) {
-			if (fits._nay)
-				differences.push(`${fits._nay.message} Rename the file or move it higher with the owner, then start again.`);
-		}
+		differences.push(...folder_fit_problems(file, folderName._yay));
 	}
 
 	// The folder: a live owner-only folder in the file's original folder, named after the file, with no
@@ -386,7 +395,7 @@ async function db_check_retire(
 			if (!folderName._nay && !is_folder_name(folder.name, folderName._yay))
 				differences.push(`new folder is named ${folder.name}, not ${folderName._yay}`);
 
-			// Saved children only. Drafts aimed at the folder are the runbook's job (ask their author).
+			// Saved children. Drafts are checked below.
 			const children = await db
 				.query("files_nodes")
 				.withIndex("by_organization_workspace_parent_name", (q) =>
@@ -403,6 +412,28 @@ async function db_check_retire(
 					stage === "before_move" ? "new folder is not empty" : "new folder holds something other than the file",
 				);
 
+			// A draft made in the folder, or a drafted Move into it, would publish into the owner-only folder.
+			// One row from each index answers it.
+			const draftChild = await db
+				.query("files_pending_nodes")
+				.withIndex("by_org_ws_parent_state_name", (q) =>
+					q
+						.eq("organizationId", organizationId)
+						.eq("workspaceId", workspaceId)
+						.eq("parent.kind", "saved")
+						.eq("parent.id", folder._id)
+						.eq("state", "active"),
+				)
+				.first();
+			const draftMove = await db
+				.query("files_pending_updates")
+				.withIndex("by_pendingMove_destParent", (q) =>
+					q.eq("pendingMove.destParent.kind", "saved").eq("pendingMove.destParent.id", folder._id),
+				)
+				.first();
+			if (draftChild || draftMove)
+				differences.push("new folder has a draft in it: ask its author to save or discard it");
+
 			const folderGrants = (await grantsOf(folder._id)).map(key_of).sort();
 			if (folderGrants.length > 0) differences.push(`new folder has people: ${folderGrants.join(", ")}`);
 			if (await hasOpenChoice(folder._id)) differences.push("new folder has a plugin choice: end it first");
@@ -414,8 +445,11 @@ async function db_check_retire(
 	if (stage === "after_retire" && retired) {
 		if (file.restrictedScopeNodeId !== args.folderId)
 			differences.push("file does not take its access from the new folder");
-		const kept = grants.filter((grant) => grant.principalKind !== "public");
-		if (kept.length > 0 && (file.extendedScopeNodeId !== file._id || file.parentExtendedScopeNodeId !== null))
+		// The same rule `unrestrict_node` uses: people, roles, accounts or an open plugin choice keep the anchor.
+		if (
+			(await files_nodes_db_has_extended_grants(ctx, { nodeId: file._id })) &&
+			(file.extendedScopeNodeId !== file._id || file.parentExtendedScopeNodeId !== null)
+		)
 			differences.push("file's people do not reach it: its added-people pointers are wrong");
 		if (hasWorkspaceView) differences.push("file still has workspace View");
 		for (const grant of grants) {
@@ -450,6 +484,9 @@ async function db_check_retire(
 		if (approval.isPublic !== expected.isPublic) differences.push("the public page flag differs from the approval");
 		if (approval.links.some((linkId) => !args.approval!.links.includes(linkId)))
 			differences.push("file has a public link that was not approved");
+		// Before the Move every approved link is still there. The Move ends them, so later stages skip this.
+		if (stage === "before_move" && args.approval.links.some((linkId) => !approval.links.includes(linkId)))
+			differences.push("an approved public link is gone: record the approval again");
 		// The finish ends a plugin choice only when its person loses workspace View. Without workspace
 		// View every choice stays.
 		const choicesMayEnd = stage === "after_retire" && args.approval.people.some((key) => key.startsWith("workspace:"));
@@ -485,7 +522,7 @@ export const check_restricted_file_retire = internalQuery({
 		retired: v.boolean(),
 	}),
 	handler: async (ctx, args) =>
-		await db_check_retire(ctx.db, {
+		await db_check_retire(ctx, {
 			fileId: args.fileId,
 			folderId: args.newFolderId ?? null,
 			originalParentId: args.originalParentId,
@@ -493,6 +530,34 @@ export const check_restricted_file_retire = internalQuery({
 			approval: args.approval ?? null,
 		}),
 });
+
+/**
+ * The membership the two changing steps act as: the organization owner's active membership in the
+ * file's workspace. `convex run --identity` cannot call an internal function, so the operator passes
+ * the membership id. Any other membership is refused before anything is made, so a wrong id never
+ * makes a folder, not even in another workspace.
+ */
+async function db_get_owner(
+	db: QueryCtx["db"],
+	args: { membershipId: Id<"organizations_workspaces_users">; fileId: Id<"files_nodes"> },
+) {
+	const [membership, file] = await Promise.all([
+		db.get("organizations_workspaces_users", args.membershipId),
+		db.get("files_nodes", args.fileId),
+	]);
+	if (
+		!membership ||
+		membership.active === false ||
+		!file ||
+		membership.organizationId !== file.organizationId ||
+		membership.workspaceId !== file.workspaceId
+	)
+		return null;
+	const organization = await db.get("organizations", membership.organizationId);
+	if (organization?.ownerUserId !== membership.userId) return null;
+
+	return { membership, userAuth: { id: membership.userId } };
+}
 
 /**
  * Step 2 of the runbook: make the owner-only folder `folderName` next to the file, acting as the owner's
@@ -511,15 +576,13 @@ export const retire_restricted_file_prepare = internalMutation({
 	},
 	returns: v_result({ _yay: v.object({ folderId: v.id("files_nodes") }) }),
 	handler: async (ctx, args) => {
-		// `convex run --identity` cannot call an internal function. So the operator passes the owner's
-		// membership, and this step acts as that member with the same permission checks as the app.
-		const membership = await ctx.db.get("organizations_workspaces_users", args.membershipId);
-		if (!membership || membership.active === false) {
+		const owner = await db_get_owner(ctx.db, args);
+		if (!owner) {
 			return Result({ _nay: { message: "Unauthorized" } });
 		}
-		const userAuth = { id: membership.userId };
+		const { membership, userAuth } = owner;
 
-		const checked = await db_check_retire(ctx.db, {
+		const checked = await db_check_retire(ctx, {
 			fileId: args.fileId,
 			folderId: null,
 			originalParentId: args.originalParentId,
@@ -539,6 +602,10 @@ export const retire_restricted_file_prepare = internalMutation({
 					message: `Not prepared: the folder name must be ${baseName._yay ?? ""}, or that name with -2, -3, ...`,
 				},
 			});
+		}
+		const fitProblems = folder_fit_problems(file, args.folderName);
+		if (fitProblems.length > 0) {
+			return Result({ _nay: { message: `Not prepared: ${fitProblems.join("; ")}` } });
 		}
 		// A folder with this name may be somebody's. Never reuse it: the runbook tries the next suffix.
 		const taken = await ctx.db
@@ -607,15 +674,13 @@ export const retire_restricted_file_finish = internalMutation({
 	},
 	returns: v_result({ _yay: v.null() }),
 	handler: async (ctx, args) => {
-		// `convex run --identity` cannot call an internal function. So the operator passes the owner's
-		// membership, and this step acts as that member with the same permission checks as the app.
-		const membership = await ctx.db.get("organizations_workspaces_users", args.membershipId);
-		if (!membership || membership.active === false) {
+		const owner = await db_get_owner(ctx.db, args);
+		if (!owner) {
 			return Result({ _nay: { message: "Unauthorized" } });
 		}
-		const userAuth = { id: membership.userId };
+		const { userAuth } = owner;
 
-		const checked = await db_check_retire(ctx.db, {
+		const checked = await db_check_retire(ctx, {
 			fileId: args.fileId,
 			folderId: args.folderId,
 			originalParentId: args.originalParentId,

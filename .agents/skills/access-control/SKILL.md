@@ -1346,10 +1346,11 @@ choices, and embeds and links in other documents keep working. A copy got a new 
 them. On 2026-12-13 a local run of the copy design broke the image and video embedded in another
 document, and a copy-then-delete also needed a purge that a file with a long history cannot finish.
 
-The changes run as the owner (`convex run --identity` with the owner's `external_id` and email, see
-the `convex-admin-ops` skill), through the same code as the app's own doors. The same rules apply as
-for any owner. The temporary tools in `convex/files_restricted_retire.ts` need the admin key
-(`convex run`):
+Every change runs as the organization owner, through the same code as the app's own doors, with the
+same rules as for any owner. Only the Move (step 3) uses the owner's login (`convex run --identity`
+with the owner's `external_id` and email, see the `convex-admin-ops` skill). Steps 2 and 4 and the
+checks are temporary tools in `convex/files_restricted_retire.ts`: call them with the admin key
+(`convex run`), and pass the owner's membership id to steps 2 and 4.
 
 - `check_restricted_files({ cursor })` (the gate) pages every `files_nodes` row, every
   `files_saved_places` row, then every workspace. It lists each file whose flag is true or whose
@@ -1372,17 +1373,20 @@ for any owner. The temporary tools in `convex/files_restricted_retire.ts` need t
     With `approval` it also compares the people with the approval.
 - `retire_restricted_file_prepare({ membershipId, fileId, originalParentId, folderName, approval })` is
   step 2. Pass the owner's `membershipId`. In one transaction it runs the `before_move` check with the
-  approval, refuses a taken or wrong folder name, makes the folder with the same code as
-  `files_nodes.create_folder_node` and restricts it with the same code as `files_sharing.restrict_node`.
-  So nobody can save into the folder while it is still open. On any difference it refuses and makes
-  nothing. Never make the folder with two separate calls.
+  approval, refuses a taken or wrong folder name or a real name (with its `-2`, `-3`) that makes the
+  folder path or the moved file path too long, makes the folder with the same create code as the app,
+  and restricts it with the same code as `files_sharing.restrict_node`. So nobody can save into the
+  folder while it is still open. On any difference it refuses and makes nothing. Never make the folder
+  with two separate calls. Each step 2 and 4 counts against the owner's `files_sharing_write` rate
+  limit, so on a long run wait and try again when it refuses for the rate limit.
 - `retire_restricted_file_finish({ membershipId, fileId, folderId, originalParentId, approval })` is
   step 4. Pass the owner's `membershipId`. In one transaction it runs the `after_move` check with the
   approval, and only when nothing differs does it call the same code as `files_sharing.unrestrict_node`.
   On any difference it refuses and changes nothing. Never run a bare `unrestrict_node` for this.
 
 Both steps act as the member of the passed `membershipId`, with the same permission checks as the app.
-Call them with the admin key and without `--identity`: `convex run --identity` cannot call an
+They refuse with "Unauthorized" and change nothing unless that membership is active, is in the file's
+organization and workspace, and belongs to the organization owner. Call them with the admin key and without `--identity`: `convex run --identity` cannot call an
 internal function, and answers "Could not find function" (seen 2026-12-13).
 
 Blockers stop the file until someone fixes them:
@@ -1401,31 +1405,32 @@ Blockers stop the file until someone fixes them:
   folder, so it cannot be made shorter. The owner renames the file or moves it higher, and the run
   starts again from step 1.
 
-Drafts: the check counts saved items only. Drafts aimed at the file keep working after the retire,
-because the id stays. Before step 2, ask the authors of drafts that would put something in the new
-folder's place, or that move or replace the file, to save or discard them, and wait. Step 2 makes and
-restricts the folder in one transaction, so no draft can aim at the folder while it is open. Never
-delete a folder only because the check says it has no saved items.
+Drafts: drafts aimed at the file keep working after the retire, because the id stays. Before step 2,
+ask the authors of drafts that would put something in the new folder's place, or that move or replace
+the file, to save or discard them, and wait. Step 2 makes and restricts the folder in one transaction,
+so no draft can aim at the folder while it is open. The checks with `newFolderId` refuse while the
+folder holds a draft (a new item in it, or a Move into it), through the existing pending indexes. Never
+delete a folder only because the check says it is empty: ask the draft's author first.
 
 Losses the owner may accept, one by one, before the Move. The Move (step 3) is the first step that
 cannot be undone for a public link, so the owner approves before it.
 
 - `public_link`: the file's public link stops working **at the Move**: a Move ends a link even when the
   new folder has the same people. This is the rule for every Move in the app. It also ends a link that
-  a manager makes after the check, until the Move reaches the file: no check can see that link before
-  the Move ends it. So ask the people with Can manage not to make links during the retire. A Move back
-  does not bring a link back. The owner can make a new one
-  later. A new public link on a rich text document also makes its eligible embedded images and videos
-  public: check what the page would show first.
+  a manager makes after the last check, until the Move reaches the file: no check can see that link
+  before the Move ends it (see step 2). A Move back does not bring a link back. The owner can make a
+  new one later. A new public link on a rich text document also makes its eligible embedded images
+  and videos public: check what the page would show first.
 - `public_embed`: the file is shown on a public page (`isPublic`). The Move keeps it; the finish ends
-  it, so that page loses it. The owner turns public on again and checks the page.
+  it, so a page may lose the embed. The owner turns public on again and checks the page.
 - `workspace_view`: only the listed people keep access. The rest of the workspace loses it.
 - `plugin_choice`: the file has open plugin choices and workspace View. A choice ends when its person
   could read the file only through workspace View, and it does not come back when they get access
   later. If the owner agrees, give those people a direct or role share before step 1, so the approval
-  includes them. The check does not list each choice: nothing limits how many one file has. With
-  workspace View, the `after_retire` check does not compare choices, because the plugin jobs end those
-  choices later. Without workspace View every choice stays, and the check compares them.
+  includes them. The check does not list each choice: nothing limits how many one file has. So the
+  check compares only whether the file has any open choice. With workspace View, the `after_retire`
+  check does not compare it, because the plugin jobs end those choices later. Without workspace View
+  every choice stays, and the check compares it.
 - `manager`: a person with Can manage keeps Can edit. A revoked service account is not a loss: it has
   no access today (`:revoked` in the people list). When it had Can manage, the finish deletes all its
   rows. Without Can manage its rows stay, like in the app.
@@ -1443,6 +1448,8 @@ Steps for one file. Stop at any difference or failed step; never go on to the ne
    `approval`.
 2. As the owner: `retire_restricted_file_prepare` with `folderName: "<base>-private"`. When the name
    is taken, it refuses: use `-2`, `-3`, ... Check with `newFolderId` and the approval (`before_move`).
+   From this step until the Move succeeds, ask every person with Can manage on the file not to make
+   public links: the Move would end them.
 3. As the owner: Move the file into the folder (`files_transfer.accept_input` with `kind: "move"`, then
    `seal`). Wait until the run succeeded and the workspace is not busy. The file is still its own
    restricted root, so its people keep it and nobody else gains it. Check with `stage: "after_move"`
@@ -1457,6 +1464,9 @@ Recovery:
 - Before step 3 the only change is the new empty owner-only folder. Delete it if needed.
 - After step 3 only the public link has ended, which the owner approved. The finish refuses while the
   file is not in the folder, so a refused or stopped Move is safe: Move the file back if needed.
+- If the finish refuses because people, links or choices changed after the Move, ask the owner about
+  the new state. Record a new approval and run the finish again, or Move the file back and start again
+  from step 1.
 - After step 4 the share dialog can fix View and Edit people on the file. It cannot give back Can
   manage, workspace View or the file's own restriction: an ordinary file cannot take them. If the
   check after step 4 finds that the file is not in the owner-only folder, the owner Moves it there at

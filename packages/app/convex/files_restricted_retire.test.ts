@@ -5,6 +5,8 @@ import { api, internal } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
 import { access_control_db_can_act_on_file_node } from "./access_control.ts";
 import { check_restricted_file_retire } from "./files_restricted_retire.ts";
+import { organizations_membership_lifetimes_db_ensure } from "./organizations_membership_lifetimes.ts";
+import { plugins_file_grants_db_ensure_pair } from "../server/plugins-file-grants.ts";
 import { transaction_cost } from "./files_pending_overlay_limits.setup.test.ts";
 import {
 	fixture,
@@ -42,7 +44,8 @@ async function share(
 	level: "read" | "write" | "manage",
 	principal:
 		| { kind: "user"; userId: Id<"users"> }
-		| { kind: "service_account"; serviceAccountId: Id<"access_control_service_accounts"> } = {
+		| { kind: "service_account"; serviceAccountId: Id<"access_control_service_accounts"> }
+		| { kind: "role"; role: "member" } = {
 		kind: "user",
 		userId: f.memberId,
 	},
@@ -105,6 +108,10 @@ function check(f: Fixture, args: FunctionArgs<typeof internal.files_restricted_r
 	return f.t.query(internal.files_restricted_retire.check_restricted_file_retire, args);
 }
 
+function count_nodes(f: Fixture) {
+	return f.t.run(async (ctx) => (await ctx.db.query("files_nodes").collect()).length);
+}
+
 type PrepareArgs = Omit<
 	FunctionArgs<typeof internal.files_restricted_retire.retire_restricted_file_prepare>,
 	"membershipId"
@@ -140,19 +147,15 @@ function insert_account(f: Fixture) {
 async function insert_choice(f: Fixture, rootNodeId: Id<"files_nodes">) {
 	const installationId = await insert_installation(f);
 	await f.t.run(async (ctx) => {
-		const pairId = await ctx.db.insert("plugins_file_pairs", {
-			organizationId: f.db.organizationId,
-			workspaceId: f.db.workspaceId,
-			installationId,
-			userId: f.db.userId,
-			membershipId: f.db.membershipId,
-			membershipLifetime: 0,
-			createdAt: Date.now(),
-		});
+		// A real pair, so the background grant job keeps the choice open.
+		const membership = (await ctx.db.get("organizations_workspaces_users", f.db.membershipId))!;
+		const installation = (await ctx.db.get("plugins_workspace_installations", installationId))!;
+		const membershipLifetime = await organizations_membership_lifetimes_db_ensure(ctx, membership);
+		const pair = await plugins_file_grants_db_ensure_pair(ctx, { installation, membership, membershipLifetime });
 		await ctx.db.insert("plugins_file_consents", {
 			organizationId: f.db.organizationId,
 			workspaceId: f.db.workspaceId,
-			pairId,
+			pairId: pair._id,
 			rootNodeId,
 			requestedLevel: "read",
 			appliedLevel: null,
@@ -547,6 +550,24 @@ describe("retire_restricted_file_prepare", () => {
 			message: "file has a public link that was not approved",
 		},
 		{
+			name: "an approved link was removed",
+			change: async (f, args) => {
+				await insert_link(f, args.fileId);
+				const linkId = await f.t.run(async (ctx) => {
+					const link = await ctx.db
+						.query("files_share_links")
+						.withIndex("by_organization_workspace_node", (q) =>
+							q.eq("organizationId", f.db.organizationId).eq("workspaceId", f.db.workspaceId).eq("nodeId", args.fileId),
+						)
+						.unique();
+					await ctx.db.delete("files_share_links", link!._id);
+					return link!._id;
+				});
+				return { ...args, approval: { ...args.approval, links: [linkId] } };
+			},
+			message: "an approved public link is gone",
+		},
+		{
 			name: "the approval is for another file",
 			change: async (_f, args, parentId) => ({ ...args, approval: { ...args.approval, fileId: parentId } }),
 			message: "the approval is for another file",
@@ -575,11 +596,101 @@ describe("retire_restricted_file_prepare", () => {
 			{ fileId: oldId, originalParentId: parentId, folderName: "old-private", approval },
 			parentId,
 		);
-		const count_nodes = () => f.t.run(async (ctx) => (await ctx.db.query("files_nodes").collect()).length);
-		const before = await count_nodes();
+		const before = await count_nodes(f);
 
 		expect((await prepare_folder(f, args))._nay?.message).toContain(message);
-		expect(await count_nodes()).toBe(before);
+		expect(await count_nodes(f)).toBe(before);
+	});
+
+	test("refuses a taken-name suffix that makes the moved path too long", async () => {
+		const f = await fixture();
+		// 1,009 characters. With `f-private` the moved path is exactly 1,024, the limit. With `-2` it is 1,026.
+		const dir = `/${"a".repeat(250)}/${"b".repeat(250)}/${"c".repeat(250)}/${"d".repeat(255)}`;
+		const oldId = await test_create_saved_text_file(f.t, { membershipId: f.db.membershipId, path: `${dir}/f.md` });
+		await test_restrict_old_file(f.asOwner, { membershipId: f.db.membershipId, nodeId: oldId });
+		await test_create_saved_text_file(f.t, { membershipId: f.db.membershipId, path: `${dir}/f-private/x.md` });
+		const { parentId } = await get_node(f, oldId);
+		const { approval, differences } = await check(f, {
+			fileId: oldId,
+			originalParentId: parentId,
+			stage: "before_move",
+		});
+		expect(differences).toEqual([]);
+		const before = await count_nodes(f);
+
+		const prepared = await prepare_folder(f, {
+			fileId: oldId,
+			originalParentId: parentId,
+			folderName: "f-private-2",
+			approval,
+		});
+		expect(prepared._nay?.message).toContain("1,024");
+		expect(await count_nodes(f)).toBe(before);
+	});
+});
+
+describe("retire steps: who may run them", () => {
+	// Both steps act only as the organization owner's active membership in the file's workspace.
+	const memberships: Array<{
+		name: string;
+		membership: (f: Fixture) => Promise<Id<"organizations_workspaces_users">>;
+	}> = [
+		{
+			name: "an inactive owner membership",
+			membership: async (f) => {
+				await f.t.run((ctx) => ctx.db.patch("organizations_workspaces_users", f.db.membershipId, { active: false }));
+				return f.db.membershipId;
+			},
+		},
+		{ name: "an admin who is not the owner", membership: async (f) => f.memberMembershipId },
+		{
+			name: "the owner's membership of another workspace",
+			membership: (f) =>
+				f.t.run(async (ctx) => {
+					const { _id, _creationTime, ...workspace } = (await ctx.db.get(
+						"organizations_workspaces",
+						f.db.workspaceId,
+					))!;
+					const otherId = await ctx.db.insert("organizations_workspaces", { ...workspace, name: "other" });
+					const {
+						_id: _membershipId,
+						_creationTime: _time,
+						...membership
+					} = (await ctx.db.get("organizations_workspaces_users", f.db.membershipId))!;
+					return await ctx.db.insert("organizations_workspaces_users", { ...membership, workspaceId: otherId });
+				}),
+		},
+	];
+
+	test.each(memberships)("both steps refuse $name and make nothing", async ({ membership }) => {
+		// An admin who would pass the app's own checks. The file sits at the top, where a membership of
+		// another workspace would make the folder in that workspace.
+		const f = await fixture({ memberRole: "admin" });
+		const oldId = await test_create_saved_text_file(f.t, { membershipId: f.db.membershipId, path: "/old.md" });
+		await test_restrict_old_file(f.asOwner, { membershipId: f.db.membershipId, nodeId: oldId });
+		const { approval } = await check(f, { fileId: oldId, originalParentId: "root", stage: "before_move" });
+		const membershipId = await membership(f);
+		const before = await count_nodes(f);
+
+		await reset_rate_limits(f.t, [f.db.userId, f.memberId]);
+		const prepared = await f.t.mutation(internal.files_restricted_retire.retire_restricted_file_prepare, {
+			membershipId,
+			fileId: oldId,
+			originalParentId: "root",
+			folderName: "old-private",
+			approval,
+		});
+		const finished = await f.t.mutation(internal.files_restricted_retire.retire_restricted_file_finish, {
+			membershipId,
+			fileId: oldId,
+			folderId: f.nodeId,
+			originalParentId: "root",
+			approval,
+		});
+		await f.t.finishAllScheduledFunctions(vi.runAllTimers);
+		expect([prepared._nay?.message, finished._nay?.message]).toEqual(["Unauthorized", "Unauthorized"]);
+		expect(await count_nodes(f)).toBe(before);
+		expect((await get_node(f, oldId)).isRestrictedScopeRoot).toBe(true);
 	});
 });
 
@@ -630,8 +741,6 @@ describe("retire_restricted_file_finish", () => {
 			approval,
 		});
 		expect([between.retired, between.differences]).toEqual([false, []]);
-		expect(await can_read(f, f.memberId, oldId)).toBe(true);
-		expect(await can_read(f, f.memberId, folderId)).toBe(false);
 		return {
 			folderId,
 			approval,
@@ -659,9 +768,13 @@ describe("retire_restricted_file_finish", () => {
 	test("keeps the file's id, content and people, and opens it to nobody else", async () => {
 		const f = await fixture();
 		const ids = await seed_old_file(f);
+		await share(f, ids.oldId, "read", { kind: "role", role: "member" });
 		const before = await get_node(f, ids.oldId);
 
 		const { folderId, approval, finishArgs, afterArgs } = await prepare(f, ids);
+		expect(approval.people).toContain("role:member:content.read");
+		expect(await can_read(f, f.memberId, ids.oldId)).toBe(true);
+		expect(await can_read(f, f.memberId, folderId)).toBe(false);
 		expect((await finish(f, finishArgs))._nay).toBeUndefined();
 
 		const after = await get_node(f, ids.oldId);
@@ -747,6 +860,22 @@ describe("retire_restricted_file_finish", () => {
 		]);
 	});
 
+	test("checks the added-people pointers of a file kept only by a plugin choice", async () => {
+		const f = await fixture();
+		const oldId = await test_create_saved_text_file(f.t, { membershipId: f.db.membershipId, path: "/v/old.md" });
+		await test_restrict_old_file(f.asOwner, { membershipId: f.db.membershipId, nodeId: oldId });
+		await insert_choice(f, oldId);
+		const { parentId } = await get_node(f, oldId);
+		const { finishArgs, afterArgs } = await prepare(f, { oldId, parentId: parentId as Id<"files_nodes"> });
+		expect((await finish(f, finishArgs))._nay).toBeUndefined();
+		expect((await check(f, afterArgs)).differences).toEqual([]);
+
+		await f.t.run((ctx) => ctx.db.patch("files_nodes", oldId, { extendedScopeNodeId: null }));
+		expect((await check(f, afterArgs)).differences).toEqual([
+			"file's people do not reach it: its added-people pointers are wrong",
+		]);
+	});
+
 	// Each case changes something after the Move. The finish must refuse and change nothing.
 	const refusals: Array<{
 		name: string;
@@ -811,6 +940,42 @@ describe("retire_restricted_file_finish", () => {
 			name: "a plugin choice was made",
 			change: async (f, { oldId }) => await insert_choice(f, oldId),
 			message: "plugin choices on the file differ from the approval",
+		},
+		{
+			name: "workspace View was added to the folder",
+			change: async (f, { folderId }) =>
+				void (await f.t.run((ctx) =>
+					ctx.db.insert("access_control_permission_grants", {
+						organizationId: f.db.organizationId,
+						workspaceId: f.db.workspaceId,
+						resourceKind: "file",
+						resourceId: String(folderId),
+						principalKind: "workspace",
+						permission: "content.read",
+						createdAt: Date.now(),
+						updatedAt: Date.now(),
+					}),
+				)),
+			message: "new folder has people",
+		},
+		{
+			name: "a plugin choice was made on the folder",
+			change: async (f, { folderId }) => await insert_choice(f, folderId),
+			message: "new folder has a plugin choice",
+		},
+		{
+			name: "a draft was made in the folder",
+			change: async (f) => {
+				const created = await f.t.mutation(internal.files_nodes.create_private_node_by_path, {
+					organizationId: f.db.organizationId,
+					workspaceId: f.db.workspaceId,
+					userId: f.db.userId,
+					path: "/v/old-private/draft.md",
+					kind: "file",
+				});
+				expect(created._nay).toBeUndefined();
+			},
+			message: "new folder has a draft in it",
 		},
 		{
 			name: "workspace View was added",
