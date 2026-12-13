@@ -71,8 +71,11 @@ That separation enables per-hunk accept/discard, `Accept all` without saving, pa
 Structural state uses:
 
 - `pendingMove` for move or rename intent. Accepting a move can change who can open the item, so
-  the Pending tab row, the Accept all header (when a ready move is in the list) and the diff view's
-  Save show `files_PENDING_MOVE_ACCESS_NOTE` from `src/lib/files.ts`. Stale rows do not.
+  the Pending tab row, the sticky Accept all header (when a ready move is in the list) and the diff
+  view's Save show `files_PENDING_MOVE_ACCESS_NOTE` from `src/lib/files.ts`. Stale rows do not.
+  The note reads `pendingMove` on the doc, not the row kind: a replacement with a move, and a private
+  draft that replaces a saved file, show it too. The diff view shows it as soon as Save can approve
+  the move, also before the editor has loaded the text.
 - `copiedFrom` for copy or replace provenance.
 - `pendingArchive` for delete intent (bash `rm`): accepting moves the node to Trash; moving a folder to Trash includes its whole subtree, computed at accept time. Setting it clears `pendingMove` — a delete supersedes a move. Setting Delete keeps the content branches for Undo. Accept removes the whole proposal without saving its draft text. Discard restores the content branches as a Modified row. `rm --ignore-read-only` also sets `pendingArchive.ignoreReadOnly`; a later plain `rm` replaces it. See "Read-only" below.
 - `createIntent` for a private file or folder. Missing agent write and copy targets stay private until Save. Removing an owned private create discards that private identity and its approved pending work.

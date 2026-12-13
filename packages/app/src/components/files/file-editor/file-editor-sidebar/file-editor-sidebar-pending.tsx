@@ -1090,10 +1090,11 @@ const FileEditorSidebarPendingItem = memo(function FileEditorSidebarPendingItem(
 			.finally(() => setIsBusy(false));
 	});
 
-	// Accepting a move can change who has access and end public links, so say so next to Accept. A stale
-	// row cannot be accepted from here, so it gets no note.
+	// Accepting a move can change who has access and end public links, so say so next to Accept. Read the
+	// move from the doc, not the row kind: a replacement can carry a move too, and a private draft that
+	// replaces a saved file records one. A stale row cannot be accepted from here, so it gets no note.
 	const moveNote =
-		(kind === "move" || kind === "content_and_move") && !isStale ? (
+		pendingUpdate.pendingMove && !isStale ? (
 			<p className={"FileEditorSidebarPending-move-note" satisfies FileEditorSidebarPending_ClassNames}>
 				{files_PENDING_MOVE_ACCESS_NOTE}
 			</p>
@@ -1724,7 +1725,8 @@ export type FileEditorSidebarPending_ClassNames =
 	| "FileEditorSidebarPending-item-caption"
 	| "FileEditorSidebarPending-item-path-text-added"
 	| "FileEditorSidebarPending-item-path-text-deleted"
-	| "FileEditorSidebarPending-move-note";
+	| "FileEditorSidebarPending-move-note"
+	| "FileEditorSidebarPending-header-move-note";
 
 export type FileEditorSidebarPending_Props = {
 	/**
@@ -2325,15 +2327,16 @@ export const FileEditorSidebarPending = memo(function FileEditorSidebarPending(p
 							Discard all
 						</MyButton>
 					</div>
+					{/* Keep the note in the sticky header, so it stays next to Accept all while the list scrolls.
+					    Accept all skips stale rows, so only a move it would really approve shows the note. */}
+					{rows.some((row) => row.pendingUpdate.pendingMove && !row.isStale) ? (
+						<p className={"FileEditorSidebarPending-header-move-note" satisfies FileEditorSidebarPending_ClassNames}>
+							{files_PENDING_MOVE_ACCESS_NOTE}
+						</p>
+					) : null}
 				</div>
 				{pendingUpdatesStatus !== "Exhausted" || requestsStatus !== "Exhausted" ? (
 					<p>Actions apply to the changes shown below.</p>
-				) : null}
-				{/* Accept all skips stale rows, so only a move it would really approve shows the note. */}
-				{rows.some((row) => (row.kind === "move" || row.kind === "content_and_move") && !row.isStale) ? (
-					<p className={"FileEditorSidebarPending-move-note" satisfies FileEditorSidebarPending_ClassNames}>
-						{files_PENDING_MOVE_ACCESS_NOTE}
-					</p>
 				) : null}
 				{requests.some((request) => request.status === "queued" || request.status === "running") ? (
 					<p>Trash requests already in progress keep running. Use Stop or Discard on their row.</p>

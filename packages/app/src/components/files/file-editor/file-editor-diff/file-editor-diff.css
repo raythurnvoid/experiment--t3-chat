@@ -41,6 +41,11 @@
 
 		font-size: 0.9375rem;
 		color: var(--color-fg-08);
+
+		/* With no status text above, the note is the first line, so keep it below the floating Pending bar. */
+		.FileEditorDiff-stale:empty + & {
+			padding-top: var(--FileEditorDiff-status-top-padding);
+		}
 	}
 	.FileEditorDiff-saved-draft {
 		padding: 8px 16px;

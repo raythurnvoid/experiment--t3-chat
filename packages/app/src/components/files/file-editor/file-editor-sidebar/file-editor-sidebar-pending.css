@@ -66,6 +66,16 @@
 		height: 20px;
 	}
 
+	/* Take a whole line in the wrapping header, under the source picker and the buttons. */
+	.FileEditorSidebarPending-header-move-note {
+		flex-basis: 100%;
+
+		margin: 0;
+
+		font-size: 0.9375rem;
+		color: var(--color-fg-08);
+	}
+
 	.FileEditorSidebarPending-list {
 		display: flex;
 		flex-direction: column;

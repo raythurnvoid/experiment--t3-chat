@@ -864,6 +864,11 @@ type FileEditorDiffInner_Props = FileEditorDiff_Props & {
 	 * keeps a move or delete on the doc, and the toast for a proposal that is over says so.
 	 */
 	pendingUpdate: Pick<app_convex_Doc<"files_pending_updates">, "pendingMove" | "pendingArchive"> | null;
+	/**
+	 * Whether the file has a pending move, even when its doc has no text yet. Save approves the move
+	 * together with the text.
+	 */
+	hasPendingMove: boolean;
 	isDiscardingStaleProposal: boolean;
 	onRetryPreparation: (afterRestore?: boolean) => void;
 	onSave: (args: {
@@ -900,6 +905,7 @@ const FileEditorDiffInner = memo(function FileEditorDiffInner(props: FileEditorD
 		preparationError,
 		preparedRestoreUpdate,
 		pendingUpdate,
+		hasPendingMove,
 		isDiscardingStaleProposal,
 		topSafeArea,
 		onRetryPreparation,
@@ -2475,7 +2481,7 @@ const FileEditorDiffInner = memo(function FileEditorDiffInner(props: FileEditorD
 								: null}
 				</p>
 				{/* Save on a saved file approves its pending move too, so say what a move can change first. */}
-				{target.kind === "saved" && pendingUpdate?.pendingMove ? (
+				{target.kind === "saved" && hasPendingMove ? (
 					<p className={"FileEditorDiff-move-note" satisfies FileEditorDiff_ClassNames}>
 						{files_PENDING_MOVE_ACCESS_NOTE}
 					</p>
@@ -2577,6 +2583,13 @@ export const FileEditorDiff = memo(function FileEditorDiff(props: FileEditorDiff
 			pendingUpdateResult.target.id !== target.id)
 			? null
 			: pendingUpdateResult;
+	// Read the move apart from the text above. A move-only doc loads no text, but typing here can save the
+	// text and the move together before the draft query catches up. So the move note must show already.
+	const hasPendingMove =
+		pendingUpdateResult != null &&
+		pendingUpdateResult.target.kind === target.kind &&
+		pendingUpdateResult.target.id === target.id &&
+		pendingUpdateResult.pendingMove != null;
 	// The saved sequence only matters for Sync against the live Yjs document, which a file with
 	// collaboration off does not have.
 	const pendingUpdateLastSequenceSaved = useQuery(
@@ -3421,6 +3434,7 @@ export const FileEditorDiff = memo(function FileEditorDiff(props: FileEditorDiff
 			preparationError={preparationError}
 			preparedRestoreUpdate={preparedRestoreUpdate}
 			pendingUpdate={pendingUpdate}
+			hasPendingMove={hasPendingMove}
 			isDiscardingStaleProposal={isDiscardingStaleProposal}
 			onRetryPreparation={handleRetryPreparation}
 			onSave={handleSave}

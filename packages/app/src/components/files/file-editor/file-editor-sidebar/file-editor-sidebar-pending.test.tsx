@@ -2590,12 +2590,14 @@ describe("FileEditorSidebarPending", () => {
 		expect(container.querySelector(".FileEditorSidebarPending-item-caption")?.textContent).toBe("Moved");
 		expect(container.querySelector("details")).toBeNull();
 		expect(screen.getByText("Accept")).toBeTruthy();
-		// Accepting a move can change who can open the file, so the row and the Accept all header warn first.
-		const notes = Array.from(container.querySelectorAll(".FileEditorSidebarPending-move-note"));
-		expect(notes.map((note) => note.textContent)).toEqual([
-			expect.stringContaining("Changing folders can change access"),
-			expect.stringContaining("Changing folders can change access"),
-		]);
+		// Accepting a move can change who can open the file, so the row and the sticky Accept all header warn first.
+		expect(
+			container.querySelector(".FileEditorSidebarPending-header .FileEditorSidebarPending-header-move-note")
+				?.textContent,
+		).toContain("Changing folders can change access");
+		expect(container.querySelector("li .FileEditorSidebarPending-move-note")?.textContent).toContain(
+			"Changing folders can change access",
+		);
 	});
 
 	test("move row into a folder the user can no longer read names no destination and keeps Accept off", () => {
@@ -2846,6 +2848,54 @@ describe("FileEditorSidebarPending", () => {
 			expect(mutationMock).not.toHaveBeenCalled();
 		},
 	);
+	test.each([
+		{
+			name: "a replacement that also moves the file",
+			moves: true,
+			update: {
+				pendingReplacement: { assetId: "asset_staged", size: 3, contentType: "image/png", baseAssetId: "asset_base" },
+				pendingMove: { destParentId: "node_docs", destName: "target.md", fromPath: "/target.md" },
+			},
+		},
+		{
+			name: "a replacement alone",
+			moves: false,
+			update: {
+				pendingReplacement: { assetId: "asset_staged", size: 3, contentType: "image/png", baseAssetId: "asset_base" },
+			},
+		},
+		{
+			name: "a private draft that replaces a saved file",
+			moves: true,
+			update: {
+				privatePath: "/docs/target.md",
+				privateKind: "stored" as const,
+				pendingMove: {
+					destParentId: "node_docs",
+					destName: "target.md",
+					fromPath: "/new.md",
+					replacesNodeId: "node_a",
+				},
+			},
+		},
+	])("$name warns about access only when it moves (moves $moves)", ({ moves, update }) => {
+		useQueryMock.mockReturnValue([makePendingUpdate({ id: "pu_replacement", fileNodeId: "node_r", ...update })]);
+		treeNodesMock.mockReturnValue([
+			makeNode({ id: "node_r", path: "/target.md" }),
+			makeNode({ id: "node_a", path: "/docs/target.md" }),
+			makeNode({ id: "node_docs", path: "/docs", kind: "folder" }),
+		]);
+
+		const { container } = render(<FileEditorSidebarPending />);
+
+		// Accept saves the move with the replacement in one step, so a move needs the note on both.
+		expect(container.querySelector("li") !== null).toBe(true);
+		expect(container.querySelector("li .FileEditorSidebarPending-move-note") !== null).toBe(moves);
+		expect(
+			container.querySelector(".FileEditorSidebarPending-header .FileEditorSidebarPending-header-move-note") !== null,
+		).toBe(moves);
+	});
+
 	test("plain edit rows show the Modified caption without the green path", () => {
 		useQueryMock.mockReturnValue([
 			makePendingUpdate({ id: "pu_edit", fileNodeId: "node_a", staged: "s", unstaged: "u" }),

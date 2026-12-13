@@ -1851,6 +1851,53 @@ describe("FileEditorDiff draft versions", () => {
 			vi.useRealTimers();
 		}
 	});
+
+	test("a move-only doc shows the move note while typing makes a combined Save possible", async () => {
+		vi.useFakeTimers();
+		try {
+			vi.mocked(files_fetch_file_yjs_state_and_text).mockResolvedValue({
+				text: Result({ _yay: "base\n" }),
+				yjsDoc: files_yjs_doc_create_plain_text_from_text({ text: "base\n" }),
+				yjsSequence: 0,
+				textKind: "plain_text",
+				yjsLastSequenceId: "sequence_live" as app_convex_Id<"files_yjs_docs_last_sequences">,
+				pendingContentVersion: 1,
+			});
+			// The query holds the move-only doc the whole time, as if the draft write had not come back yet.
+			const moveOnly = {
+				_id: PENDING_UPDATE_ID,
+				_creationTime: 1,
+				target: { kind: "saved", id: NODE_ID },
+				revision: 1,
+				updatedAt: 1,
+				pendingMove: { destParent: { kind: "root" }, destName: "moved.txt", fromPath: "/old.txt" },
+			} as unknown as app_convex_Doc<"files_pending_updates">;
+			useStableQueryMock.mockReturnValue(moveOnly);
+			convexMutationMock.mockResolvedValue({ _yay: { operationBatchId: "batch_1" } });
+			convexActionMock.mockImplementation(async () => ({
+				_yay: { pendingUpdate: { ...nonCollabPendingUpdate, revision: 2 }, currentYjsLastSequenceId: "sequence_live" },
+			}));
+			renderNonCollabProposalReview({
+				committedAssetId: "asset_1",
+				nonCollaborative: false,
+				yjsLastSequenceId: "sequence_live",
+				pendingUpdateId: null,
+			});
+			await flushNonCollabProposalMount();
+
+			await typeIntoModifiedPane("draft\n");
+
+			// Accept all and save would now approve the text and the move together, so the note must already show.
+			expect(
+				(screen.getByRole("button", { name: "Accept all pending changes and save" }) as HTMLButtonElement).disabled,
+			).toBe(false);
+			expect(document.querySelector(".FileEditorDiff-move-note")?.textContent).toContain(
+				"Changing folders can change access",
+			);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 });
 
 describe("FileEditorDiff after a collaboration change", () => {
@@ -2828,6 +2875,34 @@ describe("FileEditorDiff with collaboration off", () => {
 		expect(toast.success).toHaveBeenCalledWith("Proposal discarded");
 	});
 
+	test.each([true, false])(
+		"a ready edit shows the move note before an enabled Save only when it moves (moves %s)",
+		async (moves) => {
+			useStableQueryMock.mockReturnValue({
+				...nonCollabPendingUpdate,
+				...(moves
+					? { pendingMove: { destParent: { kind: "root" }, destName: "moved.txt", fromPath: "/old.txt" } }
+					: {}),
+			} as unknown as app_convex_Doc<"files_pending_updates">);
+			resolveStatePages({ base: "alpha\n", staged: "alpha\nstaged\n", unstaged: "alpha\nstaged\n" });
+			mockSaveDocQuery({ pendingUpdateRevision: null, nextDoc: null });
+			renderNonCollabProposalReview({ committedAssetId: "asset_1" });
+			await flushNonCollabProposalMount();
+
+			// Save also accepts the move, which can change who can open the file, so the note shows before it.
+			const saveButton = screen.getByRole("button", { name: "Save staged changes" }) as HTMLButtonElement;
+			expect(saveButton.disabled).toBe(false);
+			expect(document.querySelector(".FileEditorDiff-move-note") !== null).toBe(moves);
+
+			fireEvent.click(saveButton);
+			await act(async () => {});
+			expect(convexActionMock.mock.calls[1]?.[1]).toMatchObject({
+				pendingUpdateId: PENDING_UPDATE_ID,
+				reviewedRevision: 2,
+			});
+		},
+	);
+
 	test("a stale Discard on a doc that also moves the file says the move stays", async () => {
 		useStableQueryMock.mockReturnValue({
 			...nonCollabPendingUpdate,
@@ -2837,8 +2912,6 @@ describe("FileEditorDiff with collaboration off", () => {
 		convexMutationMock.mockResolvedValue({ _yay: null });
 		renderNonCollabProposalReview({ committedAssetId: "asset_2" });
 		await flushNonCollabProposalMount();
-		// Save also accepts the move, which can change who can open the file, so the view warns first.
-		expect(screen.getByText(/Changing folders can change access/)).toBeTruthy();
 
 		fireEvent.click(screen.getByRole("button", { name: "Discard proposal" }));
 		await act(async () => {});

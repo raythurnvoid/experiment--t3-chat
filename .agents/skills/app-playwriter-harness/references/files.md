@@ -724,8 +724,8 @@ Use this when changing tree focus, context menus, selection, or route sync.
   backend: `convex run --env-file .env.self-hosted.local files_pending_updates:upsert_file_pending_move_in_db`
   with `organizationId`, `workspaceId`, `userId`, `target: { kind: "saved", id }`,
   `destParent: { kind: "saved", id }` and `destName`. The Pending tab shows the note on the header
-  and the row. Review (`view=diff_editor`) shows it only after you also type a text draft there,
-  because Save approves the move only together with text. Clean up with `Discard all`.
+  and the row. Review (`view=diff_editor`) shows it next to the Save button. Clean up with
+  `Discard all`.
 - Use a new QA folder with a source file and two destination folders. Scope duplicate row actions
   to the Files tree or folder table. Open `More actions for <name>` and choose the exact `Copy` or
   `Cut` item; `Copy path`, `Copy link`, and `Copy node id` are separate actions.
