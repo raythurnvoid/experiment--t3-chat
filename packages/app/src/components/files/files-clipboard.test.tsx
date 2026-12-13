@@ -426,6 +426,24 @@ describe("FilesClipboardProvider", () => {
 		expect(intakeSaveMock).toHaveBeenCalledOnce();
 	});
 
+	test("Move refuses a Cut that changed while the box was open", async () => {
+		render(<TestClipboard />);
+		await act(async () => {});
+		fireEvent.click(screen.getByRole("button", { name: "Cut sources" }));
+		press_key({ target: screen.getByRole("group", { name: "File navigation" }), key: "v" });
+		const moveDialog = screen.getByRole("dialog", { name: "Move items?" });
+
+		// Another Cut, for example from a keyboard shortcut, replaces the selection the box asked about.
+		fireEvent.click(screen.getByRole("button", { name: "Cut many sources" }));
+		fireEvent.click(within(moveDialog).getByRole("button", { name: "Move" }));
+
+		await waitFor(() =>
+			expect(toastErrorMock).toHaveBeenCalledWith("The cut items changed. Cut them again, then paste."),
+		);
+		expect(intakeSaveMock).not.toHaveBeenCalled();
+		expect(mutationMock).not.toHaveBeenCalled();
+	});
+
 	test("Copy and Paste does not ask", async () => {
 		render(<TestClipboard />);
 		await act(async () => {});

@@ -1786,6 +1786,8 @@ describe("FileEditorSidebarPending", () => {
 			(element) => element.textContent,
 		);
 		expect(paths).toEqual(["zebra/notes.md", "alpha/intro.md"]);
+		// Text drafts move nothing, so no move note shows.
+		expect(container.querySelector(".FileEditorSidebarPending-move-note")).toBeNull();
 	});
 
 	test("shows a short message on a row too deep to load, and keeps the other rows working", () => {
@@ -2588,10 +2590,12 @@ describe("FileEditorSidebarPending", () => {
 		expect(container.querySelector(".FileEditorSidebarPending-item-caption")?.textContent).toBe("Moved");
 		expect(container.querySelector("details")).toBeNull();
 		expect(screen.getByText("Accept")).toBeTruthy();
-		// Accepting a move can change who can open the file, so the row warns first.
-		expect(container.querySelector(".FileEditorSidebarPending-move-note")?.textContent).toContain(
-			"Changing folders can change access",
-		);
+		// Accepting a move can change who can open the file, so the row and the Accept all header warn first.
+		const notes = Array.from(container.querySelectorAll(".FileEditorSidebarPending-move-note"));
+		expect(notes.map((note) => note.textContent)).toEqual([
+			expect.stringContaining("Changing folders can change access"),
+			expect.stringContaining("Changing folders can change access"),
+		]);
 	});
 
 	test("move row into a folder the user can no longer read names no destination and keeps Accept off", () => {

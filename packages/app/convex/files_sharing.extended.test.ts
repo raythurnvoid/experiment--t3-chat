@@ -9,7 +9,7 @@ import {
 	test_run_with_flush,
 	test_spy_handler,
 } from "./setup.test.ts";
-import { get_node_share_state } from "./files_sharing.ts";
+import { get_node_share_state, restrict_node, set_node_workspace_view } from "./files_sharing.ts";
 import { files_metadata_db_write_entries } from "./files_metadata_db.ts";
 import { expect_under_convex_limits, transaction_cost } from "./files_pending_overlay_limits.setup.test.ts";
 import { access_control_ADDED_PEOPLE_LEVEL_MESSAGE } from "../shared/access-control.ts";
@@ -1373,6 +1373,47 @@ test("a file cannot start its own restriction or workspace view, and the refusal
 		nodeId: fileId,
 	});
 	expect(refused._nay?.message).toBe("Permission denied");
+});
+
+test("the file refusals cost the same with 300 sibling files as with none, and schedule nothing", async () => {
+	const f = await fixture();
+	await seed_folder(f, "/v");
+	const fileId = await file_at(f, "/v/x.md");
+
+	const costs: Array<ReturnType<typeof transaction_cost>> = [];
+	for (const registered of [restrict_node, set_node_workspace_view]) {
+		test_spy_handler(registered, async (handler, ctx, args) => {
+			const before = await ctx.meta.getTransactionMetrics();
+			const result = await handler(ctx, args);
+			costs.push(transaction_cost(before, await ctx.meta.getTransactionMetrics()));
+			return result;
+		});
+	}
+	const refuse_both = async () => {
+		expect((await restrict_as_owner(f, fileId))._nay?.message).toBe(FILE_RESTRICT_REFUSAL);
+		expect((await set_workspace_view(f, fileId, true))._nay?.message).toBe(FILE_VIEW_REFUSAL);
+	};
+
+	await refuse_both();
+	await f.t.run(async (ctx) => {
+		const { _id, _creationTime, ...file } = (await ctx.db.get("files_nodes", fileId))!;
+		for (let i = 0; i < 300; i++) {
+			await ctx.db.insert("files_nodes", {
+				...file,
+				name: `s${i}.md`,
+				path: `/v/s${i}.md`,
+				treePath: `/v/s${i}.md`,
+			});
+		}
+	});
+	await refuse_both();
+
+	const [restrictSmall, viewSmall, restrictBig, viewBig] = costs;
+	expect(restrictBig!.documentsRead).toBe(restrictSmall!.documentsRead);
+	expect(viewBig!.documentsRead).toBe(viewSmall!.documentsRead);
+	expect(restrictBig!.databaseQueries).toBe(restrictSmall!.databaseQueries);
+	expect(viewBig!.databaseQueries).toBe(viewSmall!.databaseQueries);
+	expect(costs.map((cost) => cost.functionsScheduled)).toEqual([0, 0, 0, 0]);
 });
 
 test("an old private file can turn workspace view off and drop its restriction, but cannot get either back", async () => {
