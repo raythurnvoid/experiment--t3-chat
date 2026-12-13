@@ -812,6 +812,8 @@ type FilesMoveConfirmModal_Props = {
 const FilesMoveConfirmModal = memo(function FilesMoveConfirmModal(props: FilesMoveConfirmModal_Props) {
 	const { open, onCancel, onConfirm } = props;
 
+	const popoverRef = useRef<HTMLDivElement>(null);
+
 	return (
 		<MyModal
 			open={open}
@@ -819,7 +821,15 @@ const FilesMoveConfirmModal = memo(function FilesMoveConfirmModal(props: FilesMo
 				if (!nextOpen) onCancel();
 			}}
 		>
-			<MyModalPopover className={"FilesMoveConfirmModal" satisfies FilesMoveConfirmModal_ClassNames} unmountOnHide>
+			{/* Focus the box itself, not a button. A path rename opens it from the Enter key, and that same key
+			    press would otherwise click the focused button (Cancel) at once. */}
+			<MyModalPopover
+				ref={popoverRef}
+				className={"FilesMoveConfirmModal" satisfies FilesMoveConfirmModal_ClassNames}
+				tabIndex={-1}
+				initialFocus={popoverRef}
+				unmountOnHide
+			>
 				<MyModalHeader>
 					<MyModalHeading>Move items?</MyModalHeading>
 					<MyModalDescription>Moving changes the path.</MyModalDescription>

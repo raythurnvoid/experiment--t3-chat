@@ -868,7 +868,8 @@ and `find` also keep raw name order.
   invitations and a file's own restriction stay, that other people may gain or lose access, and that
   public links end. Nothing starts before Move. Cancel or Escape keeps the Cut. While the box is
   open, `isPasting` is true, so a second Paste or drag waits. A double click on Move starts one
-  move. Copy never asks. Before it starts, Move checks again that the membership, the busy state
+  move. Copy never asks. Focus starts on the box, not on a button: a path rename opens it from the
+  Enter key, and that same key press would click a focused button. Before it starts, Move checks again that the membership, the busy state
   and, for a Cut, the clipboard are the same; a changed Cut says "The cut items changed. Cut them
   again, then paste." A path rename runs its checks again with the current tree. Decided 2026-12-13
   (sharing release 1).

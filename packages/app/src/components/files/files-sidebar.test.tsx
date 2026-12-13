@@ -589,6 +589,8 @@ describe("FilesSidebar", () => {
 
 		const moveDialog = await view.findByRole("dialog", { name: "Move items?" });
 		expect(createNode).not.toHaveBeenCalled();
+		// The same Enter press would click a focused button, so focus must start on the box itself.
+		await waitFor(() => expect(document.activeElement).toBe(moveDialog));
 		fireEvent.click(within(moveDialog).getByRole("button", { name: "Move" }));
 		await waitFor(() =>
 			expect(createNode).toHaveBeenCalledWith(app_convex_api.files_nodes.rename_node, {
