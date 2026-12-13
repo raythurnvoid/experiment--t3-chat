@@ -712,6 +712,20 @@ Use this when changing tree focus, context menus, selection, or route sync.
 
 ### File Cut, Copy, And Paste
 
+- Every move (drag, Paste after Cut, rename to a path with `/`) opens the "Move items?" dialog.
+  Click `Move` (exact name) or `Cancel` inside `getByRole("dialog", { name: "Move items?" })`.
+  Playwright `dragTo` between two Files tree rows opens it. For a path rename, press the real Enter
+  key (`page.keyboard.press`), not only a `keydown` event: the bug where the same key press clicked
+  Cancel showed only with the real key. To choose a row-menu item with the keyboard, focus the
+  `More actions for <name>` button, press Enter, then ArrowDown until the item has
+  `data-active-item`. A `menuitem.focus()` does nothing: the menu reads keys only on its own focus
+  owner.
+- To see the pending-move access note without the agent, seed a move draft on the self-hosted
+  backend: `convex run --env-file .env.self-hosted.local files_pending_updates:upsert_file_pending_move_in_db`
+  with `organizationId`, `workspaceId`, `userId`, `target: { kind: "saved", id }`,
+  `destParent: { kind: "saved", id }` and `destName`. The Pending tab shows the note on the header
+  and the row. Review (`view=diff_editor`) shows it only after you also type a text draft there,
+  because Save approves the move only together with text. Clean up with `Discard all`.
 - Use a new QA folder with a source file and two destination folders. Scope duplicate row actions
   to the Files tree or folder table. Open `More actions for <name>` and choose the exact `Copy` or
   `Cut` item; `Copy path`, `Copy link`, and `Copy node id` are separate actions.
