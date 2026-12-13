@@ -22,6 +22,11 @@ Membership says where you are. Access control says what you may do there.
   2. **Role** — one `access_control_role_assignments` doc per `(organizationId, workspaceId, userId)`.
   3. **Direct grant** — an `access_control_permission_grants` doc for file sharing, private plugin
      scopes, or an exact plugin setup/management list.
+- **One rule for every caller.** Each Files rule (restore, Trash, access, moves, limits) is defined
+  once and works the same for people in the app, the public API, plugins, service accounts and the
+  agent. A caller's own permissions may differ: a plugin reaches only what it was given. The rule
+  itself has no exception for one kind of caller. So a rule stays easy to explain and to test once.
+  User decision, 2026-12-13.
 - Grants are allow-only. There are no deny grants.
 - Read-only is separate from ACL. Check the request's subject first, then the node's local flag.
   Owners do not bypass it. Explicit machine force needs the current Manage Read-only grant and
