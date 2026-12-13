@@ -586,9 +586,10 @@ describe("FilesSidebar", () => {
 		const input = await view.findByRole("textbox", { name: "Rename bravo" });
 		fireEvent.change(input, { target: { value: "delta/bravo" } });
 		fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+		// Compare the count: printing the calls fails on the Convex function reference.
+		expect(createNode.mock.calls.length, "the rename moves nothing before the answer").toBe(0);
 
 		const moveDialog = await view.findByRole("dialog", { name: "Move items?" });
-		expect(createNode).not.toHaveBeenCalled();
 		// The same Enter press would click a focused button, so focus must start on the box itself.
 		await waitFor(() => expect(document.activeElement).toBe(moveDialog));
 		fireEvent.click(within(moveDialog).getByRole("button", { name: "Move" }));
@@ -600,6 +601,40 @@ describe("FilesSidebar", () => {
 				path: "delta/bravo",
 			}),
 		);
+	});
+
+	test("a confirmed path rename stops with a message when the item moved while the box was open", async () => {
+		const infoToast = vi.spyOn(toast, "info").mockReturnValue("info");
+		const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory() });
+		const view = render(<CreateSidebar router={router} selectedNodeId="alpha" />);
+		await view.findByRole("treeitem", { name: "bravo" });
+		fireEvent.click(view.getByRole("button", { name: "More actions for bravo" }));
+		fireEvent.click(await view.findByRole("menuitem", { name: "Rename" }));
+		const input = await view.findByRole("textbox", { name: "Rename bravo" });
+		fireEvent.change(input, { target: { value: "delta/bravo" } });
+		fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+		const moveDialog = await view.findByRole("dialog", { name: "Move items?" });
+
+		act(() => {
+			treeState.nodes = treeState.nodes.map((node) =>
+				node._id === "bravo"
+					? {
+							...node,
+							parentId: "alpha" as app_convex_Id<"files_nodes">,
+							path: "/alpha/bravo",
+							treePath: "/alpha/bravo/",
+							pathDepth: 2,
+						}
+					: node,
+			);
+			for (const listener of treeState.listeners) listener();
+		});
+		fireEvent.click(within(moveDialog).getByRole("button", { name: "Move" }));
+
+		await waitFor(() =>
+			expect(infoToast).toHaveBeenCalledWith("Rename canceled. bravo changed while the box was open. Rename it again."),
+		);
+		expect(createNode.mock.calls.length).toBe(0);
 	});
 
 	test("child row actions follow live parent write access", async () => {
@@ -851,8 +886,9 @@ describe("FilesSidebar", () => {
 		fireEvent.keyDown(delta, { key: "v", code: "KeyV", ctrlKey: true });
 		fireEvent.keyUp(delta, { key: "v", code: "KeyV", ctrlKey: true });
 		if (mode === "Cut") {
+			await act(async () => {});
+			expect(createNode.mock.calls.length, "a Cut Paste moves nothing before the answer").toBe(0);
 			const moveDialog = await view.findByRole("dialog", { name: "Move items?" });
-			expect(createNode).not.toHaveBeenCalled();
 			fireEvent.click(within(moveDialog).getByRole("button", { name: "Move" }));
 			await waitFor(() => expect(view.queryByRole("dialog")).toBeNull());
 		}

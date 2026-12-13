@@ -403,6 +403,9 @@ describe("FilesClipboardProvider", () => {
 		const moveDialog = () => screen.queryByRole("dialog", { name: "Move items?" });
 
 		fireEvent.click(screen.getByRole("button", { name: "Drag many sources" }));
+		await act(async () => {});
+		expect(intakeSaveMock, "the drop saves nothing before the answer").not.toHaveBeenCalled();
+		expect(mutationMock).not.toHaveBeenCalled();
 		expect(moveDialog()?.textContent).toContain("Moving a file to another folder ends its public link.");
 		expect(screen.getByLabelText("Paste busy").textContent, "a second Paste waits for the answer").toBe("true");
 		fireEvent.click(within(moveDialog()!).getByRole("button", { name: "Cancel" }));
@@ -433,8 +436,10 @@ describe("FilesClipboardProvider", () => {
 		press_key({ target: screen.getByRole("group", { name: "File navigation" }), key: "v" });
 		const moveDialog = screen.getByRole("dialog", { name: "Move items?" });
 
-		// Another Cut, for example from a keyboard shortcut, replaces the selection the box asked about.
-		fireEvent.click(screen.getByRole("button", { name: "Cut many sources" }));
+		// Another Cut from the keyboard replaces the selection the box asked about. Use a key press, not a
+		// click: a click outside the box closes it as Cancel.
+		press_key({ target: screen.getByRole("group", { name: "File navigation" }), key: "x" });
+		expect(screen.getByLabelText("Clipboard sources").textContent).toBe(SOURCE_ID);
 		fireEvent.click(within(moveDialog).getByRole("button", { name: "Move" }));
 
 		await waitFor(() =>

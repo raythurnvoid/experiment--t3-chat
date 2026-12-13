@@ -6128,14 +6128,15 @@ export const FilesSidebar = memo(function FilesSidebar(props: FilesSidebar_Props
 		(
 			renamedItem: FilesSidebarTreeItem_Instance,
 			value: string,
-			/** The folder and workspace the person saw when they confirmed the move. */
-			confirmedMove: { parentId: string; membershipId: string } | null,
+			/** The name, folder and workspace the person saw when they confirmed the move. */
+			confirmedMove: { name: string; parentId: string; membershipId: string } | null,
 		) => {
 			const trimmedValue = value.trim();
 			const itemId = renamedItem.getId();
 			// The box can stay open while the tree changes. Read the item again, and stop if it is gone or
 			// is no longer where the person saw it.
 			if (confirmedMove && (membershipId !== confirmedMove.membershipId || !treeItems?.itemById.has(itemId))) {
+				toast.info(`Rename canceled. ${confirmedMove.name} changed while the box was open. Rename it again.`);
 				return;
 			}
 			const item = confirmedMove ? renamedItem.getTree().getItemInstance(itemId) : renamedItem;
@@ -6146,6 +6147,7 @@ export const FilesSidebar = memo(function FilesSidebar(props: FilesSidebar_Props
 				return;
 			}
 			if (confirmedMove && itemData.parentId !== confirmedMove.parentId) {
+				toast.info(`Rename canceled. ${confirmedMove.name} changed while the box was open. Rename it again.`);
 				return;
 			}
 			// Permission can change while rename mode is open, so recheck before starting the mutation.
@@ -6157,6 +6159,9 @@ export const FilesSidebar = memo(function FilesSidebar(props: FilesSidebar_Props
 					canWriteRoot: canWriteParentId(files_ROOT_ID),
 				})
 			) {
+				if (confirmedMove) {
+					toast.info(`Rename canceled. You can no longer edit ${confirmedMove.name}.`);
+				}
 				return;
 			}
 
@@ -6257,7 +6262,7 @@ export const FilesSidebar = memo(function FilesSidebar(props: FilesSidebar_Props
 			// A path moves the item to another folder, so it asks first. The answer runs this again, and the
 			// checks above stop it when the item, its folder or the workspace changed meanwhile.
 			if (normalizedName.includes("/") && !confirmedMove) {
-				const seenMove = { parentId: itemData.parentId, membershipId };
+				const seenMove = { name: itemData.name, parentId: itemData.parentId, membershipId };
 				confirmMove(() => renameItem(item, value, seenMove));
 				return;
 			}
