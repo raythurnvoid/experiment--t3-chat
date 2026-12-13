@@ -59,8 +59,11 @@ export { test_convex };
 /**
  * Restrict a file the way `restrict_node` did before only folders could be restricted. The app has a
  * few such old private files, and they keep working until the owner recreates them. Tests of those
- * files seed them with this. It runs the same writes as the old door, through the same write wrappers,
- * and answers like the door did.
+ * files seed them with this. It makes the same scope write and grants as the old door, through the
+ * same write wrappers, and answers like the door did.
+ *
+ * It does not check the grants the file already has. Use it only when the caller is not on the file's
+ * list yet, or the caller gets a second copy of each grant.
  *
  * Pass `workspaceView` to also turn on "Everyone in this workspace can view", like the old
  * `set_node_workspace_view` on a file.

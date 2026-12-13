@@ -1345,18 +1345,45 @@ test("a file cannot start its own restriction or workspace view, and the refusal
 	const f = await fixture();
 	await seed_folder(f, "/v");
 	const fileId = await file_at(f, "/v/x.md");
-
-	expect((await restrict_as_owner(f, fileId))._nay?.message).toBe(FILE_RESTRICT_REFUSAL);
-	expect((await set_workspace_view(f, fileId, true))._nay?.message).toBe(FILE_VIEW_REFUSAL);
-	expect((await get_node(f, fileId)).restrictedScopeNodeId).toBeNull();
-	expect(
-		await f.t.run((ctx) =>
-			ctx.db
+	expect((await share_with(f, fileId, "read"))._nay).toBeUndefined();
+	await link_on(f, fileId);
+	const file_state = () =>
+		f.t.run(async (ctx) => ({
+			node: await ctx.db.get("files_nodes", fileId),
+			grants: await ctx.db
 				.query("access_control_permission_grants")
 				.filter((q) => q.eq(q.field("resourceId"), fileId))
 				.collect(),
-		),
-	).toEqual([]);
+			links: await ctx.db
+				.query("files_share_links")
+				.filter((q) => q.eq(q.field("nodeId"), fileId))
+				.collect(),
+			jobs: (await ctx.db.system.query("_scheduled_functions").collect()).length,
+		}));
+	// A reader tries both doors first. The permission check answers before the file rule.
+	await set_member_permissions(f, ["content.read"]);
+	const before = await file_state();
+	expect(before.grants).not.toEqual([]);
+	expect(before.links).toHaveLength(1);
+	await reset_rate_limits(f.t, [f.memberId]);
+	const memberRestrict = await f.asMember.mutation(api.files_sharing.restrict_node, {
+		membershipId: f.memberMembershipId,
+		nodeId: fileId,
+	});
+	await reset_rate_limits(f.t, [f.memberId]);
+	const memberView = await f.asMember.mutation(api.files_sharing.set_node_workspace_view, {
+		membershipId: f.memberMembershipId,
+		nodeId: fileId,
+		enabled: true,
+	});
+	expect([memberRestrict._nay?.message, memberView._nay?.message]).toEqual(["Permission denied", "Permission denied"]);
+	expect(await file_state()).toEqual(before);
+
+	// A manager gets the file refusals, and the invitation and the link stay as they were.
+	expect((await restrict_as_owner(f, fileId))._nay?.message).toBe(FILE_RESTRICT_REFUSAL);
+	expect(await file_state()).toEqual(before);
+	expect((await set_workspace_view(f, fileId, true))._nay?.message).toBe(FILE_VIEW_REFUSAL);
+	expect(await file_state()).toEqual(before);
 
 	const state = await f.asOwner.query(api.files_sharing.get_node_share_state, {
 		membershipId: f.db.membershipId,
@@ -1364,15 +1391,30 @@ test("a file cannot start its own restriction or workspace view, and the refusal
 	});
 	expect(state?.canManage).toBe(true);
 	expect(state?.canRestrict).toBe(false);
+});
 
-	// The permission check still answers first.
-	await set_member_permissions(f, ["content.read"]);
-	await reset_rate_limits(f.t, [f.memberId]);
-	const refused = await f.asMember.mutation(api.files_sharing.restrict_node, {
-		membershipId: f.memberMembershipId,
-		nodeId: fileId,
-	});
-	expect(refused._nay?.message).toBe("Permission denied");
+test("a file in Trash: Restrict names Trash, View names the file rule, and an old file can still turn View off", async () => {
+	const f = await fixture();
+	await seed_folder(f, "/v");
+	const fileId = await file_at(f, "/v/x.md");
+	const oldId = await test_create_saved_text_file(f.t, { membershipId: f.db.membershipId, path: "/v/old.md" });
+	expect(
+		await test_restrict_old_file(f.asOwner, { membershipId: f.db.membershipId, nodeId: oldId, workspaceView: true }),
+	).toEqual({ _yay: null });
+	await archive_file(f, "/v/x.md");
+	await archive_file(f, "/v/old.md");
+	await f.t.finishAllScheduledFunctions(vi.runAllTimers);
+
+	// Restrict checks Trash before the file rule. View checks the file rule right after "already so",
+	// before it looks at the folder, like the release 1 plan says.
+	expect((await restrict_as_owner(f, fileId))._nay?.message).toBe(
+		"This item is in Trash. Restore it before you change who can open it.",
+	);
+	expect((await set_workspace_view(f, fileId, true))._nay?.message).toBe(FILE_VIEW_REFUSAL);
+
+	expect(await set_workspace_view(f, oldId, false)).toEqual({ _yay: null });
+	expect(await workspace_grants(f, oldId)).toEqual([]);
+	expect((await get_node(f, oldId)).restrictedScopeNodeId).toBe(oldId);
 });
 
 test("the file refusals cost the same with 300 sibling files as with none, and schedule nothing", async () => {

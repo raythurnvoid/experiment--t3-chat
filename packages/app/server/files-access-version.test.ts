@@ -3,7 +3,14 @@ import { Workpool } from "@convex-dev/workpool";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { Id } from "../convex/_generated/dataModel.js";
 import type { MutationCtx } from "../convex/_generated/server.js";
-import { test_convex, test_mocks, test_mocks_fill_db_with, test_restrict_old_file } from "../convex/setup.test.ts";
+import { api } from "../convex/_generated/api.js";
+import {
+	test_convex,
+	test_create_saved_text_file,
+	test_mocks,
+	test_mocks_fill_db_with,
+	test_restrict_old_file,
+} from "../convex/setup.test.ts";
 import { files_access_version_db_get, files_access_version_db_wrap } from "./files-access-version.ts";
 import {
 	channels_notifications_db_ensure_summary,
@@ -288,6 +295,29 @@ describe("Messages authority capture", () => {
 		).toEqual({ _yay: null });
 		expect(await f.t.run((ctx) => channels_notifications_db_get_authority_pins(ctx.db, f.db))).toEqual(before);
 		expect(await f.t.run((ctx) => ctx.db.query("channels_access_jobs").collect())).toMatchObject([{ channelId }]);
+	});
+
+	test("the public Restrict door on a folder queues the comment channel of a file inside", async () => {
+		const t = test_convex();
+		const scope = await t.run((ctx) => test_mocks_fill_db_with.membership(ctx));
+		const asUser = t.withIdentity({ issuer: "https://clerk.test", external_id: scope.userId });
+		const folder = await asUser.mutation(api.files_nodes.create_folder_node, {
+			membershipId: scope.membershipId,
+			parentId: "root",
+			path: "/d",
+		});
+		const fileId = await test_create_saved_text_file(t, { membershipId: scope.membershipId, path: "/d/a.md" });
+		const channelId = await t.run((ctx) => insert_file_channel(ctx, scope, fileId));
+
+		// Go through the real door, so the test fails if the mutation wrapper stops versioning access writes.
+		expect(
+			await asUser.mutation(api.files_sharing.restrict_node, {
+				membershipId: scope.membershipId,
+				nodeId: folder._yay!.nodeId,
+			}),
+		).toEqual({ _yay: null });
+		// The same mutation queues the job. Its worker would delete it later, so read it now.
+		expect(await t.run((ctx) => ctx.db.query("channels_access_jobs").collect())).toMatchObject([{ channelId }]);
 	});
 
 	test("a read share reaches only the file, the person or the workspace it names", async () => {
