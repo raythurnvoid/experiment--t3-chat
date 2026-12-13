@@ -587,17 +587,24 @@
 		}
 	}
 
-	/* The folders Save will also create. `flex-basis: 100%` plus the wrap above puts this text on
-	   its own row under the buttons. A long path breaks instead of widening the row. */
+	/* The rows under the toolbar. The toolbar has a fixed height and hides a second row, so these
+	   lines cannot live inside it. */
+	.FileNodeViewPrivate-notes {
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+
+		padding: 8px 16px;
+		border-bottom: 1px solid var(--color-fg-02);
+	}
+
+	/* The folders Save will also create. A long path breaks instead of widening the row. */
 	.FileNodeViewPrivate-parents {
-		flex-basis: 100%;
 		font-size: 0.8125rem;
 		overflow-wrap: anywhere;
 	}
 
-	/* Its own row under the buttons too, like the parents above. */
 	.FileNodeViewPrivate-move-note {
-		flex-basis: 100%;
 		margin: 0;
 
 		font-size: 0.9375rem;

@@ -77,7 +77,7 @@ Structural state uses:
   the row kind: a replacement with a move, and a private draft that replaces a saved file, show it
   too. Saving a draft also saves its hidden parent folder drafts, so a parent's move counts: each
   `requiredParents` entry of `get_file_pending_target` carries `hasPendingMove`. A private draft shows
-  the note once in its Save and Discard bar, in every view. The diff view of a saved file shows it
+  the note once in the row under the toolbar, in every view. The diff view of a saved file shows it
   whenever the doc has a move, also before the editor has loaded the text. If the draft write of a
   Save brings back a move the screen did not show at the click, Save stops, keeps the text, shows
   the note and waits for a new click.

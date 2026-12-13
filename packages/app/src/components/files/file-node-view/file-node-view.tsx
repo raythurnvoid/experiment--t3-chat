@@ -1733,6 +1733,7 @@ type FileNodeViewPrivate_ClassNames =
 	| "FileNodeViewPrivate-status"
 	| "FileNodeViewPrivate-parents"
 	| "FileNodeViewPrivate-move-note"
+	| "FileNodeViewPrivate-notes"
 	| "FileNodeViewPrivate-body"
 	| "FileNodeViewPrivate-media"
 	| "FileNodeViewPrivate-table"
@@ -1838,6 +1839,23 @@ const FileNodeViewPrivateActions = memo(function FileNodeViewPrivateActions(prop
 			>
 				Discard
 			</MyButton>
+		</div>
+	);
+});
+
+/**
+ * The lines under the toolbar that say what Save of a private draft also does.
+ */
+const FileNodeViewPrivateNotes = memo(function FileNodeViewPrivateNotes(props: { view: FileNodeViewPrivateView }) {
+	const { view } = props;
+	const showMoveNote =
+		view.entry.pendingUpdate.pendingMove != null || view.requiredParents.some((parent) => parent.hasPendingMove);
+
+	if (view.requiredParents.length === 0 && !showMoveNote) return null;
+
+	// Keep these lines out of the toolbar. The toolbar has a fixed height and hides a second row.
+	return (
+		<div className={"FileNodeViewPrivate-notes" satisfies FileNodeViewPrivate_ClassNames}>
 			{view.requiredParents.length > 0 && (
 				<span className={"FileNodeViewPrivate-parents" satisfies FileNodeViewPrivate_ClassNames}>
 					Save also creates: {view.requiredParents.map((parent) => parent.path).join(", ")}
@@ -1845,7 +1863,7 @@ const FileNodeViewPrivateActions = memo(function FileNodeViewPrivateActions(prop
 			)}
 			{/* Every Save of this draft, also from a text editor, saves its parent folders too. So show the
 			    note here once, for the draft's own move or replacement and for a parent folder's. */}
-			{pendingUpdate.pendingMove || view.requiredParents.some((parent) => parent.hasPendingMove) ? (
+			{showMoveNote ? (
 				<p className={"FileNodeViewPrivate-move-note" satisfies FileNodeViewPrivate_ClassNames}>
 					{files_PENDING_MOVE_ACCESS_NOTE}
 				</p>
@@ -7022,6 +7040,12 @@ export const FileNodeView = memo(function FileNodeView(props: FileNodeView_Props
 												)
 											}
 										/>
+										{privateEntry && privateTargetView ? (
+											<FileNodeViewPrivateNotes
+												key={privateSourceKey}
+												view={{ ...privateTargetView, entry: privateEntry }}
+											/>
+										) : null}
 										{topStickyFloatingSlot ? (
 											<FileNodeViewTopStickyFloatingContainer innerScrollbar={topFloatingInnerScrollbar}>
 												{topStickyFloatingSlot}

@@ -2481,8 +2481,8 @@ const FileEditorDiffInner = memo(function FileEditorDiffInner(props: FileEditorD
 								: null}
 				</p>
 				{/* Save on a saved file approves its pending move too, so say what a move can change first. A
-				    private draft shows the same note once in its Save and Discard bar above, which is
-				    there in every view of the draft. */}
+				    private draft shows the same note once in the row under the toolbar, which is there
+				    in every view of the draft. */}
 				{target.kind === "saved" && showMoveNote ? (
 					<p className={"FileEditorDiff-move-note" satisfies FileEditorDiff_ClassNames}>
 						{files_PENDING_MOVE_ACCESS_NOTE}

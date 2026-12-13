@@ -725,8 +725,9 @@ Use this when changing tree focus, context menus, selection, or route sync.
   with `organizationId`, `workspaceId`, `userId`, `target: { kind: "saved", id }`,
   `destParent: { kind: "saved", id }` and `destName`. The Pending tab shows the note on the header
   and the row. Review (`view=diff_editor`) shows it in the status line above the editor
-  (`.FileEditorDiff-move-note`). A private draft shows it once in its Save and Discard bar
-  (`.FileNodeViewPrivate-move-note`) in every view. Clean up with `Discard all`.
+  (`.FileEditorDiff-move-note`). A private draft shows it once in the row under the toolbar
+  (`.FileNodeViewPrivate-notes`, with `.FileNodeViewPrivate-move-note`) in every view. The toolbar
+  has a fixed height and hides a second row, so text that wraps inside it is not visible. Clean up with `Discard all`.
 - Use a new QA folder with a source file and two destination folders. Scope duplicate row actions
   to the Files tree or folder table. Open `More actions for <name>` and choose the exact `Copy` or
   `Cut` item; `Copy path`, `Copy link`, and `Copy node id` are separate actions.
