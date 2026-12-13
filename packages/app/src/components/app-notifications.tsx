@@ -255,7 +255,9 @@ const AppNotificationsMessages = memo(function AppNotificationsMessages(props: A
 					) : (
 						<article key={entry.inboxId} data-inbox-id={entry.inboxId} data-channel-access={entry.state}>
 							<MyButton
-								onClick={() => toast.error(entry.state === "locked" ? "Permission denied" : "Message unavailable")}
+								onClick={() =>
+									toast.error(entry.state === "locked" ? "Permission denied" : "Couldn't open this message. Try again.")
+								}
 							>
 								{entry.state === "locked" ? "No access" : "Unavailable"}
 							</MyButton>
@@ -757,7 +759,7 @@ export const AppNotifications = memo(function AppNotifications() {
 			})
 			.catch((error) => {
 				console.error("[AppNotifications.dismissAll] Failed to dismiss notifications", { error });
-				toast.error("Could not dismiss all notifications. Try again.");
+				toast.error("Couldn't dismiss jobs and invites. Try again.");
 			})
 			.finally(() => setDismissing(false));
 	});
@@ -837,7 +839,7 @@ export const AppNotifications = memo(function AppNotifications() {
 							: messagesStatus === "delayed"
 								? "Counts may be delayed"
 								: messagesStatus === "error"
-									? "Could not load Messages counts"
+									? "Couldn't load unread message counts. Try again."
 									: messagesStatus === "unavailable"
 										? "Messages unavailable"
 										: "Loading Messages counts…"
@@ -888,7 +890,7 @@ export const AppNotifications = memo(function AppNotifications() {
 					{/* Show only problems here. The normal "counts may be delayed" state stays in the bell tooltip. */}
 					{messagesStatus === "error" ? (
 						<div role="alert" className={"AppNotifications-alert" satisfies AppNotifications_ClassNames}>
-							<p>Could not load Messages counts.</p>
+							<p>Couldn't load unread message counts. Try again.</p>
 							<MyButton variant="secondary" onClick={retrySummary}>
 								Retry
 							</MyButton>
@@ -896,7 +898,7 @@ export const AppNotifications = memo(function AppNotifications() {
 					) : null}
 					{inbox instanceof Error ? (
 						<div role="alert" className={"AppNotifications-alert" satisfies AppNotifications_ClassNames}>
-							<p>Could not load Messages.</p>
+							<p>Couldn't load your message activity. Try again.</p>
 						</div>
 					) : null}
 					{loadedMembershipId !== membershipId || notifications === undefined || organizationList === undefined ? (

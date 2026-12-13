@@ -90,7 +90,7 @@ export const ChannelsUpload = memo(function ChannelsUpload(props: {
 				uploadId: upload.uploadId,
 				download: true,
 			});
-			if (signed._nay) throw new Error(signed._nay.message);
+			if (signed._nay) return setError(signed._nay.message);
 			const anchor = document.createElement("a");
 			anchor.href = signed._yay.url;
 			anchor.download = upload.name;
@@ -98,8 +98,8 @@ export const ChannelsUpload = memo(function ChannelsUpload(props: {
 			anchor.click();
 			anchor.remove();
 		})()
-			.catch((caught: unknown) => {
-				setError(caught instanceof Error ? caught.message : "Could not download this file");
+			.catch(() => {
+				setError("Couldn't download this file. Try again.");
 			})
 			.finally(() => setBusy(false));
 	});
@@ -113,9 +113,9 @@ export const ChannelsUpload = memo(function ChannelsUpload(props: {
 				uploadId: upload.uploadId,
 				download: true,
 			});
-			if (signed._nay) throw new Error(signed._nay.message);
+			if (signed._nay) return setError(signed._nay.message);
 			const response = await fetch(signed._yay.url);
-			if (!response.ok) throw new Error("Could not read this upload");
+			if (!response.ok) return setError("Couldn't save this upload to Files. Try again.");
 			const blob = await response.blob();
 			const created = await app_convex.mutation(app_convex_api.files_nodes.create_upload_node, {
 				membershipId,
@@ -125,14 +125,14 @@ export const ChannelsUpload = memo(function ChannelsUpload(props: {
 				size: blob.size,
 				onConflict: "fail",
 			});
-			if (created._nay) throw new Error(created._nay.message);
+			if (created._nay) return setError(created._nay.message);
 			const uploaded = await fetch(created._yay.url, { method: "PUT", headers: created._yay.headers, body: blob });
-			if (!uploaded.ok && uploaded.status !== 412) throw new Error("Could not save this file. Try again.");
+			if (!uploaded.ok && uploaded.status !== 412) return setError("Couldn't save this upload to Files. Try again.");
 			setOpen(false);
 			toast.success("File uploaded. Processing…");
 		})()
-			.catch((caught: unknown) => {
-				setError(caught instanceof Error ? caught.message : "Could not save this file");
+			.catch(() => {
+				setError("Couldn't save this upload to Files. Try again.");
 			})
 			.finally(() => setBusy(false));
 	});

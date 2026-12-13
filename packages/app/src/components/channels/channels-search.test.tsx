@@ -77,7 +77,7 @@ describe("ChannelsSearchView", () => {
 			mocks.error = new Error("Search failed");
 			render(<ChannelsSearchView filters={{ q: "words" }} onSearch={vi.fn()} />);
 			expect(screen.getByRole("searchbox", { name: "Search words" }).getAttribute("value")).toBe("words");
-			expect(screen.getByRole("alert").textContent).toContain("Could not search messages");
+			expect(screen.getByRole("alert").textContent).toContain("Couldn't search messages");
 			mocks.error = null;
 			fireEvent.click(screen.getByRole("button", { name: "Retry" }));
 			expect(screen.queryByRole("alert")).toBeNull();

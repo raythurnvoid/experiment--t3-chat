@@ -58,7 +58,7 @@ export const Channels = memo(function Channels(props: ComponentProps<typeof Chan
 const ChannelsError = memo(function ChannelsError(props: ErrorComponentProps) {
 	return (
 		<div role="alert">
-			<p>Could not load messages. Try again.</p>
+			<p>Couldn't load messages. Try again.</p>
 			<MyButton onClick={props.reset}>Retry</MyButton>
 		</div>
 	);
@@ -231,7 +231,7 @@ const ChannelsContent = memo(function ChannelsContent(props: {
 			})
 			.catch((error: unknown) => {
 				console.error("[ChannelsContent] Could not open conversation", { error });
-				toast.error("Could not open this conversation");
+				toast.error("Couldn't open this conversation. Try again.");
 			});
 	}, [selectedId, navigation, channel, state, membershipId, consumeNavigation]);
 
@@ -480,7 +480,7 @@ const ChannelsBrowse = memo(function ChannelsBrowse(props: { onNavigate: (id: ap
 			})
 			.catch((error: unknown) => {
 				console.error("[ChannelsBrowse.join] Failed to join channel", { error });
-				setError("Could not join this channel");
+				setError("Couldn't join this channel. Try again.");
 			});
 	});
 	return (
@@ -508,7 +508,7 @@ const ChannelsBrowse = memo(function ChannelsBrowse(props: { onNavigate: (id: ap
 			{accessScopeKey === null ? (
 				<p>
 					{status === "error"
-						? "Could not load channels"
+						? "Couldn't load channels. Try again."
 						: status === "unavailable"
 							? "Channels unavailable"
 							: "Loading channels…"}

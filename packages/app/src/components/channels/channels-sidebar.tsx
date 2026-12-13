@@ -156,7 +156,7 @@ export const ChannelsSidebar = memo(function ChannelsSidebar(props: {
 						: status === "updating"
 							? "Messages Updating…"
 							: status === "error"
-								? "Could not load Messages counts"
+								? "Couldn't load unread message counts. Try again."
 								: status === "loading"
 									? "Loading Messages…"
 									: "Messages unavailable"}
@@ -223,7 +223,7 @@ export const ChannelsSidebar = memo(function ChannelsSidebar(props: {
 const SectionError = memo(function SectionError(props: ErrorComponentProps) {
 	return (
 		<div role="alert">
-			<p>Could not load conversations.</p>
+			<p>Couldn't load conversations. Try again.</p>
 			<MyButton onClick={props.reset}>Retry</MyButton>
 		</div>
 	);
@@ -294,7 +294,9 @@ const ChannelsSidebarPage = memo(function ChannelsSidebarPage(props: {
 								</MySidebarListItemTitle>
 							</MySidebarListItemPrimaryAction>
 							{refusedMemberId === entry.memberId && (
-								<p role="status">{entry.state === "locked" ? "Permission denied" : "Unavailable"}</p>
+								<p role="status">
+									{entry.state === "locked" ? "Permission denied" : "Couldn't open this conversation. Try again."}
+								</p>
 							)}
 						</MySidebarListItem>
 					),

@@ -134,7 +134,7 @@ test("waits for both first pages, holds disabled old rows, and keeps locked cand
 	expect(screen.getByRole("status").textContent).toBe("Permission denied");
 	expect(selected).not.toHaveBeenCalled();
 	fireEvent.click(screen.getByRole("button", { name: "Unavailable" }));
-	expect(screen.getByRole("status").textContent).toBe("Unavailable");
+	expect(screen.getByRole("status").textContent).toBe("Couldn't select this channel. Try again.");
 	expect(selected).not.toHaveBeenCalled();
 	expect([...listeners].filter(([, callbacks]) => callbacks.size)).toHaveLength(3);
 	fireEvent.click(screen.getByRole("button", { name: "Show more your private channels" }));
@@ -198,5 +198,5 @@ test("access identity clears old and late pages even during repeated repair or e
 	updateScope();
 	view.rerender(<View prefix="c" />);
 	expect([...listeners].filter(([id, callbacks]) => callbacks.size && !id.includes("get_summary"))).toHaveLength(0);
-	expect(screen.getByText("Could not load channels")).toBeTruthy();
+	expect(screen.getByText("Couldn't load channels. Try again.")).toBeTruthy();
 });

@@ -233,7 +233,7 @@ const FileEditorRichTextToolsCommentInner = memo(function FileEditorRichTextTool
 		})
 			.then(async (result) => {
 				if (result._nay) {
-					toast.error(result._nay.message ?? "Failed to create comment");
+					toast.error(result._nay.message ?? "Couldn't create this comment. Try again.");
 					return;
 				}
 
@@ -258,7 +258,7 @@ const FileEditorRichTextToolsCommentInner = memo(function FileEditorRichTextTool
 				// Keep the composer open until saving succeeds, so a failed save keeps its draft.
 				if (!editor.chain().addComment(threadId).run()) {
 					await discard();
-					toast.error("Could not add the comment mark");
+					toast.error("Couldn't attach this comment to the selected text. Try again.");
 					return;
 				}
 				const committed = await commentCommit.commit().catch((error: unknown) => {
@@ -268,7 +268,7 @@ const FileEditorRichTextToolsCommentInner = memo(function FileEditorRichTextTool
 				if (!committed) {
 					if (!editor.isDestroyed) remove_comment_mark(editor, threadId);
 					await discard();
-					toast.error("Could not save the comment mark. Try again.");
+					toast.error("Couldn't save this comment on the selected text. Try again.");
 					return;
 				}
 				const confirmed = await confirmAnchor({ membershipId, rootMessageId: threadId });
@@ -284,7 +284,7 @@ const FileEditorRichTextToolsCommentInner = memo(function FileEditorRichTextTool
 			})
 			.catch((err) => {
 				console.error(err);
-				toast.error(err?.message ?? "Failed to create comment");
+				toast.error(err?.message ?? "Couldn't create this comment. Try again.");
 			})
 			.finally(() => {
 				setIsSubmitting(false);

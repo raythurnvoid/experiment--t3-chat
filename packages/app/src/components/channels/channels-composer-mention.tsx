@@ -405,7 +405,7 @@ const ChannelMentionPages = memo(function ChannelMentionPages(
 								label: row.channel.name,
 								href: `${url_path_messages({ organizationName, workspaceName })}/${row.channel._id}`,
 							});
-						else setRefusal(row.state === "locked" ? "Permission denied" : "Unavailable");
+						else setRefusal(row.state === "locked" ? "Permission denied" : "Couldn't mention this channel. Try again.");
 					},
 				})),
 				...(group.status === "CanLoadMore" || group.status === "LoadingMore"

@@ -12,7 +12,7 @@ type ChannelsPicker_ClassNames = "ChannelsPicker" | "ChannelsPicker-group" | "Ch
 export const ChannelsPickerError = memo(function ChannelsPickerError(props: ErrorComponentProps) {
 	return (
 		<div role="alert">
-			<p>Could not load channels</p>
+			<p>Couldn't load channels. Try again.</p>
 			<MyButton onClick={props.reset}>Retry</MyButton>
 		</div>
 	);
@@ -31,7 +31,7 @@ export const ChannelsNamedPicker = memo(function ChannelsNamedPicker(props: {
 			{accessScopeKey === null ? (
 				<p>
 					{status === "error"
-						? "Could not load channels"
+						? "Couldn't load channels. Try again."
 						: status === "unavailable"
 							? "Channels unavailable"
 							: "Loading channels…"}
@@ -92,7 +92,10 @@ const ChannelsNamedPickerPages = memo(function ChannelsNamedPickerPages(props: {
 									onClick={() => {
 										if (pages.loading) return;
 										if (row.state === "readable") props.onSelect(row.channel._id);
-										else setRefusal(row.state === "locked" ? "Permission denied" : "Unavailable");
+										else
+											setRefusal(
+												row.state === "locked" ? "Permission denied" : "Couldn't select this channel. Try again.",
+											);
 									}}
 								>
 									{row.state === "readable"

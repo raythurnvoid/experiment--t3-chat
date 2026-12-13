@@ -249,7 +249,9 @@ const SearchChannelNamedOptions = memo(function SearchChannelNamedOptions(props:
 									setValueOnClick={row.state === "readable"}
 									onClick={() => {
 										if (row.state !== "readable")
-											setRefusal(row.state === "locked" ? "Permission denied" : "Unavailable");
+											setRefusal(
+												row.state === "locked" ? "Permission denied" : "Couldn't select this channel. Try again.",
+											);
 									}}
 								>
 									{row.state === "readable" && (row.channel.kind === "public" || row.channel.kind === "private")
@@ -311,7 +313,10 @@ const SearchChannelKindOptions = memo(function SearchChannelKindOptions(props: {
 							hideOnClick={row.state === "readable"}
 							setValueOnClick={row.state === "readable"}
 							onClick={() => {
-								if (row.state !== "readable") setRefusal(row.state === "locked" ? "Permission denied" : "Unavailable");
+								if (row.state !== "readable")
+									setRefusal(
+										row.state === "locked" ? "Permission denied" : "Couldn't select this conversation. Try again.",
+									);
 							}}
 						>
 							{row.state === "readable" ? (
@@ -381,7 +386,7 @@ const SearchChannelOptions = memo(function SearchChannelOptions() {
 			{accessScopeKey === null ? (
 				<p>
 					{status === "error"
-						? "Could not load channels"
+						? "Couldn't load channels. Try again."
 						: status === "unavailable"
 							? "Channels unavailable"
 							: "Loading…"}
@@ -605,7 +610,7 @@ export const ChannelsSearchView = memo(function ChannelsSearchView(props: {
 const SearchError = memo(function SearchError(props: ErrorComponentProps) {
 	return (
 		<div role="alert">
-			<p>Could not search messages. Try again.</p>
+			<p>Couldn't search messages. Try again.</p>
 			<MyButton onClick={props.reset}>Retry</MyButton>
 		</div>
 	);

@@ -116,7 +116,7 @@ type ChannelsActivity_ClassNames = "ChannelsActivity" | "ChannelsActivity-list";
 const ChannelsFeedError = memo(function ChannelsFeedError(props: ErrorComponentProps) {
 	return (
 		<div role="alert">
-			<p>Could not load Messages</p>
+			<p>Couldn't load messages. Try again.</p>
 			<MyButton onClick={props.reset}>Retry</MyButton>
 		</div>
 	);
@@ -154,7 +154,7 @@ const ChannelsActivityPage = memo(function ChannelsActivityPage() {
 					: status === "updating"
 						? "Messages Updating…"
 						: status === "error"
-							? "Could not load Messages counts"
+							? "Couldn't load unread message counts. Try again."
 							: status === "unavailable"
 								? "Messages unavailable"
 								: "Loading Messages counts…"}
@@ -244,7 +244,7 @@ const ChannelsThreadsPage = memo(function ChannelsThreadsPage() {
 					: status === "updating"
 						? "Messages Updating…"
 						: status === "error"
-							? "Could not load Messages counts"
+							? "Couldn't load unread message counts. Try again."
 							: status === "unavailable"
 								? "Messages unavailable"
 								: "Loading Messages counts…"}
@@ -276,8 +276,8 @@ const ChannelsThreadsPage = memo(function ChannelsThreadsPage() {
 									onClick={() =>
 										toast.error(
 											entry.state === "locked"
-												? "You don't have permission to open this conversation."
-												: "Couldn't open this conversation. Try again.",
+												? "You don't have permission to open this thread."
+												: "Couldn't open this thread. Try again.",
 										)
 									}
 								>

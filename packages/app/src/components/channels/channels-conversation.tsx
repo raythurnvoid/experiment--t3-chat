@@ -526,7 +526,13 @@ export const ChannelsConversationPane = memo(function ChannelsConversationPane(p
 			})
 			.catch((error: unknown) => {
 				console.error("[ChannelsConversationPane.unread] Failed to mark unread", { error });
-				toast.error("Could not mark unread");
+				const item =
+					rootMessageId && messageId !== rootMessageId
+						? "reply"
+						: channel.channel.kind === "file"
+							? "comment"
+							: "message";
+				toast.error(`Couldn't mark this ${item} as unread. Try again.`);
 			});
 	});
 	const copyLink = useFn((row: Message) => {
@@ -538,7 +544,7 @@ export const ChannelsConversationPane = memo(function ChannelsConversationPane(p
 			.then(() => toast.success("Link copied"))
 			.catch((error: unknown) => {
 				console.error("[ChannelsConversationPane.copyLink] Failed to copy link", { error });
-				toast.error("Could not copy link");
+				toast.error("Couldn't copy this link. Try again.");
 			});
 	});
 	const resolve = useFn((row: Message) => {
@@ -595,7 +601,12 @@ export const ChannelsConversationPane = memo(function ChannelsConversationPane(p
 			})
 			.catch((error: unknown) => {
 				console.error("[ChannelsConversationPane.remove] Failed to delete message", { error });
-				setError("Could not delete message");
+				const item = deleteMessage.message.threadRootId
+					? "reply"
+					: channel.channel.kind === "file"
+						? "comment"
+						: "message";
+				setError(`Couldn't delete this ${item}. Try again.`);
 			})
 			.finally(() => setBusy(false));
 	});

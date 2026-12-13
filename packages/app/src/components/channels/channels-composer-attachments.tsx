@@ -166,7 +166,7 @@ export const ChannelsComposerAttachments = memo(function ChannelsComposerAttachm
 				request.onload = () =>
 					(request.status >= 200 && request.status < 300) || request.status === 412
 						? resolve()
-						: reject(new Error("Upload failed. Try again."));
+						: reject(new Error("Couldn't upload this file. Try again."));
 				request.onerror = () => reject(new Error("Upload failed. Check your connection and try again."));
 				request.onabort = () => reject(new Error("Upload stopped"));
 				request.send(item.file);
@@ -179,7 +179,10 @@ export const ChannelsComposerAttachments = memo(function ChannelsComposerAttachm
 			update(id, { state: "ready", progress: 100 });
 		})()
 			.catch((error: unknown) => {
-				update(id, { state: "failed", error: error instanceof Error ? error.message : "Upload failed. Try again." });
+				update(id, {
+					state: "failed",
+					error: error instanceof Error ? error.message : "Couldn't upload this file. Try again.",
+				});
 			})
 			.finally(() => requests.current.delete(id));
 	});
