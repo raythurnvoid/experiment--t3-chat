@@ -4,22 +4,25 @@
  * owner-only restricted folder next to it, then ends its own restriction, so its people stay as added
  * people on the same file. The runbook is "Retire old restricted files" in the access-control skill.
  *
- * Only `convex run` with the admin key can call these. The checks only read. The Move goes through the
- * app's own door, as the owner. The last step, `retire_restricted_file_finish`, checks the file again
- * and then calls the same code as `unrestrict_node` in one transaction. Remove this module, its tests
- * and the runbook with the release 3 cleanup.
+ * Only `convex run` with the admin key can call these. The checks only read. The two steps that change
+ * access check the file again in the same transaction as their change: `retire_restricted_file_prepare`
+ * makes and restricts the folder, and `retire_restricted_file_finish` calls the same code as
+ * `unrestrict_node`. The Move between them goes through the app's own door, as the owner. Remove this
+ * module, its tests and the runbook with the release 3 cleanup.
  */
 
 import { v, type Infer } from "convex/values";
 import { doc } from "convex-helpers/validators";
 import type { Doc, Id } from "./_generated/dataModel.js";
 import { internalQuery, type QueryCtx } from "./_generated/server.js";
-import { files_sharing_db_unrestrict_node } from "./files_sharing.ts";
+import { access_control_db_authorize_file_write } from "./access_control.ts";
+import { files_nodes_db_create_node_recursively_at_path } from "./files_nodes_create_db.ts";
+import { files_sharing_db_restrict_node, files_sharing_db_unrestrict_node } from "./files_sharing.ts";
 import { internalMutation } from "./functions.ts";
 import app_convex_schema from "./schema.ts";
-import { v_result } from "../server/convex-utils.ts";
+import { convex_error, v_result } from "../server/convex-utils.ts";
 import { server_convex_get_user_fallback_to_anonymous } from "../server/server-utils.ts";
-import { files_check_name_and_path_length, files_normalize_name } from "../shared/files.ts";
+import { files_check_name_and_path_length, files_normalize_name, files_ROOT_ID } from "../shared/files.ts";
 import { Result } from "common/errors-as-values-utils.ts";
 
 /**
@@ -168,22 +171,40 @@ const stage_validator = v.union(v.literal("before_move"), v.literal("after_move"
  * no longer matches it.
  */
 const approval_validator = v.object({
+	/** The file this approval is for. */
+	fileId: v.id("files_nodes"),
 	/** `<kind>:<id>:<permission>`, with `:revoked` for a revoked service account. */
 	people: v.array(v.string()),
 	links: v.array(v.id("files_share_links")),
 	isPublic: v.boolean(),
-	/** Open plugin choices on the file. */
-	fileChoices: v.array(v.id("plugins_file_consents")),
+	/**
+	 * Whether the file has an open plugin choice. Not the list: one file can have a choice for every
+	 * person and plugin pair, and nothing limits that number when a choice is made.
+	 */
+	pluginChoices: v.boolean(),
 });
 
 type Approval = Infer<typeof approval_validator>;
+
+/**
+ * The new folder is `<file name without extension>-private`, or that name with `-2`, `-3`, ... when
+ * it is taken.
+ */
+function folder_base_name(fileName: string) {
+	return files_normalize_name("folder", `${fileName.replace(/\.[^.]*$/, "")}-private`);
+}
+
+function is_folder_name(name: string, baseName: string) {
+	return name.startsWith(baseName) && /^(-[2-9]|-[1-9]\d+)?$/.test(name.slice(baseName.length));
+}
 
 /**
  * Check one restricted file and its new folder at one stage of the runbook. Return each problem as a
  * difference, each thing the owner may accept losing as a loss, and the current approval state.
  *
  * It reads one file, one folder and their small lists, so it costs the same in any folder. A file has
- * few grants, links and plugin choices: sharing limits the people of one item when they are added.
+ * few grants and links: sharing limits the people of one item when they are added. Nothing limits the
+ * plugin choices of one file, so it only asks whether one is open.
  */
 async function db_check_retire(
 	db: QueryCtx["db"],
@@ -198,7 +219,7 @@ async function db_check_retire(
 	const { stage } = args;
 	const differences: string[] = [];
 	const losses: Array<{ kind: Infer<typeof loss_kind_validator>; text: string }> = [];
-	const empty = { people: [], links: [], isPublic: false, fileChoices: [] };
+	const empty = { fileId: args.fileId, people: [], links: [], isPublic: false, pluginChoices: false };
 
 	const file = await db.get("files_nodes", args.fileId);
 	if (!file) return { differences: ["file is missing"], losses, approval: empty, retired: false };
@@ -218,15 +239,15 @@ async function db_check_retire(
 					.eq("resourceId", nodeId),
 			)
 			.collect();
-	const openChoicesOf = async (nodeId: Id<"files_nodes">) =>
-		await db
+	const hasOpenChoice = async (nodeId: Id<"files_nodes">) =>
+		(await db
 			.query("plugins_file_consents")
 			.withIndex("by_rootNode_open", (q) => q.eq("rootNodeId", nodeId).eq("open", true))
-			.collect();
+			.first()) !== null;
 
 	const grants = await grantsOf(file._id);
-	// A revoked account has no access today, and `unrestrict_node` deletes all its grants. So it is
-	// marked, and the result check expects it gone.
+	// A revoked account has no access today. When it has Can manage, `unrestrict_node` deletes all its
+	// grants. So it is marked, and the result check expects such an account gone.
 	const revoked = new Set<string>();
 	for (const grant of grants) {
 		if (grant.principalKind !== "service_account" || !grant.serviceAccountId) continue;
@@ -242,10 +263,11 @@ async function db_check_retire(
 		)
 		.collect();
 	const approval: Approval = {
+		fileId: file._id,
 		people: grants.map(key_of).sort(),
 		links: links.map((link) => link._id).sort(),
 		isPublic: file.isPublic === true,
-		fileChoices: (await openChoicesOf(file._id)).map((choice) => choice._id).sort(),
+		pluginChoices: await hasOpenChoice(file._id),
 	};
 
 	const flag = file.isRestrictedScopeRoot;
@@ -274,6 +296,12 @@ async function db_check_retire(
 			differences.push(`file has a public grant (${key_of(grant)}): ask a developer`);
 	}
 	if (file.moveCohortId) differences.push(`file is held by a Move (${file.moveCohortId}): wait and check again`);
+	// The Move refuses a Read-only file or folder, and nobody else may unlock it for the owner.
+	if (stage === "before_move") {
+		const parent = file.parentId === files_ROOT_ID ? null : await db.get("files_nodes", file.parentId);
+		if (file.readOnly) differences.push("file is Read-only: the owner unlocks it first");
+		if (parent?.readOnly) differences.push("the file's folder is Read-only: the owner unlocks it first");
+	}
 	const busy = await db_get_busy_reason(db, { organizationId, workspaceId });
 	if (busy) differences.push(`workspace is busy with ${busy}: wait and check again`);
 
@@ -291,8 +319,10 @@ async function db_check_retire(
 		differences.push("file is not in the new folder");
 	}
 
-	// What the finish will end. A Move ends a public link already (step 3); `unrestrict_node` keeps
-	// `isPublic` only inside the same area, drops workspace View and lowers Can manage to Can edit.
+	// What the retire will end. The Move (step 3) ends every public link of the file, like any Move in the
+	// app that changes the file's access. That includes a link a manager makes after this check and
+	// before the Move reaches the file. `unrestrict_node` keeps `isPublic` only inside the same area,
+	// drops workspace View and lowers Can manage to Can edit.
 	if (!retired) {
 		if (approval.links.length > 0)
 			losses.push({
@@ -307,10 +337,10 @@ async function db_check_retire(
 			if (isManager(grant))
 				losses.push({ kind: "manager", text: `file has a manager (${key_of(grant)}): they keep Can edit only` });
 		}
-		if (hasWorkspaceView && approval.fileChoices.length > 0)
+		if (hasWorkspaceView && approval.pluginChoices)
 			losses.push({
 				kind: "plugin_choice",
-				text: `file has ${approval.fileChoices.length} open plugin choices: a choice ends when its person reads the file only through workspace View`,
+				text: "file has open plugin choices: a choice ends when its person reads the file only through workspace View",
 			});
 		losses.push({
 			kind: "move_out",
@@ -320,7 +350,7 @@ async function db_check_retire(
 
 	// The new folder's name and the file's path after the Move must fit the Files limits. Check before
 	// anything is made. A taken name gets `-2`, `-3`, ..., which is a few characters longer.
-	const folderName = files_normalize_name("folder", `${file.name.replace(/\.[^.]*$/, "")}-private`);
+	const folderName = folder_base_name(file.name);
 	if (folderName._nay) {
 		differences.push(`the file name gives no folder name: ${folderName._nay.message}`);
 	} else if (stage === "before_move") {
@@ -330,7 +360,7 @@ async function db_check_retire(
 			files_check_name_and_path_length({ path: `${folderPath}/${file.name}`, oldPathLength: file.path.length }),
 		]) {
 			if (fits._nay)
-				differences.push(`${fits._nay.message} Agree a shorter folder name or another place with the owner.`);
+				differences.push(`${fits._nay.message} Rename the file or move it higher with the owner, then start again.`);
 		}
 	}
 
@@ -354,11 +384,8 @@ async function db_check_retire(
 			if (folder.parentId !== args.originalParentId)
 				differences.push("new folder is not in the file's original folder");
 
-			if (!folderName._nay) {
-				const suffix = folder.name.startsWith(folderName._yay) ? folder.name.slice(folderName._yay.length) : null;
-				if (suffix === null || !/^(-[2-9]|-[1-9]\d+)?$/.test(suffix))
-					differences.push(`new folder is named ${folder.name}, not ${folderName._yay}`);
-			}
+			if (!folderName._nay && !is_folder_name(folder.name, folderName._yay))
+				differences.push(`new folder is named ${folder.name}, not ${folderName._yay}`);
 
 			// Saved children only. Drafts aimed at the folder are the runbook's job (ask their author).
 			const children = await db
@@ -379,8 +406,7 @@ async function db_check_retire(
 
 			const folderGrants = (await grantsOf(folder._id)).map(key_of).sort();
 			if (folderGrants.length > 0) differences.push(`new folder has people: ${folderGrants.join(", ")}`);
-			if ((await openChoicesOf(folder._id)).length > 0)
-				differences.push("new folder has a plugin choice: end it first");
+			if (await hasOpenChoice(folder._id)) differences.push("new folder has a plugin choice: end it first");
 		}
 	}
 
@@ -399,18 +425,23 @@ async function db_check_retire(
 		}
 	}
 
-	// The owner approved one state. Before the finish nothing may differ, except the public link that the
-	// Move ends. After it, the people are the approved ones without workspace View, Can manage and revoked
-	// accounts, and a plugin choice may have closed.
+	// The owner approved one state of this file. Before the finish nothing may differ, except the public
+	// link that the Move ends. After it, the people are the approved ones without workspace View and Can
+	// manage. A revoked account with Can manage goes whole, because the account writer cannot give it a
+	// new level. A revoked account without Can manage keeps its rows, like it does in the app.
 	if (args.approval) {
+		if (args.approval.fileId !== file._id) differences.push("the approval is for another file");
+		const revokedManagers = args.approval.people
+			.filter((key) => key.endsWith(":content.permissions.manage:revoked"))
+			.map((key) => key.split(":")[1]);
 		const expected =
 			stage === "after_retire"
 				? {
 						people: args.approval.people.filter(
 							(key) =>
 								!key.startsWith("workspace:") &&
-								!key.endsWith(":revoked") &&
-								!key.endsWith(":content.permissions.manage"),
+								!key.endsWith(":content.permissions.manage") &&
+								!revokedManagers.some((accountId) => key.startsWith(`service_account:${accountId}:`)),
 						),
 						isPublic: false,
 					}
@@ -420,9 +451,10 @@ async function db_check_retire(
 		if (approval.isPublic !== expected.isPublic) differences.push("the public page flag differs from the approval");
 		if (approval.links.some((linkId) => !args.approval!.links.includes(linkId)))
 			differences.push("file has a public link that was not approved");
-		const choicesKept = approval.fileChoices.every((choiceId) => args.approval!.fileChoices.includes(choiceId));
-		const choicesSame = JSON.stringify(approval.fileChoices) === JSON.stringify(args.approval.fileChoices);
-		if (stage === "after_retire" ? !choicesKept : !choicesSame)
+		// The finish ends a plugin choice only when its person loses workspace View. Without workspace
+		// View every choice stays.
+		const choicesMayEnd = stage === "after_retire" && args.approval.people.some((key) => key.startsWith("workspace:"));
+		if (!choicesMayEnd && approval.pluginChoices !== args.approval.pluginChoices)
 			differences.push("plugin choices on the file differ from the approval");
 	}
 
@@ -461,6 +493,104 @@ export const check_restricted_file_retire = internalQuery({
 			stage: args.stage,
 			approval: args.approval ?? null,
 		}),
+});
+
+/**
+ * Step 2 of the runbook: make the owner-only folder `folderName` next to the file, as the calling owner,
+ * only when the file still passes the `before_move` check and still matches the owner's approval. One
+ * transaction checks, makes the folder with the same code as `create_folder_node`, and restricts it with
+ * the same code as `restrict_node`. So nobody can save into the folder while it is still open. On any
+ * difference it refuses and makes nothing.
+ */
+export const retire_restricted_file_prepare = internalMutation({
+	args: {
+		membershipId: v.id("organizations_workspaces_users"),
+		fileId: v.id("files_nodes"),
+		originalParentId: doc(app_convex_schema, "files_nodes").fields.parentId,
+		folderName: v.string(),
+		approval: approval_validator,
+	},
+	returns: v_result({ _yay: v.object({ folderId: v.id("files_nodes") }) }),
+	handler: async (ctx, args) => {
+		const userAuth = await server_convex_get_user_fallback_to_anonymous(ctx);
+		if (!userAuth) {
+			return Result({ _nay: { message: "Unauthenticated" } });
+		}
+
+		const checked = await db_check_retire(ctx.db, {
+			fileId: args.fileId,
+			folderId: null,
+			originalParentId: args.originalParentId,
+			stage: "before_move",
+			approval: args.approval,
+		});
+		if (checked.differences.length > 0) {
+			return Result({ _nay: { message: `Not prepared: ${checked.differences.join("; ")}` } });
+		}
+
+		// The check found the file in its original folder.
+		const file = (await ctx.db.get("files_nodes", args.fileId))!;
+		const baseName = folder_base_name(file.name);
+		if (baseName._nay || !is_folder_name(args.folderName, baseName._yay)) {
+			return Result({
+				_nay: {
+					message: `Not prepared: the folder name must be ${baseName._yay ?? ""}, or that name with -2, -3, ...`,
+				},
+			});
+		}
+		// A folder with this name may be somebody's. Never reuse it: the runbook tries the next suffix.
+		const taken = await ctx.db
+			.query("files_nodes")
+			.withIndex("by_organization_workspace_parent_name", (q) =>
+				q
+					.eq("organizationId", file.organizationId)
+					.eq("workspaceId", file.workspaceId)
+					.eq("moveCohortId", undefined)
+					.eq("parentId", file.parentId)
+					.eq("name", args.folderName),
+			)
+			.first();
+		if (taken) {
+			return Result({ _nay: { message: `Not prepared: ${args.folderName} is taken: try the next suffix` } });
+		}
+
+		const membership = await ctx.db.get("organizations_workspaces_users", args.membershipId);
+		if (!membership || membership.userId !== userAuth.id || membership.active === false) {
+			return Result({ _nay: { message: "Unauthorized" } });
+		}
+		const writable = await access_control_db_authorize_file_write(ctx, {
+			userAuth,
+			membership,
+			nodeId: file.parentId,
+		});
+		if (writable._nay) {
+			return writable;
+		}
+		const created = await files_nodes_db_create_node_recursively_at_path(ctx, {
+			userId: userAuth.id,
+			organizationId: membership.organizationId,
+			workspaceId: membership.workspaceId,
+			parentId: file.parentId,
+			path: args.folderName,
+			kind: "folder",
+			now: Date.now(),
+		});
+		if (created._nay) {
+			return created;
+		}
+
+		const restricted = await files_sharing_db_restrict_node(ctx, {
+			userAuth,
+			membershipId: args.membershipId,
+			nodeId: created._yay,
+		});
+		// A refusal here would leave an open folder. Throw, so the folder is not made either.
+		if (restricted._nay) {
+			throw convex_error(restricted._nay);
+		}
+
+		return Result({ _yay: { folderId: created._yay } });
+	},
 });
 
 /**

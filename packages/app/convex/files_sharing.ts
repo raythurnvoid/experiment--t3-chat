@@ -1628,8 +1628,46 @@ async function db_restrict_node(
 }
 
 /**
- * "Only people added": the item stops taking the access of the workspace or of the folder above.
+ * "Only people added" for a caller with Can manage on the item: it stops taking the access of the
+ * workspace or of the folder above.
+ *
+ * The temporary release 3 retire guard (`files_restricted_retire.ts`) calls this too, in the same
+ * transaction as the folder it makes, so both callers follow the same rules.
  */
+export async function files_sharing_db_restrict_node(
+	ctx: MutationCtx,
+	args: {
+		userAuth: { id: Id<"users"> };
+		membershipId: Id<"organizations_workspaces_users">;
+		nodeId: Id<"files_nodes">;
+	},
+) {
+	const { userAuth } = args;
+
+	const rateLimit = await rate_limiter_limit_by_key(ctx, { name: "files_sharing_write", key: userAuth.id });
+	if (rateLimit) {
+		return Result({ _nay: { message: rateLimit.message } });
+	}
+
+	const authorized = await authorize_node_sharing(ctx, {
+		userAuth,
+		membershipId: args.membershipId,
+		nodeId: args.nodeId,
+		permission: "content.permissions.manage",
+	});
+	if (authorized._nay) {
+		return authorized;
+	}
+	const { node } = authorized._yay;
+	if (node.restrictedScopeNodeId === node._id) {
+		// Already restricted. Answering yes keeps a double click, or two people clicking at once,
+		// from reading as an error.
+		return Result({ _yay: null });
+	}
+
+	return await db_restrict_node(ctx, { userAuth, ...authorized._yay });
+}
+
 export const restrict_node = mutation({
 	args: {
 		membershipId: v.id("organizations_workspaces_users"),
@@ -1642,28 +1680,7 @@ export const restrict_node = mutation({
 			return Result({ _nay: { message: "Unauthenticated" } });
 		}
 
-		const rateLimit = await rate_limiter_limit_by_key(ctx, { name: "files_sharing_write", key: userAuth.id });
-		if (rateLimit) {
-			return Result({ _nay: { message: rateLimit.message } });
-		}
-
-		const authorized = await authorize_node_sharing(ctx, {
-			userAuth,
-			membershipId: args.membershipId,
-			nodeId: args.nodeId,
-			permission: "content.permissions.manage",
-		});
-		if (authorized._nay) {
-			return authorized;
-		}
-		const { node } = authorized._yay;
-		if (node.restrictedScopeNodeId === node._id) {
-			// Already restricted. Answering yes keeps a double click, or two people clicking at once,
-			// from reading as an error.
-			return Result({ _yay: null });
-		}
-
-		return await db_restrict_node(ctx, { userAuth, ...authorized._yay });
+		return await files_sharing_db_restrict_node(ctx, { userAuth, ...args });
 	},
 });
 

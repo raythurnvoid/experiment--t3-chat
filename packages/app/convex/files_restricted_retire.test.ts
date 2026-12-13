@@ -105,6 +105,22 @@ function check(f: Fixture, args: FunctionArgs<typeof internal.files_restricted_r
 	return f.t.query(internal.files_restricted_retire.check_restricted_file_retire, args);
 }
 
+type PrepareArgs = Omit<
+	FunctionArgs<typeof internal.files_restricted_retire.retire_restricted_file_prepare>,
+	"membershipId"
+>;
+
+/** Runbook step 2 as the owner: the guarded owner-only folder. */
+async function prepare_folder(f: Fixture, args: PrepareArgs) {
+	await reset_rate_limits(f.t, [f.db.userId]);
+	const result = await f.asOwner.mutation(internal.files_restricted_retire.retire_restricted_file_prepare, {
+		membershipId: f.db.membershipId,
+		...args,
+	});
+	await f.t.finishAllScheduledFunctions(vi.runAllTimers);
+	return result;
+}
+
 /** An active service account of the workspace. */
 function insert_account(f: Fixture) {
 	return f.t.run((ctx) =>
@@ -322,6 +338,18 @@ describe("check_restricted_file_retire", () => {
 				void (await f.t.run((ctx) => ctx.db.patch("files_nodes", oldId, { isPublic: true }))),
 			losses: ["public_embed"],
 		},
+		{
+			name: "a Read-only file",
+			setup: async (f, { oldId }) =>
+				void (await f.t.run((ctx) => ctx.db.patch("files_nodes", oldId, { readOnly: true }))),
+			differences: ["file is Read-only"],
+		},
+		{
+			name: "a Read-only folder",
+			setup: async (f, { parentId }) =>
+				void (await f.t.run((ctx) => ctx.db.patch("files_nodes", parentId, { readOnly: true }))),
+			differences: ["the file's folder is Read-only"],
+		},
 		{ name: "workspace View", setup: async () => {}, workspaceView: true, losses: ["workspace_view"] },
 		{
 			name: "workspace View and a plugin choice on the file",
@@ -495,15 +523,89 @@ describe("check_restricted_file_retire", () => {
 	});
 });
 
+describe("retire_restricted_file_prepare", () => {
+	// Each case changes something after the approval. The step must refuse and make no folder.
+	const refusals: Array<{
+		name: string;
+		change: (f: Fixture, args: PrepareArgs, parentId: Id<"files_nodes">) => Promise<PrepareArgs>;
+		message: string;
+	}> = [
+		{
+			name: "a person was added",
+			change: async (f, args) => {
+				await share(f, args.fileId, "write");
+				return args;
+			},
+			message: "people differ from the approval",
+		},
+		{
+			name: "a public link was made",
+			change: async (f, args) => {
+				await insert_link(f, args.fileId);
+				return args;
+			},
+			message: "file has a public link that was not approved",
+		},
+		{
+			name: "the approval is for another file",
+			change: async (_f, args, parentId) => ({ ...args, approval: { ...args.approval, fileId: parentId } }),
+			message: "the approval is for another file",
+		},
+		{
+			name: "the name is not the file's",
+			change: async (_f, args) => ({ ...args, folderName: "other" }),
+			message: "the folder name must be old-private",
+		},
+		{
+			name: "the name is taken",
+			change: async (f, args) => {
+				await test_create_saved_text_file(f.t, { membershipId: f.db.membershipId, path: "/v/old-private/x.md" });
+				return args;
+			},
+			message: "old-private is taken",
+		},
+	];
+
+	test.each(refusals)("refuses when $name", async ({ change, message }) => {
+		const f = await fixture();
+		const { oldId, parentId } = await seed_old_file(f);
+		const { approval } = await check(f, { fileId: oldId, originalParentId: parentId, stage: "before_move" });
+		const args = await change(
+			f,
+			{ fileId: oldId, originalParentId: parentId, folderName: "old-private", approval },
+			parentId,
+		);
+		const count_nodes = () => f.t.run(async (ctx) => (await ctx.db.query("files_nodes").collect()).length);
+		const before = await count_nodes();
+
+		expect((await prepare_folder(f, args))._nay?.message).toContain(message);
+		expect(await count_nodes()).toBe(before);
+	});
+});
+
 describe("retire_restricted_file_finish", () => {
-	/** Runbook steps 1 to 3 through the app doors: approval, owner-only folder, Move. */
+	/** Runbook steps 1 to 3: approval, guarded owner-only folder, Move through the app door. */
 	async function prepare(f: Fixture, ids: { oldId: Id<"files_nodes">; parentId: Id<"files_nodes"> }) {
 		const { oldId, parentId } = ids;
 		const { approval } = await check(f, { fileId: oldId, originalParentId: parentId, stage: "before_move" });
-		const folderId = await make_folder(f);
+		const prepared = await prepare_folder(f, {
+			fileId: oldId,
+			originalParentId: parentId,
+			folderName: "old-private",
+			approval,
+		});
+		if (prepared._nay) throw new Error(prepared._nay.message);
+		const { folderId } = prepared._yay;
 		expect(
-			(await check(f, { fileId: oldId, newFolderId: folderId, originalParentId: parentId, stage: "before_move" }))
-				.differences,
+			(
+				await check(f, {
+					fileId: oldId,
+					newFolderId: folderId,
+					originalParentId: parentId,
+					stage: "before_move",
+					approval,
+				})
+			).differences,
 		).toEqual([]);
 
 		await reset_rate_limits(f.t, [f.db.userId]);
@@ -584,21 +686,34 @@ describe("retire_restricted_file_finish", () => {
 		expect(await can_read(f, f.memberId, folderId)).toBe(false);
 	});
 
-	test("ends workspace View, lowers a manager to Can edit and drops a revoked account, as approved", async () => {
+	test("ends workspace View, lowers managers to Can edit and drops a revoked manager account, as approved", async () => {
 		const f = await fixture();
 		const ids = await seed_old_file(f, { workspaceView: true });
 		await share(f, ids.oldId, "manage");
-		const accountId = await insert_account(f);
-		await share(f, ids.oldId, "manage", { kind: "service_account", serviceAccountId: accountId });
-		await f.t.run((ctx) => ctx.db.patch("access_control_service_accounts", accountId, { revokedAt: Date.now() }));
+		const [revokedManagerId, revokedViewerId, activeManagerId] = [
+			await insert_account(f),
+			await insert_account(f),
+			await insert_account(f),
+		];
+		await share(f, ids.oldId, "manage", { kind: "service_account", serviceAccountId: revokedManagerId });
+		await share(f, ids.oldId, "read", { kind: "service_account", serviceAccountId: revokedViewerId });
+		await share(f, ids.oldId, "manage", { kind: "service_account", serviceAccountId: activeManagerId });
+		await f.t.run(async (ctx) => {
+			for (const accountId of [revokedManagerId, revokedViewerId])
+				await ctx.db.patch("access_control_service_accounts", accountId, { revokedAt: Date.now() });
+		});
 
 		const { finishArgs, afterArgs } = await prepare(f, ids);
 		expect((await finish(f, finishArgs))._nay).toBeUndefined();
 
+		// A revoked account without Can manage keeps its rows, like it does in the app.
 		const result = await check(f, afterArgs);
 		expect([result.differences, result.losses]).toEqual([[], []]);
-		expect(result.approval.people).toContain(`user:${f.memberId}:content.write`);
-		expect(result.approval.people.some((key) => key.startsWith("workspace:") || key.includes(accountId))).toBe(false);
+		const { people } = result.approval;
+		expect(people).toContain(`user:${f.memberId}:content.write`);
+		expect(people).toContain(`service_account:${activeManagerId}:content.write`);
+		expect(people).toContain(`service_account:${revokedViewerId}:content.read:revoked`);
+		expect(people.some((key) => key.startsWith("workspace:") || key.includes(revokedManagerId))).toBe(false);
 	});
 
 	test("lets only the owner Move the file out afterwards", async () => {
@@ -614,7 +729,7 @@ describe("retire_restricted_file_finish", () => {
 			itemIds: [ids.oldId],
 			targetParentId: ids.parentId,
 		});
-		expect(moved._nay).toBeDefined();
+		expect(moved._nay?.message).toBe("You need Can manage on the shared folder to move this out of it.");
 		expect((await get_node(f, ids.oldId)).parentId).toBe(finishArgs.folderId);
 	});
 
@@ -691,6 +806,11 @@ describe("retire_restricted_file_finish", () => {
 			name: "a public link was made",
 			change: async (f, { oldId }) => void (await insert_link(f, oldId)),
 			message: "file has a public link that was not approved",
+		},
+		{
+			name: "a plugin choice was made",
+			change: async (f, { oldId }) => await insert_choice(f, oldId),
+			message: "plugin choices on the file differ from the approval",
 		},
 		{
 			name: "workspace View was added",
