@@ -7041,10 +7041,7 @@ export const FileNodeView = memo(function FileNodeView(props: FileNodeView_Props
 											}
 										/>
 										{privateEntry && privateTargetView ? (
-											<FileNodeViewPrivateNotes
-												key={privateSourceKey}
-												view={{ ...privateTargetView, entry: privateEntry }}
-											/>
+											<FileNodeViewPrivateNotes view={{ ...privateTargetView, entry: privateEntry }} />
 										) : null}
 										{topStickyFloatingSlot ? (
 											<FileNodeViewTopStickyFloatingContainer innerScrollbar={topFloatingInnerScrollbar}>
