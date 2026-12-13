@@ -372,8 +372,11 @@ Agree on a restart window with anyone using the local backend. Compare the live 
 with the bundle from the pushed commit before and after each run. A second deploy can change the
 code while the browser is open.
 
-The main backend can use four CPUs and 3 GiB of RAM. It used 1.46 GiB in the December 4
-snapshot and 2.25 GiB in an earlier warm sample. The four function threads share that CPU
+The main backend can use four CPUs and 5 GiB of RAM. It used 1.46 GiB in the December 4
+snapshot and 2.25 GiB in an earlier warm sample. On December 13 it reached its old 3 GiB limit and
+went unhealthy, and one full-table operator walk alone took it from 1.5 to 2.4 GiB, so the limit is
+now 5 GiB. After a limit change, recreate only the backend; its data volume stays:
+`docker compose -f convex-self-hosted/docker-compose.yml --env-file .env.self-hosted.local up -d --no-deps backend`. The four function threads share that CPU
 limit with database work. Each tunnel gets one CPU and 96 MiB (22–31 MiB measured).
 The dashboard gets one CPU and 128 MiB (41 MiB measured). The Gmail and Chitchat backends
 each get one CPU and 384 MiB (201 and 231 MiB measured). The daily setup runs the built frontend,
