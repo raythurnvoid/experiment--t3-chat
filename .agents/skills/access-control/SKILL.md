@@ -1365,10 +1365,13 @@ protected until its last step.
 3. Copy the old file into it: `files_transfer.accept_input` with the one source id, then `seal`.
    Check the run's items: one new file, no conflict. Binaries need a paid plan and credit.
 4. `files_sharing.set_node_share_grant` on the copy for each person of the old file, same level.
-5. Run `check_restricted_file_retire`: no differences. Compare the content too (text for rich text,
-   size and hash of a download for a binary). Save both content markers.
+5. Run `check_restricted_file_retire`: no differences. Compare the content too: the saved text for
+   rich text (the copy writes Markdown again and adds a final newline), the size and MD5 of a download
+   for a binary (`wrangler r2 object get`; a single-part upload's ETag is its MD5). Save both content
+   markers.
 6. Run it again right before `files_nodes.archive_nodes` on the old id: the same markers. When the
-   archive run ends, run it again, then `files_nodes.purge_nodes` on the old id (never Empty Trash).
+   archive run ends, run it again: only the old file's `updatedAt` may change (the archive writes it),
+   and the copy's marker must not change. Then `files_nodes.purge_nodes` on the old id (never Empty Trash).
    The purge deletes the old file's comment channel and drains its `channels_delivery_jobs` first.
 7. Check the old id is gone and the copy is intact. After the last file, `check_restricted_files`
    must show none for that workspace.

@@ -438,7 +438,9 @@ For broad Bash changes, keep two aggregate rows:
     said.`: the answer reports the over-max note. Member check, as `qa.perm.member` in a scratch
     browser: `tree -d -L 2` on the workspace marks `g4-grant/` and `g4-secret/` with
     `[error opening dir]` and shows nothing under them; `tree -L 3 g4-secret` answers Permission
-    denied; `tree -L 3 g4-media` marks `shapes.png` and `speakers.mp4` `[locked]`. A `tree -d -L 2`
+    denied; `tree -L 3 g4-media` marks `shapes.png` and `speakers.mp4` `[locked]`. On the self-hosted
+    backend they now sit in owner-only folders `shapes-private/` and `speakers-private/` (sharing release
+    3, 2026-12-13), so the member sees those two folders locked instead. A `tree -d -L 2`
     page holds about 20 top folders, not 100: each folder it opens costs two of the page's 40 children
     listings. So expect several pages. That is the call budget, not a bug.
 12. Pending edit search/read:
