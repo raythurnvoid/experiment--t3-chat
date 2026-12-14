@@ -201,6 +201,47 @@ export async function files_index_db_ticket(
 	return { ticketId, first: first?._id === ticketId };
 }
 
+/**
+ * Tell a job that waits in the workspace queue whether the queue moved since it last looked.
+ *
+ * The queue moved when its first ticket changed, or when the first index run took a step. One file
+ * can need many steps, and a busy scheduler can run each step minutes late. So a first ticket that
+ * stays the same can still be a queue that moves.
+ *
+ * Read the first index run only when `readStep` is set: the deadline check does this once per
+ * deadline. Every step writes that run, so a poll that reads it each second would lose its write
+ * conflicts again and again and stop polling.
+ *
+ * When another Move or Review is first, the waiter keeps waiting: that job has its own deadline.
+ */
+export async function files_index_db_queue_moved(
+	ctx: MutationCtx,
+	args: Scope & {
+		ownerRunId: string;
+		seen: { ticketId?: Id<"files_index_tickets">; step?: number };
+		readStep: boolean;
+	},
+) {
+	const first = await ctx.db
+		.query("files_index_tickets")
+		.withIndex("by_organization_workspace", (q) =>
+			q.eq("organizationId", args.organizationId).eq("workspaceId", args.workspaceId),
+		)
+		.first();
+	const otherJob = first !== null && first.owner.kind !== "index" && first.owner.runId !== args.ownerRunId;
+	const ticketChanged = first?._id !== args.seen.ticketId;
+	const run =
+		args.readStep && !ticketChanged && first?.owner.kind === "index"
+			? await ctx.db.get("files_index_runs", first.owner.runId)
+			: null;
+	const stepChanged = run !== null && run.step !== args.seen.step;
+	return {
+		moved: otherJob || ticketChanged || stepChanged,
+		otherJob,
+		seen: { ticketId: first?._id, step: ticketChanged ? undefined : (run?.step ?? args.seen.step) },
+	};
+}
+
 export async function files_index_db_release_ticket(
 	ctx: MutationCtx,
 	args: Scope & { owner: Doc<"files_index_tickets">["owner"] },

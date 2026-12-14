@@ -48,7 +48,7 @@ const PAGE_SIZE = 32;
 /**
  * The `nextAttemptAt` of a ready run that waits for its turn in the workspace queue. Recovery reads
  * runs by `nextAttemptAt`, so it never visits a parked run. The run that releases the queue wakes the
- * next one, and `recover_workspaces` wakes a workspace whose wake was lost.
+ * next one, and `recover_workspaces` wakes a workspace whose wake job failed.
  */
 const PARKED_AT = Number.MAX_SAFE_INTEGER;
 const PAGE_BYTES = 512 * 1024;
@@ -267,18 +267,17 @@ export const stage_candidates = internalMutation({
 				position: args.position + index,
 				...value,
 			});
-		if (args.done)
-			await files_index_db_ticket(ctx, {
-				organizationId: run.organizationId,
-				workspaceId: run.workspaceId,
-				owner: { kind: "index", runId: run._id },
-			});
-		return await progress(
-			ctx,
-			run,
-			args.done ? { phase: "ready", nextPosition: 0 } : { nextPosition: args.position + args.values.length },
-			{ schedule: args.done },
-		);
+		if (!args.done)
+			return await progress(ctx, run, { nextPosition: args.position + args.values.length }, { schedule: false });
+		const ticket = await files_index_db_ticket(ctx, {
+			organizationId: run.organizationId,
+			workspaceId: run.workspaceId,
+			owner: { kind: "index", runId: run._id },
+		});
+		// A run behind other tickets parks right here. Before, each waiting file scheduled one more
+		// `advance` only to learn that it must park. That doubled the scheduler backlog of a write burst.
+		if (!ticket.first) return await park(ctx, run, { phase: "ready", nextPosition: 0 });
+		return await progress(ctx, run, { phase: "ready", nextPosition: 0 });
 	},
 });
 
@@ -402,6 +401,29 @@ export const prepare_candidates = internalAction({
 	},
 });
 
+/**
+ * Park a ready run until the queue reaches it. Before, recovery woke every waiting run every 10
+ * minutes, and thousands of waiting runs fought over the same first run and workspace slot.
+ *
+ * The job that holds the slot wakes the queue when it frees the slot. So wake the queue here only
+ * when the slot is free: then the first ticket may be stale, or a wake before this one failed.
+ *
+ * Clear `scheduledId`. A run parked by `stage_candidates` still points to its running
+ * `prepare_candidates` action, and a wake skips a run whose job is still running.
+ */
+async function park(ctx: MutationCtx, run: Run, patch: Partial<WithoutSystemFields<Run>>) {
+	const slot = await ctx.db
+		.query("files_move_workspace_slots")
+		.withIndex("by_workspace", (q) => q.eq("organizationId", run.organizationId).eq("workspaceId", run.workspaceId))
+		.unique();
+	if (!slot?.cohortId && !(slot && "indexRunId" in slot))
+		await ctx.scheduler.runAfter(0, internal.files_index.wake, {
+			organizationId: run.organizationId,
+			workspaceId: run.workspaceId,
+		});
+	return await progress(ctx, run, { ...patch, nextAttemptAt: PARKED_AT, scheduledId: null }, { schedule: false });
+}
+
 async function admit(ctx: MutationCtx, run: Run) {
 	if (!(await workspace_live(ctx, run)))
 		return await progress(ctx, run, { phase: "cleanup_candidates", aborting: true });
@@ -414,15 +436,7 @@ async function admit(ctx: MutationCtx, run: Run) {
 		.query("files_move_workspace_slots")
 		.withIndex("by_workspace", (q) => q.eq("organizationId", run.organizationId).eq("workspaceId", run.workspaceId))
 		.unique();
-	if (!ticket.first || (slot && (slot.cohortId !== null || "indexRunId" in slot))) {
-		await ctx.scheduler.runAfter(0, internal.files_index.wake, {
-			organizationId: run.organizationId,
-			workspaceId: run.workspaceId,
-		});
-		// Park until the queue reaches this run. Before, recovery woke every waiting run every 10
-		// minutes, and thousands of waiting runs fought over the same first run and workspace slot.
-		return await progress(ctx, run, { nextAttemptAt: PARKED_AT }, { schedule: false });
-	}
+	if (!ticket.first || (slot && (slot.cohortId !== null || "indexRunId" in slot))) return await park(ctx, run, {});
 	const node = await files_saved_placement_db_get_node(ctx.db, run.fileNodeId);
 	const state = await ctx.db
 		.query("files_index_states")
@@ -773,7 +787,13 @@ export const wake = internalMutation({
 				item.attempt === owner.attemptFence &&
 				item.state === "pending",
 			);
-			if (valid) await ctx.scheduler.runAfter(0, internal.files_transfer.advance, { runId: owner.runId });
+			// The waiting Move polls itself. Start its poll only when no poll is pending or running, so
+			// many wakes never start a second poll chain.
+			const poll = valid && run?.waitPollId ? await ctx.db.system.get(run.waitPollId) : null;
+			if (valid && run && poll?.state.kind !== "pending" && poll?.state.kind !== "inProgress")
+				await ctx.db.patch("files_transfer_runs", run._id, {
+					waitPollId: await ctx.scheduler.runAfter(0, internal.files_transfer.advance, { runId: owner.runId }),
+				});
 		} else {
 			const run = await ctx.db.get("files_pending_update_runs", owner.runId);
 			const unit = await ctx.db.get("files_pending_update_run_units", owner.unitId);
@@ -793,7 +813,7 @@ export const wake = internalMutation({
 		if (!valid) {
 			await ctx.db.delete("files_index_tickets", ticket._id);
 			await ctx.scheduler.runAfter(0, internal.files_index.wake, args);
-		} else if (owner.kind !== "index") await ctx.scheduler.runAfter(1000, internal.files_index.wake, args);
+		}
 		return null;
 	},
 });
@@ -803,7 +823,7 @@ export const recover = internalMutation({
 	returns: v.null(),
 	handler: async (ctx) => {
 		await ctx.scheduler.runAfter(0, internal.files_index.recover_requests, { cutoff: Date.now(), cursor: null });
-		await ctx.scheduler.runAfter(0, internal.files_index.recover_workspaces, { cursor: null });
+		await ctx.scheduler.runAfter(0, internal.files_index.recover_workspaces, { after: null });
 		await ctx.scheduler.runAfter(0, internal.files_index.recover_page, {
 			cutoff: Date.now(),
 			phase: "prepare_candidates",
@@ -835,30 +855,45 @@ export const recover_requests = internalMutation({
 });
 
 /**
- * Wake each workspace whose queue waits with nobody publishing. Parked runs wait for the run before
- * them to wake the queue, and this repairs a wake that failed. It reads every workspace, not only
- * the slot rows: a workspace gets its slot row only when its first run is admitted, so a queue whose
- * first run was canceled before that has no slot row yet. This runs in a background job no user
- * waits on.
+ * Wake each workspace that has a ticket in its queue. Parked runs wait for the job before them to
+ * wake the queue, and this repairs a wake job that failed. `wake` does nothing while the slot is
+ * busy: the recovery of that run or cohort resumes the queue.
+ *
+ * Start from the tickets, not from the slot rows. A workspace gets its slot row only when its first
+ * run is admitted, so a queue whose first run was canceled before that has no slot row yet.
+ *
+ * Skip from one workspace to the next in the ticket index: two index reads for each workspace with a
+ * queue, and none for an idle workspace. This runs in a background job no user waits on.
  */
 export const recover_workspaces = internalMutation({
-	args: { cursor: v.union(v.string(), v.null()) },
+	args: {
+		after: v.union(
+			v.object({ organizationId: v.id("organizations"), workspaceId: v.id("organizations_workspaces") }),
+			v.null(),
+		),
+	},
 	returns: v.null(),
 	handler: async (ctx, args) => {
-		const page = await ctx.db.query("organizations_workspaces").paginate({ cursor: args.cursor, numItems: 32 });
-		for (const workspace of page.page) {
-			const scope = { organizationId: workspace.organizationId, workspaceId: workspace._id };
-			const ticket = await ctx.db
-				.query("files_index_tickets")
-				.withIndex("by_organization_workspace", (q) =>
-					q.eq("organizationId", scope.organizationId).eq("workspaceId", scope.workspaceId),
-				)
-				.first();
-			// `wake` skips a busy slot: recovery of its run or cohort resumes that queue.
-			if (ticket) await ctx.scheduler.runAfter(0, internal.files_index.wake, scope);
+		let after = args.after;
+		for (let index = 0; index < 32; index++) {
+			const last = after;
+			const ticket = !last
+				? await ctx.db.query("files_index_tickets").withIndex("by_organization_workspace").first()
+				: ((await ctx.db
+						.query("files_index_tickets")
+						.withIndex("by_organization_workspace", (q) =>
+							q.eq("organizationId", last.organizationId).gt("workspaceId", last.workspaceId),
+						)
+						.first()) ??
+					(await ctx.db
+						.query("files_index_tickets")
+						.withIndex("by_organization_workspace", (q) => q.gt("organizationId", last.organizationId))
+						.first()));
+			if (!ticket) return null;
+			after = { organizationId: ticket.organizationId, workspaceId: ticket.workspaceId };
+			await ctx.scheduler.runAfter(0, internal.files_index.wake, after);
 		}
-		if (!page.isDone)
-			await ctx.scheduler.runAfter(0, internal.files_index.recover_workspaces, { cursor: page.continueCursor });
+		await ctx.scheduler.runAfter(0, internal.files_index.recover_workspaces, { after });
 		return null;
 	},
 });

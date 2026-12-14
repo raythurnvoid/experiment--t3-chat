@@ -60,6 +60,7 @@ import {
 } from "./files_move_cohorts.ts";
 import { files_pending_overlay_list, files_pending_overlay_db_can_join_step } from "../server/files-pending-overlay.ts";
 import { files_move_reservations_db_check } from "../server/files-move-reservations.ts";
+import { files_index_db_queue_moved, files_index_db_release_ticket } from "../server/files-index.ts";
 import {
 	files_saved_placement_db_get_node,
 	files_saved_placement_db_get_slot,
@@ -451,6 +452,8 @@ async function db_pause_item(args: {
 		return;
 	}
 
+	// Leave the queue before the item stops being pending: the ticket key names this pending item.
+	await db_leave_queue(ctx, run, activity);
 	if (kind !== "name_conflict") await files_nodes_content_db_discard_transfer_file_capture(ctx, { itemId: item._id });
 	await ctx.db.patch("files_transfer_items", item._id, { state: "conflict", conflictKind: kind, choice: null });
 	await ctx.db.patch("files_transfer_runs", run._id, { revision: run.revision + 1 });
@@ -711,6 +714,41 @@ export async function files_transfer_db_promote(
 	await ctx.scheduler.runAfter(0, internal.files_transfer.advance, { runId: args.op.transferRunId });
 }
 
+/**
+ * Poll this waiting run again in one second. Schedule nothing while an earlier poll is still
+ * pending, so a wake or a repeated call never starts a second poll chain.
+ */
+async function db_schedule_wait_poll(ctx: MutationCtx, run: Doc<"files_transfer_runs">) {
+	const poll = run.waitPollId ? await ctx.db.system.get(run.waitPollId) : null;
+	if (poll?.state.kind === "pending") return;
+	const waitPollId = await ctx.scheduler.runAfter(1000, internal.files_transfer.advance, { runId: run._id });
+	await ctx.db.patch("files_transfer_runs", run._id, { waitPollId });
+}
+
+/**
+ * Give up this Move's ticket in the workspace queue while it waits for something else: a Rename, a
+ * Copy, a path repair or a name choice. A kept ticket blocks every later file, Move and Review in the
+ * workspace, and a Rename behind it would wait for this Move forever. The Move takes a new ticket at
+ * the end of the queue when it can run again.
+ */
+async function db_leave_queue(ctx: MutationCtx, run: Doc<"files_transfer_runs">, activity: Doc<"activities">) {
+	if (!run.queueWait) return;
+	const item = await ctx.db
+		.query("files_transfer_items")
+		.withIndex("by_run_state_order", (q) => q.eq("runId", run._id).eq("state", "pending"))
+		.first();
+	// The ticket belongs to the first pending item, like in `db_commit_move`.
+	if (item)
+		await files_index_db_release_ticket(ctx, {
+			organizationId: run.organizationId,
+			workspaceId: run.workspaceId,
+			owner: { kind: "transfer", runId: run._id, itemId: item._id, fence: run.revision, attemptFence: item.attempt },
+		});
+	await ctx.db.patch("files_transfer_runs", run._id, { queueWait: undefined });
+	if (activity.errorCode === files_INDEX_WAIT_CODE || activity.errorCode === files_MOVE_WAIT_CODE)
+		await ctx.db.patch("activities", activity._id, { errorCode: undefined });
+}
+
 async function db_stop_run(args: {
 	ctx: MutationCtx;
 	run: Doc<"files_transfer_runs">;
@@ -780,6 +818,34 @@ export async function files_transfer_db_request_stop(
 	}
 
 	const activity = await files_transfer_status_db_require_activity(ctx, run._id);
+
+	// A Move that waits for its turn in the workspace queue checks the queue once more before it times
+	// out. Its own poll and the Activity expiry job both come here, and either can run late, just after
+	// the queue moved. This check also reads the step of the first index run, once per deadline.
+	//
+	// A first file that makes no step for a whole deadline stops the Move. The first check only records
+	// the step, so a stuck queue stops the Move after one or two deadlines.
+	if (
+		args.reason === "timeout" &&
+		run.queueWait &&
+		!run.fixedDeadline &&
+		(activity.status === "queued" || activity.status === "running")
+	) {
+		const queue = await files_index_db_queue_moved(ctx, {
+			organizationId: run.organizationId,
+			workspaceId: run.workspaceId,
+			ownerRunId: run._id,
+			seen: run.queueWait,
+			readStep: true,
+		});
+		if (queue.moved) {
+			await ctx.db.patch("files_transfer_runs", run._id, { queueWait: queue.seen });
+			await ctx.db.patch("activities", activity._id, { deadlineAt: args.now + RUN_TIMEOUT_MS, updatedAt: args.now });
+			await db_schedule_wait_poll(ctx, run);
+			return;
+		}
+	}
+
 	await db_stop_run({
 		ctx,
 		run,
@@ -2817,6 +2883,9 @@ export const retry_remaining = mutation({
 			retryCursor: null,
 			step: "retry",
 			repairOpId: undefined,
+			// These describe the old run's wait. The new run takes its own ticket.
+			queueWait: undefined,
+			waitPollId: undefined,
 			planCursor: null,
 			reserveCursor: null,
 			revision: 0,
@@ -3579,42 +3648,35 @@ async function db_commit_move(args: {
 	});
 	if (started._nay) {
 		// The workspace publication queue is busy. Wait like a wait for another Move: keep the deadline
-		// alive and show a wait notice. The queue moved when its first ticket changed. A long queue that
-		// keeps moving never stops this Move. A queue whose first file does not finish for a whole
-		// deadline does: the deadline check in `advance` stops it.
+		// alive and show a wait notice. A long queue that keeps moving never stops this Move. A queue
+		// whose first file makes no progress for a whole deadline does: the deadline check stops it.
 		//
-		// When another Move or Review is first, keep waiting like a wait for another Move. That job has
-		// its own deadline.
-		//
-		// Do not read the search generation here. Every index step writes it, so this mutation would
-		// lose its write conflicts again and again, and the Move would stop polling. `begin_transfer_item`
-		// already read the first ticket, so this read adds no new conflicts.
+		// Each poll checks only the first ticket. `begin_transfer_item` already read it, so this read
+		// adds no new write conflicts. The deadline check also reads the step of the first index run.
 		if (started._nay.name === "move_busy") {
-			const first = await ctx.db
-				.query("files_index_tickets")
-				.withIndex("by_organization_workspace", (q) =>
-					q.eq("organizationId", run.organizationId).eq("workspaceId", run.workspaceId),
-				)
-				.first();
-			const otherMove = first !== null && first.owner.kind !== "index" && first.owner.runId !== run._id;
-			const ticketChanged = run.queueWaitTicketId !== first?._id;
-			const moved = otherMove || ticketChanged;
-			const errorCode = otherMove ? files_MOVE_WAIT_CODE : files_INDEX_WAIT_CODE;
-			if (ticketChanged) await ctx.db.patch("files_transfer_runs", run._id, { queueWaitTicketId: first?._id });
-			if (moved || activity.errorCode !== errorCode)
+			const queue = await files_index_db_queue_moved(ctx, {
+				organizationId: run.organizationId,
+				workspaceId: run.workspaceId,
+				ownerRunId: run._id,
+				seen: run.queueWait ?? {},
+				readStep: false,
+			});
+			const errorCode = queue.otherJob ? files_MOVE_WAIT_CODE : files_INDEX_WAIT_CODE;
+			if (!run.queueWait || queue.seen.ticketId !== run.queueWait.ticketId)
+				await ctx.db.patch("files_transfer_runs", run._id, { queueWait: queue.seen });
+			if (queue.moved || activity.errorCode !== errorCode)
 				await ctx.db.patch("activities", activity._id, {
 					errorCode,
 					updatedAt: Date.now(),
-					...(moved && !run.fixedDeadline ? { deadlineAt: Date.now() + RUN_TIMEOUT_MS } : {}),
+					...(queue.moved && !run.fixedDeadline ? { deadlineAt: Date.now() + RUN_TIMEOUT_MS } : {}),
 				});
-			await ctx.scheduler.runAfter(1000, internal.files_transfer.advance, { runId: run._id });
+			await db_schedule_wait_poll(ctx, run);
 			return;
 		}
 		await db_stop_run({ ctx, run, errorMessage: started._nay.message });
 		return;
 	}
-	if (run.queueWaitTicketId !== undefined)
-		await ctx.db.patch("files_transfer_runs", run._id, { queueWaitTicketId: undefined });
+	if (run.queueWait) await ctx.db.patch("files_transfer_runs", run._id, { queueWait: undefined });
 	await ctx.db.patch("activities", activity._id, {
 		updatedAt: Date.now(),
 		deadlineAt: run.fixedDeadline ? activity.deadlineAt : Date.now() + RUN_TIMEOUT_MS,
@@ -3845,7 +3907,7 @@ async function db_advance(
 					// The card says why nothing moves. It never names the other Move or its files.
 					errorCode: files_MOVE_WAIT_CODE,
 				});
-				await ctx.scheduler.runAfter(1000, internal.files_transfer.advance, { runId: run._id });
+				await db_schedule_wait_poll(ctx, run);
 				return null;
 			}
 			if (activity.errorCode === files_MOVE_WAIT_CODE)
@@ -3896,11 +3958,12 @@ async function db_advance(
 				waitingForCopy = Boolean(sourceCopy || destinationCopy);
 			}
 			if (waitingForRename || waitingForCopy) {
+				await db_leave_queue(ctx, run, activity);
 				await ctx.db.patch("activities", activity._id, {
 					updatedAt: Date.now(),
 					deadlineAt: run.fixedDeadline ? activity.deadlineAt : Date.now() + RUN_TIMEOUT_MS,
 				});
-				await ctx.scheduler.runAfter(1000, internal.files_transfer.advance, { runId: run._id });
+				await db_schedule_wait_poll(ctx, run);
 				return null;
 			}
 			if (run.kind === "move") {
@@ -3908,11 +3971,12 @@ async function db_advance(
 				const repair = run.repairOpId ? await ctx.db.get("files_subtree_ops", run.repairOpId) : null;
 				const blocker = repair ?? (await files_subtree_ops_db_find_repair(ctx, run.sourceScope));
 				if (blocker) {
+					await db_leave_queue(ctx, run, activity);
 					await ctx.db.patch("activities", activity._id, {
 						updatedAt: Date.now(),
 						deadlineAt: run.fixedDeadline ? activity.deadlineAt : Date.now() + RUN_TIMEOUT_MS,
 					});
-					await ctx.scheduler.runAfter(1000, internal.files_transfer.advance, { runId: run._id });
+					await db_schedule_wait_poll(ctx, run);
 					return null;
 				}
 				if (run.repairOpId) await ctx.db.patch("files_transfer_runs", run._id, { repairOpId: undefined });

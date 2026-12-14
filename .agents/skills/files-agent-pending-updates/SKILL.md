@@ -396,11 +396,18 @@ Bulk review (`packages/app/convex/files_pending_update_runs.ts`):
   folder-wide job (Restrict, folder protection, Move to Trash) refreshes it too, because that job can run
   longer than the deadline. Other waits do not. Repair after the switch and abort repair also keep
   the Activity alive, but never move an agent's fixed deadline. A deadline that already passed is
-  never moved, except for a run that waits for a Move (next bullet).
+  never moved, except while waiting for a Move or a moving publication queue.
+- A Review group waiting in the workspace publication queue stores the first ticket in
+  `queueWait`. Before timing out, it also checks the first index run's step. A new ticket, a
+  new step, or another Move or Review at the front renews both the Activity and unit deadlines.
+  The first check on the same file records its step. If it stays there for another 30 minutes,
+  the Review times out. Queue wakes, Move releases and recovery share one scheduled advance.
+  A Review gives up its ticket while a folder repair runs and takes a new one afterward. Once
+  admitted, the group keeps its ticket through its own repair.
 - A review that waits for another Move does not poll. It parks in `files_move_waiters` with its
   fence, and the Move's release wakes it once. While it is parked, the Activity sweep moves its
   deadline instead of stopping it, and review recover neither restarts it nor counts a planning
-  attempt. The wake moves the deadline again, since it may have passed just before. If the wake
+  attempt. For a Review without a ticket, the wake moves the deadline again. If the wake
   was lost, recover resumes the review, and the Activity sweep resumes a parked run whose Move
   already ended. Folder protection waits for a Move the same way. Waits for a folder-wide job or
   for overlay jobs still poll: 100 ms first, doubling to 5 s while nothing changes.

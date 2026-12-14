@@ -63,6 +63,7 @@ import {
 import { files_pending_update_yjs_state_digest } from "../server/files.ts";
 import { files_saved_placement_db_get_node } from "../server/files-saved-placement.ts";
 import { files_move_reservations_db_pause_worker } from "../server/files-move-reservations.ts";
+import { files_index_db_queue_moved, files_index_db_release_ticket } from "../server/files-index.ts";
 import { files_pending_update_runs_SELECTION_PAGE_SIZE as SELECTION_PAGE_SIZE } from "../server/files-pending-update-runs.ts";
 import { files_visible_db_create_reader } from "./files_visible_db.ts";
 import { path_join, server_convex_get_user_fallback_to_anonymous } from "../server/server-utils.ts";
@@ -70,9 +71,11 @@ import { convex_error, v_result } from "../server/convex-utils.ts";
 import { crypto_sha256_hex } from "../server/crypto-utils.ts";
 import { should_never_happen } from "../shared/shared-utils.ts";
 import {
+	files_INDEX_WAIT_CODE,
 	files_is_ancestor_field,
 	files_MAX_TEXT_CONTENT_BYTES,
 	files_MAX_YJS_RECONSTRUCTED_STATE_BYTES,
+	files_MOVE_WAIT_CODE,
 } from "../shared/files.ts";
 import { files_yjs_doc_create_from_array_buffer_update } from "../shared/files-yjs.ts";
 import { files_headless_tiptap_editor_create, files_yjs_doc_get_text } from "../shared/files-tiptap.ts";
@@ -2151,6 +2154,60 @@ export const settle_cohort = internalMutation({
 	},
 });
 
+// A retry checks the first ticket. Only a deadline check reads the first index run, which
+// changes on every step. A retry alone must never keep a stuck queue alive.
+async function db_refresh_queue_wait(
+	ctx: MutationCtx,
+	args: {
+		run: Doc<"files_pending_update_runs">;
+		unit: Doc<"files_pending_update_run_units">;
+		activity: Doc<"activities">;
+		now: number;
+		readStep: boolean;
+	},
+) {
+	const { run, unit, activity, now } = args;
+	const queue = await files_index_db_queue_moved(ctx, {
+		organizationId: run.organizationId,
+		workspaceId: run.workspaceId,
+		ownerRunId: run._id,
+		seen: run.queueWait ?? {},
+		readStep: args.readStep,
+	});
+	if (!queue.moved) return false;
+	const deadlineAt = now + RUN_TIMEOUT_MS;
+	await ctx.db.patch("files_pending_update_runs", run._id, {
+		queueWait: { ...queue.seen, advanceId: run.queueWait?.advanceId },
+		updatedAt: now,
+	});
+	await ctx.db.patch("files_pending_update_run_units", unit._id, { attemptDeadlineAt: deadlineAt });
+	await ctx.db.patch("activities", activity._id, {
+		errorCode: queue.otherJob ? files_MOVE_WAIT_CODE : files_INDEX_WAIT_CODE,
+		deadlineAt,
+		updatedAt: now,
+	});
+	return true;
+}
+
+async function db_release_queue_ticket(
+	ctx: MutationCtx,
+	run: Doc<"files_pending_update_runs">,
+	unit: Doc<"files_pending_update_run_units">,
+) {
+	await files_index_db_release_ticket(ctx, {
+		organizationId: run.organizationId,
+		workspaceId: run.workspaceId,
+		owner: {
+			kind: "review",
+			runId: run._id,
+			unitId: unit._id,
+			planEpoch: run.planEpoch,
+			fence: run.fence,
+			attemptFence: unit.attemptFence,
+		},
+	});
+}
+
 async function db_start_cohort_unit(
 	ctx: MutationCtx,
 	run: Doc<"files_pending_update_runs">,
@@ -2163,22 +2220,42 @@ async function db_start_cohort_unit(
 		fence: run.fence,
 		attemptFence: unit.attemptFence,
 	});
+	if (started._nay?.name === "move_busy") {
+		const activity = await activities_db_require_by_source_id(ctx, run._id);
+		await db_refresh_queue_wait(ctx, { run, unit, activity, now: Date.now(), readStep: false });
+		await files_move_reservations_db_pause_worker(ctx, {
+			worker: { kind: "review", id: run._id, fence: run.fence },
+			check: { wholeWorkspace: run },
+		});
+		return;
+	}
+	// A folder repair can start after this unit took a ticket. Give up the ticket until the
+	// repair ends. An admitted group keeps its ticket until it releases the workspace.
+	if (run.queueWait && started._nay) await db_release_queue_ticket(ctx, run, unit);
+	if (run.queueWait || started._nay?.name === "repair_busy") {
+		// The queue can wake us before the previous Move drains its waiters. A late Move wake
+		// must not start a second repair poll or advance the next unit.
+		if (run.queueWait) {
+			const waiter = await ctx.db
+				.query("files_move_waiters")
+				.withIndex("by_worker", (q) => q.eq("worker.kind", "review").eq("worker.id", run._id))
+				.unique();
+			if (waiter) await ctx.db.delete("files_move_waiters", waiter._id);
+		}
+		const now = Date.now();
+		const activity = await activities_db_require_by_source_id(ctx, run._id);
+		await ctx.db.patch("activities", activity._id, {
+			updatedAt: now,
+			deadlineAt: now + RUN_TIMEOUT_MS,
+			errorCode: undefined,
+		});
+		await ctx.db.patch("files_pending_update_run_units", unit._id, { attemptDeadlineAt: now + RUN_TIMEOUT_MS });
+		await ctx.db.patch("files_pending_update_runs", run._id, { updatedAt: now, queueWait: undefined });
+	}
 	if (started._nay) {
-		if (started._nay.name === "move_busy" || started._nay.name === "repair_busy") {
-			const now = Date.now();
-			const activity = await activities_db_require_by_source_id(ctx, run._id);
-			await ctx.db.patch("activities", activity._id, { updatedAt: now, deadlineAt: now + RUN_TIMEOUT_MS });
-			await ctx.db.patch("files_pending_update_run_units", unit._id, { attemptDeadlineAt: now + RUN_TIMEOUT_MS });
-			await ctx.db.patch("files_pending_update_runs", run._id, { updatedAt: now });
-			if (started._nay.name === "repair_busy")
-				await ctx.scheduler.runAfter(1000, internal.files_pending_update_runs.advance, { runId: run._id });
-			else
-				// Another Move wakes this review after repair and release.
-				await files_move_reservations_db_pause_worker(ctx, {
-					worker: { kind: "review", id: run._id, fence: run.fence },
-					check: { wholeWorkspace: run },
-				});
-		} else
+		if (started._nay.name === "repair_busy")
+			await ctx.scheduler.runAfter(1000, internal.files_pending_update_runs.advance, { runId: run._id });
+		else
 			await db_finish_unit(ctx, {
 				run,
 				unit,
@@ -2215,6 +2292,25 @@ export async function files_pending_update_runs_db_request_stop(
 	const run = await ctx.db.get("files_pending_update_runs", args.runId);
 	if (!run || run.step === "finished") return;
 	const activity = await activities_db_require_by_source_id(ctx, run._id);
+	const preparing = await ctx.db
+		.query("files_pending_update_run_units")
+		.withIndex("by_run_status_deleteLast_order", (q) => q.eq("runId", run._id).eq("status", "preparing"))
+		.first();
+	// Activity expiry, review recovery and a late advance all check progress here.
+	if (run.queueWait && preparing) {
+		if (
+			args.reason === "timeout" &&
+			(await db_refresh_queue_wait(ctx, { run, unit: preparing, activity, now: args.now, readStep: true }))
+		) {
+			// A late advance may already be first. Let the queue wake it again if the slot is free.
+			await ctx.scheduler.runAfter(0, internal.files_index.wake, {
+				organizationId: run.organizationId,
+				workspaceId: run.workspaceId,
+			});
+			return;
+		}
+		await db_release_queue_ticket(ctx, run, preparing);
+	}
 	const progress = activity.progress!;
 	const remaining =
 		run.expectedItemCount -
@@ -2226,16 +2322,13 @@ export async function files_pending_update_runs_db_request_stop(
 	await ctx.db.patch("files_pending_update_runs", run._id, {
 		step: "finished",
 		fence: run.fence + 1,
+		queueWait: undefined,
 		updatedAt: args.now,
 	});
 	await ctx.db.patch("activities", activity._id, {
 		progress: { ...progress, canceled: progress.canceled + remaining },
 		updatedAt: args.now,
 	});
-	const preparing = await ctx.db
-		.query("files_pending_update_run_units")
-		.withIndex("by_run_status_deleteLast_order", (q) => q.eq("runId", run._id).eq("status", "preparing"))
-		.first();
 	const cohort = preparing?.cohortId ? await ctx.db.get("files_move_cohorts", preparing.cohortId) : null;
 	// A saved group still repairs after Stop. Keep the Activity until it ends, so a repair notice stays visible.
 	const waitsForRepair =
@@ -2250,9 +2343,13 @@ export async function files_pending_update_runs_db_request_stop(
 			errorMessage:
 				args.reason === "permission"
 					? "This review is no longer available."
-					: args.reason === "timeout"
-						? "The review reached its execution deadline."
-						: null,
+					: args.reason !== "timeout"
+						? null
+						: activity.errorCode === files_INDEX_WAIT_CODE
+							? "Search indexing in this workspace stopped making progress. Try again later."
+							: activity.errorCode === files_MOVE_WAIT_CODE
+								? "Another Move or Review in this workspace did not finish in time. Try again later."
+								: "The review reached its execution deadline.",
 		});
 	if (preparing?.cohortId) await files_move_cohorts_db_request_stop(ctx, { cohortId: preparing.cohortId });
 	// The holds go when the Activity ends.

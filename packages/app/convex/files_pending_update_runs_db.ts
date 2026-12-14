@@ -64,9 +64,9 @@ export async function files_pending_update_runs_db_record_cohort_publication(
 }
 
 /**
- * Resume a review that waited for another Move. Only the Activity sweep moved its deadline while it
- * waited, so that deadline may have passed: move it. Moving `updatedAt` keeps recover from starting a
- * second plan before this one runs.
+ * Resume a Review that waited for a Move or a place in the queue. Without a ticket, only the
+ * Activity sweep moved its deadline, so renew it here. Moving `updatedAt` keeps recovery from
+ * starting a second plan before this one runs.
  */
 export async function files_pending_update_runs_db_resume_parked(
 	ctx: MutationCtx,
@@ -77,6 +77,18 @@ export async function files_pending_update_runs_db_resume_parked(
 	const activity = await activities_db_require_by_source_id(ctx, run._id);
 	if (!activities_is_active(activity.status)) return;
 	const now = Date.now();
+	// The queue, a Move release and recovery can all wake the same unit. Only queue progress
+	// renews its deadlines. A late advance checks that progress before it can stop the Review.
+	if (run.queueWait) {
+		const job = run.queueWait.advanceId ? await ctx.db.system.get(run.queueWait.advanceId) : null;
+		if (job?.state.kind === "pending" || job?.state.kind === "inProgress") return;
+		const advanceId = await ctx.scheduler.runAfter(0, internal.files_pending_update_runs.advance, { runId: run._id });
+		await ctx.db.patch("files_pending_update_runs", run._id, {
+			queueWait: { ...run.queueWait, advanceId },
+			updatedAt: now,
+		});
+		return;
+	}
 	await ctx.db.patch("activities", activity._id, {
 		updatedAt: now,
 		deadlineAt: now + files_pending_update_runs_RUN_TIMEOUT_MS,

@@ -58,7 +58,8 @@ services:
       # sat at 11.4 of 12 GiB on 2026-12-14. Only 4 workers run at once (above), so 64 is plenty.
       - MAX_ISOLATE_WORKERS=64
       # Keep an idle worker warm for an hour, so a page after a meeting or lunch pause is not cold.
-      # A worker idle for longer frees its memory. 10 minutes (the default) made pages cold again.
+      # After that, or an hour of life, the worker stays but gets a fresh JS isolate, so its cached
+      # JS state is reset. 10 minutes (the default) made pages cold again.
       - ISOLATE_IDLE_TIMEOUT_SECONDS=3600
       - ISOLATE_MAX_LIFETIME_SECONDS=3600
     healthcheck:

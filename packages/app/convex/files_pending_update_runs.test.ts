@@ -5,6 +5,8 @@ import { api, components, internal } from "./_generated/api.js";
 import type { Doc, Id } from "./_generated/dataModel.js";
 import {
 	test_convex,
+	test_create_saved_text_file,
+	test_finish_file_index,
 	test_finish_pending_update_run,
 	test_move_nodes,
 	test_mocks,
@@ -16,7 +18,9 @@ import { advance as advance_cohort } from "./files_move_cohorts.ts";
 import { files_sort_text_key } from "../shared/files-sort.ts";
 import { files_pending_update_runs_db_delete_run_batch } from "./files_pending_update_runs.ts";
 import { files_pending_update_runs_db_record_cohort_publication } from "./files_pending_update_runs_db.ts";
-import { files_subtree_ops_db_insert } from "./files_subtree_ops_db.ts";
+import { files_subtree_ops_db_delete, files_subtree_ops_db_insert } from "./files_subtree_ops_db.ts";
+import { files_index_db_request } from "../server/files-index.ts";
+import { mock_transfer_storage } from "./files_transfer.setup.test.ts";
 import { archive, run_to_end as finish_archive, seed_tree } from "./files_archive_runs.setup.test.ts";
 import * as pendingOverlay from "../server/files-pending-overlay.ts";
 import { set_pending_test_read_only, set_pending_test_writable } from "./files_pending_updates.setup.test.ts";
@@ -128,6 +132,154 @@ async function finish_review(f: Awaited<ReturnType<typeof fixture>>, runId: Id<"
 	await test_finish_pending_update_run(f.asUser, runId);
 	return await f.asUser.query(api.files_pending_update_runs.get, { membershipId: f.db.membershipId, runId });
 }
+
+describe("Review in the index queue", () => {
+	beforeEach(mock_transfer_storage);
+	afterEach(() => vi.unstubAllGlobals());
+
+	async function start_review_behind_index(count = 1) {
+		const f = await fixture();
+		const { t, db } = f;
+		// Save all the files before the first index run takes the slot.
+		const nodeIds = [];
+		for (let i = 0; i < count; i++)
+			nodeIds.push(await test_create_saved_text_file(t, { membershipId: db.membershipId, path: `/other-${i}.md` }));
+		const step = async (nodeId: Id<"files_nodes">) => {
+			const index = await t.run((ctx) =>
+				ctx.db
+					.query("files_index_runs")
+					.withIndex("by_fileNode", (q) => q.eq("fileNodeId", nodeId))
+					.unique(),
+			);
+			if (!index) throw new Error("Missing index run");
+			const args = { runId: index._id, step: index.step, generation: index.generation };
+			if (index.phase === "prepare_candidates") await t.action(internal.files_index.prepare_candidates, args);
+			else await t.mutation(internal.files_index.advance, args);
+			return index.phase;
+		};
+		for (const nodeId of nodeIds) {
+			await t.run((ctx) => files_index_db_request(ctx, { nodeId }));
+			await t.mutation(internal.files_index.start, { nodeId });
+			for (let pass = 0; (await step(nodeId)) !== "ready"; pass++)
+				if (pass === 100) throw new Error("The file did not reach the queue");
+		}
+		const proposal = await private_folder(f, "/review-draft");
+		const { runId, activityId } = await start_review({ f, kind: "accept", proposals: [proposal] });
+		const advance = () => t.mutation(internal.files_pending_update_runs.advance, { runId });
+		await advance();
+		const activity = async () => (await t.run((ctx) => ctx.db.get("activities", activityId)))!;
+		const unit = async () =>
+			(await t.run((ctx) =>
+				ctx.db
+					.query("files_pending_update_run_units")
+					.withIndex("by_run_order", (q) => q.eq("runId", runId))
+					.unique(),
+			))!;
+		expect((await unit()).cohortId).toBeNull();
+		return { f, t, nodeIds, runId, activity, unit, step, advance };
+	}
+
+	test("a Review behind a moving index queue outlives its deadline", async () => {
+		const { f, t, nodeIds, runId, activity, unit } = await start_review_behind_index(3);
+		for (const nodeId of nodeIds) {
+			vi.setSystemTime(Date.now() + 20 * 60_000);
+			await test_finish_file_index(t, nodeId);
+			await t.mutation(internal.activities.recover_expired, { _test_now: Date.now() });
+			await t.mutation(internal.files_pending_update_runs.recover, {});
+			expect((await activity()).status).toBe("running");
+			expect((await unit()).attemptDeadlineAt).toBe((await activity()).deadlineAt);
+		}
+		const finished = await finish_review(f, runId);
+		expect(finished?.activity.status).toBe("succeeded");
+		expect(finished?.activity.errorCode).toBeUndefined();
+		expect(finished?.run.queueWait).toBeUndefined();
+	});
+
+	test("a Review behind a stuck index queue times out after measuring the first step", async () => {
+		const { t, activity, runId } = await start_review_behind_index();
+		vi.setSystemTime((await activity()).deadlineAt);
+		await t.mutation(internal.files_pending_update_runs.recover, {});
+		expect((await activity()).status).toBe("running");
+		await t.mutation(internal.activities.recover_expired, { _test_now: (await activity()).deadlineAt });
+		expect(await activity()).toMatchObject({
+			status: "timed_out",
+			errorMessage: "Search indexing in this workspace stopped making progress. Try again later.",
+		});
+		expect((await t.run((ctx) => ctx.db.get("files_pending_update_runs", runId)))?.queueWait).toBeUndefined();
+		expect((await t.run((ctx) => ctx.db.query("files_index_tickets").unique()))?.owner.kind).toBe("index");
+	});
+
+	test("a Review sees the queue move just before expiry", async () => {
+		const { t, nodeIds, activity, unit } = await start_review_behind_index(2);
+		const deadline = (await activity()).deadlineAt;
+		vi.setSystemTime(deadline - 1_000);
+		await test_finish_file_index(t, nodeIds[0]!);
+		await t.mutation(internal.activities.recover_expired, { _test_now: deadline + 1_000 });
+		expect((await activity()).status).toBe("running");
+		expect((await unit()).attemptDeadlineAt).toBe(deadline + 1_000 + 30 * 60_000);
+	});
+
+	test("a late Review advance sees progress on the same first file", async () => {
+		const { nodeIds, activity, step, unit, advance } = await start_review_behind_index();
+		// Record the step. The same file is still first at the next deadline.
+		vi.setSystemTime((await activity()).deadlineAt);
+		await advance();
+		const deadline = (await activity()).deadlineAt;
+		vi.setSystemTime(deadline - 1_000);
+		await step(nodeIds[0]!);
+		vi.setSystemTime(deadline + 1_000);
+		await advance();
+		expect((await activity()).status).toBe("running");
+		expect((await unit()).attemptDeadlineAt).toBe(Date.now() + 30 * 60_000);
+	});
+
+	test("three wakes schedule one Review advance", async () => {
+		const { f, t, nodeIds, runId } = await start_review_behind_index();
+		await test_finish_file_index(t, nodeIds[0]!);
+		// Drop the scheduled copies of steps run by hand, including the release wake.
+		await t.run(async (ctx) => {
+			for (const job of await ctx.db.system.query("_scheduled_functions").collect())
+				if (job.state.kind === "pending") await ctx.scheduler.cancel(job._id);
+		});
+		const { organizationId, workspaceId } = f.scope;
+		for (let i = 0; i < 3; i++) await t.mutation(internal.files_index.wake, { organizationId, workspaceId });
+		const pending = (await t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect())).filter(
+			(job) => job.state.kind === "pending",
+		);
+		const advances = pending.filter((job) => job.name.endsWith("files_pending_update_runs:advance"));
+		expect(advances.map((job) => job.args[0])).toEqual([{ runId }]);
+		expect(pending.filter((job) => job.name.endsWith("files_index:wake"))).toHaveLength(0);
+	});
+
+	test("a Review gives up its ticket during a folder repair and rejoins afterward", async () => {
+		const { f, t, advance, activity } = await start_review_behind_index();
+		const ticket = async () =>
+			(await t.run((ctx) => ctx.db.query("files_index_tickets").collect())).find((row) => row.owner.kind === "review");
+		const first = await ticket();
+		expect(first).toBeDefined();
+		const folderId = await saved_folder(f, "shared");
+		const opId = await t.run((ctx) =>
+			files_subtree_ops_db_insert(ctx, {
+				op: {
+					...f.scope,
+					kind: "scope",
+					status: "running",
+					blockedByOpId: null,
+					rootNodeIds: [folderId],
+					treePaths: ["/shared/"],
+				},
+				now: Date.now(),
+			}),
+		);
+		await advance();
+		expect(await ticket()).toBeUndefined();
+		expect((await activity()).errorCode).toBeUndefined();
+		await t.run((ctx) => files_subtree_ops_db_delete(ctx, { opId, now: Date.now() }));
+		await advance();
+		expect((await ticket())!._id).not.toBe(first!._id);
+		expect((await activity()).errorCode).toBe("waiting_for_index");
+	});
+});
 
 describe("review jobs", () => {
 	test("Discard keeps a held saved proposal and resumes after Move releases it", async () => {

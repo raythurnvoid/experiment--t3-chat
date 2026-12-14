@@ -1089,14 +1089,26 @@ Backend rules, limits, billing, cleanup, and Activity privacy are in
   The Move Activity waits for physical repair before the next root. Stop keeps completed roots;
   their repair still finishes. A later name conflict pauses the remaining roots.
   A root waits for its turn in the workspace publication queue (index runs, Moves and Reviews,
-  `move_busy`). The wait keeps the Move's deadline alive while the queue moves: the queue moved
-  when its first ticket changed since the last poll. When another Move or Review is first, the
-  deadline moves on every poll, like a wait for another Move; that job has its own deadline. A long
-  queue that keeps moving never stops a Move. A queue whose first file does not finish indexing for
-  a whole deadline (30 minutes) stops it as timed out. An agent's fixed deadline never moves. Why: a
-  large import can keep the queue busy for hours, and a Move must then wait, not fail. The poll does
-  not read the search generation: every index step writes it, so the poll mutation lost its write
-  conflicts again and again under a busy queue and stopped polling (seen 2026-12-14).
+  `move_busy`). The wait keeps the Move's deadline alive while the queue moves. Each poll checks
+  the first ticket, and the deadline moves when it changed. At the deadline the Move checks once
+  more, and also reads the step of the first index run: one file takes many steps, and a busy
+  scheduler can run each step minutes late. The Move's own poll and the Activity expiry job both
+  run this check. When another Move or Review is first, the deadline moves on every poll, like a
+  wait for another Move; that job has its own deadline. A long queue that keeps moving never stops
+  a Move. A first file that makes no step for a whole deadline (30 minutes) stops it as timed out,
+  after one or two deadlines: the first deadline check only records the step. An agent's fixed
+  deadline never moves. Why: a large import can keep the queue busy for hours, and a Move must then
+  wait, not fail. The poll reads neither the search generation nor the first index run: every
+  index step writes both, so the poll mutation lost its write conflicts again and again under a
+  busy queue and stopped polling (seen 2026-12-14).
+  A waiting Move has one poll chain (`waitPollId`). A wake starts a poll only when none is pending
+  or running.
+  A Move that gives way to another job (a Rename or Copy of the same person, a path repair, or a
+  name choice) gives up its ticket and takes a new one at the end of the queue when it can run
+  again. With a kept ticket, a Move and a later Rename waited for each other forever (found in
+  review, 2026-12-14). A Move that already holds the slot finishes its root first.
+  Known limit: each root takes a new ticket at the end of the queue. So during an import, a Move
+  with many roots waits behind the whole queue once per root.
   The dialog pages conflicts and completed receipts with `list_items`.
   The parent joins exact selection and planning work under the existing flushed transaction
   budget. Access is checked once per transaction, and joined steps share that check. Stop and

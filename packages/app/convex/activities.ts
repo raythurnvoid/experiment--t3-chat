@@ -294,6 +294,8 @@ async function db_keep_move_waiter(
 		.withIndex("by_worker", (q) => q.eq("worker.kind", worker.kind).eq("worker.id", worker.id))
 		.unique();
 	if (!waiter) return false;
+	// A Review with a ticket checks the queue and moves both deadlines in its own timeout handler.
+	if (worker.kind === "review" && (await ctx.db.get("files_pending_update_runs", worker.id))?.queueWait) return false;
 	// This deletes the waiter doc when no Move holds the workspace.
 	if (
 		await files_move_reservations_db_pause_worker(ctx, { worker: waiter.worker, check: { wholeWorkspace: activity } })

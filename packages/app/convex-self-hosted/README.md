@@ -382,8 +382,9 @@ limit went to 8 GiB. A seed of about 9,800 Markdown files with frontmatter then 
 That growth came from function workers, not from data. Each worker keeps its own JS heap (about
 21 MB), and with the default pool of 300 workers and a one-day idle time, the long index backlog kept
 about 300 workers alive (11.4 of 12 GiB on December 14). So `docker-compose.yml` now caps the pool
-at 64 workers and frees a worker after one hour idle or one hour of life. Do not raise the memory
-limit again for this. First read `http://127.0.0.1:3210/metrics`: live workers are
+at 64 workers. After one hour idle, or one hour of life, a worker gets a fresh JS isolate: the
+worker stays, and its cached JS state is reset. Do not raise the memory
+limit again for this. First read `http://127.0.0.1:3210/metrics`: live JS isolates are
 `convex_local_backend_create_isolate_seconds_count` minus `convex_local_backend_destroy_isolate_seconds_count`.
 
 After a limit change, recreate only the backend; its data volume stays:

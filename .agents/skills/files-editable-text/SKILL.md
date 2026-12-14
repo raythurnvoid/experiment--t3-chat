@@ -415,11 +415,15 @@ the view switch and cleanup. Source Save does not wait for that queue. Readers u
 index until the next complete one is selected. See [metadata](../file-metadata/SKILL.md).
 
 A ready run that is not first in the queue parks: it has no scheduled step and recovery skips it.
-When the queue moves, the releasing run, Move or Review wakes only the first ticket. A wake does not
-schedule that run again while its step is still pending or running. The `files_index.recover` cron
-retries failed steps and also wakes each workspace whose slot is free while a ticket waits, so a lost
-wake or a crash only delays the queue until the next cron run. This keeps queue work per step about
-constant, also when thousands of files wait after a large import.
+It parks as soon as its preparation ends, with no extra step. It wakes the queue only when the slot
+is free (then the first ticket may be stale); the job that holds the slot wakes the queue when it
+frees it. When the queue moves, the releasing run, Move or Review wakes only the first ticket. A
+wake does not schedule an index run again while its step is still pending or running, and it does
+not start a second poll for a Move that already polls. The `files_index.recover` cron retries
+failed steps and wakes each workspace that has a ticket. It skips from one workspace to the next in
+the ticket index, so idle workspaces cost nothing. `wake` does nothing while the slot is busy. So
+if a wake job fails, the queue waits only until the next cron run. This keeps queue work per step
+about constant, also when thousands of files wait after a large import.
 
 Known limit: index queue speed (accepted 2026-12-14, review before any big-import feature).
 Each workspace has one publisher. Each file holds the publication slot for about 8 small serial
@@ -427,8 +431,9 @@ steps, so one workspace indexes about 45-75 files per minute (measured on the lo
 4 CPUs; it was 5-10 before the parked queue). A 10,000-file import is fully searchable after about
 3.7 hours, and 500,000 files after about 7.7 days. Until then, search, custom-field sort and filter,
 and suggestions miss or show old values for the newest files. Opening and reading files is not
-affected. A Move or Review in that workspace waits behind the queue; it no longer fails while the
-queue moves (see "waiting_for_index" in the activities skill).
+affected. A Move or Review keeps waiting while the first ticket changes or the first index run
+takes steps. It can time out if that file stops making progress (see "waiting_for_index" in the
+activities skill).
 
 A write burst also delays other background work. Each new file schedules about four jobs (`start`,
 `prepare_candidates`, `advance`, `wake`) in the deployment's one scheduler, which runs due jobs in

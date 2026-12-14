@@ -3726,6 +3726,17 @@ const app_convex_schema = defineSchema({
 		revalidateRemaining: v.boolean(),
 		fence: v.number(),
 		planningAttempts: v.number(),
+		/**
+		 * Set while a Review unit waits for its turn in the workspace queue. Keep the first ticket
+		 * and index step last seen, and the scheduled advance while a wake resumes this unit.
+		 */
+		queueWait: v.optional(
+			v.object({
+				ticketId: v.optional(v.id("files_index_tickets")),
+				step: v.optional(v.number()),
+				advanceId: v.optional(v.id("_scheduled_functions")),
+			}),
+		),
 		outputReviewUntil: v.optional(v.number()),
 		needsReviewIds: v.array(v.id("files_pending_updates")),
 		updatedAt: v.number(),
@@ -6616,10 +6627,21 @@ const app_convex_schema = defineSchema({
 		// The Activity holds the deadline. This flag stops a synchronous run from extending it.
 		fixedDeadline: v.boolean(),
 		/**
-		 * The first ticket of the workspace publication queue when this Move last saw that queue move. It
-		 * is set only while the Move waits for its turn in that queue.
+		 * Set only while this Move holds a ticket in the workspace publication queue and waits for its
+		 * turn. It keeps the first ticket, and the step of the first index run, from the last time the
+		 * Move saw that queue move. The Move clears it when it gets its turn or gives up its ticket.
 		 */
-		queueWaitTicketId: v.optional(v.id("files_index_tickets")),
+		queueWait: v.optional(
+			v.object({
+				ticketId: v.optional(v.id("files_index_tickets")),
+				step: v.optional(v.number()),
+			}),
+		),
+		/**
+		 * The scheduled `advance` that polls while this run waits. A wake or a repeated call schedules
+		 * no second poll while this one is pending, so a waiting run has one poll chain.
+		 */
+		waitPollId: v.optional(v.id("_scheduled_functions")),
 		outputReviewUntil: v.optional(v.number()),
 		conflictPolicy: files_transfer_conflict_policy_validator,
 		// A folder moved or disappeared before Copy finished listing it.

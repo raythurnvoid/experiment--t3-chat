@@ -860,6 +860,49 @@ async function parked_index_queue() {
 	return { ...f, waiting };
 }
 
+async function busy_index_slot() {
+	const f = await fixture(true);
+	const first = await f.saved(null, "first.md");
+	await f.t.run((ctx) => files_index_db_request(ctx, { nodeId: first._id }));
+	const publisher = await index_until({ ...f, nodeId: first._id, path: first.path }, "tag_text");
+	await f.t.run((ctx) => ctx.scheduler.cancel(publisher.scheduledId!));
+	const node = await f.saved(null, "second.md");
+	return { ...f, first, node, waiting: { ...f, nodeId: node._id, path: node.path } };
+}
+
+test("a file behind a busy slot parks when its preparation ends", async () => {
+	const f = await busy_index_slot();
+	const jobs = () => f.t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect());
+	const before = new Set((await jobs()).map((job) => job._id));
+	await f.t.run((ctx) => files_index_db_request(ctx, { nodeId: f.node._id }));
+	await f.t.finishAllScheduledFunctions(vi.runAllTimers);
+	expect(
+		(await jobs()).filter((job) => !before.has(job._id) && job.name.startsWith("files_index:")).map((job) => job.name),
+		"a waiting file schedules no admit step and no wake while the slot is busy",
+	).toEqual(["files_index:start", "files_index:prepare_candidates"]);
+	expect(await index_run(f.waiting)).toMatchObject({ phase: "ready", scheduledId: null });
+});
+
+test("a file that parks while its preparation still runs is woken when the slot frees", async () => {
+	const f = await busy_index_slot();
+	await f.t.run((ctx) => files_index_db_request(ctx, { nodeId: f.node._id }));
+	await f.t.mutation(internal.files_index.start, { nodeId: f.node._id });
+	// Run the preparation by hand. Its scheduled job stays pending, like an action that still runs.
+	const preparing = await index_run(f.waiting);
+	await f.t.action(internal.files_index.prepare_candidates, {
+		runId: preparing._id,
+		step: preparing.step,
+		generation: preparing.generation,
+	});
+	await test_finish_file_index(f.t, f.first._id);
+	await f.t.mutation(internal.files_index.wake, { organizationId: f.u.organizationId, workspaceId: f.u.workspaceId });
+	const parked = await index_run(f.waiting);
+	expect(
+		await f.t.run((ctx) => ctx.db.system.get(parked.scheduledId!)),
+		"the wake schedules the parked file",
+	).toMatchObject({ name: "files_index:advance", state: { kind: "pending" } });
+});
+
 test("repeated wakes schedule only one job for the first waiting index run", async () => {
 	const { t, u, waiting } = await parked_index_queue();
 	for (let i = 0; i < 3; i++)

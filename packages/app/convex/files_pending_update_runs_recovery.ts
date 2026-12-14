@@ -23,13 +23,18 @@ export const recover = internalMutation({
 				.withIndex("by_step_updatedAt", (q) => q.eq("step", step).lte("updatedAt", now - ATTEMPT_TIMEOUT_MS))
 				.take(32);
 			for (const run of runs) {
+				const activity = await activities_db_require_by_source_id(ctx, run._id);
 				// A review parked behind a Move has no live step. The Move's release wakes it, and the Activity
 				// sweep keeps its deadline ahead. Resume it here only if the Move left and its wake was lost.
 				const waiter = await ctx.db
 					.query("files_move_waiters")
 					.withIndex("by_worker", (q) => q.eq("worker.kind", "review").eq("worker.id", run._id))
 					.unique();
-				if (waiter?.worker.kind === "review" && waiter.worker.fence === run.fence) {
+				if (
+					waiter?.worker.kind === "review" &&
+					waiter.worker.fence === run.fence &&
+					(!run.queueWait || activity.deadlineAt > now)
+				) {
 					await ctx.db.patch("files_pending_update_runs", run._id, { updatedAt: now });
 					if (
 						!(await files_move_reservations_db_pause_worker(ctx, {
@@ -40,7 +45,6 @@ export const recover = internalMutation({
 						await files_pending_update_runs_db_resume_parked(ctx, { runId: run._id, fence: run.fence });
 					continue;
 				}
-				const activity = await activities_db_require_by_source_id(ctx, run._id);
 				if (activity.deadlineAt <= now || !(await db_get_run_membership(ctx, run))) {
 					await ctx.runMutation(internal.files_pending_update_runs.stop_recovered_run, {
 						runId: run._id,
@@ -72,7 +76,9 @@ export const recover = internalMutation({
 							message: "Review planning did not finish. Start a new review.",
 							unreviewedIds: [],
 						});
-				} else if (step === "running")
+				} else if (run.queueWait)
+					await files_pending_update_runs_db_resume_parked(ctx, { runId: run._id, fence: run.fence });
+				else if (step === "running")
 					await ctx.scheduler.runAfter(0, internal.files_pending_update_runs.advance, { runId: run._id });
 			}
 		}

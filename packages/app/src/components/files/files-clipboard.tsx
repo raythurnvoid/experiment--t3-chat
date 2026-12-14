@@ -1031,9 +1031,10 @@ const FilesTransferRunModal = memo(function FilesTransferRunModal(props: {
 					? "Loading selection…"
 					: !isTerminal && run.activity.errorCode === files_MOVE_REPAIR_STUCK_CODE
 						? "Files moved. Cleanup needs help."
-						: !isTerminal && run.activity.errorCode === files_MOVE_WAIT_CODE
+						: // A wait notice can outlive the wait for one poll. A choice or a Stop wins over it.
+							(status === "queued" || status === "running") && run.activity.errorCode === files_MOVE_WAIT_CODE
 							? "Waiting for another Move in this workspace to finish."
-							: !isTerminal && run.activity.errorCode === files_INDEX_WAIT_CODE
+							: (status === "queued" || status === "running") && run.activity.errorCode === files_INDEX_WAIT_CODE
 								? "Waiting for search indexing in this workspace to finish."
 								: status === "queued" ||
 									  (status === "running" && (isSelecting || run.step === "discover" || run.step === "retry"))

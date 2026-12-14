@@ -277,10 +277,13 @@ async function db_begin(
 		owner: { ...args.origin, fence: args.fence, attemptFence: args.attemptFence },
 	});
 	if (!ticket.first || slot?.cohortId || (slot && "indexRunId" in slot)) {
-		await ctx.scheduler.runAfter(0, internal.files_index.wake, {
-			organizationId: args.organizationId,
-			workspaceId: args.workspaceId,
-		});
+		// The job that holds the slot wakes the queue when it frees the slot. Wake here only when the
+		// slot is free: then the first ticket may be stale, or a wake before this one failed.
+		if (!slot?.cohortId && !(slot && "indexRunId" in slot))
+			await ctx.scheduler.runAfter(0, internal.files_index.wake, {
+				organizationId: args.organizationId,
+				workspaceId: args.workspaceId,
+			});
 		return Result({ _nay: { name: "move_busy", message: "Another file update is finishing. This Move will wait." } });
 	}
 	const pins = await files_media_validation_db_capture_versions(ctx, { userId: args.userId, scopes: [args] });
