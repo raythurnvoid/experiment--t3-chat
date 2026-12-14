@@ -1088,6 +1088,12 @@ Backend rules, limits, billing, cleanup, and Activity privacy are in
   switch selects the complete after view. The same path serves one item and a large selection.
   The Move Activity waits for physical repair before the next root. Stop keeps completed roots;
   their repair still finishes. A later name conflict pauses the remaining roots.
+  A root waits for its turn in the workspace publication queue (index runs, Moves and Reviews,
+  `move_busy`). The wait keeps the Move's deadline alive while the queue moves: each poll reads the
+  workspace search generation, which every index and Move step bumps. A long queue that keeps moving
+  never stops a Move. A queue that does not move for a whole deadline (30 minutes) stops it as
+  timed out. An agent's fixed deadline never moves. Why: a large import can keep the queue busy for
+  hours, and a Move must then wait, not fail.
   The dialog pages conflicts and completed receipts with `list_items`.
   The parent joins exact selection and planning work under the existing flushed transaction
   budget. Access is checked once per transaction, and joined steps share that check. Stop and

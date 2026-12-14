@@ -421,6 +421,21 @@ retries failed steps and also wakes each workspace whose slot is free while a ti
 wake or a crash only delays the queue until the next cron run. This keeps queue work per step about
 constant, also when thousands of files wait after a large import.
 
+Known limit: index queue speed (accepted 2026-12-14, review before any big-import feature).
+Each workspace has one publisher. Each file holds the publication slot for about 8 small serial
+steps, so one workspace indexes about 45-75 files per minute (measured on the local backend with
+4 CPUs; it was 5-10 before the parked queue). A 10,000-file import is fully searchable after about
+3.7 hours, and 500,000 files after about 7.7 days. Until then, search, custom-field sort and filter,
+and suggestions miss or show old values for the newest files. Opening and reading files is not
+affected. A Move or Review in that workspace waits behind the queue; it no longer fails while the
+queue moves (see "waiting_for_index" in the activities skill).
+
+Next steps, in order of cost:
+- q2: publish a small file in one transaction (about 2-3 days, medium risk; estimated 120-300 files
+  per minute, so about 1-3 days for 500,000 files). Measure it with a prototype first.
+- q4: change the reader design (partitioned search ranges with their own versions, or a search
+  engine with atomic publish). Weeks. It is the only option that removes the one-publisher limit.
+
 Exact saved text and the live Yjs log have separate owners. Materializing new exact text keeps the
 same Yjs log owner, so edits arriving during materialization remain visible. Indexing must never
 rewrite Yjs snapshots, counters or update tails. A Review replacement can select its own prepared
