@@ -4,6 +4,7 @@ import type { PaginationOptions } from "convex/server";
 import { files_saved_view_key, type files_IndexDirectoryView, type files_IndexStream } from "../shared/files.ts";
 import { should_never_happen } from "../shared/shared-utils.ts";
 import { convex_invalid_cursor_error } from "./convex-utils.ts";
+import type { files_tree_db_FileChecker } from "../convex/files_tree_db.ts";
 
 export type files_saved_index_ViewTag = {
 	cohortId: Id<"files_move_cohorts"> | Id<"files_index_runs">;
@@ -58,6 +59,68 @@ export async function files_saved_index_db_get_view(
 }
 
 /**
+ * The saved index view of one folder's field range, for one reader. The range is the open stream of
+ * one field and one kind in one folder, whatever the value.
+ *
+ * A save or a Move elsewhere in the workspace takes the workspace slot, but it tags no doc of this
+ * range. Then reading the tagged source adds nothing, so the read needs no tag, and the view stays
+ * idle. The first doc tagged into the range and the last doc untagged out of it change this view,
+ * so a reader that compares it before and after a round reads that round again.
+ *
+ * An index run tags the docs of one file. They count only while the reader can open that file in
+ * this folder. Otherwise the page leaves the file out anyway, and its save must not change the view.
+ * A Move tags many files, so its docs count without this check.
+ */
+export async function files_saved_index_db_get_range_view(
+	ctx: QueryCtx,
+	args: {
+		tenant: Pick<Doc<"files_nodes">, "organizationId" | "workspaceId">;
+		checker: files_tree_db_FileChecker;
+		field: string;
+		parentId: Doc<"files_nodes">["parentId"];
+		kind: Doc<"files_nodes">["kind"];
+	},
+) {
+	const idle = { cohortId: null, view: null, generation: 0 as const, migrationDirection: null };
+	const view = await files_saved_index_db_get_view(ctx.db, args.tenant);
+	if (view.cohortId === null || view.view === null) return view;
+
+	const tagged = await ctx.db
+		.query("files_metadata_docs")
+		.withIndex("by_org_ws_source_archive_docKind_field_parent_restricted_sort", (q) =>
+			q
+				.eq("organizationId", args.tenant.organizationId)
+				.eq("workspaceId", args.tenant.workspaceId)
+				.eq("sourceKind", "committed")
+				.eq("moveView.cohortId", view.cohortId)
+				.eq("moveView.view", view.view)
+				.eq("archiveOperationId", undefined)
+				.eq("docKind", "field")
+				.eq("fieldPath", args.field)
+				.eq("parentId", args.parentId)
+				.eq("isRestrictedScopeRoot", false)
+				.eq("nodeKind", args.kind),
+		)
+		.first();
+	if (!tagged || tagged.sourceKind !== "committed") return idle;
+
+	// An index run holds the slot alone, so no Move changes placements now, and the node doc is the live
+	// placement. One run owns one file, so the first tagged doc names it.
+	if (ctx.db.normalizeId("files_index_runs", view.cohortId)) {
+		const node = await ctx.db.get("files_nodes", tagged.fileNodeId);
+		if (
+			!node ||
+			node.archiveOperationId !== null ||
+			node.parentId !== args.parentId ||
+			node.isRestrictedScopeRoot ||
+			!(await args.checker.can(node, "content.read"))
+		)
+			return idle;
+	}
+	return view;
+}
+
+/**
  * Pin each native index range to the complete selected version.
  */
 export async function files_saved_index_db_get_stream(
@@ -66,13 +129,30 @@ export async function files_saved_index_db_get_stream(
 	source?: files_IndexStream,
 ) {
 	const view = await files_saved_index_db_get_view(db, scope);
+	if (!source && view.cohortId !== null) throw should_never_happen("A saved index read has no selected view", scope);
+	return pin_stream(view, source);
+}
+
+/**
+ * Pin one source of one folder's field range to the range view.
+ */
+export async function files_saved_index_db_get_range_stream(
+	ctx: QueryCtx,
+	args: Parameters<typeof files_saved_index_db_get_range_view>[1] & { source: files_IndexStream },
+) {
+	return pin_stream(await files_saved_index_db_get_range_view(ctx, args), args.source);
+}
+
+function pin_stream(
+	view: Awaited<ReturnType<typeof files_saved_index_db_get_view>>,
+	source: files_IndexStream | undefined,
+) {
 	if (
 		source &&
 		(source.generation !== view.generation ||
 			(source.kind === "cohort" && (source.cohortId !== view.cohortId || source.view !== view.view)))
 	)
 		throw convex_invalid_cursor_error("The saved index view changed.", "saved_index_view_changed");
-	if (!source && view.cohortId !== null) throw should_never_happen("A saved index read has no selected view", scope);
 	return { tag: source?.kind === "cohort" ? { cohortId: source.cohortId, view: source.view } : undefined, view };
 }
 

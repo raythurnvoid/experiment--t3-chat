@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { Doc as YDoc, encodeStateAsUpdate } from "yjs";
 
 import { api, components, internal } from "./_generated/api.js";
-import type { Id } from "./_generated/dataModel.js";
+import type { Doc, Id } from "./_generated/dataModel.js";
 import type { MutationCtx } from "./_generated/server.js";
 import { access_control_db_ensure_role_assignment } from "./access_control.ts";
 import { files_db_yjs_push_update } from "./files_nodes.ts";
@@ -20,6 +20,9 @@ import {
 	test_finish_file_index,
 	test_finish_saved_scope_jobs,
 	test_mocks_fill_db_with,
+	test_move_nodes,
+	test_rename_node,
+	test_wake_move_cohort,
 	test_run_with_flush,
 	test_restrict_old_file,
 } from "./setup.test.ts";
@@ -28,7 +31,7 @@ import { files_ROOT_ID, files_u8_to_array_buffer } from "../server/files.ts";
 import { files_yjs_doc_update_from_text } from "../shared/files-tiptap.ts";
 import { plugins_validate_manifest, type plugins_Capability } from "../shared/plugins.ts";
 import { files_sort_text_key } from "../shared/files-sort.ts";
-import { files_content_type_index_fields } from "../shared/files.ts";
+import { files_content_type_index_fields, files_saved_view_key } from "../shared/files.ts";
 import { files_metadata_QUERY_FIELDS_MAX, type files_metadata_Entry } from "../shared/files-metadata.ts";
 import { plugins_file_grants_db_ensure_pair } from "../server/plugins-file-grants.ts";
 import { organizations_membership_lifetimes_db_ensure } from "./organizations_membership_lifetimes.ts";
@@ -2859,6 +2862,52 @@ async function get_folder_id(
 	});
 }
 
+/**
+ * Hold the workspace slot for a Move that is copying these files' docs, like the read budget test in
+ * `files_tree.budgets.test.ts`. The writes copy the shape of the real copiers (`db_sides` in
+ * `files_move_cohorts.ts` and `db_stage_page` in `files_move_content.ts`): each normal doc of
+ * `copiedIds` becomes the "before" doc, and a new "after" doc is inserted.
+ */
+async function db_stage_move_copies(
+	ctx: MutationCtx,
+	membership: Parameters<typeof test_db_hold_move_slot>[1],
+	ids: Array<Id<"files_nodes">>,
+	copiedIds: Array<Id<"files_nodes">>,
+) {
+	const cohortId = await test_db_hold_move_slot(ctx, membership);
+	for (const nodeId of ids) {
+		const {
+			_id,
+			_creationTime,
+			createdBy: _createdBy,
+			readOnly: _readOnly,
+			readOnlyDecisionId: _readOnlyDecisionId,
+			moveCohortId: _moveCohortId,
+			scopeOpId: _scopeOpId,
+			...header
+		} = (await ctx.db.get("files_nodes", nodeId))!;
+		for (const view of ["before", "after"] as const) {
+			await ctx.db.insert("files_saved_places", {
+				...header,
+				organizationId: membership.organizationId,
+				workspaceId: membership.workspaceId,
+				cohortId,
+				view,
+				nodeId,
+				nodeCreationTime: _creationTime,
+				contentId: null,
+			});
+		}
+		await ctx.db.patch("files_nodes", nodeId, { moveCohortId: cohortId });
+	}
+	for (const { _id, _creationTime, ...doc } of await ctx.db.query("files_metadata_docs").collect()) {
+		if (doc.sourceKind !== "committed" || !copiedIds.includes(doc.fileNodeId as Id<"files_nodes">)) continue;
+		await ctx.db.patch("files_metadata_docs", _id, { moveView: { cohortId, view: "before" } });
+		await ctx.db.insert("files_metadata_docs", { ...doc, moveView: { cohortId, view: "after" } });
+	}
+	return cohortId;
+}
+
 describe("files/query", () => {
 	test.each(["asc", "desc"] as const)(
 		"folder mode pages by value past many other values, and reads only the matching rows (%s)",
@@ -3058,44 +3107,10 @@ describe("files/query", () => {
 				metadata: [{ key: "status", value: 7 }],
 			})),
 		);
-		// A Move is copying these files' docs, like the read budget test in `files_tree.budgets.test.ts`.
-		// The writes copy the shape of the real copiers (`db_sides` in `files_move_cohorts.ts` and
-		// `db_stage_page` in `files_move_content.ts`): each normal doc becomes the "before" doc, and a new
-		// "after" doc is inserted. The docs of z-0, z-1, z-2 and z-4 are copied. z-3 and z-5 are not yet.
-		const cohortId = await t.run(async (ctx) => {
-			const cohortId = await test_db_hold_move_slot(ctx, fixture.membership);
-			for (const nodeId of ids) {
-				const {
-					_id,
-					_creationTime,
-					createdBy: _createdBy,
-					readOnly: _readOnly,
-					readOnlyDecisionId: _readOnlyDecisionId,
-					moveCohortId: _moveCohortId,
-					scopeOpId: _scopeOpId,
-					...header
-				} = (await ctx.db.get("files_nodes", nodeId))!;
-				for (const view of ["before", "after"] as const) {
-					await ctx.db.insert("files_saved_places", {
-						...header,
-						organizationId: fixture.membership.organizationId,
-						workspaceId: fixture.membership.workspaceId,
-						cohortId,
-						view,
-						nodeId,
-						nodeCreationTime: _creationTime,
-						contentId: null,
-					});
-				}
-				await ctx.db.patch("files_nodes", nodeId, { moveCohortId: cohortId });
-			}
-			for (const { _id, _creationTime, ...doc } of await ctx.db.query("files_metadata_docs").collect()) {
-				if (doc.sourceKind !== "committed" || ![0, 1, 2, 4].includes(ids.indexOf(doc.fileNodeId))) continue;
-				await ctx.db.patch("files_metadata_docs", _id, { moveView: { cohortId, view: "before" } });
-				await ctx.db.insert("files_metadata_docs", { ...doc, moveView: { cohortId, view: "after" } });
-			}
-			return cohortId;
-		});
+		// The docs of z-0, z-1, z-2 and z-4 are copied. z-3 and z-5 are not yet.
+		const cohortId = await t.run((ctx) =>
+			db_stage_move_copies(ctx, fixture.membership, ids, [ids[0]!, ids[1]!, ids[2]!, ids[4]!]),
+		);
 		// The Move publishes its "after" view, like the end of `files_tree.budgets.test.ts`.
 		const publish = () =>
 			t.run(async (ctx) => {
@@ -3186,16 +3201,17 @@ describe("files/query", () => {
 		expect(same.body.items.map((item) => item.path)).toEqual(["/listings/b.md"]);
 	});
 
-	test("folder mode reads a round again when the index view changes, and gives up after two changes", async () => {
+	test("folder mode reads a round again when its range view changes, and gives up after two changes", async () => {
 		const t = test_convex();
 		const fixture = await install_gallery_plugin(t);
-		await seed_query_files(t, fixture, [
+		const ids = await seed_query_files(t, fixture, [
 			{ path: "listings/a.md", metadata: [{ key: "status", value: "open" }] },
 			{ path: "listings/b.md", metadata: [{ key: "status", value: "open" }] },
 			{ path: "listings/c.md", metadata: [{ key: "status", value: "open" }] },
+			{ path: "other/d.md", metadata: [{ key: "status", value: "open" }] },
 		]);
-		// A held Move slot gives the index view a cohort, and its visible view is part of the view.
-		await t.run((ctx) => test_db_hold_move_slot(ctx, fixture.membership));
+		// A Move holds the slot and copies the docs of a file in another folder only.
+		const cohortId = await t.run((ctx) => db_stage_move_copies(ctx, fixture.membership, ids, [ids[3]!]));
 		let visibleView: "before" | "after" = "before";
 		const flip_view = () =>
 			t.run(async (ctx) => {
@@ -3211,15 +3227,20 @@ describe("files/query", () => {
 		const session = await mint_session_token(fixture);
 		const body = { mode: "folder", path: "/listings", field: "metadata.status" };
 
-		// Run one page through the route, and call `onList` after each index read of the page.
-		const run_page = (pageBody: Record<string, unknown>, onList: () => Promise<void>) =>
-			t.action(async (ctx) =>
+		// Run one page through the route. Count each index read before it starts, and call `onList` after
+		// each read that returned.
+		let reads = 0;
+		const run_page = (pageBody: Record<string, unknown>, onList: () => Promise<void>) => {
+			reads = 0;
+			return t.action(async (ctx) =>
 				public_api_files_query_http({
 					ctx: {
 						...ctx,
 						runQuery: async (...args) => {
+							const listed = getFunctionName(args[0]) === "files_tree:list_children_by_field";
+							if (listed) reads++;
 							const result = await ctx.runQuery(...args);
-							if (getFunctionName(args[0]) === "files_tree:list_children_by_field") await onList();
+							if (listed) await onList();
 							return result;
 						},
 					},
@@ -3231,25 +3252,47 @@ describe("files/query", () => {
 					path: "/api/v1/files/query",
 				}),
 			);
+		};
 		const view_changes = (count: number) => async () => {
 			if (count === 0) return;
 			count--;
 			await flip_view();
 		};
+		const all = ["/listings/a.md", "/listings/b.md", "/listings/c.md"];
 
-		// One change: the route reads that round again, and the page is still exact.
+		// The Move tags nothing in /listings, so its view changes do not reach this page: one read, no
+		// extra round, even with three changes.
+		const elsewhere = await run_page(body, view_changes(3));
+		expect(elsewhere.status, JSON.stringify(elsewhere.body)).toBe(200);
+		expect("items" in elsewhere.body && (elsewhere.body.items ?? []).map((item) => item.path)).toEqual(all);
+		expect(reads, "one read of the normal source").toBe(1);
+
+		// Now the Move copies the docs of /listings too, so the page reads both sources.
+		await t.run(async (ctx) => {
+			for (const { _id, _creationTime, ...doc } of await ctx.db.query("files_metadata_docs").collect()) {
+				if (
+					doc.sourceKind !== "committed" ||
+					doc.moveView ||
+					!ids.slice(0, 3).includes(doc.fileNodeId as Id<"files_nodes">)
+				)
+					continue;
+				await ctx.db.patch("files_metadata_docs", _id, { moveView: { cohortId, view: "before" } });
+				await ctx.db.insert("files_metadata_docs", { ...doc, moveView: { cohortId, view: "after" } });
+			}
+		});
+
+		// One change after the first read: the second read is refused, and the route reads that round
+		// again. The page is still exact.
 		const once = await run_page(body, view_changes(1));
 		expect(once.status, JSON.stringify(once.body)).toBe(200);
-		expect("items" in once.body && (once.body.items ?? []).map((item) => item.path)).toEqual([
-			"/listings/a.md",
-			"/listings/b.md",
-			"/listings/c.md",
-		]);
+		expect("items" in once.body && (once.body.items ?? []).map((item) => item.path)).toEqual(all);
+		expect(reads, "two rounds of two sources").toBe(4);
 
 		// Three changes in one page: the route stops and asks the caller to retry.
 		const busy = await run_page(body, view_changes(3));
 		expect(busy.status).toBe(503);
 		expect(busy.body).toEqual({ message: "Files changed during this page. Retry it.", errorCode: "listing_busy" });
+		expect(reads, "three rounds of two sources").toBe(6);
 
 		// The folder changes during a page with a cursor: the cursor cannot go on from there.
 		const first = await query_files(t, session.token, { ...body, limit: 1 });
@@ -3499,4 +3542,897 @@ describe("files/query", () => {
 		// text "true", false, 1 and another key do not.
 		expect(page.body.items.map((item) => item.path)).toEqual(["/listings/a.md", "/listings/f.md"]);
 	});
+});
+
+describe("files/query folder mode during index runs and Moves", () => {
+	const HOLD = new Error("hold the index run here");
+
+	/**
+	 * Run the file's index steps until the run reaches `phase`, then stop there.
+	 */
+	async function hold_file_index(
+		t: ReturnType<typeof test_convex>,
+		nodeId: Id<"files_nodes">,
+		phase: Doc<"files_index_runs">["phase"],
+	) {
+		await test_finish_file_index(t, nodeId, async (next) => {
+			if (next === phase) throw HOLD;
+		}).catch((error: unknown) => {
+			if (error !== HOLD) throw error;
+		});
+	}
+
+	/**
+	 * Run one folder page through the route. `onRead` runs around each index read of the page:
+	 * `before` just before the read starts, and `after` once it returned.
+	 */
+	function run_folder_page(
+		t: ReturnType<typeof test_convex>,
+		token: string,
+		body: Record<string, unknown>,
+		onRead: (when: "before" | "after", source: { kind: string }, readIndex: number) => Promise<void>,
+	) {
+		let readIndex = 0;
+		return t.action(async (ctx) =>
+			public_api_files_query_http({
+				ctx: {
+					...ctx,
+					runQuery: async (...args) => {
+						if (getFunctionName(args[0]) !== "files_tree:list_children_by_field") return await ctx.runQuery(...args);
+						const source = (args[1] as { source: { kind: string } }).source;
+						const index = readIndex++;
+						await onRead("before", source, index);
+						const result = await ctx.runQuery(...args);
+						await onRead("after", source, index);
+						return result;
+					},
+				},
+				request: new Request("https://api.test/api/v1/files/query", {
+					method: "POST",
+					headers: auth_headers(token),
+					body: JSON.stringify(body),
+				}),
+				path: "/api/v1/files/query",
+			}),
+		);
+	}
+
+	test("a Properties save that keeps the value and ends inside one round does not lose the row", async () => {
+		// Scheduled index steps must not run on their own. The test runs them.
+		vi.useFakeTimers();
+		const t = test_convex();
+		const fixture = await install_gallery_plugin(t);
+		const [, savedId] = await seed_query_files(t, fixture, [
+			{ path: "listings/a.md", metadata: [{ key: "status", value: "open" }] },
+			{
+				path: "listings/b.md",
+				metadata: [
+					{ key: "status", value: "open" },
+					{ key: "color", value: "red" },
+				],
+			},
+			{ path: "listings/c.md", metadata: [{ key: "status", value: "open" }] },
+		]);
+		const session = await mint_session_token(fixture);
+
+		// b gets a save of another Properties key. Its index run tags every Properties doc of b,
+		// "metadata.status" too, although the status stays "open".
+		await test_run_with_flush(t, async (ctx) =>
+			files_metadata_db_write_entries(ctx, {
+				fileNode: (await ctx.db.get("files_nodes", savedId!))!,
+				entries: [
+					{ key: "status", value: "open" },
+					{ key: "color", value: "blue" },
+				],
+			}),
+		);
+
+		const page = await run_folder_page(
+			t,
+			session.token,
+			{ mode: "folder", path: "/listings", field: "metadata.status", match: { eq: "open" } },
+			async (when, _source, readIndex) => {
+				if (readIndex !== 0) return;
+				// The run tags b's docs after the round read its view and before it reads the folder.
+				if (when === "before") {
+					await hold_file_index(t, savedId!, "publish");
+					const tagged = await t.run(async (ctx) =>
+						(await ctx.db.query("files_metadata_docs").collect()).filter(
+							(doc) => doc.fileNodeId === savedId && doc.fieldPath === "metadata.status" && doc.moveView,
+						),
+					);
+					expect(tagged.length, "b's status doc is tagged while the folder is read").toBeGreaterThan(0);
+				}
+				// The run ends before the round checks its view again.
+				else await test_finish_file_index(t, savedId!);
+			},
+		);
+		expect(page.status, JSON.stringify(page.body)).toBe(200);
+		expect("items" in page.body && (page.body.items ?? []).map((item) => item.path)).toEqual([
+			"/listings/a.md",
+			"/listings/b.md",
+			"/listings/c.md",
+		]);
+	});
+
+	/**
+	 * Run one step of the file's index run, if it has one.
+	 */
+	async function step_file_index(t: ReturnType<typeof test_convex>, nodeId: Id<"files_nodes">) {
+		const run = await t.run(async (ctx) => {
+			const state = await ctx.db
+				.query("files_index_states")
+				.withIndex("by_fileNode", (q) => q.eq("fileNodeId", nodeId))
+				.first();
+			return state?.activeRunId ? await ctx.db.get("files_index_runs", state.activeRunId) : null;
+		});
+		if (!run) return;
+		const args = { runId: run._id, step: run.step, generation: run.generation };
+		if (run.phase === "prepare_candidates") await t.action(internal.files_index.prepare_candidates, args);
+		else await t.mutation(internal.files_index.advance, args);
+	}
+
+	/**
+	 * Page through one folder query. When `advance` is set, it runs once on each page, right after the
+	 * first index read of the page, so the background work changes inside a round. A page that answers
+	 * 503 `listing_busy` or 400 `invalid_cursor` starts the walk again, like a client would.
+	 */
+	async function walk_folder(
+		t: ReturnType<typeof test_convex>,
+		token: string,
+		body: Record<string, unknown>,
+		advance: (() => Promise<void>) | null,
+	) {
+		for (let attempt = 0; attempt < 4; attempt++) {
+			const paths: string[] = [];
+			let cursor: string | null = null;
+			let restarted = false;
+			for (let pageIndex = 0; ; pageIndex++) {
+				const page = await run_folder_page(t, token, { ...body, cursor }, async (when, _source, readIndex) => {
+					if (advance && when === "after" && readIndex === 0) await advance();
+				});
+				// The test calls the route far more often than its rate limit allows. Move the clock instead
+				// of waiting. `setSystemTime` fires no scheduled step.
+				if (page.status === 429) {
+					vi.setSystemTime(Date.now() + (page.body as { retryAfterMs: number }).retryAfterMs);
+					pageIndex--;
+					continue;
+				}
+				if (page.status === 503 || page.status === 400) {
+					restarted = true;
+					break;
+				}
+				if (page.status === 404 && cursor === null) return null;
+				expect(page.status, JSON.stringify(page.body)).toBe(200);
+				const pageBody = page.body as QueryPage;
+				paths.push(...pageBody.items.map((item) => item.path));
+				cursor = pageBody.cursor;
+				if (cursor === null) break;
+				expect(pageIndex, "the walk ends").toBeLessThan(200);
+			}
+			if (!restarted) return paths;
+		}
+		throw new Error("The walk restarted too often");
+	}
+
+	test("rows come exactly once while a file in the same folder saves, publishes or aborts", async () => {
+		vi.useFakeTimers();
+		const t = test_convex();
+		const fixture = await install_gallery_plugin(t);
+		const names = Array.from({ length: 20 }, (_, index) => `f-${String(index).padStart(2, "0")}`);
+		const ids = await seed_query_files(
+			t,
+			fixture,
+			names.map((name, index) => ({
+				path: `listings/${name}.md`,
+				// Odd files have another value, so the field range also holds rows that do not match.
+				metadata: [
+					{ key: "status", value: index % 2 === 0 ? "open" : "closed" },
+					{ key: "color", value: "red" },
+				],
+			})),
+		);
+		const session = await mint_session_token(fixture);
+		const body = { mode: "folder", path: "/listings", field: "metadata.status", match: { eq: "open" }, limit: 3 };
+		const expected = names.filter((_, index) => index % 2 === 0).map((name) => `/listings/${name}.md`);
+
+		// f-04 (open) and f-05 (closed) get a save of another Properties key, so their status docs are
+		// tagged and copied while the status stays the same.
+		for (const [round, savedId] of [ids[4]!, ids[5]!].entries()) {
+			await test_run_with_flush(t, async (ctx) =>
+				files_metadata_db_write_entries(ctx, {
+					fileNode: (await ctx.db.get("files_nodes", savedId))!,
+					entries: [
+						{ key: "status", value: round === 0 ? "open" : "closed" },
+						{ key: "color", value: "blue" },
+					],
+				}),
+			);
+			let steps = 0;
+			let sawTagged = false;
+			await test_finish_file_index(t, savedId, async () => {
+				sawTagged ||= await t.run(async (ctx) =>
+					(await ctx.db.query("files_metadata_docs").collect()).some(
+						(doc) => doc.fileNodeId === savedId && doc.fieldPath === "metadata.status" && doc.moveView,
+					),
+				);
+				// Between two steps, and with one more step inside one round of each page.
+				expect(await walk_folder(t, session.token, body, null)).toEqual(expected);
+				expect(
+					await walk_folder(t, session.token, body, steps++ % 2 === 0 ? () => step_file_index(t, savedId) : null),
+				).toEqual(expected);
+			});
+			expect(sawTagged, "a walk ran while the status doc was tagged").toBe(true);
+		}
+
+		// A run that aborts: moving f-08 to the Trash changes its placement, so its run cannot publish.
+		// f-08 leaves the open list. Every other row still comes exactly once.
+		await test_run_with_flush(t, async (ctx) =>
+			files_metadata_db_write_entries(ctx, {
+				fileNode: (await ctx.db.get("files_nodes", ids[8]!))!,
+				entries: [
+					{ key: "status", value: "open" },
+					{ key: "color", value: "green" },
+				],
+			}),
+		);
+		let trashed = false;
+		let aborted = false;
+		await test_finish_file_index(t, ids[8]!, async (phase) => {
+			if (phase === "publish" && !trashed) {
+				trashed = true;
+				const result = await fixture.asOwner.mutation(api.files_nodes.archive_nodes, {
+					membershipId: fixture.membership.membershipId,
+					nodeIds: [ids[8]!],
+				});
+				expect(result._nay, JSON.stringify(result._nay)).toBeUndefined();
+			}
+			const run = await t.run(async (ctx) => (await ctx.db.query("files_index_runs").collect())[0]);
+			if (run?.aborting) aborted = true;
+			const others = expected.filter((path) => path !== "/listings/f-08.md");
+			for (const advance of [null, () => step_file_index(t, ids[8]!)]) {
+				const paths = (await walk_folder(t, session.token, body, advance))!;
+				expect(paths.filter((path) => path !== "/listings/f-08.md")).toEqual(others);
+				expect(paths.filter((path) => path === "/listings/f-08.md").length).toBeLessThanOrEqual(1);
+			}
+		});
+		expect([trashed, aborted], "the run aborted after the Trash").toEqual([true, true]);
+	});
+
+	test.each(["publish", "stop"] as const)(
+		"rows come exactly once while a Move of their folder runs (%s)",
+		async (ending) => {
+			vi.useFakeTimers();
+			const t = test_convex();
+			const fixture = await install_gallery_plugin(t);
+			// More children than one Move cleanup page of 64.
+			const names = Array.from({ length: 70 }, (_, index) => `c-${String(index).padStart(2, "0")}`);
+			const childIds = await seed_query_files(t, fixture, [
+				...names.map((name, index) => ({
+					path: `listings/box/${name}.md`,
+					metadata: [{ key: "status", value: index % 2 === 0 ? "open" : "closed" }],
+				})),
+				{ path: "listings/z.md", metadata: [{ key: "status", value: "open" }] },
+				{ path: "dest/y.md", metadata: [{ key: "status", value: "open" }] },
+			]);
+			const boxId = await get_folder_id(t, fixture, "/listings/box");
+			const destId = await get_folder_id(t, fixture, "/dest");
+			// The moved folder has the field too, so the walks of both parents list it on one side.
+			await test_run_with_flush(t, async (ctx) =>
+				files_metadata_db_write_entries(ctx, {
+					fileNode: (await ctx.db.get("files_nodes", boxId))!,
+					entries: [{ key: "status", value: "open" }],
+				}),
+			);
+			await test_finish_file_index(t, boxId);
+			const session = await mint_session_token(fixture);
+			const query = (path: string) => ({
+				mode: "folder",
+				path,
+				field: "metadata.status",
+				match: { eq: "open" },
+				limit: 6,
+			});
+			const children = (folder: string) =>
+				names.filter((_, index) => index % 2 === 0).map((name) => `${folder}/${name}.md`);
+
+			const cohort = () =>
+				t.run(async (ctx) => {
+					const slot = await ctx.db
+						.query("files_move_workspace_slots")
+						.withIndex("by_workspace", (q) =>
+							q
+								.eq("organizationId", fixture.membership.organizationId)
+								.eq("workspaceId", fixture.membership.workspaceId),
+						)
+						.unique();
+					return slot?.cohortId ? await ctx.db.get("files_move_cohorts", slot.cohortId) : null;
+				});
+			// One step of the Move worker, inside a round of the walk.
+			const step_move = async () => {
+				const current = await cohort();
+				if (!current || current.phase === "complete") return;
+				const result = await fixture.asOwner.action(internal.files_move_run.run, {
+					cohortId: current._id,
+					step: current.step,
+					runGeneration: current.runJob?.generation ?? null,
+					mode: "step",
+				});
+				if (result === "complete") {
+					await test_wake_move_cohort(fixture.asOwner, current._id);
+					await fixture.asOwner.mutation(internal.files_transfer.settle_cohort, { cohortId: current._id });
+				}
+			};
+			const tagged_children = () =>
+				t.run(async (ctx) =>
+					(await ctx.db.query("files_metadata_docs").collect()).some(
+						(doc) => childIds.includes(doc.fileNodeId as Id<"files_nodes">) && doc.moveView !== undefined,
+					),
+				);
+
+			let walks = 0;
+			let taggedWalks = 0;
+			let stopped = false;
+			const check = async () => {
+				if (await tagged_children()) taggedWalks++;
+				walks++;
+				// Stop the Move once a few walks saw its tagged docs, so later walks also run while it cleans up.
+				if (ending === "stop" && !stopped && taggedWalks >= 2) {
+					const current = await cohort();
+					if (current?.phase === "staging") {
+						stopped = true;
+						expect(
+							await fixture.asOwner.mutation(api.files_transfer.stop, {
+								membershipId: fixture.membership.membershipId,
+								runId: current.origin.runId as Id<"files_transfer_runs">,
+							}),
+						).toEqual({ _yay: null });
+					}
+				}
+
+				// Between two steps: the folder is at exactly one of its two paths, and each parent lists it only
+				// on its selected side.
+				const before = await walk_folder(t, session.token, { ...query("/listings/box"), limit: 20 }, null);
+				const after = await walk_folder(t, session.token, { ...query("/dest/box"), limit: 20 }, null);
+				expect([before === null, after === null].filter(Boolean).length, "the folder is at one path").toBe(1);
+				const at = before ? "/listings/box" : "/dest/box";
+				expect(before ?? after).toEqual(children(at));
+				expect(await walk_folder(t, session.token, { ...query("/listings"), kind: "folder" }, null)).toEqual(
+					at === "/listings/box" ? ["/listings/box"] : [],
+				);
+				expect(await walk_folder(t, session.token, { ...query("/dest"), kind: "folder" }, null)).toEqual(
+					at === "/dest/box" ? ["/dest/box"] : [],
+				);
+
+				// One more Move step inside a round of each page. A walk that finds the folder gone starts at its
+				// new path.
+				for (const path of [at, at === "/listings/box" ? "/dest/box" : "/listings/box"]) {
+					const paths = await walk_folder(t, session.token, query(path), step_move);
+					if (paths === null) continue;
+					expect(paths).toEqual(children(path));
+					break;
+				}
+			};
+			const moved = await test_move_nodes(t, fixture.asOwner, {
+				membershipId: fixture.membership.membershipId,
+				itemIds: [boxId],
+				targetParentId: destId,
+				onStep: check,
+			});
+			if (ending === "publish") expect(moved._nay, JSON.stringify(moved._nay)).toBeUndefined();
+			await check();
+			expect(taggedWalks, `walks ran while the children were tagged (${walks} walks)`).toBeGreaterThan(1);
+			const final = (await t.run((ctx) => ctx.db.get("files_nodes", boxId)))!;
+			expect(final.path).toBe(ending === "publish" ? "/dest/box" : "/listings/box");
+			expect(stopped).toBe(ending === "stop");
+		},
+		300_000,
+	);
+
+	/**
+	 * Save new Properties on a file or folder. Its index run starts on the next `test_finish_file_index`.
+	 */
+	async function save_properties(
+		t: ReturnType<typeof test_convex>,
+		nodeId: Id<"files_nodes">,
+		entries: files_metadata_Entry[],
+	) {
+		await test_run_with_flush(t, async (ctx) =>
+			files_metadata_db_write_entries(ctx, { fileNode: (await ctx.db.get("files_nodes", nodeId))!, entries }),
+		);
+	}
+
+	async function has_tagged_doc(t: ReturnType<typeof test_convex>, nodeId: Id<"files_nodes">) {
+		return await t.run(async (ctx) =>
+			(await ctx.db.query("files_metadata_docs").collect()).some(
+				(doc) => doc.fileNodeId === nodeId && doc.moveView !== undefined,
+			),
+		);
+	}
+
+	test("a save in another folder, field or kind adds no round", async () => {
+		vi.useFakeTimers();
+		const t = test_convex();
+		const fixture = await install_gallery_plugin(t);
+		const [, , otherFolderId, otherFieldId] = await seed_query_files(t, fixture, [
+			{ path: "listings/a.md", metadata: [{ key: "status", value: "open" }] },
+			{ path: "listings/b.md", metadata: [{ key: "status", value: "open" }] },
+			{ path: "other/x.md", metadata: [{ key: "status", value: "open" }] },
+			{ path: "listings/k.md", metadata: [{ key: "color", value: "red" }] },
+			{ path: "listings/sub/s.md", metadata: [] },
+		]);
+		const folderId = await get_folder_id(t, fixture, "/listings/sub");
+		await save_properties(t, folderId, [{ key: "status", value: "open" }]);
+		await test_finish_file_index(t, folderId);
+		const session = await mint_session_token(fixture);
+		const body = { mode: "folder", path: "/listings", field: "metadata.status", match: { eq: "open" } };
+
+		const page_with = async (nodeId: Id<"files_nodes"> | null) => {
+			let reads = 0;
+			const page = await run_folder_page(t, session.token, body, async (when) => {
+				if (when === "before") {
+					reads++;
+					return;
+				}
+				// The run tags its docs after the first read, before the round checks its view.
+				if (nodeId && reads === 1) {
+					await hold_file_index(t, nodeId, "publish");
+					expect(await has_tagged_doc(t, nodeId), "the run tagged its docs").toBe(true);
+				}
+			});
+			expect(page.status, JSON.stringify(page.body)).toBe(200);
+			expect("items" in page.body && (page.body.items ?? []).map((item) => item.path)).toEqual([
+				"/listings/a.md",
+				"/listings/b.md",
+			]);
+			if (nodeId) await test_finish_file_index(t, nodeId);
+			return reads;
+		};
+
+		expect(await page_with(null), "idle").toBe(1);
+		await save_properties(t, otherFolderId!, [{ key: "status", value: "closed" }]);
+		expect(await page_with(otherFolderId!), "a file in another folder").toBe(1);
+		await save_properties(t, otherFieldId!, [{ key: "color", value: "blue" }]);
+		expect(await page_with(otherFieldId!), "another field in this folder").toBe(1);
+		await save_properties(t, folderId, [{ key: "status", value: "closed" }]);
+		expect(await page_with(folderId), "a folder in this folder, while the page lists files").toBe(1);
+	});
+
+	test("a save in the same range adds a round, and three changes give 503", async () => {
+		vi.useFakeTimers();
+		const t = test_convex();
+		const fixture = await install_gallery_plugin(t);
+		const [, keptId, closedId, addedId, removedId] = await seed_query_files(t, fixture, [
+			{ path: "listings/a.md", metadata: [{ key: "status", value: "open" }] },
+			{
+				path: "listings/b.md",
+				metadata: [
+					{ key: "status", value: "open" },
+					{ key: "color", value: "red" },
+				],
+			},
+			{ path: "listings/c.md", metadata: [{ key: "status", value: "closed" }] },
+			{ path: "listings/d.md", metadata: [{ key: "color", value: "red" }] },
+			{ path: "listings/e.md", metadata: [{ key: "status", value: "open" }] },
+		]);
+		const session = await mint_session_token(fixture);
+		const body = { mode: "folder", path: "/listings", field: "metadata.status", match: { eq: "open" } };
+
+		/**
+		 * Read one page. After the first read, run `nodeId`'s index until `phase`, then finish it after
+		 * the page.
+		 */
+		const page_with = async (nodeId: Id<"files_nodes">, phase: Doc<"files_index_runs">["phase"]) => {
+			let reads = 0;
+			const page = await run_folder_page(t, session.token, body, async (when) => {
+				if (when === "before") {
+					reads++;
+					return;
+				}
+				if (reads === 1) await hold_file_index(t, nodeId, phase);
+			});
+			expect(page.status, JSON.stringify(page.body)).toBe(200);
+			await test_finish_file_index(t, nodeId);
+			return {
+				reads,
+				paths: "items" in page.body ? (page.body.items ?? []).map((item) => item.path) : null,
+			};
+		};
+
+		// Another key of a matching file: its status doc is tagged too. One more round with both sources.
+		await save_properties(t, keptId!, [
+			{ key: "status", value: "open" },
+			{ key: "color", value: "blue" },
+		]);
+		expect(await page_with(keptId!, "publish")).toEqual({
+			reads: 3,
+			paths: ["/listings/a.md", "/listings/b.md", "/listings/e.md"],
+		});
+
+		// A save of a value that does not match still counts: the range is the whole field.
+		await save_properties(t, closedId!, [
+			{ key: "status", value: "closed" },
+			{ key: "color", value: "red" },
+		]);
+		expect(await page_with(closedId!, "publish")).toEqual({
+			reads: 3,
+			paths: ["/listings/a.md", "/listings/b.md", "/listings/e.md"],
+		});
+
+		// Adding the key counts once the run publishes it. The page reads the new doc.
+		await save_properties(t, addedId!, [
+			{ key: "color", value: "red" },
+			{ key: "status", value: "open" },
+		]);
+		expect(await page_with(addedId!, "cleanup_text")).toEqual({
+			reads: 3,
+			paths: ["/listings/a.md", "/listings/b.md", "/listings/d.md", "/listings/e.md"],
+		});
+
+		// Removing the key counts once the run tags the old doc. Until it publishes, the file still matches.
+		await save_properties(t, removedId!, [{ key: "color", value: "red" }]);
+		expect(await page_with(removedId!, "publish")).toEqual({
+			reads: 3,
+			paths: ["/listings/a.md", "/listings/b.md", "/listings/d.md", "/listings/e.md"],
+		});
+
+		// Three changes in one page: tag, publish, then the end of the cleanup.
+		await save_properties(t, keptId!, [{ key: "status", value: "open" }]);
+		const phases: Array<Doc<"files_index_runs">["phase"]> = ["publish", "cleanup_text", "complete"];
+		let reads = 0;
+		const busy = await run_folder_page(t, session.token, body, async (when) => {
+			if (when === "before") {
+				reads++;
+				return;
+			}
+			const phase = phases.shift();
+			if (phase === "complete") await test_finish_file_index(t, keptId!);
+			else if (phase) await hold_file_index(t, keptId!, phase);
+		});
+		expect(busy.status, JSON.stringify(busy.body)).toBe(503);
+		expect(busy.body).toEqual({ message: "Files changed during this page. Retry it.", errorCode: "listing_busy" });
+		expect(phases, "all three changes ran").toEqual([]);
+		expect(reads).toBeGreaterThanOrEqual(3);
+	});
+
+	test("a field read refuses a source that does not match its range view", async () => {
+		vi.useFakeTimers();
+		const t = test_convex();
+		const fixture = await install_gallery_plugin(t);
+		const [savedId] = await seed_query_files(t, fixture, [
+			{ path: "listings/a.md", metadata: [{ key: "status", value: "open" }] },
+			{ path: "other/b.md", metadata: [{ key: "status", value: "open" }] },
+		]);
+		await save_properties(t, savedId!, [
+			{ key: "status", value: "open" },
+			{ key: "color", value: "blue" },
+		]);
+		await hold_file_index(t, savedId!, "publish");
+		expect(await has_tagged_doc(t, savedId!)).toBe(true);
+		const runId = (await t.run(async (ctx) => (await ctx.db.query("files_index_runs").collect())[0]!._id))!;
+		const generation = files_saved_view_key(runId, "before", "to_cohort");
+
+		const folderIds = {
+			"/listings": await get_folder_id(t, fixture, "/listings"),
+			"/other": await get_folder_id(t, fixture, "/other"),
+		};
+		const read = (path: keyof typeof folderIds, source: Record<string, unknown>) =>
+			t.run(async (ctx) =>
+				ctx.runQuery(internal.files_tree.list_children_by_field, {
+					organizationId: fixture.membership.organizationId,
+					workspaceId: fixture.membership.workspaceId,
+					subject: { kind: "plugin_pair", pairId: fixture.filePairId },
+					folderId: folderIds[path],
+					kind: "file",
+					field: "metadata.status",
+					match: null,
+					order: "asc",
+					source: source as never,
+					seek: { lastKey: null, phase: 0 },
+					numItems: 10,
+				}),
+			);
+		const refused = { data: expect.objectContaining({ reason: "saved_index_view_changed" }) };
+
+		// The run tagged a doc of /listings, so the idle normal source and the unselected side are stale.
+		await expect(read("/listings", { kind: "normal", generation: 0 })).rejects.toMatchObject(refused);
+		await expect(
+			read("/listings", { kind: "cohort", cohortId: runId, view: "after", generation }),
+		).rejects.toMatchObject(refused);
+		expect(
+			(await read("/listings", { kind: "cohort", cohortId: runId, view: "before", generation }))?.rows,
+		).toHaveLength(1);
+		// /other has no tagged doc: its range is idle, and the run's source is stale there.
+		expect((await read("/other", { kind: "normal", generation: 0 }))?.rows).toHaveLength(1);
+		await expect(read("/other", { kind: "normal", generation })).rejects.toMatchObject(refused);
+		await test_finish_file_index(t, savedId!);
+	});
+
+	test("saves in other folders on every read of every page add no round", async () => {
+		vi.useFakeTimers();
+		const t = test_convex();
+		const fixture = await install_gallery_plugin(t);
+		const others = await seed_query_files(
+			t,
+			fixture,
+			Array.from({ length: 60 }, (_, index) => ({
+				path: `other/o-${index}.md`,
+				metadata: [{ key: "status", value: "open" }],
+			})),
+		);
+		await seed_query_files(
+			t,
+			fixture,
+			Array.from({ length: 42 }, (_, index) => ({
+				path: `listings/f-${String(index).padStart(2, "0")}.md`,
+				metadata: [{ key: "status", value: index % 7 < 2 ? "open" : "closed" }],
+			})),
+		);
+		const session = await mint_session_token(fixture);
+		const body = { mode: "folder", path: "/listings", field: "metadata.status", match: { eq: "open" }, limit: 5 };
+
+		const walk = async (onRead: () => Promise<void>) => {
+			const paths: string[] = [];
+			let reads = 0;
+			let cursor: string | null = null;
+			do {
+				const page = await run_folder_page(t, session.token, { ...body, cursor }, async (when) => {
+					if (when === "before") reads++;
+					else await onRead();
+				});
+				expect(page.status, JSON.stringify(page.body)).toBe(200);
+				paths.push(...(page.body as QueryPage).items.map((item) => item.path));
+				cursor = (page.body as QueryPage).cursor;
+			} while (cursor !== null);
+			return { paths, reads };
+		};
+		const idle = await walk(async () => {});
+		expect(idle.paths).toHaveLength(12);
+
+		// After every read, the last held save in /other ends and the next one is held with its docs
+		// tagged.
+		let next = 0;
+		const busy = await walk(async () => {
+			if (next > 0) await test_finish_file_index(t, others[next - 1]!);
+			if (next === others.length) return;
+			await save_properties(t, others[next]!, [{ key: "status", value: "closed" }]);
+			await hold_file_index(t, others[next]!, "publish");
+			next++;
+		});
+		expect(next, "every read ran with another save held").toBeGreaterThan(3);
+		expect(busy).toEqual(idle);
+		if (next > 0) await test_finish_file_index(t, others[next - 1]!);
+	});
+});
+
+describe("files/query final check", () => {
+	/**
+	 * Run one page through the route, and call `afterDetails` once, right after the first batch of
+	 * item details was read.
+	 */
+	async function query_after_details(
+		t: ReturnType<typeof test_convex>,
+		token: string,
+		body: Record<string, unknown>,
+		afterDetails: () => Promise<void>,
+	) {
+		let ran = false;
+		const response = await t.action(async (ctx) =>
+			public_api_files_query_http({
+				ctx: {
+					...ctx,
+					runQuery: async (...args) => {
+						const result = await ctx.runQuery(...args);
+						if (!ran && getFunctionName(args[0]) === "files_metadata:get_query_items") {
+							ran = true;
+							await afterDetails();
+						}
+						return result;
+					},
+				},
+				request: new Request("https://api.test/api/v1/files/query", {
+					method: "POST",
+					headers: auth_headers(token),
+					body: JSON.stringify(body),
+				}),
+				path: "/api/v1/files/query",
+			}),
+		);
+		expect(ran, "the page read item details").toBe(true);
+		return {
+			status: response.status,
+			body: response.body as QueryPage & { message?: string; errorCode?: string },
+		};
+	}
+
+	async function reset_manage_limit(t: ReturnType<typeof test_convex>, userId: Id<"users">) {
+		// plugins_manage is a token bucket with capacity 2.
+		await t.run((ctx) =>
+			ctx.runMutation(components.rate_limiter.lib.resetRateLimit, { name: "plugins_manage", key: userId }),
+		);
+	}
+
+	test.each(["plugin page", "personal key"] as const)(
+		"an item archived after its details were read is left out, and the cursor goes on (%s)",
+		async (caller) => {
+			const t = test_convex();
+			const fixture = await install_gallery_plugin(t);
+			const [, bId] = await seed_query_files(t, fixture, [
+				{ path: "listings/a.md", metadata: [{ key: "status", value: "open" }] },
+				{ path: "listings/b.md", metadata: [{ key: "status", value: "open" }] },
+				{ path: "listings/c.md", metadata: [{ key: "status", value: "open" }] },
+			]);
+			let token: string;
+			if (caller === "plugin page") token = (await mint_session_token(fixture)).token;
+			else {
+				await t.run((ctx) =>
+					ctx.db.patch("users", fixture.membership.userId, { clerkUserId: `clerk-${fixture.membership.userId}` }),
+				);
+				const key = await fixture.asOwner.mutation(api.public_api.api_credential_create, {
+					serviceAccountId: null,
+					membershipId: fixture.membership.membershipId,
+					name: "Query key",
+					scopes: ["files:read", "files:list"],
+				});
+				if (key._nay) throw new Error(key._nay.message);
+				token = key._yay.credential;
+			}
+			const body = { mode: "folder", path: "/listings", field: "metadata.status", match: { eq: "open" }, limit: 2 };
+
+			const first = await query_after_details(t, token, body, async () => {
+				const archived = await fixture.asOwner.mutation(api.files_nodes.archive_nodes, {
+					membershipId: fixture.membership.membershipId,
+					nodeIds: [bId!],
+				});
+				expect(archived._nay).toBeUndefined();
+			});
+			expect(first.status, JSON.stringify(first.body)).toBe(200);
+			expect(first.body.items.map((item) => item.path)).toEqual(["/listings/a.md"]);
+			expect(first.body.cursor).not.toBeNull();
+			const second = await query_files(t, token, { ...body, cursor: first.body.cursor });
+			expect(second.status, JSON.stringify(second.body)).toBe(200);
+			expect(second.body.items.map((item) => item.path)).toEqual(["/listings/c.md"]);
+		},
+	);
+
+	test("a folder that lost access after the details is refused, even when a child stays open", async () => {
+		const t = test_convex();
+		const fixture = await install_gallery_plugin(t, { fileConsent: false });
+		const [aId] = await seed_query_files(t, fixture, [
+			{ path: "listings/a.md", metadata: [{ key: "status", value: "open" }] },
+		]);
+		const grant = async (rootNodeId: Id<"files_nodes">) => {
+			await reset_manage_limit(t, fixture.membership.userId);
+			return await grant_plugin_file_access({
+				t,
+				userId: fixture.membership.userId,
+				membershipId: fixture.membership.membershipId,
+				installationId: fixture.installationId,
+				rootNodeId,
+				level: "read",
+			});
+		};
+		const folderConsent = await grant(await get_folder_id(t, fixture, "/listings"));
+		await grant(aId!);
+		const session = await mint_session_token(fixture);
+		const body = { mode: "folder", path: "/listings", field: "metadata.status" };
+
+		const response = await query_after_details(t, session.token, body, async () => {
+			await reset_manage_limit(t, fixture.membership.userId);
+			const removed = await fixture.asOwner.mutation(api.plugins_access.revoke_file_access_as_me, {
+				membershipId: fixture.membership.membershipId,
+				installationId: fixture.installationId,
+				consentId: folderConsent._id,
+			});
+			expect(removed._nay).toBeUndefined();
+		});
+		expect(response).toEqual({
+			status: 403,
+			body: { message: "Permission denied: /listings", errorCode: "permission_denied" },
+		});
+	});
+
+	test.each(["folder", "search"] as const)(
+		"a folder replaced at the same path after the details is refused (%s mode)",
+		async (mode) => {
+			const t = test_convex();
+			const fixture = await install_gallery_plugin(t);
+			await seed_query_files(t, fixture, [{ path: "listings/a.md", metadata: [{ key: "status", value: "open" }] }]);
+			const listingsId = await get_folder_id(t, fixture, "/listings");
+			const session = await mint_session_token(fixture);
+			const body = { mode, path: "/listings", field: "metadata.status", match: { eq: "open" } };
+
+			const response = await query_after_details(t, session.token, body, async () => {
+				const renamed = await test_rename_node(t, fixture.asOwner, {
+					membershipId: fixture.membership.membershipId,
+					nodeId: listingsId,
+					path: "old",
+				});
+				expect(renamed._nay).toBeUndefined();
+				await test_run_with_flush(t, async (ctx) => {
+					const created = await files_nodes_db_create_node_recursively_at_path(ctx, {
+						organizationId: fixture.membership.organizationId,
+						workspaceId: fixture.membership.workspaceId,
+						userId: fixture.membership.userId,
+						parentId: "root",
+						path: "listings",
+						kind: "folder",
+						contentType: null,
+						now: Date.now(),
+					});
+					if (created._nay) throw new Error(created._nay.message);
+				});
+			});
+			expect(response).toEqual({
+				status: 404,
+				body: { message: "Folder not found: /listings", errorCode: "not_found" },
+			});
+		},
+	);
+
+	test("the final check of 50 items fits one query, with deep folders and one grant per folder", async () => {
+		const t = test_convex();
+		const fixture = await install_gallery_plugin(t, { fileConsent: false });
+		// 62 folders deep, so each file is at depth 64 from the workspace root.
+		const deep = Array.from({ length: 61 }, (_, index) => `d${index}`).join("/");
+		// One path may create at most 32 new folders, so make the first half of the chain first.
+		await seed_query_files(t, fixture, [{ path: `${deep.split("/").slice(0, 30).join("/")}/x.md`, metadata: [] }]);
+		const shared = await seed_query_files(
+			t,
+			fixture,
+			Array.from({ length: 50 }, (_, index) => ({ path: `${deep}/shared/f-${index}.md`, metadata: [] })),
+		);
+		const distinct = await seed_query_files(
+			t,
+			fixture,
+			Array.from({ length: 50 }, (_, index) => ({ path: `${deep}/own-${index}/f.md`, metadata: [] })),
+		);
+		// The plugin gets one grant per folder, so each file of the second set has its own grant root.
+		const folders = await t.run(async (ctx) =>
+			(await ctx.db.query("files_nodes").collect()).filter(
+				(node) => node.kind === "folder" && /\/(shared|own-\d+)$/.test(node.path),
+			),
+		);
+		for (const folder of folders) {
+			await reset_manage_limit(t, fixture.membership.userId);
+			await grant_plugin_file_access({
+				t,
+				userId: fixture.membership.userId,
+				membershipId: fixture.membership.membershipId,
+				installationId: fixture.installationId,
+				rootNodeId: folder._id,
+				level: "read",
+			});
+		}
+		const deepFolder = (await t.run(async (ctx) =>
+			(await ctx.db.query("files_nodes").collect()).find((node) => node.path === `/${deep}/shared`),
+		))!;
+
+		const cost = async (folder: { nodeId: Id<"files_nodes">; path: string }, nodeIds: Array<Id<"files_nodes">>) =>
+			await t.run(async (ctx) => {
+				const before = await ctx.meta.getTransactionMetrics();
+				const result = await ctx.runQuery(internal.files_metadata.recheck_query_page, {
+					organizationId: fixture.membership.organizationId,
+					workspaceId: fixture.membership.workspaceId,
+					subject: { kind: "plugin_pair", pairId: fixture.filePairId },
+					folder,
+					nodeIds,
+				});
+				const after = await ctx.meta.getTransactionMetrics();
+				return {
+					open: result.nodeIds.length,
+					documents: after.documentsRead.used - before.documentsRead.used,
+					bytes: after.bytesRead.used - before.bytesRead.used,
+				};
+			});
+		// The folder check is one folder either way. The items of the second set each have their own grant.
+		// Measured on 2026-12-14: 313 documents and about 0.38 MB for each set, a few percent of the
+		// limits of one query.
+		for (const nodeIds of [shared, distinct]) {
+			const measured = await cost({ nodeId: deepFolder._id, path: deepFolder.path }, nodeIds);
+			expect(measured.open).toBe(50);
+			expect(measured.documents, JSON.stringify(measured)).toBeLessThan(1000);
+			expect(measured.bytes, JSON.stringify(measured)).toBeLessThan(2 * 1024 * 1024);
+		}
+	}, 120_000);
 });

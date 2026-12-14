@@ -41,7 +41,11 @@ import {
 	files_saved_placement_db_get_view,
 } from "../server/files-saved-placement.ts";
 import { files_saved_stream_db_create } from "../server/files-saved-stream.ts";
-import { files_saved_index_db_get_stream, files_saved_index_db_get_view } from "../server/files-saved-index.ts";
+import {
+	files_saved_index_db_get_range_view,
+	files_saved_index_db_get_stream,
+	files_saved_index_db_get_view,
+} from "../server/files-saved-index.ts";
 import { files_index_range_apply, files_index_range_phases } from "../server/files-index-range.ts";
 import {
 	files_tree_walk_boundary_status,
@@ -620,6 +624,40 @@ export const internal_get_index_view = internalQuery({
 		const authorized = await files_db_authorize_file_read(ctx, { ...args, userId: args.visibilityUserId });
 		if (authorized._nay) return null;
 		return await files_saved_index_db_get_view(ctx.db, args);
+	},
+});
+
+/**
+ * The index view of one folder's field range, for the public folder query. A save or a Move in
+ * another folder, field or kind leaves it idle. See `files_saved_index_db_get_range_view`.
+ */
+export const internal_get_range_index_view = internalQuery({
+	args: {
+		...stream_args.omit("numItems", "position", "savedStream", "folderPath").fields,
+		/**
+		 * The folder to read. Null is the workspace root.
+		 */
+		folderId: v.union(v.id("files_nodes"), v.null()),
+		field: v.string(),
+		kind: doc(app_convex_schema, "files_nodes").fields.kind,
+	},
+	returns: v.union(
+		v.object({
+			...move_view_validator.omit("searchGeneration").fields,
+			cohortId: v.union(files_index_view_tag_validator.fields.cohortId, v.null()),
+		}),
+		v.null(),
+	),
+	handler: async (ctx, args) => {
+		const authorized = await files_db_authorize_file_read(ctx, { ...args, userId: args.visibilityUserId });
+		if (authorized._nay) return null;
+		return await files_saved_index_db_get_range_view(ctx, {
+			tenant: args,
+			checker: access_control_create_file_checker(ctx, args),
+			field: args.field,
+			parentId: args.folderId ?? files_ROOT_ID,
+			kind: args.kind,
+		});
 	},
 });
 

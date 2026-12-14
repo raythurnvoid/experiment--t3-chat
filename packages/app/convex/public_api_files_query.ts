@@ -13,7 +13,10 @@ import type { ActionCtx } from "./_generated/server.js";
 import { internal } from "./_generated/api.js";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { access_control_Subject } from "./access_control.ts";
-import type { files_metadata_get_query_items_Result } from "./files_metadata.ts";
+import type {
+	files_metadata_get_query_items_Result,
+	files_metadata_recheck_query_page_Result,
+} from "./files_metadata.ts";
 import type { files_nodes_get_query_search_start_Result } from "./files_nodes.ts";
 import type { files_tree_list_children_by_field_Result } from "./files_tree.ts";
 import type { files_visible_internal_get_index_view_Result } from "./files_visible.ts";
@@ -144,7 +147,6 @@ type FolderPageArgs = PageArgs & {
  */
 async function read_folder_page(ctx: ActionCtx, args: FolderPageArgs) {
 	const { organizationId, workspaceId, visibilityUserId, subject, path, numItems } = args;
-	const viewArgs = { organizationId, workspaceId, visibilityUserId, subject, folderPath: path };
 	// Check the folder on every page, so a folder archived between pages answers 404 too. The
 	// workspace root has no doc.
 	const get_root = async (): Promise<Doc<"files_nodes"> | null> =>
@@ -158,9 +160,18 @@ async function read_folder_page(ctx: ActionCtx, args: FolderPageArgs) {
 					path,
 				});
 	// The index view covers a Move and an index run. Both copy field docs between the normal docs and
-	// the view docs.
+	// the view docs. Only work that tags docs of this folder's field range counts, so saves and Moves
+	// elsewhere do not change it.
 	const get_view = async (): Promise<files_visible_internal_get_index_view_Result> =>
-		await ctx.runQuery(internal.files_visible.internal_get_index_view, viewArgs);
+		await ctx.runQuery(internal.files_visible.internal_get_range_index_view, {
+			organizationId,
+			workspaceId,
+			visibilityUserId,
+			subject,
+			folderId: root?._id ?? null,
+			field: args.field,
+			kind: args.kind,
+		});
 
 	const [membership, root] = await Promise.all([get_pinned_membership(ctx, args), get_root()]);
 	if (!membership) {
@@ -241,8 +252,9 @@ async function read_folder_page(ctx: ActionCtx, args: FolderPageArgs) {
 	//
 	// Each round reads all sources of one index view. If a background job changes the view during the
 	// round, a doc could move from a source not read yet to one already read. So read that round again
-	// with the new view. Earlier rounds stay, because the seek key does not depend on the view. Every
-	// save starts an index run, so checking per page instead would make busy workspaces fail often.
+	// with the new view. Earlier rounds stay, because the seek key does not depend on the view. The view
+	// is the one of this folder's field range: a save or a Move elsewhere does not change it, so busy
+	// workspaces do not make this page fail.
 	//
 	// A page can be short with a cursor: rows past the first unfinished source wait for the next
 	// round, and rows that a background job has not reached yet are left out.
@@ -363,6 +375,7 @@ async function read_folder_page(ctx: ActionCtx, args: FolderPageArgs) {
 
 	return Result({
 		_yay: {
+			folderNodeId: root?._id ?? null,
 			nodeIds: page.map((row) => row.nodeId),
 			// `lastKey` can be the key of a doc the caller may not read, so the cursor must hide it.
 			cursor: isDone
@@ -413,18 +426,7 @@ async function read_search_page(ctx: ActionCtx, args: PageArgs & { plan: files_m
 					},
 				});
 			case "folder_locked":
-				return Result({
-					_nay: {
-						name: "folder_locked",
-						// Prefix and range only work at `/`, so for them the fix is root access or another query.
-						message:
-							path !== "/"
-								? `Permission denied: ${path}`
-								: plan.op === "prefix" || plan.op === "range"
-									? `Permission denied: /. ${ROOT_NEEDED_HINT}`
-									: "Permission denied: /. Pass the path of a folder you can open.",
-					},
-				});
+				return Result({ _nay: { name: "folder_locked", message: search_locked_message(path, plan) } });
 			case "folder_missing":
 				return Result({ _nay: { name: "folder_unavailable", message: `Folder not found: ${path}` } });
 			case "not_a_folder":
@@ -516,7 +518,18 @@ async function read_search_page(ctx: ActionCtx, args: PageArgs & { plan: files_m
 		});
 	}
 
-	return Result({ _yay: { nodeIds, cursor } });
+	return Result({ _yay: { folderNodeId: start.folderNodeId, nodeIds, cursor } });
+}
+
+/**
+ * The refusal for a search start folder the caller cannot open.
+ */
+function search_locked_message(path: string, plan: files_metadata_SearchPlan) {
+	if (path !== "/") return `Permission denied: ${path}`;
+	// Prefix and range only work at `/`, so for them the fix is root access or another query.
+	return plan.op === "prefix" || plan.op === "range"
+		? `Permission denied: /. ${ROOT_NEEDED_HINT}`
+		: "Permission denied: /. Pass the path of a folder you can open.";
 }
 
 // #endregion search mode
@@ -659,6 +672,7 @@ export async function public_api_files_query_http(args: {
 		JSON.stringify([principal.principalKey, visibilityUserId, subject, requestedPath, body.field, modeFields]);
 
 	let page: Awaited<ReturnType<typeof read_folder_page>> | Awaited<ReturnType<typeof read_search_page>>;
+	let lockedMessage = `Permission denied: ${requestedPath}`;
 	try {
 		if (body.mode === "folder") {
 			// `exists` is what folder mode reads anyway: every child that has the field.
@@ -770,6 +784,7 @@ export async function public_api_files_query_http(args: {
 					},
 				} as const;
 			}
+			lockedMessage = search_locked_message(requestedPath, plan);
 			page = await read_search_page(ctx, {
 				...pageArgs,
 				plan,
@@ -838,6 +853,35 @@ export async function public_api_files_query_http(args: {
 	const assetStates: r2_get_assets_ready_states_Result =
 		assetIds.length > 0 ? await ctx.runQuery(internal.r2.get_assets_ready_states, { assetIds }) : {};
 
+	// The page and its details were read in separate queries, and access may have changed between them.
+	// So check the start folder and every item again in one query. An item the caller cannot open now
+	// is left out, like the list leaves out a locked row: in a list ordered or filtered by a field, its
+	// place would tell its value. A folder the caller cannot open now answers like a refused folder.
+	const recheck: files_metadata_recheck_query_page_Result = await ctx.runQuery(
+		internal.files_metadata.recheck_query_page,
+		{
+			organizationId,
+			workspaceId,
+			subject,
+			folder: { nodeId: page._yay.folderNodeId, path: requestedPath },
+			nodeIds: items.map((item) => item.nodeId),
+		},
+	);
+	if (!recheck.folderOpen) {
+		const access: { status: "found" | "locked" | "missing" } = await ctx.runQuery(
+			internal.files_nodes.get_path_access,
+			{ organizationId, workspaceId, subject, path: requestedPath },
+		);
+		if (access.status === "locked") return await permission_denied(lockedMessage);
+		// Missing, moved, or another folder at this path now.
+		return {
+			status: 404,
+			body: await fail({ status: 404, message: `Folder not found: ${requestedPath}`, errorCode: "not_found" }),
+		} as const;
+	}
+	const openIds = new Set(recheck.nodeIds);
+	const openItems = items.filter((item) => openIds.has(item.nodeId));
+
 	// The reads above take time. Resolve the same bearer again, so a key or a plugin page that lost
 	// its rights meanwhile gets no answer.
 	const current = await public_api_resolve_live_principal(ctx, {
@@ -866,6 +910,8 @@ export async function public_api_files_query_http(args: {
 				callId: pluginCallId,
 				tokenHash: await crypto_sha256_hex(auth._yay.presentedToken),
 				route,
+				// The original rows: a scheduled run fails its call when an item it read lost access or
+				// moved, instead of getting a shorter page.
 				nodes: items.map((item) => ({ nodeId: item.nodeId, path: item.path })),
 			},
 		);
@@ -889,14 +935,14 @@ export async function public_api_files_query_http(args: {
 		principalKind: principal.kind,
 		principalKey: principal.principalKey,
 		mode: body.mode,
-		count: items.length,
+		count: openItems.length,
 		isDone: page._yay.cursor === null,
 	});
 
 	return {
 		status: 200,
 		body: {
-			items: items.map((item) => {
+			items: openItems.map((item) => {
 				const assetState = item.assetId ? assetStates[item.assetId] : undefined;
 				return {
 					path: item.path,

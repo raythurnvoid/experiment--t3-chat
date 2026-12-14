@@ -823,6 +823,30 @@ export const get_field_values = query({
  *
  * The caller is any subject: a user, a service account or a plugin pair.
  */
+/**
+ * One item of a `files/query` page, when the subject can still open it.
+ */
+async function db_get_query_item(
+	ctx: QueryCtx,
+	args: {
+		organizationId: Id<"organizations">;
+		workspaceId: Id<"organizations_workspaces">;
+		checker: ReturnType<typeof access_control_create_file_checker>;
+		nodeId: Id<"files_nodes">;
+	},
+) {
+	const fileNode = await files_saved_placement_db_get_node(ctx.db, args.nodeId);
+	if (
+		!fileNode ||
+		fileNode.organizationId !== args.organizationId ||
+		fileNode.workspaceId !== args.workspaceId ||
+		fileNode.archiveOperationId !== null ||
+		!(await args.checker.can(fileNode, "content.read"))
+	)
+		return null;
+	return fileNode;
+}
+
 export const get_query_items = internalQuery({
 	args: {
 		organizationId: v.id("organizations"),
@@ -870,15 +894,8 @@ export const get_query_items = internalQuery({
 
 		const rows = await Promise.all(
 			args.nodeIds.map(async (nodeId) => {
-				const fileNode = await files_saved_placement_db_get_node(ctx.db, nodeId);
-				if (
-					!fileNode ||
-					fileNode.organizationId !== args.organizationId ||
-					fileNode.workspaceId !== args.workspaceId ||
-					fileNode.archiveOperationId !== null ||
-					!(await checker.can(fileNode, "content.read"))
-				)
-					return null;
+				const fileNode = await db_get_query_item(ctx, { ...args, checker, nodeId });
+				if (!fileNode) return null;
 
 				// This read filters the field's index range and takes the first doc. The range also holds
 				// the key's value docs.
@@ -921,6 +938,56 @@ export const get_query_items = internalQuery({
 
 export type files_metadata_get_query_items_Result =
 	typeof get_query_items extends RegisteredQuery<infer _Visibility, infer _Args, infer ReturnValue>
+		? Awaited<ReturnValue>
+		: never;
+
+/**
+ * Check a `files/query` page again, in one query at one point in time. The page and its details were
+ * read in separate queries, and access may have changed between them.
+ *
+ * `folderOpen` is false when the subject cannot open the start folder now, or when it is no longer the
+ * same folder at the same path. `nodeIds` are the items the subject can still open.
+ */
+export const recheck_query_page = internalQuery({
+	args: {
+		organizationId: v.id("organizations"),
+		workspaceId: v.id("organizations_workspaces"),
+		subject: access_control_subject_validator,
+		/**
+		 * The start folder of the page, with the path the caller asked for. A null id is the workspace root.
+		 */
+		folder: v.object({ nodeId: v.union(v.id("files_nodes"), v.null()), path: v.string() }),
+		/**
+		 * At most one page of items: 50.
+		 */
+		nodeIds: v.array(v.id("files_nodes")),
+	},
+	returns: v.object({ folderOpen: v.boolean(), nodeIds: v.array(v.id("files_nodes")) }),
+	handler: async (ctx, args) => {
+		const checker = access_control_create_file_checker(ctx, args);
+
+		// The id alone would accept the folder after a Move. The path alone would accept another folder
+		// made at the same path. So check both.
+		const folder = args.folder.nodeId ? await files_saved_placement_db_get_node(ctx.db, args.folder.nodeId) : null;
+		const folderOpen =
+			args.folder.nodeId === null
+				? args.folder.path === "/" && (await checker.can(null, "content.read"))
+				: folder !== null &&
+					folder.organizationId === args.organizationId &&
+					folder.workspaceId === args.workspaceId &&
+					folder.kind === "folder" &&
+					folder.archiveOperationId === null &&
+					folder.path === args.folder.path &&
+					(await checker.can(folder, "content.read"));
+		if (!folderOpen) return { folderOpen, nodeIds: [] };
+
+		const items = await Promise.all(args.nodeIds.map((nodeId) => db_get_query_item(ctx, { ...args, checker, nodeId })));
+		return { folderOpen, nodeIds: items.flatMap((item) => (item ? [item._id] : [])) };
+	},
+});
+
+export type files_metadata_recheck_query_page_Result =
+	typeof recheck_query_page extends RegisteredQuery<infer _Visibility, infer _Args, infer ReturnValue>
 		? Awaited<ReturnValue>
 		: never;
 

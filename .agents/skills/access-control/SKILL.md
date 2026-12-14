@@ -1061,6 +1061,26 @@ it returns, so a row it drops (one a background scope job has not reached yet) c
 the next page starts. A page that stops short can still show that some rows were dropped, not
 which ones (the accepted scope-job window in "Field queries").
 
+The same rule holds for every caller: a list ordered or filtered by a custom field (the folder
+table's field sort and filter, and `files/query` in both modes) leaves out a row the caller cannot
+open. Its place in the value order, or its match, would tell the value. A row that loses access
+during a `files/query` page is left out the same way: before the answer, one query checks the start
+folder and every item again. The members' name-ordered group of restricted children stays (see "A
+custom field is never read for a locked row" below).
+
+The folder mode only reads again when background work tags docs of its own field range (the
+"range view" in "Field queries"). Two accepted residuals come with it. Both are the same class as
+the content search exception: the page shape can show that some file the caller cannot open is
+changing, never which one, and no row is lost or repeated.
+
+- **Move.** A Move tags many files, so the range view does not check each one. A stale doc of a
+  file the caller cannot open can cause one extra round. The row itself stays hidden.
+- **Locked save.** While the index run of a file the caller cannot open runs, the range view stays
+  idle, so the round reads only the normal docs. The run has moved that file's doc out of them, so a
+  short page can hold one more readable row than it would without the save. Before this release,
+  every save anywhere in the workspace changed the view of every page, so a caller could already
+  tell that someone saved something.
+
 Its search mode reads by restricted area. A `prefix` or `range` search reads the whole open area
 by value, so the route allows it only for a caller who can open the workspace root. That check runs
 inside the saved query, in the same transaction as the read (`requireRoot`). It asks about the

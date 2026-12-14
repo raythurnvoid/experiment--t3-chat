@@ -383,7 +383,7 @@ async function test_run_pending_overlay_job(
 	return true;
 }
 
-async function test_wake_move_cohort(
+export async function test_wake_move_cohort(
 	asUser: ReturnType<ReturnType<typeof test_convex>["withIdentity"]>,
 	cohortId: Id<"files_move_cohorts">,
 ) {

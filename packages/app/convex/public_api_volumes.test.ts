@@ -1412,6 +1412,30 @@ describe("scheduled Files response authority", () => {
 		// The file is still there, so losing the consent makes it locked, not missing.
 		expect(await query(() => revoke(rootConsent._id))).toEqual({ status: 403, paths: [] });
 		expect((await calls(f)).at(-1)?.status).toBe("failed");
+
+		// The folder stays open, and only the file goes to the Trash after the page read it. The final
+		// check leaves it out of the reply, but the scheduled check still gets the row the run read, so
+		// the call fails.
+		await grant_plugin_file_access({
+			t: f.t,
+			userId: f.owner.userId,
+			membershipId: f.owner.membershipId,
+			installationId: f.installationId,
+			rootNodeId: null,
+			level: "read",
+		});
+		await reset_manage_limit(f);
+		expect(await query(async () => {})).toEqual({ status: 200, paths: ["/note.txt"] });
+		expect(
+			await query(async () => {
+				const archived = await f.asOwner.mutation(api.files_nodes.archive_nodes, {
+					membershipId: f.owner.membershipId,
+					nodeIds: [file.nodeId],
+				});
+				expect(archived._nay).toBeUndefined();
+			}),
+		).toEqual({ status: 404, paths: [] });
+		expect((await calls(f)).at(-1)?.status).toBe("failed");
 	});
 });
 

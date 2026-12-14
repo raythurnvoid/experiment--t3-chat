@@ -531,6 +531,13 @@ plugin runs. The route spec is "Field queries" in the `public-api` skill. It rea
 - Folder mode reads the same index as the folder table sort and filter above, through
   `files_tree.list_children_by_field`. It lists only the area of the folder itself: unlike the folder
   table, it leaves out a child that is its own restricted root, also for the owner.
+- Folder mode reads again only when background work tags docs of its own field range: one field,
+  one kind, the open stream of the folder, every value (the "range view",
+  `files_saved_index_db_get_range_view` in `server/files-saved-index.ts`). A save or a Move in
+  another folder, field or kind leaves it idle. An index run's docs count only while the reader can
+  open its file there. The folder table and its restricted-children filter still read the workspace
+  view, so any save anywhere can still reset "Show more" to page 1. Release 4 moves them to the range
+  view.
 - Search mode runs the same walk as the search box below, with no draft user. `prefix` and `range`
   need a caller who can open the workspace root.
 - The asked field values come from `files_metadata.get_query_items`, which reads the committed field

@@ -4596,6 +4596,8 @@ describe("public files API", () => {
 	});
 
 	test("files/query never shows a file the caller cannot open, and such a file never changes the page", async () => {
+		// Scheduled index steps must not run on their own. The test runs them.
+		vi.useFakeTimers();
 		const t = test_convex();
 		const owner = await seed_signed_in_membership({ t, clerkUserId: "clerk-public-query-owner" });
 		const asOwner = t.withIdentity({ issuer: "https://clerk.test", external_id: owner.userId });
@@ -4653,7 +4655,7 @@ describe("public files API", () => {
 			await test_finish_file_index(t, nodeId);
 			return nodeId;
 		};
-		await write("notes/b.md");
+		const bId = await write("notes/b.md");
 		// The guest was added to `/notes`, like the "Add people" tests in `files_nodes.tree_locked_rows.test.ts`.
 		// The scope job has not reached `b.md`, which was already inside, so it stays locked for them for now.
 		await t.run(async (ctx) => {
@@ -4692,6 +4694,66 @@ describe("public files API", () => {
 		// Only the last request may be an empty page.
 		expect(pages.at(-1)!.length === 0 ? pages.slice(0, -1) : pages).toEqual([["/notes/a.md"], ["/notes/c.md"]]);
 
+		// Read one page. After the first index read, run `nodeId`'s new index until it has tagged its docs.
+		// The guest cannot open that file, so its save must not add a round or change the rows.
+		const page_with_locked_save = async (nodeId: Id<"files_nodes">, afterHold?: () => Promise<void>) => {
+			await test_run_with_flush(t, async (ctx) =>
+				files_metadata_db_write_entries(ctx, {
+					fileNode: (await ctx.db.get("files_nodes", nodeId))!,
+					entries: [
+						{ key: "status", value: "open" },
+						{ key: "color", value: "blue" },
+					],
+				}),
+			);
+			let reads = 0;
+			const page = await t.action(async (ctx) => {
+				const response = await public_api_files_query_http({
+					ctx: {
+						...ctx,
+						runQuery: async (...args) => {
+							const listed = getFunctionName(args[0]) === "files_tree:list_children_by_field";
+							if (listed) reads++;
+							const result = await ctx.runQuery(...args);
+							if (listed && reads === 1) {
+								const hold = new Error("hold");
+								await test_finish_file_index(t, nodeId, async (phase) => {
+									if (phase === "publish") throw hold;
+								}).catch((error: unknown) => {
+									if (error !== hold) throw error;
+								});
+								await afterHold?.();
+							}
+							return result;
+						},
+					},
+					request: new Request("https://api.test/api/v1/files/query", {
+						method: "POST",
+						headers: auth_headers(credential),
+						body: JSON.stringify(body),
+					}),
+					path: "/api/v1/files/query",
+				});
+				return {
+					status: response.status,
+					paths: "items" in response.body ? (response.body.items ?? []).map((item) => item.path) : [],
+				};
+			});
+			const tagged = await t.run(async (ctx) =>
+				(await ctx.db.query("files_metadata_docs").collect()).some(
+					(doc) => doc.fileNodeId === nodeId && doc.fieldPath === "metadata.status" && doc.moveView !== undefined,
+				),
+			);
+			await test_finish_file_index(t, nodeId);
+			return { ...page, reads, tagged };
+		};
+		expect(await page_with_locked_save(bId), "the grant job has not reached b.md").toEqual({
+			status: 200,
+			paths: ["/notes/a.md", "/notes/c.md"],
+			reads: 1,
+			tagged: true,
+		});
+
 		// A file the caller can no longer open after the folder read is left out too.
 		let restricted = false;
 		const afterFolderRead = await t.action(async (ctx) => {
@@ -4725,6 +4787,64 @@ describe("public files API", () => {
 		});
 		expect(restricted).toBe(true);
 		expect(afterFolderRead).toEqual({ status: 200, paths: ["/notes/a.md"] });
+		expect(await page_with_locked_save(cId), "c.md was restricted").toEqual({
+			status: 200,
+			paths: ["/notes/a.md"],
+			reads: 1,
+			tagged: true,
+		});
+
+		// b.md opens for the guest while its save is held, after the round read the folder without it.
+		// The round must read again with the tagged docs, or b.md would be lost.
+		expect(
+			await page_with_locked_save(bId, async () => {
+				await t.run((ctx) =>
+					access_control_db_ensure_role_assignment(ctx, {
+						organizationId: owner.organizationId,
+						workspaceId: owner.workspaceId,
+						userId: guestUserId,
+						role: "viewer",
+						now: Date.now(),
+					}),
+				);
+			}),
+			"b.md opens during the round",
+		).toEqual({ status: 200, paths: ["/notes/a.md", "/notes/b.md"], reads: 3, tagged: true });
+
+		// a.md is restricted after the page read its details. The final check leaves it out.
+		const aId = (await t.run(async (ctx) =>
+			(await ctx.db.query("files_nodes").collect()).find((node) => node.path === "/notes/a.md"),
+		))!._id;
+		let detailsRead = false;
+		const afterDetails = await t.action(async (ctx) => {
+			const response = await public_api_files_query_http({
+				ctx: {
+					...ctx,
+					runQuery: async (...args) => {
+						const result = await ctx.runQuery(...args);
+						if (!detailsRead && getFunctionName(args[0]) === "files_metadata:get_query_items") {
+							detailsRead = true;
+							expect(await test_restrict_old_file(asOwner, { membershipId: owner.membershipId, nodeId: aId })).toEqual({
+								_yay: null,
+							});
+						}
+						return result;
+					},
+				},
+				request: new Request("https://api.test/api/v1/files/query", {
+					method: "POST",
+					headers: auth_headers(credential),
+					body: JSON.stringify(body),
+				}),
+				path: "/api/v1/files/query",
+			});
+			return {
+				status: response.status,
+				paths: "items" in response.body ? (response.body.items ?? []).map((item) => item.path) : [],
+			};
+		});
+		expect(detailsRead).toBe(true);
+		expect(afterDetails).toEqual({ status: 200, paths: ["/notes/b.md"] });
 	});
 
 	test("refuses a write to a viewer's API key while still allowing it to read", async () => {

@@ -40,6 +40,7 @@ import { files_saved_placement_db_get_node } from "../server/files-saved-placeme
 import { files_saved_stream_db_create, files_saved_stream_db_create_directory } from "../server/files-saved-stream.ts";
 import {
 	files_saved_index_db_get_directory,
+	files_saved_index_db_get_range_stream,
 	files_saved_index_db_get_stream,
 	files_saved_index_db_get_table_field,
 } from "../server/files-saved-index.ts";
@@ -1458,7 +1459,16 @@ export const list_children_by_field = internalQuery({
 		if (!tail) return { rows: [], frontier: null, phaseCount: phases.length, isDone: true, split: false };
 
 		const parentId = folder?._id ?? files_ROOT_ID;
-		const index = await files_saved_index_db_get_stream(ctx.db, args, args.source);
+		// Only background work on this range moves its docs between the sources. A save or a Move
+		// elsewhere must not make this read fail.
+		const index = await files_saved_index_db_get_range_stream(ctx, {
+			tenant: args,
+			checker,
+			field: table.metadataField,
+			parentId,
+			kind: args.kind,
+			source: args.source,
+		});
 		const saved = await files_saved_stream_db_create_directory(ctx.db, args, {
 			parentId,
 			stream: args.source.kind,
