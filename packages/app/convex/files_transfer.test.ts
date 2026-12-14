@@ -2794,6 +2794,21 @@ describe("move", () => {
 		expect(await t.run((ctx) => ctx.db.query("files_index_tickets").collect())).toEqual([]);
 	});
 
+	test("a waiting Move wakes nobody while the slot is busy", async () => {
+		const { fixture, runId } = await start_move_behind_index();
+		const { t } = fixture;
+		const pending = async () =>
+			(await t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect())).filter(
+				(job) => job.state.kind === "pending",
+			);
+		const before = new Set((await pending()).map((job) => job._id));
+		await t.mutation(internal.files_transfer.advance, { runId });
+		expect(
+			(await pending()).filter((job) => !before.has(job._id)).map((job) => job.name),
+			"the index run that holds the slot wakes the queue when it ends",
+		).not.toContain("files_index:wake");
+	});
+
 	test("repeated wakes start one poll for a waiting Move", async () => {
 		const { fixture, nodeIds, runId } = await start_move_behind_index();
 		const { t, db } = fixture;
