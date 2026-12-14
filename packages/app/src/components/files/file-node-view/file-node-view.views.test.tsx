@@ -1427,6 +1427,7 @@ describe("FileNodeView folder filter", () => {
 		};
 		const button = (name: string) => screen.getByRole("button", { name });
 		expectRows(5, 5);
+		expect(table.getAttribute("aria-busy"), "folders are still loading").toBe("true");
 		expect(button("Show more folders")).toHaveProperty("disabled", true);
 		fireEvent.click(button("Show more files"));
 		expectRows(6, 5);
@@ -1442,6 +1443,7 @@ describe("FileNodeView folder filter", () => {
 			folders: { ...result.folders!, isBusy: false, isShowingHeldRows: false },
 		};
 		pushQueryChanges();
+		expect(table.getAttribute("aria-busy"), "files are still loading").toBe("true");
 		expect(button("Show more files")).toHaveProperty("disabled", true);
 		fireEvent.click(button("Show more folders"));
 		expectRows(6, 6);

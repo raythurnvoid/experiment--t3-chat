@@ -3,15 +3,20 @@ import { ConvexProvider, ConvexReactClient, usePaginatedQuery } from "convex/rea
 import {
 	getFunctionName,
 	makeFunctionReference,
+	type FunctionArgs,
 	type paginationOptsValidator,
 	type PaginationResult,
 } from "convex/server";
 import { ConvexError, convexToJson, type Infer, type Value } from "convex/values";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { app_convex_api, app_convex_Id } from "@/lib/app-convex-client.ts";
+import { files_saved_stream_db_create_directory } from "../../server/files-saved-stream.ts";
+import type { files_sort_Sort } from "../../shared/files-sort.ts";
 import type { files_DirectoryView, files_SavedStream } from "../../shared/files.ts";
 import { ConvexQueryCacheProvider } from "./convex-hooks.ts";
 import { useFilesPaginatedQuery } from "./files-paginated-query-hooks.ts";
+import { useFilesSortedChildren } from "./files-search-hooks.ts";
 
 type Row = { name: string };
 type Args = { folder: string; savedStream: files_SavedStream; searchGeneration: number; value?: Value };
@@ -34,7 +39,8 @@ const nextView: files_DirectoryView = {
 	cohortId: "cohort-b" as NonNullable<files_DirectoryView>["cohortId"],
 	view: "before",
 };
-type Watch = { name: string; args: QueryArgs; key: string };
+type SortedArgs = FunctionArgs<typeof app_convex_api.files_tree.list_tree_children_sorted>;
+type Watch = { name: string; args: QueryArgs | SortedArgs; key: string };
 const answers = new Map<string, PaginationResult<Row> | Error>();
 const listeners = new Map<string, Set<() => void>>();
 const watches = new Map<string, Watch>();
@@ -136,21 +142,49 @@ afterEach(async () => {
 });
 
 describe("directory pages", () => {
-	test.each([null, beforeView, afterView])("pins continuations to directory view %j", (directoryView) => {
-		const hook = renderDirectoryPager();
-		const first = activeWatches()[0]!;
-		expect(first.args).not.toHaveProperty("pageView");
-		answer(first, { ...page(["a", "b"], false, "native-tail"), directoryView });
-		act(() => hook.result.current.loadMore(2));
-		const later = activeWatches().find((watch) => watch.args.paginationOpts.cursor === "native-tail")!;
-		expect(later.args, "a continuation pins its native cursor to the returned directory view").toHaveProperty(
-			"pageView",
-			directoryView,
-		);
-		answer(later, { ...page(["c", "d"], true, ""), directoryView });
-		expect(hook.result.current.directoryView).toEqual(directoryView);
-		expect(hook.result.current.results.map((row) => row.name)).toEqual(["a", "b", "c", "d"]);
-	});
+	test.each([null, beforeView, afterView])(
+		"pins both requests on Show more and refill to directory view %j",
+		async (directoryView) => {
+			const hook = renderDirectoryPager();
+			const scope = {
+				organizationId: "org" as app_convex_Id<"organizations">,
+				workspaceId: "workspace" as app_convex_Id<"organizations_workspaces">,
+			};
+			// The server reads a place in this folder, then its workspace Move slot.
+			const db = {
+				normalizeId: (_table: string, id: string) => id,
+				query: () => ({
+					withIndex: () => ({
+						first: async () => directoryView,
+						unique: async () => ({ ...directoryView, visibleView: directoryView?.view }),
+					}),
+				}),
+			} as unknown as Parameters<typeof files_saved_stream_db_create_directory>[0];
+			for (const step of ["Show more", "refill"]) {
+				const first = activeWatches()[0]!;
+				expect(first.args).not.toHaveProperty("pageView");
+				const start = { ...page(["a", "b"], false, "b"), directoryView };
+				answer(first, start);
+				if (step === "Show more") act(() => hook.result.current.loadMore(2));
+				const later = activeWatches().find((watch) => watch.args.paginationOpts.cursor === "b")!;
+				const copy = activeWatches().find((watch) => watch.args.paginationOpts.endCursor === "b")!;
+				for (const watch of [later, copy]) {
+					const args = watch.args;
+					if (!("folder" in args && "stream" in args)) throw new Error("Expected a directory request");
+					await expect(
+						files_saved_stream_db_create_directory(db, scope, { ...args, parentId: "root" }),
+						step + " must send a view the server accepts",
+					).resolves.toMatchObject({ directoryView });
+					expect(args).toHaveProperty("pageView", directoryView);
+					answer(watch, watch === copy ? start : { ...page(["c", "d"], true, ""), directoryView });
+				}
+				expect(new Set(activeWatches())).toEqual(new Set([later, copy]));
+				expect(hook.result.current).toMatchObject({ directoryView, status: "Exhausted", isLoading: false });
+				expect(hook.result.current.results.map((row) => row.name)).toEqual(["a", "b", "c", "d"]);
+				if (step === "Show more") answer(later, new Error("InvalidCursor: The journal changed."));
+			}
+		},
+	);
 
 	test("settles an empty idle cohort with its null directory view", () => {
 		const hook = renderDirectoryPager("cohort");
@@ -250,6 +284,75 @@ describe("directory pages", () => {
 		answer(refill, { ...page(["new-c"], true, ""), directoryView: afterView });
 		expect(hook.result.current.results.map((row) => row.name)).toEqual(["new-a", "new-b", "new-c"]);
 		expect(hook.result.current.directoryView).toEqual(afterView);
+	});
+});
+
+describe("useFilesSortedChildren", () => {
+	test("clears the root on a refused sort change and restores both requested pages", () => {
+		const updated: files_sort_Sort = [{ field: "updated", direction: "desc" }];
+		const hook = renderHook(
+			(props: { sort: files_sort_Sort; sortRefused: boolean }) =>
+				useFilesSortedChildren({
+					membershipId: "member" as app_convex_Id<"organizations_workspaces_users">,
+					folderId: "root",
+					filter: null,
+					namePrefix: null,
+					...props,
+				}),
+			{ wrapper: Wrapper, initialProps: { sort: updated, sortRefused: false } },
+		);
+		const files = Array.from({ length: 103 }, (_, i) => ({
+			_id: "id-" + i,
+			name: i + ".md",
+			kind: "file",
+			locked: false,
+			sortKey: { parts: [[103 - i]], nameKey: [String(i), String(i)] },
+		}));
+		const ids = () => hook.result.current.rows?.map((row) => row.target.id);
+		const start = { page: files.slice(0, 100), isDone: false, continueCursor: "more", directoryView: null };
+		const answerFirst = () => {
+			for (const watch of activeWatches()) {
+				const args = watch.args;
+				const show = "kind" in args && args.kind === "file" && !args.restricted && args.stream === "normal";
+				answer(watch, show ? start : { ...page([], true, ""), directoryView: null });
+			}
+		};
+		const answerMore = () => {
+			const later = activeWatches().find((watch) => watch.args.paginationOpts.cursor === "more")!;
+			const copy = activeWatches().find((watch) => watch.args.paginationOpts.endCursor === "more")!;
+			answer(copy, start);
+			answer(later, { page: files.slice(100), isDone: true, continueCursor: "", directoryView: null });
+		};
+		answerFirst();
+		act(() => hook.result.current.loadMore());
+		answerMore();
+		expect(ids()).toEqual(files.map((file) => file._id));
+
+		// The sort and stream refusals arrive together. The new Name requests have no answers yet.
+		act(() => {
+			for (const watch of activeWatches()) {
+				const refused = { ...page([], true, ""), directoryView: null, refused: true };
+				answer(watch, refused);
+			}
+			hook.rerender({ sort: [{ field: "name", direction: "asc" }], sortRefused: true });
+		});
+		expect(activeWatches()).toHaveLength(8);
+		for (const { args, key } of activeWatches()) {
+			expect(args).toMatchObject({ sort: [{ field: "name", direction: "asc" }] });
+			expect(answers.has(key)).toBe(false);
+		}
+		expect(ids(), "clear before the new Name requests answer").toEqual([]);
+
+		answers.clear();
+		hook.rerender({ sort: updated, sortRefused: false });
+		answerFirst();
+		expect(
+			activeWatches().some((watch) => watch.args.paginationOpts.cursor === "more"),
+			"keep Show more",
+		).toBe(true);
+		answerMore();
+		expect(ids()).toEqual(files.map((file) => file._id));
+		expect(hook.result.current.isBusy).toBe(false);
 	});
 });
 

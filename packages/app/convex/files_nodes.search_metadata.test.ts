@@ -3190,6 +3190,99 @@ describe("list_tree_children_sorted field mode", () => {
 		expect(rest.page.map((row) => row._id)).toEqual([tail]);
 	}, 60_000);
 
+	test("an unrelated save leaves a refill intact and a revoke stops it until access returns", async () => {
+		vi.useFakeTimers();
+		const f = await seed_folder_table();
+		const member = await f.add_member("clerk_refill", "member");
+		const ids = await f.insert_children(["a", "b", "c"].map((name) => ({ name, kind: "file", updatedAt: 1 })));
+		await f.set_metadata(ids.map((id) => [id, [{ key: "status", value: "open" }]]));
+		const access = (open: boolean) =>
+			f.t.run((ctx) =>
+				ctx.db.patch("files_nodes", f.parentId, {
+					isRestrictedScopeRoot: !open,
+					restrictedScopeNodeId: open ? null : f.parentId,
+				}),
+			);
+		const read = (cursor: string | null, endCursor?: string) =>
+			f.read_page({ ...member, kind: "file", sort, paginationOpts: { cursor, endCursor, numItems: 1 } });
+		expect((await f.walk({ ...member, kind: "file", sort, numItems: 1 })).flat().map((row) => row._id)).toEqual(ids);
+		await access(false);
+		expect((await read(null)).refused).toBe(true);
+		await access(true);
+		const start = await read(null);
+		const other = await test_run_with_flush(f.t, (ctx) =>
+			insert_tree_node({ ctx, owner: f.db, parentId: "root", path: "/other", kind: "file" }),
+		);
+		await test_run_with_flush(f.t, async (ctx) =>
+			files_metadata_db_write_entries(ctx, {
+				fileNode: (await ctx.db.get("files_nodes", other))!,
+				entries: [{ key: "status", value: "open" }],
+			}),
+		);
+		let revoked = false;
+		await test_finish_file_index(f.t, other, async (phase) => {
+			if (phase !== "publish") return;
+			const copy = await read(null, start.continueCursor);
+			const next = await read(start.continueCursor);
+			expect([copy.directoryView, next.directoryView], "keep the same view during refill").toEqual([null, null]);
+			expect([...copy.page, ...next.page].map((row) => row._id)).toEqual(ids.slice(0, 2));
+			await access(false);
+			revoked = true;
+			await expect(read(next.continueCursor)).rejects.toMatchObject({ data: { reason: "listed_folder_refused" } });
+		});
+		expect(revoked).toBe(true);
+		await access(true);
+		const pages = await f.walk({ ...member, kind: "file", sort, numItems: 1 });
+		expect(pages.flat().map((row) => row._id)).toEqual(ids);
+	});
+
+	test("the field table reads a second page of folders in name order", async () => {
+		const f = await seed_folder_table();
+		const ids = await f.insert_children(
+			Array.from({ length: 103 }, (_, i) => ({ name: "folder-" + (103 - i), kind: "folder", updatedAt: 1 })),
+		);
+		const pages = await f.walk({ kind: "folder", sort: { field: "name", direction: "asc" }, numItems: 100 });
+		expect(pages.map((page) => page.length)).toEqual([100, 3]);
+		expect(pages.flat().map((row) => row._id)).toEqual(ids.reverse());
+	});
+
+	test("a Move keeps every field id in order across a cohort continuation", async () => {
+		vi.useFakeTimers();
+		const f = await seed_folder_table();
+		const targetParentId = await test_run_with_flush(f.t, (ctx) =>
+			insert_tree_node({ ctx, owner: f.db, parentId: "root", path: "/target", kind: "folder" }),
+		);
+		const ids = await f.insert_children(["c", "a", "b"].map((name) => ({ name, kind: "file", updatedAt: 1 })));
+		await f.set_metadata(ids.map((id, i) => [id, [{ key: "status", value: i }]]));
+		// Move the folder so all three children share one cohort.
+		const args = { kind: "file", sort, stream: "cohort" } as const;
+		let continued = false;
+		const moved = await test_move_nodes(f.t, f.asOwner, {
+			membershipId: f.db.membershipId,
+			itemIds: [f.parentId],
+			targetParentId,
+			onStep: async () => {
+				if (continued) return;
+				const start = await f.read_page({ ...args, paginationOpts: { numItems: 2, cursor: null } });
+				if (start.isDone) return;
+				expect(start.directoryView).not.toBeNull();
+				const next = await f.read_page({
+					...args,
+					pageView: start.directoryView,
+					paginationOpts: { numItems: 2, cursor: start.continueCursor },
+				});
+				expect(next.directoryView).toEqual(start.directoryView);
+				expect(next.isDone).toBe(true);
+				expect([...start.page, ...next.page].map((row) => row._id)).toEqual(ids);
+				continued = true;
+			},
+		});
+		expect(moved).toEqual({ _yay: null });
+		expect(continued, "the Move must need a second cohort page").toBe(true);
+		const pages = await f.walk({ kind: "file", sort, numItems: 2 });
+		expect(pages.flat().map((row) => row._id)).toEqual(ids);
+	});
+
 	test("pinned field pages keep an exact prefix through Moves, publication and abort", async () => {
 		vi.useFakeTimers();
 		const f = await seed_folder_table();

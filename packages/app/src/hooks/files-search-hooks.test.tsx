@@ -767,6 +767,28 @@ describe("useFilesSortedChildren", () => {
 		expect(new Set(paginatedArgsSeen.map((args) => sorted_key(args)))).toEqual(new Set(expected));
 	});
 
+	test("keeps held rows in their own list when switching between name and a field", () => {
+		const field = { field: "metadata.priority", direction: "desc" } as const;
+		const folder = saved_row({ kind: "folder", name: "docs" });
+		const file = saved_row({ kind: "file", name: "a.md", part: [1] });
+		sorted.rows.set(sorted_fixture_key({ kind: "folder", segment: "value", ...NAME_ASC[0]! }), [folder]);
+		sorted.rows.set(sorted_fixture_key({ kind: "file", segment: "value", ...field }), [file]);
+		const { result, rerender } = render_sorted(NAME_ASC);
+		expect(result.current.rows?.map((row) => row.target.id)).toEqual([folder._id]);
+
+		sorted.loadingFields.add(field.field);
+		rerender({ sort: [field] });
+		expect.soft(result.current).toMatchObject({ rows: undefined, isBusy: true, isShowingHeldRows: false });
+		expect(result.current.folders?.rows?.map((row) => row.target.id)).toEqual([folder._id]);
+		sorted.loadingFields.clear();
+		act(notify_sorted);
+		expect(result.current.rows?.map((row) => row.target.id)).toEqual([file._id]);
+
+		sorted.loadingFields.add("name");
+		rerender({ sort: NAME_ASC });
+		expect(result.current).toMatchObject({ rows: undefined, folders: null, isBusy: true, isShowingHeldRows: false });
+	});
+
 	test("a descending field sort keeps open and locked folders A to Z across pages", () => {
 		const folders = { kind: "folder", segment: "value", field: "name", direction: "asc" } as const;
 		const names = file_names(220, "folder");
@@ -789,7 +811,8 @@ describe("useFilesSortedChildren", () => {
 		expect(result.current.folders?.isDone).toBe(false);
 
 		act(() => result.current.folders!.loadMore());
-		expect(result.current.folders?.rows?.map((row) => row.name)).toEqual(names);
+		expect(sorted.loadMoreCalls.get(sorted_fixture_key(folders))).toBe(1);
+		expect(result.current.folders?.rows?.map((row) => row.target.id)).toEqual(names.map((name) => "node_" + name));
 		expect(result.current.folders).toMatchObject({ isBusy: false, isDone: true });
 	});
 
