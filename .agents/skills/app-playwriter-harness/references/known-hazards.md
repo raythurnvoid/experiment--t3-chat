@@ -1253,6 +1253,11 @@ rule that made this a user-only blocker no longer applies.
   for `/api/auth/anonymous`. When 5173 is free, start Vite there with
   `vp env exec pnpm --dir packages/app run dev -- --port 5173 --strictPort` and leave the 5174 process
   alone.
+- Port 5173 can belong to another project's dev server. Read the process command line, not only the
+  port. Seen 2026-12-14: another app's Vite held `[::1]:5173`, so the QA tab showed "Preparing
+  organization" forever. Do not stop that server. Against the self-hosted backend you may run ours on
+  5174 and add `http://localhost:5174` to the local `ALLOWED_ORIGINS` (`convex env set --env-file
+  .env.self-hosted.local`). Save the old value first and set it back when the check ends.
 - Check both ports and process command lines. Reuse a running server. Do not stop it or start a
   second copy on another port. When no server is running, use
   `vp env exec pnpm --dir packages/app run dev`. Follow `AGENTS.md` for the Convex dev target too.

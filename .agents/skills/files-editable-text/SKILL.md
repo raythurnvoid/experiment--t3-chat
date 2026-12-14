@@ -435,11 +435,14 @@ affected. A Move or Review keeps waiting while the first ticket changes or the f
 takes steps. It can time out if that file stops making progress (see "waiting_for_index" in the
 activities skill).
 
-A write burst also delays other background work. Each new file schedules about four jobs (`start`,
-`prepare_candidates`, `advance`, `wake`) in the deployment's one scheduler, which runs due jobs in
-time order. After 4,000 small files were written in 12 minutes, about 2,500 jobs were waiting, and
-every other scheduled job in the deployment, in every workspace, started up to about 4 minutes late.
-The backlog cleared about 10 minutes after the writes stopped (local backend, 2026-12-14).
+A write burst also delays other background work. Each new file schedules about 12 index jobs
+(`start`, `prepare_candidates`, about 9 `advance` steps, and about 1 `wake`) in the deployment's one
+scheduler, which runs due jobs in time order. A file that ends its preparation behind a busy slot
+parks without a job, and a wake runs only when the slot is free. 1,000 small files written by 6
+writers in about 4 minutes left at most 260 jobs waiting, and other scheduled jobs started at most
+24 seconds late (95% within 15 seconds). Before parking at preparation end, the same burst made
+about 14 jobs per file, up to 759 waiting jobs, and up to 2 minutes of delay (local backend,
+2026-12-14).
 
 Next steps, in order of cost:
 - q2: publish a small file in one transaction (about 2-3 days, medium risk; estimated 120-300 files
