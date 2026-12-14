@@ -430,6 +430,12 @@ and suggestions miss or show old values for the newest files. Opening and readin
 affected. A Move or Review in that workspace waits behind the queue; it no longer fails while the
 queue moves (see "waiting_for_index" in the activities skill).
 
+A write burst also delays other background work. Each new file schedules about four jobs (`start`,
+`prepare_candidates`, `advance`, `wake`) in the deployment's one scheduler, which runs due jobs in
+time order. After 4,000 small files were written in 12 minutes, about 2,500 jobs were waiting, and
+every other scheduled job in the deployment, in every workspace, started up to about 4 minutes late.
+The backlog cleared about 10 minutes after the writes stopped (local backend, 2026-12-14).
+
 Next steps, in order of cost:
 - q2: publish a small file in one transaction (about 2-3 days, medium risk; estimated 120-300 files
   per minute, so about 1-3 days for 500,000 files). Measure it with a prototype first.

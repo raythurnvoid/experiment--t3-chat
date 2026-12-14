@@ -3579,24 +3579,28 @@ async function db_commit_move(args: {
 	});
 	if (started._nay) {
 		// The workspace publication queue is busy. Wait like a wait for another Move: keep the deadline
-		// alive and show a wait notice. Every index step and every Move step bumps the search generation,
-		// so a changed generation means the queue moved. A long queue that keeps moving never stops this
-		// Move. A queue that does not move for a whole deadline does: the deadline check in `advance` stops it.
+		// alive and show a wait notice. The queue moved when its first ticket changed. A long queue that
+		// keeps moving never stops this Move. A queue whose first file does not finish for a whole
+		// deadline does: the deadline check in `advance` stops it.
+		//
+		// When another Move or Review is first, keep waiting like a wait for another Move. That job has
+		// its own deadline.
+		//
+		// Do not read the search generation here. Every index step writes it, so this mutation would
+		// lose its write conflicts again and again, and the Move would stop polling. `begin_transfer_item`
+		// already read the first ticket, so this read adds no new conflicts.
 		if (started._nay.name === "move_busy") {
-			const generation = await ctx.db
-				.query("files_move_search_generations")
-				.withIndex("by_workspace", (q) => q.eq("organizationId", run.organizationId).eq("workspaceId", run.workspaceId))
-				.unique();
 			const first = await ctx.db
 				.query("files_index_tickets")
 				.withIndex("by_organization_workspace", (q) =>
 					q.eq("organizationId", run.organizationId).eq("workspaceId", run.workspaceId),
 				)
 				.first();
-			const searchGeneration = generation?.searchGeneration ?? 0;
-			const moved = run.queueWaitGeneration !== searchGeneration;
-			const errorCode = first?.owner.kind === "index" ? files_INDEX_WAIT_CODE : files_MOVE_WAIT_CODE;
-			if (moved) await ctx.db.patch("files_transfer_runs", run._id, { queueWaitGeneration: searchGeneration });
+			const otherMove = first !== null && first.owner.kind !== "index" && first.owner.runId !== run._id;
+			const ticketChanged = run.queueWaitTicketId !== first?._id;
+			const moved = otherMove || ticketChanged;
+			const errorCode = otherMove ? files_MOVE_WAIT_CODE : files_INDEX_WAIT_CODE;
+			if (ticketChanged) await ctx.db.patch("files_transfer_runs", run._id, { queueWaitTicketId: first?._id });
 			if (moved || activity.errorCode !== errorCode)
 				await ctx.db.patch("activities", activity._id, {
 					errorCode,
@@ -3609,8 +3613,8 @@ async function db_commit_move(args: {
 		await db_stop_run({ ctx, run, errorMessage: started._nay.message });
 		return;
 	}
-	if (run.queueWaitGeneration !== undefined)
-		await ctx.db.patch("files_transfer_runs", run._id, { queueWaitGeneration: undefined });
+	if (run.queueWaitTicketId !== undefined)
+		await ctx.db.patch("files_transfer_runs", run._id, { queueWaitTicketId: undefined });
 	await ctx.db.patch("activities", activity._id, {
 		updatedAt: Date.now(),
 		deadlineAt: run.fixedDeadline ? activity.deadlineAt : Date.now() + RUN_TIMEOUT_MS,

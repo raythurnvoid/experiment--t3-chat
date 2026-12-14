@@ -6616,10 +6616,10 @@ const app_convex_schema = defineSchema({
 		// The Activity holds the deadline. This flag stops a synchronous run from extending it.
 		fixedDeadline: v.boolean(),
 		/**
-		 * The workspace search generation when this Move last saw the publication queue move. It is set
-		 * only while the Move waits for its turn in that queue.
+		 * The first ticket of the workspace publication queue when this Move last saw that queue move. It
+		 * is set only while the Move waits for its turn in that queue.
 		 */
-		queueWaitGeneration: v.optional(v.number()),
+		queueWaitTicketId: v.optional(v.id("files_index_tickets")),
 		outputReviewUntil: v.optional(v.number()),
 		conflictPolicy: files_transfer_conflict_policy_validator,
 		// A folder moved or disappeared before Copy finished listing it.

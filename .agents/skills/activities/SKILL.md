@@ -198,7 +198,8 @@ progress (transfer, review, protection, moving to Trash, and restore) the same w
 - A Move or Paste that waits for search indexing in its workspace (an index run is first in the
   publication queue) has `errorCode: "waiting_for_index"`. The card line and the dialog say
   `Waiting for search indexing in this workspace to finish.` It is a pause, not an error: the deadline
-  moves while the queue moves. Only a queue that does not move for a whole deadline times it out,
+  moves each time the first ticket of the queue changes. Only a queue whose first file does not
+  finish indexing for a whole deadline times it out,
   with `Search indexing in this workspace stopped making progress. Try again later.` (plus
   `Nothing was moved.` when no root moved yet).
 - The bell count adds each active Activity in `awaiting_input` to the unread notifications. It drops

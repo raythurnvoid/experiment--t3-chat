@@ -1089,11 +1089,14 @@ Backend rules, limits, billing, cleanup, and Activity privacy are in
   The Move Activity waits for physical repair before the next root. Stop keeps completed roots;
   their repair still finishes. A later name conflict pauses the remaining roots.
   A root waits for its turn in the workspace publication queue (index runs, Moves and Reviews,
-  `move_busy`). The wait keeps the Move's deadline alive while the queue moves: each poll reads the
-  workspace search generation, which every index and Move step bumps. A long queue that keeps moving
-  never stops a Move. A queue that does not move for a whole deadline (30 minutes) stops it as
-  timed out. An agent's fixed deadline never moves. Why: a large import can keep the queue busy for
-  hours, and a Move must then wait, not fail.
+  `move_busy`). The wait keeps the Move's deadline alive while the queue moves: the queue moved
+  when its first ticket changed since the last poll. When another Move or Review is first, the
+  deadline moves on every poll, like a wait for another Move; that job has its own deadline. A long
+  queue that keeps moving never stops a Move. A queue whose first file does not finish indexing for
+  a whole deadline (30 minutes) stops it as timed out. An agent's fixed deadline never moves. Why: a
+  large import can keep the queue busy for hours, and a Move must then wait, not fail. The poll does
+  not read the search generation: every index step writes it, so the poll mutation lost its write
+  conflicts again and again under a busy queue and stopped polling (seen 2026-12-14).
   The dialog pages conflicts and completed receipts with `list_items`.
   The parent joins exact selection and planning work under the existing flushed transaction
   budget. Access is checked once per transaction, and joined steps share that check. Stop and

@@ -2645,20 +2645,29 @@ describe("move", () => {
 	async function start_move_behind_index() {
 		const fixture = await create_folder_fixture(["/source"]);
 		const { t, db, asUser, folders } = fixture;
-		const nodeId = await test_create_saved_text_file(t, { membershipId: db.membershipId, path: "/other.md" });
-		await t.run((ctx) => files_index_db_request(ctx, { nodeId }));
-		await t.mutation(internal.files_index.start, { nodeId });
-		async function advance_index() {
-			const index = await t.run((ctx) => ctx.db.query("files_index_runs").unique());
-			if (!index) throw new Error("Missing index run");
-			const args = { runId: index._id, step: index.step, generation: index.generation };
-			if (index.phase === "prepare_candidates") await t.action(internal.files_index.prepare_candidates, args);
-			else await t.mutation(internal.files_index.advance, args);
-			return index.phase;
-		}
-		// The ready step takes the workspace slot.
-		for (let step = 0; step < 100; step++) {
-			if ((await advance_index()) === "ready") break;
+		// Queue three index runs before the Move. The first takes the workspace slot. The other two wait.
+		// Save every file first: a save waits for the slot too.
+		const nodeIds = [];
+		for (const path of ["/other-1.md", "/other-2.md", "/other-3.md"])
+			nodeIds.push(await test_create_saved_text_file(t, { membershipId: db.membershipId, path }));
+		for (const nodeId of nodeIds) {
+			await t.run((ctx) => files_index_db_request(ctx, { nodeId }));
+			await t.mutation(internal.files_index.start, { nodeId });
+			// The ready step takes a ticket, and the slot when the ticket is first.
+			for (let step = 0; step < 100; step++) {
+				const index = await t.run(async (ctx) => {
+					const state = await ctx.db
+						.query("files_index_states")
+						.withIndex("by_fileNode", (q) => q.eq("fileNodeId", nodeId))
+						.unique();
+					return state?.activeRunId ? await ctx.db.get("files_index_runs", state.activeRunId) : null;
+				});
+				if (!index) throw new Error("Missing index run");
+				const args = { runId: index._id, step: index.step, generation: index.generation };
+				if (index.phase === "prepare_candidates") await t.action(internal.files_index.prepare_candidates, args);
+				else await t.mutation(internal.files_index.advance, args);
+				if (index.phase === "ready") break;
+			}
 		}
 
 		const started = await start_transfer(asUser, {
@@ -2673,19 +2682,20 @@ describe("move", () => {
 		await finish_discovery(fixture, runId);
 		await t.mutation(internal.files_transfer.advance, { runId });
 		const status = () => asUser.query(api.files_transfer_status.get, { membershipId: db.membershipId, runId });
-		return { fixture, nodeId, runId, status, advance_index };
+		return { fixture, nodeIds, runId, status };
 	}
 
 	test("a Move behind a moving index queue outlives its deadline", async () => {
-		const { fixture, nodeId, runId, status, advance_index } = await start_move_behind_index();
+		const { fixture, nodeIds, runId, status } = await start_move_behind_index();
 		const { t, asUser, folders } = fixture;
-		for (let poll = 0; poll < 2; poll++) {
+		// One file finishes indexing between polls, so the first ticket changes each time.
+		for (const nodeId of nodeIds.slice(0, 2)) {
 			vi.setSystemTime(Date.now() + 20 * 60_000);
-			await advance_index();
+			await test_finish_file_index(t, nodeId);
 			await t.mutation(internal.files_transfer.advance, { runId });
 		}
 		expect((await status())?.activity).toMatchObject({ status: "running", errorCode: "waiting_for_index" });
-		await test_finish_file_index(t, nodeId);
+		await test_finish_file_index(t, nodeIds[2]!);
 		await t.mutation(internal.files_transfer.advance, { runId });
 		expect((await status())?.activity.errorCode).toBeUndefined();
 		await test_finish_transfer_run(asUser, runId);
