@@ -932,8 +932,12 @@ run reused `/qa-sort-0924` and `/qa-sort-0924-r` without new files, metadata, mo
   To take away workspace read at the root, give the member a temporary role without `content.read`
   (`access_control:set_user_role` as the owner), then give the old role back and delete the temporary
   role. Do this only in the local QA organization. The root table clears and shows "This folder is
-  empty". A guest gets the default root sort, so a saved root sort changes twice and the table starts
-  again from its five-row preview after the restore: expand it again and compare the ids.
+  empty". Check zero rows while refused. After the restore, the `chitchat-qa/home` root came back with
+  its five-row preview (seen 2026-12-14); one Show more brought every row back, once, in order. A sort
+  change from the server does not reset the preview, and the hook keeps its wanted count. The likely
+  cause is a remount of the folder view when the root README turns unreadable and readable again; it
+  is not proven yet. So expand again if needed and compare the ids. Do not expect a collapse on every
+  saved sort change.
 - **Actual query work.** Each kind (folders, then files) reads the open stream and the restricted
   twin of `list_tree_children_sorted`, from the normal and the cohort source, each one `.paginate()`
   over one index range. In field mode the files read the open stream only. `useFilesSortedChildren`

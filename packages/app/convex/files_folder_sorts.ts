@@ -145,10 +145,9 @@ export const get_folder_sort = query({
 			fileNode: folder._yay ?? undefined,
 		});
 		if (readable._nay) {
-			// A member with no workspace read still sees the root children shared with them, so give them
-			// a sort they cannot save. Use the default: the saved one could name a metadata key they
-			// cannot see. Keep it also when they lose workspace read: a default sort tells nothing about
-			// the data. A null here would show "This folder could not be loaded." to every guest at the root.
+			// Give a member who cannot open the root a default sort they cannot save. The saved one could
+			// name a metadata key they cannot see, and a default sort tells nothing about the data. A null
+			// here would show "This folder could not be loaded." to every guest at the root.
 			//
 			// Say that the root is refused too. When a guest loses workspace read, this answer changes the
 			// sort in the same update that the children list refuses. The table then starts new list
