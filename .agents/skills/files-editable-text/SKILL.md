@@ -414,6 +414,13 @@ publication queue serves ready index, Move and Review work in order. It stays he
 the view switch and cleanup. Source Save does not wait for that queue. Readers use the last complete
 index until the next complete one is selected. See [metadata](../file-metadata/SKILL.md).
 
+A ready run that is not first in the queue parks: it has no scheduled step and recovery skips it.
+When the queue moves, the releasing run, Move or Review wakes only the first ticket. A wake does not
+schedule that run again while its step is still pending or running. The `files_index.recover` cron
+retries failed steps and also wakes each workspace whose slot is free while a ticket waits, so a lost
+wake or a crash only delays the queue until the next cron run. This keeps queue work per step about
+constant, also when thousands of files wait after a large import.
+
 Exact saved text and the live Yjs log have separate owners. Materializing new exact text keeps the
 same Yjs log owner, so edits arriving during materialization remain visible. Indexing must never
 rewrite Yjs snapshots, counters or update tails. A Review replacement can select its own prepared

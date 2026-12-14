@@ -235,6 +235,8 @@ of the same shape without complaint. If a later version reports it in `doc.error
 Unreadable frontmatter is logged on the server. The file still saves. Do not add a search-update
 message, toast or Activity. Failed worker steps keep their durable request and can resume through
 `files_index.recover`; check the run, step, generation and scheduled function before retrying.
+Runs that wait in the queue are parked and only the queue wakes them (see "Save and background
+indexing" in `files-editable-text`).
 
 # Write Doors
 
