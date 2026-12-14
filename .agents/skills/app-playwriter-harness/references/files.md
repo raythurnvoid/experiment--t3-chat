@@ -929,6 +929,11 @@ run reused `/qa-sort-0924` and `/qa-sort-0924-r` without new files, metadata, mo
   key, and the app reads any identity with an `external_id` and an email as that signed-in user. Expand the folder in the sidebar first (open one of
   its files by path): its row turns locked and its children leave the tree; after the unrestrict they
   come back. An open folder view switches to "You don't have access to this item" instead of the table.
+  To take away workspace read at the root, give the member a temporary role without `content.read`
+  (`access_control:set_user_role` as the owner), then give the old role back and delete the temporary
+  role. Do this only in the local QA organization. The root table clears and shows "This folder is
+  empty". A guest gets the default root sort, so a saved root sort changes twice and the table starts
+  again from its five-row preview after the restore: expand it again and compare the ids.
 - **Actual query work.** Each kind (folders, then files) reads the open stream and the restricted
   twin of `list_tree_children_sorted`, from the normal and the cohort source, each one `.paginate()`
   over one index range. In field mode the files read the open stream only. `useFilesSortedChildren`

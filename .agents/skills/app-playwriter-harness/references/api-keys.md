@@ -16,7 +16,7 @@ Do this only when the user asks. A key is a real credential on the user's accoun
 
 Verified 2026-10-21 on the dev app. Run each step as a `-f` runner file from the task's personal `+ai` folder, with `--timeout 5000`.
 
-1. **Find the API origin.** The dev app `https://app.dev.bonobo-senate.com` uses `https://grand-finch-267.convex.site`. If unsure, read `T3_API_ORIGIN` in the "Use an API key" code block on the page.
+1. **Find the API origin.** The dev app `https://app.dev.bonobo-senate.com` uses `https://grand-finch-267.convex.site`. If unsure, read `T3_API_ORIGIN` in the "Use an API key" code block on the page. `localhost:5173` can point at the cloud or at the self-hosted backend, so check which one the served app uses. The self-hosted HTTP origin is `http://127.0.0.1:3211`; send to it with redirects turned off.
 2. **Open your own tab.** Do not await the navigation (a cold page can take more than 5 s). Poll for the page in the next call.
 
    ```js
