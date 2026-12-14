@@ -8,7 +8,9 @@ Use this file as a quick testing map for `/files`. Keep it short and selector-or
 - `nodeId=root` opens the root folder browser.
 - Folder node ids open the folder browser; file node ids open the editor.
 - Optional `view` values: `rich_text_editor`, `plain_text_editor`, `diff_editor`.
-- There is also a path route, `/w/:organizationName/:workspaceName/files/<file path>`. It resolves the path and replaces the URL with `?nodeId=<id>`. Documents written by an import link to each other this way, so use it to open a file when you know its path but not its id.
+- There is also a path route, `/w/:organizationName/:workspaceName/files/<file path>`. It resolves the path and replaces the URL with `?nodeId=<id>`. Documents written by an import link to each other this way, so use it to open a file when you know its path but not its id. The rewrite drops other query
+  params, so a `filter` added to the path URL is lost: open the path first, read `nodeId` from the
+  rewritten URL, then go to `?nodeId=<id>&filter=...`.
 - A link inside a mounted editor does not navigate on a plain click. The editor is editable, so the click only moves the caret. To follow a document link, read its `href` and `goto` it.
 
 ## First Checks
@@ -920,6 +922,13 @@ run reused `/qa-sort-0924` and `/qa-sort-0924-r` without new files, metadata, mo
   sort hides the files without the key and says `Files without <key> are hidden`. Field mode puts
   the files first ("Show more files"), then a "Folders" heading row and the folders by name
   ("Show more folders"), and shows `Folders are listed by name. Custom fields sort and filter files only.`
+- **Live refusal (self-hosted only).** To take a folder away from the signed-in member while they
+  watch it, run the owner's door from the CLI with an owner identity, then put it back:
+  `convex run --env-file .env.self-hosted.local --identity '{"issuer":"https://cli.local","subject":"cli-owner","external_id":"<owner user id>","email":"owner@example.invalid"}' files_sharing:restrict_node '{"membershipId":"<owner membership id>","nodeId":"<folder id>"}'`,
+  and `files_sharing:unrestrict_node` with the same args. `--identity` needs the deployment's admin
+  key, and the app reads any identity with an `external_id` and an email as that signed-in user. Expand the folder in the sidebar first (open one of
+  its files by path): its row turns locked and its children leave the tree; after the unrestrict they
+  come back. An open folder view switches to "You don't have access to this item" instead of the table.
 - **Actual query work.** Each kind (folders, then files) reads the open stream and the restricted
   twin of `list_tree_children_sorted`, from the normal and the cohort source, each one `.paginate()`
   over one index range. In field mode the files read the open stream only. `useFilesSortedChildren`
