@@ -53,9 +53,14 @@ services:
       # "Too many concurrent requests" or "Timed out waiting for capacity". The cloud has more
       # threads. The wait does not count toward the time limit above.
       - ISOLATE_QUEUE_CONGESTED_TIMEOUT_MS=5000
-      # Keep warm workers for a day instead of 10 minutes, so a page after a pause is not cold again.
-      - ISOLATE_IDLE_TIMEOUT_SECONDS=86400
-      - ISOLATE_MAX_LIFETIME_SECONDS=86400
+      # Each function worker keeps its own JS heap, about 21 MB. With the default pool of 300 workers
+      # and a one-day idle time, a long index backlog kept about 300 workers alive and the backend
+      # sat at 11.4 of 12 GiB on 2026-12-14. Only 4 workers run at once (above), so 64 is plenty.
+      - MAX_ISOLATE_WORKERS=64
+      # Keep an idle worker warm for an hour, so a page after a meeting or lunch pause is not cold.
+      # A worker idle for longer frees its memory. 10 minutes (the default) made pages cold again.
+      - ISOLATE_IDLE_TIMEOUT_SECONDS=3600
+      - ISOLATE_MAX_LIFETIME_SECONDS=3600
     healthcheck:
       test: curl -f http://localhost:3210/version
       interval: 5s

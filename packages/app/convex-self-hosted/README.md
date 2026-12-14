@@ -377,7 +377,16 @@ snapshot and 2.25 GiB in an earlier warm sample. On December 13 it reached its o
 went unhealthy, and one full-table operator walk alone took it from 1.5 to 2.4 GiB, so the limit
 went to 5 GiB. On December 14 it sat at 4.5 GiB of 5 GiB at rest before a large-folder test, so the
 limit went to 8 GiB. A seed of about 9,800 Markdown files with frontmatter then took it to 90% of
-8 GiB, and the index backlog after it kept it near 98% for an hour, so the limit is now 12 GiB. After a limit change, recreate only the backend; its data volume stays:
+8 GiB, and the index backlog after it kept it near 98% for an hour, so the limit is now 12 GiB.
+
+That growth came from function workers, not from data. Each worker keeps its own JS heap (about
+21 MB), and with the default pool of 300 workers and a one-day idle time, the long index backlog kept
+about 300 workers alive (11.4 of 12 GiB on December 14). So `docker-compose.yml` now caps the pool
+at 64 workers and frees a worker after one hour idle or one hour of life. Do not raise the memory
+limit again for this. First read `http://127.0.0.1:3210/metrics`: live workers are
+`convex_local_backend_create_isolate_seconds_count` minus `convex_local_backend_destroy_isolate_seconds_count`.
+
+After a limit change, recreate only the backend; its data volume stays:
 `docker compose -f convex-self-hosted/docker-compose.yml --env-file .env.self-hosted.local up -d --no-deps backend`. The four function threads share that CPU
 limit with database work. Each tunnel gets one CPU and 96 MiB (22–31 MiB measured).
 The dashboard gets one CPU and 128 MiB (41 MiB measured). The Gmail and Chitchat backends
