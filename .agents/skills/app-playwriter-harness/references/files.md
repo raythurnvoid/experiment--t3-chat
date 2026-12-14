@@ -920,8 +920,8 @@ run reused `/qa-sort-0924` and `/qa-sort-0924-r` without new files, metadata, mo
   Also check file.extension and file.size with folders, and file.created with unique times. The checked
   fixture has tied file.updated values, so file.updated cannot prove its direction there. A metadata
   sort hides the files without the key and says `Files without <key> are hidden`. Field mode puts
-  the files first ("Show more files"), then a "Folders" heading row and the folders by name
-  ("Show more folders"), and shows `Folders are listed by name. Custom fields sort and filter files only.`
+  the files first ("Show more files", "Show fewer files"), then a "Folders" heading row and the
+  folders by name ("Show more folders", "Show fewer folders"), and shows `Folders are listed by name. Custom fields sort and filter files only.`
 - **Live refusal (self-hosted only).** To take a folder away from the signed-in member while they
   watch it, run the owner's door from the CLI with an owner identity, then put it back:
   `convex run --env-file .env.self-hosted.local --identity '{"issuer":"https://cli.local","subject":"cli-owner","external_id":"<owner user id>","email":"owner@example.invalid"}' files_sharing:restrict_node '{"membershipId":"<owner membership id>","nodeId":"<folder id>"}'`,

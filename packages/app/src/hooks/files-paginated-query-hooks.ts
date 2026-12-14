@@ -127,6 +127,9 @@ function complete_split(key: number) {
  * Add the next page after the last one. With `pinPageEnds`, also load a copy of the last page that ends
  * where the new page starts. It replaces the page once it has loaded, like the halves of a split, so the
  * rows do not blink. A page that already has an end, or is being split, needs no copy.
+ *
+ * The copy asks with the new page's view, `null` included. The server refuses a page with an end but no
+ * view, and the first page itself asks without one.
  */
 function add_page(
 	previous: PageState,
@@ -171,6 +174,7 @@ function add_page(
 				query: lastPage.query,
 				args: {
 					...lastPage.args,
+					...(directoryView === undefined ? {} : { pageView: directoryView }),
 					paginationOpts: { ...lastPage.args.paginationOpts, endCursor: continueCursor },
 				},
 			},
@@ -193,13 +197,6 @@ export function useFilesPaginatedQuery<Query extends PaginatedQueryReference>(
 		 * idle in the cache for up to 5 minutes.
 		 */
 		cacheSavedStreamFirstPage?: boolean;
-		/**
-		 * Pin the end of the last page when the next page loads. Pass it for a query with its own cursor,
-		 * if it does not use native pages. Convex pins the end of a native page by itself.
-		 * Without the pin, a row added near the top pushes the page's last row out of it, and the next
-		 * page starts after that row, so the row would not show.
-		 */
-		pinPageEnds?: boolean;
 	},
 ): UsePaginatedQueryResult<PaginatedQueryItem<Query>> & {
 	directoryView: QueryDirectoryView<Query> | undefined;
@@ -278,10 +275,6 @@ export function useFilesPaginatedQuery<Query extends PaginatedQueryReference>(
 		number,
 		(PaginationResult<PaginatedQueryItem<Query>> & { directoryView?: files_IndexDirectoryView }) | Error | undefined
 	>;
-	const pinPageEnds = options.pinPageEnds ?? false;
-	// Save each page's end when the next page loads. A refused page loses its saved end, so without this
-	// a row could fall between two pages after access comes back.
-	const pinsPageEnds = pinPageEnds || directory;
 	const [results, lastResult, nextState, directoryView, refused] = useMemo<
 		[
 			PaginatedQueryItem<Query>[],
@@ -411,6 +404,7 @@ export function useFilesPaginatedQuery<Query extends PaginatedQueryReference>(
 						numItems: options.initialNumItems,
 						continueCursor: result.continueCursor,
 						directoryView,
+						// Only a directory pager refills, and it always saves page ends.
 						pinPageEnds: true,
 					}),
 					undefined,
@@ -455,13 +449,15 @@ export function useFilesPaginatedQuery<Query extends PaginatedQueryReference>(
 							numItems,
 							continueCursor: lastResult.continueCursor,
 							directoryView: lastResult.directoryView,
-							pinPageEnds: pinsPageEnds,
+							// Save each page's end when the next page loads. A refused page loses its saved
+							// end, so without this a row could fall between two pages after access comes back.
+							pinPageEnds: directory,
 						},
 					);
 				});
 			},
 		};
-	}, [lastResult, current.id, current.args, current.nextPageKey, pinsPageEnds]);
+	}, [lastResult, current.id, current.args, current.nextPageKey, directory]);
 	// The tree can retain an older result and its button while this view waits.
 	const loadMore = useFn(status.loadMore);
 	return {

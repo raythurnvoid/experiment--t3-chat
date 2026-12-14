@@ -550,8 +550,9 @@ and `find` also keep raw name order.
     the file order, so a descending field sort cannot reorder the folders.
   - **Two lists in field mode (decided 2026-12-14).** The hook returns the files in `rows` and the
     folders in `folders`, each with its own wanted count, held rows, `isBusy`, `isDone` and
-    `loadMore`. The view shows the files first, with "Show more files", then a "Folders" heading
-    and the folders, with "Show more folders". Each list has its own five-row preview. Why: the
+    `loadMore`. The view shows the files first, with "Show more files" and "Show fewer files", then
+    a "Folders" heading and the folders, with "Show more folders" and "Show fewer folders". Ordinary
+    mode has "Show more" and "Show less". Each list has its own five-row preview. Why: the
     field applies only to files, so files are what the user looks for, and one match must never
     wait behind thousands of folders. Google Drive also shows folders and files in separate
     sections. Ordinary mode keeps one list, folders first.
@@ -566,8 +567,13 @@ and `find` also keep raw name order.
     `listed_folder_refused` (a page with a cursor). `useFilesPaginatedQuery` then drops every later
     page and pending split and keeps one open first page; it also saves each page's end when it
     adds a page and resets when two pages do not join, so no row falls between pages after access
-    comes back. The table, the tree folder pager and the picker clear that folder's rows at once on
-    `refused`, and keep their wanted counts.
+    comes back. The saved-end copy asks with the new page's `pageView`, `null` included, because
+    the server refuses a page with an end but no view. The table, the tree folder pager and the
+    picker clear that folder's rows at once on `refused`, and keep their wanted counts. At the root,
+    `get_folder_sort` also answers `refused: true` to a member who cannot open the root. That
+    answer can change the sort in the same update, before the new list requests answer, so the table
+    clears on either signal. Held rows show only for the same list type: the mixed list of ordinary
+    mode never stands in for the files list of field mode.
   - `files_merge_sorted_streams` merges the streams of one segment. A row shows only when every other
     stream that is not done has loaded strictly past it (`files_sort_compare`, then the stream
     order). Otherwise that stream's next page could still hold a row that sorts before it. The
@@ -1321,7 +1327,7 @@ the tree. The link rules live in the "Public file links" section of `../access-c
 - `create_upload_nodes` charges `files_tree_write` once per call and the `files_bulk_import` bucket once per item; the client waits `_nay.data.retryAfterMs` and retries the chunk on "Rate limit exceeded".
 - Server-side per-item skip reasons are only `conflict` (an existing file was kept, or a permission check refused — deliberately indistinguishable so the payload does not reveal restricted paths), `path_blocked` (a folder holds the target path, a file holds an ancestor segment, or another batch item collided), and `storage_full` (the file does not fit the `stored_file_bytes` left after the earlier files; a replaced file keeps its old version). `path_blocked` names the blocking node's kind, so it is only used when the caller can `content.read` that node; a locked blocker answers `conflict` instead.
 - Storage works like Google Drive: the files that fit import, and each other file is listed as skipped with "Not enough storage". After each call the client keeps the answer's `freeBytes` and skips every later file over it without a call, in the same list and with the same words as the server's skips. The smaller files are still sent. When `freeBytes` is 0, every later file is skipped, so the import stops. The API doors stay all-or-nothing; see `../quotas/SKILL.md`.
-- Before any write, the client asks `files_nodes.get_upload_conflicts` which target paths already exist and confirms replace/skip once in `FilesSidebarImportConflictModal`. The query filters by per-node `content.read`, so it reveals nothing the tree pages (`list_tree_children` and the share streams) would not show.
+- Before any write, the client asks `files_nodes.get_upload_conflicts` which target paths already exist and confirms replace/skip once in `FilesSidebarImportConflictModal`. The query filters by per-node `content.read`, so it reveals nothing the tree pages (`list_tree_children` and "Shared with you") would not show.
 - Replace mode moves an existing file to Trash only after every existing folder on the item's path passed `content.write` (the pre-walk), so a refused item can never move a file to Trash without importing its replacement.
 - A failed or cancelled PUT calls `files_nodes.discard_failed_upload_node`, which removes the placeholder node and deletes the R2 object. `removed: false` means the R2 event recorded the object first, and the client counts the file as imported.
 - A PUT 412 never calls discard. The import summary counts it as awaiting confirmation, and the

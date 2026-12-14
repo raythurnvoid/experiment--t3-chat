@@ -106,7 +106,17 @@ export const get_folder_sort = query({
 		membershipId: v.id("organizations_workspaces_users"),
 		folderId: v.union(v.id("files_nodes"), v.literal("root")),
 	},
-	returns: v.union(v.object({ sort: files_sort_validator, canSave: v.boolean() }), v.null()),
+	returns: v.union(
+		v.object({
+			sort: files_sort_validator,
+			canSave: v.boolean(),
+			/**
+			 * Set when the reader cannot open the root. The sort is then the default one.
+			 */
+			refused: v.optional(v.literal(true)),
+		}),
+		v.null(),
+	),
 	handler: async (ctx, args) => {
 		const userAuth = await server_convex_get_user_fallback_to_anonymous(ctx);
 		const user = userAuth ? await ctx.db.get("users", userAuth.id) : null;
@@ -138,10 +148,13 @@ export const get_folder_sort = query({
 			// A member with no workspace read still sees the root children shared with them, so give them
 			// a sort they cannot save. Use the default: the saved one could name a metadata key they
 			// cannot see. Keep it also when they lose workspace read: a default sort tells nothing about
-			// the data, and the table clears its rows from the children list's refusal signal. A null
-			// here would show "This folder could not be loaded." to every guest at the root.
+			// the data. A null here would show "This folder could not be loaded." to every guest at the root.
+			//
+			// Say that the root is refused too. When a guest loses workspace read, this answer changes the
+			// sort in the same update that the children list refuses. The table then starts new list
+			// requests, and until they answer, only this flag tells it to clear the old rows.
 			if (args.folderId === files_ROOT_ID && readable._nay.message === "Permission denied") {
-				return { sort: files_sort_DEFAULT, canSave: false };
+				return { sort: files_sort_DEFAULT, canSave: false, refused: true as const };
 			}
 
 			return null;

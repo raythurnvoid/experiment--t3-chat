@@ -470,6 +470,11 @@ type useFilesSortedChildren_Props = {
 	 * The `file.name` prefix, like `report` for `file.name:report*`, that joins an "is" filter, or null.
 	 */
 	namePrefix: string | null;
+	/**
+	 * True when the folder's sort query says the reader cannot open the folder. It can arrive in the
+	 * same update that changes the sort, before the new list requests answer.
+	 */
+	sortRefused: boolean;
 };
 
 type FilesSortedChildrenSegment_Props = {
@@ -556,7 +561,11 @@ function useFilesSortedChildrenSegment(props: FilesSortedChildrenSegment_Props) 
  * returns.
  */
 function useFilesSortedChildrenList(props: {
-	folderScope: string;
+	/**
+	 * The folder and the list type. Held rows show only in the same scope, so a list of folders and
+	 * files never stands in for a list of files only.
+	 */
+	listScope: string;
 	/**
 	 * A new value starts the list again from one page. Move view changes keep Show more.
 	 */
@@ -570,7 +579,7 @@ function useFilesSortedChildrenList(props: {
 	segments: FilesSortedChildrenStream[][];
 	refused: boolean;
 }) {
-	const { folderScope, wantedScope, sort, filter, namePrefix, segments, refused } = props;
+	const { listScope, wantedScope, sort, filter, namePrefix, segments, refused } = props;
 
 	const [wanted, setWanted] = useState({ wantedScope, count: FILES_SORTED_CHILDREN_PAGE_SIZE });
 	const wantedCount = wanted.wantedScope === wantedScope ? wanted.count : FILES_SORTED_CHILDREN_PAGE_SIZE;
@@ -608,12 +617,12 @@ function useFilesSortedChildrenList(props: {
 		}
 	});
 
-	// Keep the last settled rows of this folder, to show while a new sort or a page loads. Compare by
+	// Keep the last settled rows of this list, to show while a new sort or a page loads. Compare by
 	// the rows and the sort, not by array identity, so storing them cannot loop the render. Compare the
 	// whole rows, so a renamed or updated row is not shown stale while the next page loads.
 	const heldKey = JSON.stringify([wantedScope, mergedRows]);
 	const [heldRows, setHeldRows] = useState<{
-		folderScope: string;
+		listScope: string;
 		key: string;
 		sort: files_sort_Sort | null;
 		filter: files_table_Filter | null;
@@ -624,7 +633,7 @@ function useFilesSortedChildrenList(props: {
 	if (refused && heldRows !== null) {
 		setHeldRows(null);
 	}
-	const shownHeldRows = !refused && heldRows?.folderScope === folderScope ? heldRows : null;
+	const shownHeldRows = !refused && heldRows?.listScope === listScope ? heldRows : null;
 	// Show the first rows at startup. A refreshed view keeps the old rows until it refills.
 	const isSettled =
 		!refused && streamsSettled && (shownHeldRows === null || isDone || mergedRows.length >= wantedCount);
@@ -632,7 +641,7 @@ function useFilesSortedChildrenList(props: {
 		setWanted({ wantedScope, count: Math.max(wantedCount, mergedRows.length) });
 	}
 	if (isSettled && heldRows?.key !== heldKey) {
-		setHeldRows({ folderScope, key: heldKey, sort, filter, namePrefix, rows: mergedRows });
+		setHeldRows({ listScope, key: heldKey, sort, filter, namePrefix, rows: mergedRows });
 	}
 
 	// Show more asks for one more page of rows. The effect above loads them. A click during a refill
@@ -693,10 +702,11 @@ function useFilesSortedChildrenList(props: {
  * so a matching file never waits behind thousands of folders.
  *
  * While a page or a new sort loads, a list keeps its last settled rows and `isBusy` is true. `sort:
- * null` waits. When the reader can no longer open the folder, both lists clear at once.
+ * null` waits. When the reader can no longer open the folder, both lists clear at once, whether the
+ * list or the folder's sort says so first.
  */
 export function useFilesSortedChildren(props: useFilesSortedChildren_Props) {
-	const { membershipId, folderId, sort, filter, namePrefix } = props;
+	const { membershipId, folderId, sort, filter, namePrefix, sortRefused } = props;
 	const field = sort?.[0]?.field ?? null;
 	const fieldMode = files_table_metadata_field({ sort: sort?.[0] ?? null, filter }) !== null;
 	// No folder has a file.extension. A file.size sort keeps folders in the value segment, by name. A
@@ -770,11 +780,11 @@ export function useFilesSortedChildren(props: useFilesSortedChildren_Props) {
 		});
 	}
 
-	const folderScope = JSON.stringify([membershipId, folderId]);
-	const refused = [...folderValue, ...fileValue, ...folderMissing, ...fileMissing].some((stream) => stream.refused);
+	const refused =
+		sortRefused || [...folderValue, ...fileValue, ...folderMissing, ...fileMissing].some((stream) => stream.refused);
 	// Display order in ordinary mode: folders, then files, each value segment before its missing segment.
 	const main = useFilesSortedChildrenList({
-		folderScope,
+		listScope: JSON.stringify([membershipId, folderId, fieldMode ? "files" : "folders and files"]),
 		wantedScope,
 		sort,
 		filter,
@@ -790,7 +800,7 @@ export function useFilesSortedChildren(props: useFilesSortedChildren_Props) {
 		refused,
 	});
 	const folders = useFilesSortedChildrenList({
-		folderScope,
+		listScope: JSON.stringify([membershipId, folderId, "folders"]),
 		wantedScope: JSON.stringify([membershipId, folderId, "folders", folderFilter]),
 		sort: fieldMode ? folderSort : null,
 		filter: folderFilter,

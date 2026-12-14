@@ -311,6 +311,7 @@ describe("useFilesSortedChildren", () => {
 					sort: props.sort,
 					filter: null,
 					namePrefix: null,
+					sortRefused: false,
 				}),
 			{ initialProps: { sort } },
 		);
@@ -326,7 +327,7 @@ describe("useFilesSortedChildren", () => {
 				sort: files_sort_Sort;
 				filter: files_table_Filter | null;
 				namePrefix: string | null;
-			}) => useFilesSortedChildren(props),
+			}) => useFilesSortedChildren({ ...props, sortRefused: false }),
 			{
 				initialProps: {
 					membershipId: MEMBERSHIP_ID,
@@ -480,6 +481,7 @@ describe("useFilesSortedChildren", () => {
 				sort: NAME_ASC,
 				filter: null,
 				namePrefix: null,
+				sortRefused: false,
 			});
 			if (children.rows) shown.push(children.rows.map((row) => row.name));
 			return children;
@@ -521,6 +523,7 @@ describe("useFilesSortedChildren", () => {
 				sort,
 				filter: null,
 				namePrefix: null,
+				sortRefused: false,
 			});
 			if (children.rows) shown.push(children.rows.map((row) => row.name));
 			return children;
@@ -840,6 +843,7 @@ describe("useFilesSortedChildren", () => {
 					sort: [field],
 					filter: null,
 					namePrefix: null,
+					sortRefused: false,
 				}),
 			);
 			sorted.loadingKeys.add(folder);

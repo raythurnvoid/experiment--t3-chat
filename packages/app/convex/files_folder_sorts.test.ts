@@ -295,9 +295,9 @@ describe("get_folder_sort", () => {
 				membershipId: grantOnly.membershipId,
 				folderId: files_ROOT_ID,
 			}),
-		).toEqual({ sort: [{ field: "name", direction: "asc" }], canSave: false });
+		).toEqual({ sort: [{ field: "name", direction: "asc" }], canSave: false, refused: true });
 
-		// The table clears its rows from this refusal. The default sort above tells nothing about the data.
+		// The table clears its rows from either refusal. The default sort above tells nothing about the data.
 		expect(
 			await asGrantOnly.query(api.files_tree.list_tree_children_sorted, {
 				stream: "normal" as const,

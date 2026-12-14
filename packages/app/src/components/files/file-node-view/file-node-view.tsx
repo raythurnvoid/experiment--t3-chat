@@ -3070,6 +3070,7 @@ const FileNodeViewFolder = memo(function FileNodeViewFolder(props: FileNodeViewF
 		sort,
 		filter,
 		namePrefix,
+		sortRefused: folderSort?.refused === true,
 	});
 	const sortedFolders = sortedChildren.folders;
 	const isFolderFailed = folderSort === null;
@@ -5660,7 +5661,7 @@ const FileNodeViewFolderExplorer = memo(function FileNodeViewFolderExplorer(prop
 					ref={setTableElement}
 					aria-label="Folder contents"
 					aria-describedby={filterOrderField !== null ? sortNoteId : undefined}
-					aria-busy={isSortBusy}
+					aria-busy={isSortBusy || folderList?.isBusy === true}
 					className={"FileNodeViewFolderExplorer-table" satisfies FileNodeViewFolderExplorer_ClassNames}
 					style={{ gridTemplateColumns: gridColumns }}
 					data-sort-fields={JSON.stringify(displayedSort)}
