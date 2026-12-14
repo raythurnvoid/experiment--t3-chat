@@ -817,13 +817,6 @@ export const get_field_values = query({
 });
 
 /**
- * The `files/list` item fields and the field values of a few saved nodes, for the public `/api/v1/files/query`
- * route. The route found the nodes in an earlier query, so check each one again here: a node that
- * is gone, archived, in another workspace or not readable by the subject now is left out.
- *
- * The caller is any subject: a user, a service account or a plugin pair.
- */
-/**
  * One item of a `files/query` page, when the subject can still open it.
  */
 async function db_get_query_item(
@@ -847,6 +840,13 @@ async function db_get_query_item(
 	return fileNode;
 }
 
+/**
+ * The `files/list` item fields and the field values of a few saved nodes, for the public `/api/v1/files/query`
+ * route. The route found the nodes in an earlier query, so check each one again here: a node that
+ * is gone, archived, in another workspace or not readable by the subject now is left out.
+ *
+ * The caller is any subject: a user, a service account or a plugin pair.
+ */
 export const get_query_items = internalQuery({
 	args: {
 		organizationId: v.id("organizations"),
@@ -942,8 +942,13 @@ export type files_metadata_get_query_items_Result =
 		: never;
 
 /**
- * Check a `files/query` page again, in one query at one point in time. The page and its details were
- * read in separate queries, and access may have changed between them.
+ * Check one batch of a `files/query` page again, after all its details were read. The page and its
+ * details were read in separate queries, and access may have changed between them.
+ *
+ * The route checks a page in batches of `files_metadata_QUERY_ITEMS_CHUNK` items, like the detail
+ * reads. One query for a whole page would pass the Convex limit of 4,096 index ranges: each item can
+ * sit under its own "Add people" chain, and the check walks that chain. Each batch checks the start
+ * folder too, so every batch confirms the same folder.
  *
  * `folderOpen` is false when the subject cannot open the start folder now, or when it is no longer the
  * same folder at the same path. `nodeIds` are the items the subject can still open.
@@ -958,12 +963,15 @@ export const recheck_query_page = internalQuery({
 		 */
 		folder: v.object({ nodeId: v.union(v.id("files_nodes"), v.null()), path: v.string() }),
 		/**
-		 * At most one page of items: 50.
+		 * At most `files_metadata_QUERY_ITEMS_CHUNK` items. An empty page sends none and still checks
+		 * the folder.
 		 */
 		nodeIds: v.array(v.id("files_nodes")),
 	},
 	returns: v.object({ folderOpen: v.boolean(), nodeIds: v.array(v.id("files_nodes")) }),
 	handler: async (ctx, args) => {
+		if (args.nodeIds.length > files_metadata_QUERY_ITEMS_CHUNK) throw convex_error({ message: "Too many items." });
+
 		const checker = access_control_create_file_checker(ctx, args);
 
 		// The id alone would accept the folder after a Move. The path alone would accept another folder

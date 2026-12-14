@@ -661,8 +661,8 @@ export const internal_get_range_index_view = internalQuery({
 	},
 });
 
-export type files_visible_internal_get_index_view_Result =
-	typeof internal_get_index_view extends RegisteredQuery<infer _Visibility, infer _Args, infer ReturnValue>
+export type files_visible_internal_get_range_index_view_Result =
+	typeof internal_get_range_index_view extends RegisteredQuery<infer _Visibility, infer _Args, infer ReturnValue>
 		? Awaited<ReturnValue>
 		: never;
 

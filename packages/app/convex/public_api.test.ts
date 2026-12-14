@@ -4845,6 +4845,93 @@ describe("public files API", () => {
 		});
 		expect(detailsRead).toBe(true);
 		expect(afterDetails).toEqual({ status: 200, paths: ["/notes/b.md"] });
+
+		// Page with a cursor, one row per page, while the save of a file the guest cannot open is held.
+		// a.md comes before b.md in the folder, and c.md after it. Every page must read the folder as
+		// often as a walk with no save does, and b.md must come once.
+		const walk_by_one = async () => {
+			const paths: string[] = [];
+			const reads: number[] = [];
+			let walkCursor: string | null = null;
+			do {
+				let pageReads = 0;
+				const response = await t.action(async (ctx) =>
+					public_api_files_query_http({
+						ctx: {
+							...ctx,
+							runQuery: async (...args) => {
+								if (getFunctionName(args[0]) === "files_tree:list_children_by_field") pageReads++;
+								return await ctx.runQuery(...args);
+							},
+						},
+						request: new Request("https://api.test/api/v1/files/query", {
+							method: "POST",
+							headers: auth_headers(credential),
+							body: JSON.stringify({ ...body, limit: 1, cursor: walkCursor }),
+						}),
+						path: "/api/v1/files/query",
+					}),
+				);
+				const page = response.body as { items: Array<{ path: string }>; cursor: string | null };
+				expect(response.status, JSON.stringify(page)).toBe(200);
+				paths.push(...page.items.map((item) => item.path));
+				reads.push(pageReads);
+				walkCursor = page.cursor;
+				expect(reads.length).toBeLessThan(10);
+			} while (walkCursor !== null);
+			return { paths, reads };
+		};
+		const idle = await walk_by_one();
+		expect(idle.paths).toEqual(["/notes/b.md"]);
+		for (const nodeId of [aId, cId]) {
+			await test_run_with_flush(t, async (ctx) =>
+				files_metadata_db_write_entries(ctx, {
+					fileNode: (await ctx.db.get("files_nodes", nodeId))!,
+					entries: [
+						{ key: "status", value: "open" },
+						{ key: "color", value: "red" },
+					],
+				}),
+			);
+			const hold = new Error("hold");
+			await test_finish_file_index(t, nodeId, async (phase) => {
+				if (phase === "publish") throw hold;
+			}).catch((error: unknown) => {
+				if (error !== hold) throw error;
+			});
+			const tagged = await t.run(async (ctx) =>
+				(await ctx.db.query("files_metadata_docs").collect()).some(
+					(doc) => doc.fileNodeId === nodeId && doc.fieldPath === "metadata.status" && doc.moveView !== undefined,
+				),
+			);
+			expect(tagged, "the held save tagged its status doc").toBe(true);
+			expect(await walk_by_one(), "a locked save is held").toEqual(idle);
+			// A held run keeps the next run of this folder waiting, so finish a.md before c.md saves.
+			if (nodeId === aId) await test_finish_file_index(t, aId);
+		}
+
+		// Moving c.md to the Trash changes its place, so its held run aborts. Walk while it aborts.
+		let trashed = false;
+		let abortWalks = 0;
+		await test_finish_file_index(t, cId, async () => {
+			if (!trashed) {
+				trashed = true;
+				const result = await asOwner.mutation(api.files_nodes.archive_nodes, {
+					membershipId: owner.membershipId,
+					nodeIds: [cId],
+				});
+				expect(result._nay, JSON.stringify(result._nay)).toBeUndefined();
+			}
+			const run = await t.run(async (ctx) =>
+				(await ctx.db.query("files_index_runs").collect()).find((doc) => doc.fileNodeId === cId),
+			);
+			if (run?.aborting) {
+				abortWalks++;
+				expect(await walk_by_one(), "c.md's run aborts").toEqual(idle);
+			}
+		});
+		expect(abortWalks, "a walk ran while the run aborted").toBeGreaterThan(0);
+		expect(await walk_by_one()).toEqual(idle);
 	});
 
 	test("refuses a write to a viewer's API key while still allowing it to read", async () => {

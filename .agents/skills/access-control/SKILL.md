@@ -1064,8 +1064,8 @@ which ones (the accepted scope-job window in "Field queries").
 The same rule holds for every caller: a list ordered or filtered by a custom field (the folder
 table's field sort and filter, and `files/query` in both modes) leaves out a row the caller cannot
 open. Its place in the value order, or its match, would tell the value. A row that loses access
-during a `files/query` page is left out the same way: before the answer, one query checks the start
-folder and every item again. The members' name-ordered group of restricted children stays (see "A
+during a `files/query` page is left out the same way: before the answer, the route checks the start
+folder and every item again, one query per batch of 10 items. The members' name-ordered group of restricted children stays (see "A
 custom field is never read for a locked row" below).
 
 The folder mode only reads again when background work tags docs of its own field range (the
@@ -1574,6 +1574,20 @@ inside it. Everybody who had access before keeps it: added people only add acces
   selections (see "Personal plugin file grants"), and match their Trash items by path too.
   People and service accounts have no per-subject grant limit, so they still walk the chain.
   Not fixed yet.
+- Known limit: access check cost per level. The check of one item walks its chain of shared
+  folders and reads each level. Measured on 10 items, each under its own chain of 62 shared
+  folders (depth 64, the agreed test maximum), with `files_metadata.recheck_query_page` and
+  `get_query_items` (`convex/files_visible.test.ts`):
+  - a person: about 4 index reads per item per level (2,483 for 10 items), and about 6 during a
+    Move that holds every folder (3,747);
+  - a service account: about 2 per item per level (1,260), and about 4 during a Move (2,526);
+  - a plugin pair: no cost per level, because its selections are bounded (96, and 242 during a
+    Move).
+
+  The worst case, a person during a Move at depth 64, uses 92% of the Convex limit of 4,096 index
+  reads per query. So callers that check 10 items in one query (the `files/query` detail reads and
+  final check) fit. Folders deeper than 64 can pass the limit for a person during a Move. A cheaper
+  chain walk for people during a Move is the fix. Not fixed yet.
 - Levels: added people get **Can view** or **Can edit** only. `manage` is only on a restricted root
   or from the workspace, so `content.permissions.manage` never comes from the chain. Message:
   `access_control_ADDED_PEOPLE_LEVEL_MESSAGE`.

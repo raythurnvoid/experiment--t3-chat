@@ -534,8 +534,10 @@ plugin runs. The route spec is "Field queries" in the `public-api` skill. It rea
 - Folder mode reads again only when background work tags docs of its own field range: one field,
   one kind, the open stream of the folder, every value (the "range view",
   `files_saved_index_db_get_range_view` in `server/files-saved-index.ts`). A save or a Move in
-  another folder, field or kind leaves it idle. An index run's docs count only while the reader can
-  open its file there. The folder table and its restricted-children filter still read the workspace
+  another folder, field or kind leaves it idle. A save that edits only `color` still counts for a
+  `status` query when its file has a `status`: the run copies every field doc of the file, so it
+  tags that `status` doc too. An index run's docs count only while the reader can open its file
+  there. The folder table and its restricted-children filter still read the workspace
   view, so any save anywhere can still reset "Show more" to page 1. Release 4 moves them to the range
   view.
 - Search mode runs the same walk as the search box below, with no draft user. `prefix` and `range`

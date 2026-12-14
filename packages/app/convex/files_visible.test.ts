@@ -2,8 +2,14 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api.js";
 import type { FunctionReturnType } from "convex/server";
 import type { Id } from "./_generated/dataModel.js";
-import { test_convex, test_mocks, test_mocks_fill_db_with, test_run_with_flush } from "./setup.test.ts";
-import type { ActionCtx } from "./_generated/server.js";
+import {
+	test_convex,
+	test_db_hold_move_slot,
+	test_mocks,
+	test_mocks_fill_db_with,
+	test_run_with_flush,
+} from "./setup.test.ts";
+import type { ActionCtx, MutationCtx } from "./_generated/server.js";
 import { files_pending_overlay_list } from "../server/files-pending-overlay.ts";
 import { files_visible_db_create_reader } from "./files_visible_db.ts";
 import type { files_visible_resolve_Store } from "../server/files-visible-resolve.ts";
@@ -18,8 +24,8 @@ import { plugins_file_grants_db_ensure_pair } from "../server/plugins-file-grant
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
-async function fixture() {
-	const t = test_convex();
+async function fixture(options: Parameters<typeof test_convex>[0] = {}) {
+	const t = test_convex(options);
 	const db = await t.run((ctx) => test_mocks_fill_db_with.membership(ctx));
 	const asUser = t.withIdentity({ issuer: "https://clerk.test", external_id: db.userId });
 	return { t, db, asUser };
@@ -1332,131 +1338,183 @@ describe("internal_list_children_saved", () => {
 	);
 });
 
-describe("internal_search_name_saved", () => {
-	/**
-	 * Under a restricted `/t`, the member is added to `/t/m` only. Under it, one Add-people chain per
-	 * item in `chains`, `depth` folders deep, with the member added again only at its top. Each deepest
-	 * folder holds `hits` files the member cannot open. The search starts at `/t/m`, since a walk
-	 * from `/` stops at the locked `/t`.
-	 *
-	 * With `plugin`, the person's pair has consent at the same chain roots.
-	 */
-	async function seed_deep_chains(
-		f: Awaited<ReturnType<typeof fixture>>,
-		args: { chains: Array<{ name: string; depth: number }>; hits: number; plugin: boolean },
-	) {
-		const { chains, hits, plugin } = args;
-		const member = await add_member(f);
-		const installationId = plugin ? await insert_installation({ t: f.t, db: f.db }) : null;
-		const pairId = installationId
-			? await f.t.run(async (ctx) => {
-					const installation = (await ctx.db.get("plugins_workspace_installations", installationId))!;
-					const membership = (await ctx.db.get("organizations_workspaces_users", member.membershipId))!;
-					const membershipLifetime = await organizations_membership_lifetimes_db_ensure(ctx, membership);
-					return (await plugins_file_grants_db_ensure_pair(ctx, { installation, membership, membershipLifetime }))._id;
-				})
-			: null;
-		await f.t.run(async (ctx) => {
-			// Keep this synthetic access chain, while creating normal content owners for its files.
-			const content = files_content_heads_db_wrap(ctx);
-			const strangerId = await ctx.db.insert("users", { clerkUserId: null });
-			const node = (fields: {
+/**
+ * Under a restricted `/t`, the member is added to `/t/m` only. Under it, one Add-people chain per
+ * item in `chains`, `depth` folders deep, with the member added again only at its top. Each deepest
+ * folder holds `hits` files the member cannot open. The search starts at `/t/m`, since a walk
+ * from `/` stops at the locked `/t`.
+ *
+ * `principal` says who gets the member's grants: the member, the member's plugin pair (consent at
+ * the same chain roots), or a service account.
+ *
+ * One transaction makes `/t` and `/t/m`, then one transaction makes each chain, so a big seed fits
+ * the limits of one transaction.
+ */
+async function seed_deep_chains(
+	f: Awaited<ReturnType<typeof fixture>>,
+	args: {
+		chains: Array<{ name: string; depth: number }>;
+		hits: number;
+		principal: "user" | "plugin_pair" | "service_account";
+	},
+) {
+	const { chains, hits, principal } = args;
+	const member = await add_member(f);
+	const installationId = principal === "plugin_pair" ? await insert_installation({ t: f.t, db: f.db }) : null;
+	const pairId = installationId
+		? await f.t.run(async (ctx) => {
+				const installation = (await ctx.db.get("plugins_workspace_installations", installationId))!;
+				const membership = (await ctx.db.get("organizations_workspaces_users", member.membershipId))!;
+				const membershipLifetime = await organizations_membership_lifetimes_db_ensure(ctx, membership);
+				return (await plugins_file_grants_db_ensure_pair(ctx, { installation, membership, membershipLifetime }))._id;
+			})
+		: null;
+
+	// Keep this synthetic access chain, while creating normal content owners for its files.
+	const with_seed = <T>(
+		run: (seed: {
+			ctx: MutationCtx;
+			node: (fields: {
 				parentId: Id<"files_nodes"> | "root";
 				name: string;
 				path: string;
 				kind: "file" | "folder";
-			}) =>
-				content.db.insert("files_nodes", {
-					...test_mocks.files.base(),
-					organizationId: f.db.organizationId,
-					workspaceId: f.db.workspaceId,
-					createdBy: f.db.userId,
-					updatedBy: f.db.userId,
-					...fields,
-					sortName: files_sort_text_key(fields.name),
-					treePath: fields.kind === "folder" ? `${fields.path}/` : fields.path,
-					pathDepth: fields.path.split("/").length - 1,
-				});
-			const grant = (nodeId: Id<"files_nodes">, userId: Id<"users">) =>
-				ctx.db.insert("access_control_permission_grants", {
-					organizationId: f.db.organizationId,
-					workspaceId: f.db.workspaceId,
-					resourceKind: "file",
-					resourceId: String(nodeId),
-					principalKind: "user",
-					userId,
-					permission: "content.read",
-					createdAt: 1,
-					updatedAt: 1,
-				});
-			const tId = await node({ parentId: "root", name: "t", path: "/t", kind: "folder" });
-			await ctx.db.patch("files_nodes", tId, {
-				isRestrictedScopeRoot: true,
-				restrictedScopeNodeId: tId,
-				parentScopeNodeId: null,
-			});
-			const mId = await node({ parentId: tId, name: "m", path: "/t/m", kind: "folder" });
-			await ctx.db.patch("files_nodes", mId, {
-				restrictedScopeNodeId: tId,
-				extendedScopeNodeId: mId,
-				parentExtendedScopeNodeId: null,
-			});
-			const grant_pair = async (nodeId: Id<"files_nodes">) => {
-				if (!pairId) return;
-				await ctx.db.insert("plugins_file_consents", {
-					organizationId: f.db.organizationId,
-					workspaceId: f.db.workspaceId,
-					pairId,
-					rootNodeId: nodeId,
-					requestedLevel: "read",
-					appliedLevel: "read",
-					areaEligible: false,
-					open: true,
-					revision: 1,
-					state: "applied",
-					endedReason: null,
-					createdAt: 1,
-					updatedAt: 1,
-				});
-			};
-			await grant(mId, member.userId);
-			await grant_pair(mId);
-			for (const chain of chains) {
-				let parent = { _id: mId, path: "/t/m" };
-				for (let depth = 0; depth < chain.depth; depth++) {
-					const name = depth === 0 ? chain.name : "a";
-					const path = `${parent.path}/${name}`;
-					const nodeId = await node({ parentId: parent._id, name, path, kind: "folder" });
-					await ctx.db.patch("files_nodes", nodeId, {
-						restrictedScopeNodeId: tId,
-						extendedScopeNodeId: nodeId,
-						parentExtendedScopeNodeId: parent._id,
-						ancestor2: mId,
+			}) => Promise<Id<"files_nodes">>;
+			grant: (
+				nodeId: Id<"files_nodes">,
+				principal:
+					| { principalKind: "user"; userId: Id<"users"> }
+					| { principalKind: "service_account"; serviceAccountId: Id<"access_control_service_accounts"> },
+			) => Promise<unknown>;
+			grant_pair: (nodeId: Id<"files_nodes">) => Promise<void>;
+		}) => Promise<T>,
+	) =>
+		f.t.run(async (ctx) => {
+			const content = files_content_heads_db_wrap(ctx);
+			const result = await run({
+				ctx,
+				node: (fields) =>
+					content.db.insert("files_nodes", {
+						...test_mocks.files.base(),
+						organizationId: f.db.organizationId,
+						workspaceId: f.db.workspaceId,
+						createdBy: f.db.userId,
+						updatedBy: f.db.userId,
+						...fields,
+						sortName: files_sort_text_key(fields.name),
+						treePath: fields.kind === "folder" ? `${fields.path}/` : fields.path,
+						pathDepth: fields.path.split("/").length - 1,
+					}),
+				grant: (nodeId, principal) =>
+					ctx.db.insert("access_control_permission_grants", {
+						organizationId: f.db.organizationId,
+						workspaceId: f.db.workspaceId,
+						resourceKind: "file",
+						resourceId: String(nodeId),
+						...principal,
+						permission: "content.read",
+						createdAt: 1,
+						updatedAt: 1,
+					}),
+				grant_pair: async (nodeId) => {
+					if (!pairId) return;
+					await ctx.db.insert("plugins_file_consents", {
+						organizationId: f.db.organizationId,
+						workspaceId: f.db.workspaceId,
+						pairId,
+						rootNodeId: nodeId,
+						requestedLevel: "read",
+						appliedLevel: "read",
+						areaEligible: false,
+						open: true,
+						revision: 1,
+						state: "applied",
+						endedReason: null,
+						createdAt: 1,
+						updatedAt: 1,
 					});
-					await grant(nodeId, depth === 0 ? member.userId : strangerId);
-					if (depth === 0) await grant_pair(nodeId);
-					parent = { _id: nodeId, path };
-				}
-				for (let index = 0; index < hits; index++) {
-					const name = `hit-${chain.name}-${index}.md`;
-					const nodeId = await node({ parentId: parent._id, name, path: `${parent.path}/${name}`, kind: "file" });
-					// Its own restricted root with no grant: the member cannot open it.
-					await ctx.db.patch("files_nodes", nodeId, {
-						isRestrictedScopeRoot: true,
-						restrictedScopeNodeId: nodeId,
-						parentScopeNodeId: tId,
-						ancestor2: mId,
-					});
-				}
-			}
+				},
+			});
 			await content.flush();
+			return result;
 		});
-		const subject = pairId
-			? { kind: "plugin_pair" as const, pairId }
-			: { kind: "user" as const, userId: member.userId, plugin: null };
-		return { ...member, subject };
+
+	const base = await with_seed(async ({ ctx, node, grant, grant_pair }) => {
+		const strangerId = await ctx.db.insert("users", { clerkUserId: null });
+		// The member's grants go to the service account instead, when it is the reader.
+		const reader =
+			principal === "service_account"
+				? {
+						principalKind: "service_account" as const,
+						serviceAccountId: await ctx.db.insert("access_control_service_accounts", {
+							organizationId: f.db.organizationId,
+							workspaceId: f.db.workspaceId,
+							name: "Reader",
+							createdBy: f.db.userId,
+							createdAt: 1,
+							updatedAt: 1,
+							revokedAt: null,
+						}),
+					}
+				: { principalKind: "user" as const, userId: member.userId };
+		const tId = await node({ parentId: "root", name: "t", path: "/t", kind: "folder" });
+		await ctx.db.patch("files_nodes", tId, {
+			isRestrictedScopeRoot: true,
+			restrictedScopeNodeId: tId,
+			parentScopeNodeId: null,
+		});
+		const mId = await node({ parentId: tId, name: "m", path: "/t/m", kind: "folder" });
+		await ctx.db.patch("files_nodes", mId, {
+			restrictedScopeNodeId: tId,
+			extendedScopeNodeId: mId,
+			parentExtendedScopeNodeId: null,
+		});
+		await grant(mId, reader);
+		await grant_pair(mId);
+		return { strangerId, reader, tId, mId };
+	});
+	const { strangerId, reader, tId, mId } = base;
+
+	for (const chain of chains) {
+		await with_seed(async ({ ctx, node, grant, grant_pair }) => {
+			let parent = { _id: mId, path: "/t/m" };
+			for (let depth = 0; depth < chain.depth; depth++) {
+				const name = depth === 0 ? chain.name : "a";
+				const path = `${parent.path}/${name}`;
+				const nodeId = await node({ parentId: parent._id, name, path, kind: "folder" });
+				await ctx.db.patch("files_nodes", nodeId, {
+					restrictedScopeNodeId: tId,
+					extendedScopeNodeId: nodeId,
+					parentExtendedScopeNodeId: parent._id,
+					ancestor2: mId,
+				});
+				await grant(nodeId, depth === 0 ? reader : { principalKind: "user", userId: strangerId });
+				if (depth === 0) await grant_pair(nodeId);
+				parent = { _id: nodeId, path };
+			}
+			for (let index = 0; index < hits; index++) {
+				const name = `hit-${chain.name}-${index}.md`;
+				const nodeId = await node({ parentId: parent._id, name, path: `${parent.path}/${name}`, kind: "file" });
+				// Its own restricted root with no grant: the member cannot open it.
+				await ctx.db.patch("files_nodes", nodeId, {
+					isRestrictedScopeRoot: true,
+					restrictedScopeNodeId: nodeId,
+					parentScopeNodeId: tId,
+					ancestor2: mId,
+				});
+			}
+		});
 	}
 
+	const subject = pairId
+		? { kind: "plugin_pair" as const, pairId }
+		: reader.principalKind === "service_account"
+			? { kind: "service_account" as const, serviceAccountId: reader.serviceAccountId }
+			: { kind: "user" as const, userId: member.userId, plugin: null };
+	return { ...member, subject };
+}
+
+describe("internal_search_name_saved", () => {
 	async function search(
 		f: Awaited<ReturnType<typeof fixture>>,
 		member: Awaited<ReturnType<typeof seed_deep_chains>>,
@@ -1489,7 +1547,11 @@ describe("internal_search_name_saved", () => {
 		{ overlay: false, depth: 400, plugin: true },
 	])("ten locked hits in one deep folder check the folder once (%o)", async ({ overlay, depth, plugin }) => {
 		const f = await fixture();
-		const member = await seed_deep_chains(f, { chains: [{ name: "x", depth }], hits: 10, plugin });
+		const member = await seed_deep_chains(f, {
+			chains: [{ name: "x", depth }],
+			hits: 10,
+			principal: plugin ? "plugin_pair" : "user",
+		});
 
 		const result = await search(f, member, { overlay, numItems: 100, cursor: null });
 		expect(result.retrySmaller).toBe(false);
@@ -1511,7 +1573,7 @@ describe("internal_search_name_saved", () => {
 	])("locked hits in three deep folders never pass the Convex limit (%o)", async ({ overlay, depths, plugin }) => {
 		const f = await fixture();
 		const chains = ["x", "y", "z"].map((name, index) => ({ name, depth: depths[index]! }));
-		const member = await seed_deep_chains(f, { chains, hits: 1, plugin });
+		const member = await seed_deep_chains(f, { chains, hits: 1, principal: plugin ? "plugin_pair" : "user" });
 
 		// First parent checks that may not fit one call end the page, and it is asked again smaller,
 		// like `files_pending_overlay_search_name` does. No call passes the limit, and every hit shows.
@@ -1532,4 +1594,122 @@ describe("internal_search_name_saved", () => {
 		}
 		expect(names.toSorted()).toEqual(["hit-x-0.md", "hit-y-0.md", "hit-z-0.md"]);
 	});
+});
+
+describe("files_metadata.recheck_query_page", () => {
+	// The final check of a `files/query` page runs in batches of 10 items, like the detail reads. The
+	// worst case is a search page: each item at depth 64 under its own "Add people" chain, so no
+	// access answer is shared between items. A Move that holds every folder adds a placement read per
+	// folder.
+	test.each(["user", "service_account", "plugin_pair"] as const)(
+		"one batch of the final check and of the detail reads fits one query at depth 64 (%s)",
+		async (principal) => {
+			const f = await fixture({ transactionLimits: true });
+			const chains = Array.from({ length: 50 }, (_, index) => ({ name: `c${index}`, depth: 62 }));
+			const member = await seed_deep_chains(f, { chains, hits: 0, principal });
+			const items = await f.t.run(async (ctx) =>
+				(await ctx.db.query("files_nodes").collect()).filter((node) => node.pathDepth === 64),
+			);
+			expect(items).toHaveLength(50);
+			const start = (await f.t.run(async (ctx) =>
+				(await ctx.db.query("files_nodes").collect()).find((node) => node.path === "/t/m"),
+			))!;
+
+			const cost = async (read: (ctx: ActionCtx) => Promise<number>) =>
+				await f.t.run(async (ctx) => {
+					const before = await ctx.meta.getTransactionMetrics();
+					const count = await read(ctx as unknown as ActionCtx);
+					const after = await ctx.meta.getTransactionMetrics();
+					return {
+						count,
+						queries: after.databaseQueries.used - before.databaseQueries.used,
+						documents: after.documentsRead.used - before.documentsRead.used,
+						bytes: after.bytesRead.used - before.bytesRead.used,
+					};
+				});
+			const scope = { organizationId: f.db.organizationId, workspaceId: f.db.workspaceId, subject: member.subject };
+			const measure = async (nodeIds: Array<Id<"files_nodes">>) => ({
+				recheck: await cost(
+					async (ctx) =>
+						(
+							await ctx.runQuery(internal.files_metadata.recheck_query_page, {
+								...scope,
+								folder: { nodeId: start._id, path: start.path },
+								nodeIds,
+							})
+						).nodeIds.length,
+				),
+				detail: await cost(
+					async (ctx) =>
+						(
+							await ctx.runQuery(internal.files_metadata.get_query_items, {
+								...scope,
+								nodeIds,
+								fields: ["metadata.status"],
+							})
+						).length,
+				),
+			});
+			const batch = items.slice(0, 10).map((item) => item._id);
+			const plain = await measure(batch);
+
+			// Hold every folder in one Move, so each folder read goes through its Move place.
+			const folders = await f.t.run(async (ctx) =>
+				(await ctx.db.query("files_nodes").collect())
+					.filter((node) => node.path.startsWith("/t"))
+					.map((node) => node._id),
+			);
+			const cohortId = await f.t.run(async (ctx) =>
+				test_db_hold_move_slot(ctx, {
+					organizationId: f.db.organizationId,
+					workspaceId: f.db.workspaceId,
+					userId: f.db.userId,
+					membershipId: f.db.membershipId,
+				}),
+			);
+			for (let index = 0; index < folders.length; index += 200) {
+				await f.t.run(async (ctx) => {
+					for (const nodeId of folders.slice(index, index + 200)) {
+						const {
+							_id,
+							_creationTime,
+							createdBy: _createdBy,
+							readOnly: _readOnly,
+							readOnlyDecisionId: _readOnlyDecisionId,
+							moveCohortId: _moveCohortId,
+							scopeOpId: _scopeOpId,
+							...header
+						} = (await ctx.db.get("files_nodes", nodeId))!;
+						for (const view of ["before", "after"] as const) {
+							await ctx.db.insert("files_saved_places", {
+								...header,
+								organizationId: f.db.organizationId,
+								workspaceId: f.db.workspaceId,
+								cohortId,
+								view,
+								nodeId,
+								nodeCreationTime: _creationTime,
+								contentId: null,
+							});
+						}
+						await ctx.db.patch("files_nodes", nodeId, { moveCohortId: cohortId });
+					}
+				});
+			}
+			const moved = await measure(batch);
+
+			// Measured on 2026-12-14, queries per batch of 10 (limit 4,096), final check / detail read:
+			// - person: 2,483 / 2,500; with the Move 3,747 / 3,770 (about 1.9 MB and 1,900 documents);
+			// - service account: 1,260 / 1,277; with the Move 2,526 / 2,549;
+			// - plugin pair: 96 / 114; with the Move 242 / 268.
+			// One query for all 50 items would pass the limit for a person or a service account.
+			for (const { recheck, detail } of [plain, moved]) {
+				expect(recheck.count).toBe(10);
+				expect(detail.count).toBe(10);
+				expect(recheck.queries, JSON.stringify(recheck)).toBeLessThan(4_096);
+				expect(detail.queries, JSON.stringify(detail)).toBeLessThan(4_096);
+			}
+		},
+		600_000,
+	);
 });

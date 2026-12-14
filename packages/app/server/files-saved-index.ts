@@ -102,6 +102,7 @@ export async function files_saved_index_db_get_range_view(
 				.eq("nodeKind", args.kind),
 		)
 		.first();
+	// The range already fixes `sourceKind`. The check only narrows `fileNodeId` to a node id.
 	if (!tagged || tagged.sourceKind !== "committed") return idle;
 
 	// An index run holds the slot alone, so no Move changes placements now, and the node doc is the live

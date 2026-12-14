@@ -19,7 +19,7 @@ import type {
 } from "./files_metadata.ts";
 import type { files_nodes_get_query_search_start_Result } from "./files_nodes.ts";
 import type { files_tree_list_children_by_field_Result } from "./files_tree.ts";
-import type { files_visible_internal_get_index_view_Result } from "./files_visible.ts";
+import type { files_visible_internal_get_range_index_view_Result } from "./files_visible.ts";
 import {
 	public_api_has_same_authority,
 	type public_api_get_file_read_membership_Result,
@@ -108,22 +108,18 @@ async function get_pinned_membership(
 // #region folder mode
 
 /**
- * The place of a field doc in the folder order: `[sortValue, sortName, name, _creationTime, _id]`
- * (see `files_tree.list_children_by_field`).
+ * The place of a field doc in the folder order: `[sortValue, sortName, name, fileNodeId]` (see
+ * `files_tree.list_children_by_field`).
  */
 type FolderKey = Array<string | number | boolean>;
 
+/**
+ * A cursor with an older key shape fails this check, and the caller starts a new search.
+ */
 const folder_cursor_schema = z.object({
 	lastKey: z
 		.array(z.union([z.string(), z.number(), z.boolean()]))
-		.length(5)
-		.nullable(),
-	/**
-	 * The last file the caller got, with `[sortValue, sortName, name]`. Null until a page has a row.
-	 * `sortValue` keeps its type, so a number key is compared as a number.
-	 */
-	lastItem: z
-		.object({ nodeId: z.string(), key: z.array(z.union([z.string(), z.number(), z.boolean()])).length(3) })
+		.length(4)
 		.nullable(),
 });
 
@@ -162,7 +158,7 @@ async function read_folder_page(ctx: ActionCtx, args: FolderPageArgs) {
 	// The index view covers a Move and an index run. Both copy field docs between the normal docs and
 	// the view docs. Only work that tags docs of this folder's field range counts, so saves and Moves
 	// elsewhere do not change it.
-	const get_view = async (): Promise<files_visible_internal_get_index_view_Result> =>
+	const get_view = async (): Promise<files_visible_internal_get_range_index_view_Result> =>
 		await ctx.runQuery(internal.files_visible.internal_get_range_index_view, {
 			organizationId,
 			workspaceId,
@@ -206,14 +202,12 @@ async function read_folder_page(ctx: ActionCtx, args: FolderPageArgs) {
 	// The folder id is in the scope, so a cursor stops working when the folder is replaced at the same path.
 	const scope = JSON.stringify([args.cursorScope, membership, root?._id ?? null]);
 	let lastKey: FolderKey | null = null;
-	let lastItem: z.infer<typeof folder_cursor_schema>["lastItem"] = null;
 	if (args.cursor !== null) {
 		const parsed = folder_cursor_schema.safeParse(
 			await crypto_open_cursor({ purpose: "files_query", scope, cursor: args.cursor }),
 		);
 		if (!parsed.success) throw convex_invalid_cursor_error("The query scope changed.");
 		lastKey = parsed.data.lastKey;
-		lastItem = parsed.data.lastItem;
 	}
 
 	// Read one native range of one source. A range that is too large to read comes back as a split:
@@ -325,14 +319,11 @@ async function read_folder_page(ctx: ActionCtx, args: FolderPageArgs) {
 			.flatMap((batch) => batch.rows)
 			.filter((row) => windowEnd === null || compareValues(row.key, windowEnd) * order <= 0)
 			.sort((a, b) => compareValues(a.key, b.key) * order);
-		// During a copy one file has a field doc in both sources, with the same value and name. Return
-		// it once. The copy of the previous page's last file comes right after it, so skip that one too.
+		// During a copy one file has a field doc in both sources, with the same key. Return it once. The
+		// copy of the previous page's last file has that page's last key, so the seek already skips it.
 		const seen = new Set<Id<"files_nodes">>(page.map((row) => row.nodeId));
 		const unique = rows.filter((row) => {
 			if (seen.has(row.nodeId)) return false;
-			if (lastItem && row.nodeId === lastItem.nodeId && compareValues(row.key.slice(0, 3), lastItem.key) === 0) {
-				return false;
-			}
 			seen.add(row.nodeId);
 			return true;
 		});
@@ -370,17 +361,12 @@ async function read_folder_page(ctx: ActionCtx, args: FolderPageArgs) {
 		return folder_changed("The query scope changed.");
 	}
 
-	const last = page.at(-1);
-	if (last) lastItem = { nodeId: last.nodeId, key: last.key.slice(0, 3) };
-
 	return Result({
 		_yay: {
 			folderNodeId: root?._id ?? null,
 			nodeIds: page.map((row) => row.nodeId),
 			// `lastKey` can be the key of a doc the caller may not read, so the cursor must hide it.
-			cursor: isDone
-				? null
-				: await crypto_seal_cursor({ purpose: "files_query", scope, payload: { lastKey, lastItem } }),
+			cursor: isDone ? null : await crypto_seal_cursor({ purpose: "files_query", scope, payload: { lastKey } }),
 		},
 	});
 }
@@ -803,7 +789,7 @@ export async function public_api_files_query_http(args: {
 			status: 400,
 			body: await fail({
 				status: 400,
-				message: "This query cursor changed. Start a new page.",
+				message: "This query cursor changed. Start a new search.",
 				errorCode: "invalid_cursor",
 			}),
 		} as const;
@@ -854,32 +840,46 @@ export async function public_api_files_query_http(args: {
 		assetIds.length > 0 ? await ctx.runQuery(internal.r2.get_assets_ready_states, { assetIds }) : {};
 
 	// The page and its details were read in separate queries, and access may have changed between them.
-	// So check the start folder and every item again in one query. An item the caller cannot open now
-	// is left out, like the list leaves out a locked row: in a list ordered or filtered by a field, its
-	// place would tell its value. A folder the caller cannot open now answers like a refused folder.
-	const recheck: files_metadata_recheck_query_page_Result = await ctx.runQuery(
-		internal.files_metadata.recheck_query_page,
-		{
-			organizationId,
-			workspaceId,
-			subject,
-			folder: { nodeId: page._yay.folderNodeId, path: requestedPath },
-			nodeIds: items.map((item) => item.nodeId),
-		},
+	// So check the start folder and every item again, after all details were read. An item the caller
+	// cannot open now is left out, like the list leaves out a locked row: in a list ordered or filtered
+	// by a field, its place would tell its value. A folder the caller cannot open now answers like a
+	// refused folder.
+	//
+	// Check in the same batches as the detail reads: one query for the whole page can pass the Convex
+	// limit (`recheck_query_page`). An empty page still sends one batch, so the folder is checked.
+	const recheckChunks: Id<"files_nodes">[][] = [];
+	for (let index = 0; index < items.length; index += files_metadata_QUERY_ITEMS_CHUNK) {
+		recheckChunks.push(items.slice(index, index + files_metadata_QUERY_ITEMS_CHUNK).map((item) => item.nodeId));
+	}
+	const rechecks = await Promise.all(
+		(recheckChunks.length > 0 ? recheckChunks : [[]]).map(
+			async (nodeIds): Promise<files_metadata_recheck_query_page_Result> =>
+				await ctx.runQuery(internal.files_metadata.recheck_query_page, {
+					organizationId,
+					workspaceId,
+					subject,
+					folder: { nodeId: page._yay.folderNodeId, path: requestedPath },
+					nodeIds,
+				}),
+		),
 	);
-	if (!recheck.folderOpen) {
+	if (rechecks.some((recheck) => !recheck.folderOpen)) {
 		const access: { status: "found" | "locked" | "missing" } = await ctx.runQuery(
 			internal.files_nodes.get_path_access,
 			{ organizationId, workspaceId, subject, path: requestedPath },
 		);
 		if (access.status === "locked") return await permission_denied(lockedMessage);
-		// Missing, moved, or another folder at this path now.
+		// The cursor belongs to the old folder id, so a folder at this path now is not the same one.
 		return {
 			status: 404,
-			body: await fail({ status: 404, message: `Folder not found: ${requestedPath}`, errorCode: "not_found" }),
+			body: await fail({
+				status: 404,
+				message: "The folder this search started in was moved, deleted or replaced. Start a new search.",
+				errorCode: "not_found",
+			}),
 		} as const;
 	}
-	const openIds = new Set(recheck.nodeIds);
+	const openIds = new Set(rechecks.flatMap((recheck) => recheck.nodeIds));
 	const openItems = items.filter((item) => openIds.has(item.nodeId));
 
 	// The reads above take time. Resolve the same bearer again, so a key or a plugin page that lost

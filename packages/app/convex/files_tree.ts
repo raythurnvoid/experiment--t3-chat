@@ -1416,7 +1416,7 @@ export const list_children_by_field = internalQuery({
 			paginationOpts: { numItems: args.numItems },
 		});
 		if (!table || table.metadataField === null) throw convex_error({ message: "Invalid table filter or page limit." });
-		if (!Number.isInteger(args.seek.phase) || args.seek.phase < 0 || (args.seek.lastKey?.length ?? 5) !== 5) {
+		if (!Number.isInteger(args.seek.phase) || args.seek.phase < 0 || (args.seek.lastKey?.length ?? 4) !== 4) {
 			throw convex_invalid_cursor_error("Invalid field list seek.");
 		}
 
@@ -1443,12 +1443,13 @@ export const list_children_by_field = internalQuery({
 		}
 		// Go on after the last key. One bound per field, so the seek replaces one side of the window.
 		//
-		// The key ends with the field doc's `_creationTime` and `_id`, which every Convex index has at its
-		// end. Names are unique among live children, but not among field docs: a trashed file's doc stays
-		// in this range until its scope job runs. Without these parts, a page that ended on that stale doc
-		// would skip a new file with the same name and value.
+		// The key ends with the file id, not with the field doc's own `_creationTime` and `_id`. Names are
+		// unique among live children, but not among field docs: a trashed file's doc stays in this range
+		// until its scope job runs. And a save gives the same file a new doc. With the doc's creation time
+		// in the key, that new doc could sort before the last key of the page, and the file would be
+		// skipped (or come twice in the other order). The file id stays the same.
 		const phases = files_index_range_phases({
-			fields: ["sortValue", "sortName", "name", "_creationTime", "_id"],
+			fields: ["sortValue", "sortName", "name", "fileNodeId"],
 			order: args.order,
 			start: args.seek.lastKey && args.order === "asc" ? args.seek.lastKey : start,
 			end: args.seek.lastKey && args.order === "desc" ? args.seek.lastKey : end,
@@ -1511,7 +1512,7 @@ export const list_children_by_field = internalQuery({
 			rows: fieldPage.rows.flatMap(({ node, fieldDoc, sortValue }) =>
 				lockedIds.has(node._id) || sortValue === null
 					? []
-					: [{ nodeId: node._id, key: [sortValue, node.sortName, node.name, fieldDoc._creationTime, fieldDoc._id] }],
+					: [{ nodeId: node._id, key: [sortValue, node.sortName, node.name, node._id] }],
 			),
 			// Every doc in this range is a committed field doc with a value. The checks only narrow the
 			// optional schema fields.
@@ -1520,7 +1521,7 @@ export const list_children_by_field = internalQuery({
 				last.sortValue !== undefined &&
 				last.sortName !== undefined &&
 				last.name !== undefined
-					? [last.sortValue, last.sortName, last.name, last._creationTime, last._id]
+					? [last.sortValue, last.sortName, last.name, last.fileNodeId]
 					: null,
 			phaseCount: phases.length,
 			isDone: fieldPage.result.isDone,

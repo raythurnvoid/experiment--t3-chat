@@ -5030,7 +5030,9 @@ const app_convex_schema = defineSchema({
 			"searchValue",
 			"treePath",
 		])
-		// The children of one folder that have one key, by value. Committed field docs only.
+		// The children of one folder that have one key, by value. Committed field docs only. The file id
+		// ends the order, so a page can go on after one file: a save makes a new doc of the same file,
+		// and a file in Trash can keep a doc with the same name and value as a live file.
 		.index("by_org_ws_source_archive_docKind_field_parent_restricted_sort", [
 			"organizationId",
 			"workspaceId",
@@ -5046,6 +5048,7 @@ const app_convex_schema = defineSchema({
 			"sortValue",
 			"sortName",
 			"name",
+			"fileNodeId",
 		]),
 
 	files_pending_metadata_docs: defineTable(v.object({ ...files_pending_index_fields, ...files_metadata_index_fields }))
