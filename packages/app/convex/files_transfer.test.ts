@@ -11,12 +11,14 @@ import {
 	test_create_saved_text_file,
 	test_db_get_slot_cohort,
 	test_finish_archive_jobs,
+	test_finish_file_index,
 	test_finish_transfer_run,
 	test_mocks,
 	test_mocks_fill_db_with,
 } from "./setup.test.ts";
 import { files_sort_text_key } from "../shared/files-sort.ts";
 import { files_ROOT_ID } from "../shared/files.ts";
+import { files_index_db_request } from "../server/files-index.ts";
 import { files_saved_placement_db_get_node } from "../server/files-saved-placement.ts";
 import { crypto_sha256_hex } from "../server/crypto-utils.ts";
 import { r2_server_side_copy } from "./r2_client.ts";
@@ -2637,6 +2639,69 @@ describe("move", () => {
 		).toMatchObject({
 			errorCode: "timed_out",
 			errorMessage: "Another Move in this workspace did not finish in time. Nothing was moved. Try again later.",
+		});
+	});
+
+	async function start_move_behind_index() {
+		const fixture = await create_folder_fixture(["/source"]);
+		const { t, db, asUser, folders } = fixture;
+		const nodeId = await test_create_saved_text_file(t, { membershipId: db.membershipId, path: "/other.md" });
+		await t.run((ctx) => files_index_db_request(ctx, { nodeId }));
+		await t.mutation(internal.files_index.start, { nodeId });
+		async function advance_index() {
+			const index = await t.run((ctx) => ctx.db.query("files_index_runs").unique());
+			if (!index) throw new Error("Missing index run");
+			const args = { runId: index._id, step: index.step, generation: index.generation };
+			if (index.phase === "prepare_candidates") await t.action(internal.files_index.prepare_candidates, args);
+			else await t.mutation(internal.files_index.advance, args);
+			return index.phase;
+		}
+		// The ready step takes the workspace slot.
+		for (let step = 0; step < 100; step++) {
+			if ((await advance_index()) === "ready") break;
+		}
+
+		const started = await start_transfer(asUser, {
+			membershipId: db.membershipId,
+			requestId: "move-behind-index",
+			kind: "move",
+			sourceIds: [folders.get("/source")!],
+			targetParentId: folders.get("/target")!,
+		});
+		if (started._nay) throw new Error(started._nay.message);
+		const { runId } = started._yay;
+		await finish_discovery(fixture, runId);
+		await t.mutation(internal.files_transfer.advance, { runId });
+		const status = () => asUser.query(api.files_transfer_status.get, { membershipId: db.membershipId, runId });
+		return { fixture, nodeId, runId, status, advance_index };
+	}
+
+	test("a Move behind a moving index queue outlives its deadline", async () => {
+		const { fixture, nodeId, runId, status, advance_index } = await start_move_behind_index();
+		const { t, asUser, folders } = fixture;
+		for (let poll = 0; poll < 2; poll++) {
+			vi.setSystemTime(Date.now() + 20 * 60_000);
+			await advance_index();
+			await t.mutation(internal.files_transfer.advance, { runId });
+		}
+		expect((await status())?.activity).toMatchObject({ status: "running", errorCode: "waiting_for_index" });
+		await test_finish_file_index(t, nodeId);
+		await t.mutation(internal.files_transfer.advance, { runId });
+		expect((await status())?.activity.errorCode).toBeUndefined();
+		await test_finish_transfer_run(asUser, runId);
+		expect((await status())?.activity.status).toBe("succeeded");
+		expect((await get_node(fixture, "/target/source"))?._id).toBe(folders.get("/source"));
+	});
+
+	test("a Move behind a stuck index queue times out", async () => {
+		const { fixture, runId, status } = await start_move_behind_index();
+		for (let poll = 0; poll < 2; poll++) {
+			vi.setSystemTime(Date.now() + 20 * 60_000);
+			await fixture.t.mutation(internal.files_transfer.advance, { runId });
+		}
+		expect((await status())?.activity).toMatchObject({
+			status: "timed_out",
+			errorMessage: "Search indexing in this workspace stopped making progress. Nothing was moved. Try again later.",
 		});
 	});
 
