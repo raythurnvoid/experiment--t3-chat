@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { ConvexProvider, ConvexReactClient } from "convex/react";
 import { getFunctionName, type FunctionArgs } from "convex/server";
 import { ConvexError, convexToJson } from "convex/values";
@@ -264,6 +264,67 @@ describe("FilesTreeProvider.useFolders", () => {
 		expect(screen.getByLabelText("Status").textContent).toBe("root:done");
 		expect(screen.getByLabelText("Shared").textContent).toBe(":done");
 	});
+
+	test.each(["root", "team" as app_convex_Id<"files_nodes">] as const)(
+		"the tree and picker clear %s on refusal before the new page answers",
+		(parentId) => {
+			const membershipId = "membership_1" as app_convex_Id<"organizations_workspaces_users">;
+			const folderIds = parentId === "root" ? [] : [parentId];
+			const { result } = renderHook(
+				() => ({
+					tree: FilesTreeProvider.useFolders({ folderIds, pinnedNodeIds: [] }),
+					picker: FilesTreeProvider.usePickerFolder({ membershipId, folderId: parentId, withFiles: true, pageSize: 2 })
+						.children,
+				}),
+				{ wrapper: ({ children }) => <TestWorkspace membershipId={membershipId}>{children}</TestWorkspace> },
+			);
+			if (parentId !== "root") {
+				receive_empty_twins("root");
+				receive(children_key({ parentId: "root", kind: "folder", cursor: null }), {
+					...EMPTY_PAGE,
+					page: [row(parentId)],
+				});
+				receive(children_key({ parentId: "root", kind: "file", cursor: null }), EMPTY_PAGE);
+			}
+			receive_empty_twins(parentId);
+			receive(children_key({ parentId, kind: "folder", cursor: null }), {
+				...EMPTY_PAGE,
+				page: [row("docs", parentId)],
+			});
+			const first = children_key({ parentId, kind: "file", cursor: null });
+			const second = children_key({ parentId, kind: "file", cursor: "b" });
+			receive(first, { page: [row("a", parentId), row("b", parentId)], isDone: false, continueCursor: "b" });
+			expect(result.current.tree.rows?.map((node) => node._id)).toEqual([...folderIds, "docs", "a", "b"]);
+			expect(result.current.picker.rows.map((node) => node._id)).toEqual(["docs", "a", "b"]);
+			act(() => {
+				result.current.tree.loadMore(parentId);
+				result.current.picker.loadMore();
+			});
+			// The next subscription to page one has no reply yet.
+			results.delete(first);
+			receive(
+				second,
+				new ConvexError({
+					message: "InvalidCursor: The listed folder changed.",
+					isConvexSystemError: true,
+					paginationError: "InvalidCursor",
+					reason: "listed_folder_refused",
+				}),
+			);
+			expect(result.current.tree.rows?.map((node) => node._id)).toEqual(folderIds);
+			expect(result.current.tree.statusByFolderId.get(parentId)).toBe("done");
+			expect(result.current.picker).toMatchObject({ rows: [], status: "done", refused: true });
+
+			receive(first, { page: [row("a", parentId), row("aa", parentId)], isDone: false, continueCursor: "aa" });
+			receive(children_key({ parentId, kind: "file", cursor: "aa" }), {
+				...EMPTY_PAGE,
+				page: [row("b", parentId), row("c", parentId)],
+			});
+			expect(result.current.tree.rows?.map((node) => node._id)).toEqual([...folderIds, "docs", "a", "aa", "b", "c"]);
+			expect(result.current.picker.rows.map((node) => node._id)).toEqual(["docs", "a", "aa", "b", "c"]);
+			expect(result.current.picker).toMatchObject({ status: "done", refused: false });
+		},
+	);
 
 	test("merges normal and selected rows in the tree", () => {
 		const cohortId = "cohort_1" as app_convex_Id<"files_move_cohorts">;

@@ -917,13 +917,14 @@ run reused `/qa-sort-0924` and `/qa-sort-0924-r` without new files, metadata, mo
   file.extension and metadata.rank against an order derived independently from bounded fixture facts.
   Also check file.extension and file.size with folders, and file.created with unique times. The checked
   fixture has tied file.updated values, so file.updated cannot prove its direction there. A metadata
-  sort hides the rows without the key and says `Rows without <key> are hidden.`
-- **Actual query work.** Each kind (folders, then files) reads up to 6 streams, each one `.paginate()`
-  over one index range: the open stream and the owner's restricted stream of
-  `list_tree_children_sorted`, and up to 4 share streams of `list_tree_children_shared` (members only,
-  none for a metadata sort or filter). `useFilesSortedChildren` merges them by `sortKey`. Inspect active
-  descriptors and settled responses with `watchQuery(...).localQueryResult()`; do not add subscriptions
-  just to count them. A file.extension or file.size sort with no filter also reads a `missing` segment,
+  sort hides the files without the key and says `Files without <key> are hidden`. Field mode puts
+  the files first ("Show more files"), then a "Folders" heading row and the folders by name
+  ("Show more folders"), and shows `Folders are listed by name. Custom fields sort and filter files only.`
+- **Actual query work.** Each kind (folders, then files) reads the open stream and the restricted
+  twin of `list_tree_children_sorted`, from the normal and the cohort source, each one `.paginate()`
+  over one index range. In field mode the files read the open stream only. `useFilesSortedChildren`
+  merges them by `sortKey`. Inspect active descriptors and settled responses with
+  `watchQuery(...).localQueryResult()`; do not add subscriptions just to count them. A file.extension or file.size sort with no filter also reads a `missing` segment,
   only after the value segment is done. A page too big for its per-row reads comes back empty with
   `pageStatus: "SplitRequired"` (the split guard), and the hook splits it. Two components or a Fast
   Refresh can leave duplicate subscriptions with the same args, so group descriptors by exact args first.

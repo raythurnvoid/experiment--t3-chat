@@ -125,11 +125,17 @@ function merge_tree_streams(streams: Array<UsePaginatedQueryResult<FilesTreeRow>
  * loads the stream that holds the last shown segment back.
  */
 function picker_list(
-	segments: Array<Array<UsePaginatedQueryResult<FilesTreeRow> & { directoryView?: files_DirectoryView }>>,
+	segments: Array<
+		Array<UsePaginatedQueryResult<FilesTreeRow> & { directoryView?: files_DirectoryView; refused: boolean }>
+	>,
 	pageSize: number,
 	directory = false,
 ) {
 	const streams = segments.flat();
+	// The reader can no longer open the folder. Show no rows of it.
+	if (streams.some((stream) => stream.refused)) {
+		return { rows: [], status: "done" as const, refused: true, loadMore: () => {} };
+	}
 	const viewKey = JSON.stringify(streams[0]?.directoryView);
 	const viewsMatch =
 		!directory ||
@@ -150,6 +156,7 @@ function picker_list(
 				: openIndex === -1
 					? ("done" as const)
 					: ("more" as const),
+		refused: false,
 		loadMore: () => blocking?.loadMore(pageSize),
 	};
 }
@@ -222,6 +229,12 @@ const FilesTreeFolderPager = memo(function FilesTreeFolderPager(props: FilesTree
 		// While a page loads, `results` can miss rows: a page split drops the old page before its two halves
 		// arrive. So report only settled results. The provider keeps the rows it has until then.
 		const streams = [...folders, ...files];
+		// The reader can no longer open the folder. Clear its rows at once and keep the wanted count, so
+		// they load again when access comes back.
+		if (streams.some((stream) => stream.refused)) {
+			onResult(folderId, { rows: [], status: "done", loadMore: () => {} });
+			return;
+		}
 		const viewKey = JSON.stringify(streams[0]?.directoryView);
 		if (
 			!streams.every(
@@ -611,8 +624,8 @@ const FilesTreeProvider = Object.assign(
 		},
 
 		/**
-		 * Whether the reader owns the organization, or null while that loads. Only the owner reads the
-		 * restricted rows of a custom-field sort or filter by value.
+		 * Whether the reader owns the organization, or null while that loads. Only the owner gets field
+		 * name suggestions from the workspace catalog.
 		 */
 		useIsOwner: function useIsOwner() {
 			const value = use(FilesTreeContext);

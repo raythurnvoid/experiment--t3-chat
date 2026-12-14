@@ -137,7 +137,9 @@ export const get_folder_sort = query({
 		if (readable._nay) {
 			// A member with no workspace read still sees the root children shared with them, so give them
 			// a sort they cannot save. Use the default: the saved one could name a metadata key they
-			// cannot see.
+			// cannot see. Keep it also when they lose workspace read: a default sort tells nothing about
+			// the data, and the table clears its rows from the children list's refusal signal. A null
+			// here would show "This folder could not be loaded." to every guest at the root.
 			if (args.folderId === files_ROOT_ID && readable._nay.message === "Permission denied") {
 				return { sort: files_sort_DEFAULT, canSave: false };
 			}

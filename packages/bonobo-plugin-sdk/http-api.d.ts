@@ -1177,7 +1177,6 @@ export type BonoboHttpApi = {
 					};
 				} | undefined;
 				order?: "asc" | "desc" | undefined;
-				kind?: "file" | "folder" | undefined;
 				fields?: string[] | undefined;
 				limit?: number | undefined;
 				cursor?: string | null | undefined;

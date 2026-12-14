@@ -59,8 +59,8 @@ export async function files_saved_index_db_get_view(
 }
 
 /**
- * The saved index view of one folder's field range, for one reader. The range is the open stream of
- * one field and one kind in one folder, whatever the value.
+ * The saved index view of one folder's field range, for one reader. The range is the open files of
+ * one field in one folder, whatever the value. Custom fields list files only.
  *
  * A save or a Move elsewhere in the workspace takes the workspace slot, but it tags no doc of this
  * range. Then reading the tagged source adds nothing, so the read needs no tag, and the view stays
@@ -78,7 +78,6 @@ export async function files_saved_index_db_get_range_view(
 		checker: files_tree_db_FileChecker;
 		field: string;
 		parentId: Doc<"files_nodes">["parentId"];
-		kind: Doc<"files_nodes">["kind"];
 	},
 ) {
 	const idle = { cohortId: null, view: null, generation: 0 as const, migrationDirection: null };
@@ -99,7 +98,7 @@ export async function files_saved_index_db_get_range_view(
 				.eq("fieldPath", args.field)
 				.eq("parentId", args.parentId)
 				.eq("isRestrictedScopeRoot", false)
-				.eq("nodeKind", args.kind),
+				.eq("nodeKind", "file"),
 		)
 		.first();
 	// The range already fixes `sourceKind`. The check only narrows `fileNodeId` to a node id.
@@ -157,15 +156,28 @@ function pin_stream(
 	return { tag: source?.kind === "cohort" ? { cohortId: source.cohortId, view: source.view } : undefined, view };
 }
 
-export async function files_saved_index_db_get_directory(
-	db: QueryCtx["db"],
-	scope: Pick<Doc<"organizations_workspaces_users">, "organizationId" | "workspaceId">,
-	args: { stream: "normal" | "cohort"; pageView?: files_IndexDirectoryView; paginationOpts: PaginationOptions },
+/**
+ * The view of one folder table field pager: the range view of this folder's file range for one field.
+ *
+ * Only the cohort source depends on the view. The normal source is the same index range in every
+ * view, so its native cursor stays valid when the view changes, and only a cohort page with a
+ * cursor checks `pageView`. The browser renders every page from one database state, so a normal
+ * page and a cohort page it merges always read the same view. The normal pager still reports the
+ * view, so the browser can tell when both pagers of a pair caught up.
+ */
+export async function files_saved_index_db_get_range_directory(
+	ctx: QueryCtx,
+	args: Parameters<typeof files_saved_index_db_get_range_view>[1] & {
+		stream: "normal" | "cohort";
+		pageView?: files_IndexDirectoryView;
+		paginationOpts: PaginationOptions;
+	},
 ) {
-	const view = await files_saved_index_db_get_view(db, scope);
+	const view = await files_saved_index_db_get_range_view(ctx, args);
 	const directoryView: files_IndexDirectoryView =
 		view.cohortId && view.view ? { cohortId: view.cohortId, view: view.view } : null;
 	if (
+		args.stream === "cohort" &&
 		(args.paginationOpts.cursor !== null || args.paginationOpts.endCursor != null) &&
 		(args.pageView === undefined ||
 			args.pageView?.cohortId !== directoryView?.cohortId ||

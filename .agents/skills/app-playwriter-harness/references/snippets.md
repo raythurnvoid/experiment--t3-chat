@@ -747,8 +747,9 @@ reads the same streams as the sidebar (`useFilesTreeKindStreams` in `src/lib/fil
 for each folder and each kind, `list_tree_children` with `stream: "normal"` and `stream: "cohort"`
 (the required `stream` arg; a call without it fails with `ArgumentValidationError`), each with the
 open children (`restricted: false`) and the restricted twin (`restricted: true`). The twin gives a
-member each child they cannot open as a locked row (`locked: true`, name, path and size only). The
-tree no longer reads `list_tree_children_shared` per folder. A member with no workspace read gets no
+member each child they cannot open as a locked row (`locked: true`, name, path and size only). A
+folder the reader cannot open answers an empty first page with `refused: true`, and a page with a
+cursor throws `listed_folder_refused`. A member with no workspace read gets no
 root rows from the open stream, so the walk also reads `list_tree_shared_roots` when it starts at
 the root.
 

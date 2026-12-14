@@ -4859,20 +4859,6 @@ const app_convex_schema = defineSchema({
 		nodeCreationTime: v.number(),
 	})
 		.index("by_move_view", ["moveView.cohortId", "moveView.view"])
-		// A member's restricted children of one folder by name, for the folder table's custom-field
-		// filters (`list_tree_children_shared`). Every other folder list reads the restricted twin.
-		.index("by_org_ws_principal_parent_kind_archive_sortName_name", [
-			"organizationId",
-			"workspaceId",
-			"principalKey",
-			"moveView.cohortId",
-			"moveView.view",
-			"parentId",
-			"kind",
-			"archiveOperationId",
-			"sortName",
-			"name",
-		])
 		// The sidebar's "Shared with you" list: every share of one principal.
 		.index("by_org_ws_principal_archive_sortName_name", [
 			"organizationId",

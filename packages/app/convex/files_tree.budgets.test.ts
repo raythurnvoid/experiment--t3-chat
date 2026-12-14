@@ -3,7 +3,7 @@ import { api, internal } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
 import { files_metadata_db_write_entries } from "./files_metadata_db.ts";
 import { insert_installation } from "./files_share_links.setup.test.ts";
-import { insert_tree_node, seed_tree_access_fixture } from "./files_nodes.setup.test.ts";
+import { insert_tree_node, seed_folder_table, seed_tree_access_fixture } from "./files_nodes.setup.test.ts";
 import { organizations_membership_lifetimes_db_ensure } from "./organizations_membership_lifetimes.ts";
 import { test_convex, test_db_hold_move_slot, test_finish_file_index, test_run_with_flush } from "./setup.test.ts";
 
@@ -12,6 +12,44 @@ afterEach(() => {
 });
 
 describe("tree page read budgets", () => {
+	test("a field page reads the same docs with ten times as many unrelated entries", async () => {
+		const f = await seed_folder_table();
+		const ids = await f.insert_children(["a", "b", "c"].map((name) => ({ name, kind: "file", updatedAt: 1 })));
+		await f.set_metadata(ids.map((id) => [id, [{ key: "status", value: "open" }]]));
+		const args = {
+			kind: "file" as const,
+			sort: { field: "name", direction: "asc" as const },
+			filter: { kind: "text", field: "metadata.status", op: "is", value: "open" } as const,
+			paginationOpts: { numItems: 3, cursor: null },
+		};
+		const read = async () => {
+			const page = await f.read_page(args);
+			expect(page.page.map((row) => row._id)).toEqual(ids);
+			expect(page.directoryView).toBeNull();
+			return await f.read_page_cost(args);
+		};
+		const baseline = await read();
+		const other = await f.insert_child({ name: "other", kind: "folder", updatedAt: 1 });
+		await f.t.run(async (ctx) => {
+			const field = (await ctx.db.query("files_metadata_docs").collect()).find((doc) => doc.docKind === "field")!;
+			if (field.sourceKind !== "committed" || field.docKind !== "field") throw new Error("Missing status field");
+			const { _id, _creationTime, ...doc } = field;
+			// More than one page on both sides of the match. Stale copies still point at an old parent.
+			for (let i = 0; i < 30; i++) {
+				const sortValue = i % 2 === 0 ? "closed" : "pending";
+				await ctx.db.insert("files_metadata_docs", { ...doc, sortValue });
+				await ctx.db.insert("files_metadata_docs", { ...doc, parentId: other });
+				await ctx.db.insert("files_metadata_docs", { ...doc, fieldPath: i % 2 === 0 ? "metadata.a" : "metadata.z" });
+				await ctx.db.insert("files_metadata_docs", { ...doc, nodeKind: "folder", fileNodeId: other });
+			}
+		});
+		expect(await read()).toEqual(baseline);
+		await f.t.run((ctx) => test_db_hold_move_slot(ctx, f.db));
+		const busy = await read();
+		expect(busy.ranges).toBeLessThanOrEqual(baseline.ranges + 2);
+		expect(busy.documents).toBeLessThanOrEqual(baseline.documents + 2);
+	});
+
 	test.each([false, true])("file page guards cover saved views (restricted %s)", async (restricted) => {
 		const t = test_convex();
 		const f = await seed_tree_access_fixture(t);
@@ -135,7 +173,7 @@ describe("tree page read budgets", () => {
 		let cohortId: Id<"files_move_cohorts"> | null = null;
 		let generation: 0 | string = 0;
 		const check = async (
-			field: "tree" | "name" | "metadata.status" | "query" | "query_account" | "query_pair" | "shared" | "roots",
+			field: "tree" | "name" | "metadata.status" | "query" | "query_account" | "query_pair" | "roots",
 			stream: "normal" | "cohort",
 			owner = false,
 		) => {
@@ -179,38 +217,31 @@ describe("tree page read budgets", () => {
 												}
 											: {}),
 									})
-								: field === "shared"
-									? await ctx.runQuery(api.files_tree.list_tree_children_shared, {
-											...sorted,
-											principalIndex: 2,
-											filter: { kind: "text", field: "metadata.status", op: "present" },
-										})
-									: field === "query" || field === "query_account" || field === "query_pair"
-										? {
-												// The `/api/v1/files/query` folder read uses the same page helper and guard.
-												page: (await ctx.runQuery(internal.files_tree.list_children_by_field, {
-													organizationId: f.owner.organizationId,
-													workspaceId: f.owner.workspaceId,
-													subject:
-														field === "query_account"
-															? { kind: "service_account", serviceAccountId }
-															: field === "query_pair"
-																? { kind: "plugin_pair", pairId }
-																: { kind: "user", userId: member.userId, plugin: null },
-													folderId: parentId,
-													kind: "file",
-													field: "metadata.status",
-													match: null,
-													order: "asc",
-													source:
-														stream === "cohort" && cohortId && view
-															? { kind: "cohort", generation, cohortId, view }
-															: { kind: "normal", generation },
-													seek: { lastKey: null, phase: 0 },
-													numItems,
-												}))!.rows.map((row) => ({ _id: row.nodeId })),
-											}
-										: await ctx.runQuery(api.files_tree.list_tree_children_sorted, { ...sorted, restricted });
+								: field === "query" || field === "query_account" || field === "query_pair"
+									? {
+											// The `/api/v1/files/query` folder read uses the same page helper and guard.
+											page: (await ctx.runQuery(internal.files_tree.list_children_by_field, {
+												organizationId: f.owner.organizationId,
+												workspaceId: f.owner.workspaceId,
+												subject:
+													field === "query_account"
+														? { kind: "service_account", serviceAccountId }
+														: field === "query_pair"
+															? { kind: "plugin_pair", pairId }
+															: { kind: "user", userId: member.userId, plugin: null },
+												folderId: parentId,
+												field: "metadata.status",
+												match: null,
+												order: "asc",
+												source:
+													stream === "cohort" && cohortId && view
+														? { kind: "cohort", generation, cohortId, view }
+														: { kind: "normal", generation },
+												seek: { lastKey: null, phase: 0 },
+												numItems,
+											}))!.rows.map((row) => ({ _id: row.nodeId })),
+										}
+									: await ctx.runQuery(api.files_tree.list_tree_children_sorted, { ...sorted, restricted });
 					const after = await ctx.meta.getTransactionMetrics();
 					expect(result.page.map((node) => node._id)).toEqual(ids.slice(0, numItems));
 					expect(split).toHaveBeenCalledOnce();
@@ -231,9 +262,8 @@ describe("tree page read budgets", () => {
 		const check_stream = async (stream: "normal" | "cohort") => {
 			await check("tree", stream);
 			await check("name", stream);
-			await check("metadata.status", stream, restricted);
-			// The query read lists only the area of the folder itself, so it has no restricted rows.
 			if (!restricted) {
+				await check("metadata.status", stream);
 				await check("query", stream);
 				await check("query_account", stream);
 				await check("query_pair", stream);
@@ -241,7 +271,6 @@ describe("tree page read budgets", () => {
 			if (restricted) {
 				await check("tree", stream, true);
 				await check("name", stream, true);
-				await check("shared", stream);
 				await check("roots", stream);
 			}
 		};
@@ -282,11 +311,8 @@ describe("tree page read budgets", () => {
 		view = "before";
 		// Move reserves nodes before it copies their metadata and share docs. Normal index docs can
 		// therefore load expensive Move nodes too.
-		await check("metadata.status", "normal", restricted);
-		if (restricted) {
-			await check("shared", "normal");
-			await check("roots", "normal");
-		}
+		if (restricted) await check("roots", "normal");
+		else await check("metadata.status", "normal");
 		await t.run(async (ctx) => {
 			for (const table of ["files_metadata_docs", "files_share_rows"] as const) {
 				for (const { _id, _creationTime: _creationTime, ...doc } of await ctx.db.query(table).collect()) {

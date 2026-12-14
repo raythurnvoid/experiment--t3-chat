@@ -48,6 +48,10 @@ type PageState = {
 	 */
 	ongoingSplits: Record<number, number[]>;
 	skip: boolean;
+	/**
+	 * True from a refusal until a first page answers without one. The caller clears its rows meanwhile.
+	 */
+	refused: boolean;
 };
 
 // SDK pagers use nonnegative IDs, so Files pagers use negative ones. The ID is part of the query args.
@@ -120,6 +124,62 @@ function complete_split(key: number) {
 }
 
 /**
+ * Add the next page after the last one. With `pinPageEnds`, also load a copy of the last page that ends
+ * where the new page starts. It replaces the page once it has loaded, like the halves of a split, so the
+ * rows do not blink. A page that already has an end, or is being split, needs no copy.
+ */
+function add_page(
+	previous: PageState,
+	args: {
+		numItems: number;
+		continueCursor: string;
+		directoryView: files_IndexDirectoryView | undefined;
+		pinPageEnds: boolean;
+	},
+): PageState {
+	const { numItems, continueCursor, directoryView, pinPageEnds } = args;
+	const key = previous.nextPageKey;
+	const next = {
+		...previous,
+		nextPageKey: key + 1,
+		pageKeys: [...previous.pageKeys, key],
+		queries: {
+			...previous.queries,
+			[key]: {
+				query: previous.query,
+				args: {
+					...previous.args,
+					...(directoryView === undefined ? {} : { pageView: directoryView }),
+					paginationOpts: { numItems, cursor: continueCursor, id: previous.id },
+				},
+			},
+		},
+	};
+
+	const lastKey = previous.pageKeys.at(-1)!;
+	const lastPage = previous.queries[lastKey]!;
+	if (!pinPageEnds || lastPage.args.paginationOpts.endCursor != null || previous.ongoingSplits[lastKey]) {
+		return next;
+	}
+	const pinKey = key + 1;
+	return {
+		...next,
+		nextPageKey: pinKey + 1,
+		queries: {
+			...next.queries,
+			[pinKey]: {
+				query: lastPage.query,
+				args: {
+					...lastPage.args,
+					paginationOpts: { ...lastPage.args.paginationOpts, endCursor: continueCursor },
+				},
+			},
+		},
+		ongoingSplits: { ...previous.ongoingSplits, [lastKey]: [pinKey] },
+	};
+}
+
+/**
  * Page a Files saved stream. Keep native cursors beside the directory view that made them.
  */
 export function useFilesPaginatedQuery<Query extends PaginatedQueryReference>(
@@ -141,7 +201,14 @@ export function useFilesPaginatedQuery<Query extends PaginatedQueryReference>(
 		 */
 		pinPageEnds?: boolean;
 	},
-): UsePaginatedQueryResult<PaginatedQueryItem<Query>> & { directoryView: QueryDirectoryView<Query> | undefined } {
+): UsePaginatedQueryResult<PaginatedQueryItem<Query>> & {
+	directoryView: QueryDirectoryView<Query> | undefined;
+	/**
+	 * True while the caller cannot open the listed folder: from the refusal until a first page answers
+	 * without one. Clear the rows of the folder then, and keep the wanted row count.
+	 */
+	refused: boolean;
+} {
 	if (typeof options?.initialNumItems !== "number" || options.initialNumItems < 0)
 		throw new Error("initialNumItems must be a positive number.");
 	const skip = args === "skip";
@@ -152,7 +219,7 @@ export function useFilesPaginatedQuery<Query extends PaginatedQueryReference>(
 	const queryReference = useMemo(() => makeFunctionReference<"query">(queryName), [queryName]);
 	const createInitialState = useMemo(
 		() =>
-			(id: number, requestedItems?: number, refilling = false): PageState => {
+			(id: number, requestedItems?: number, refilling = false, refused = false): PageState => {
 				return {
 					query: queryReference,
 					args: argsObject,
@@ -171,6 +238,7 @@ export function useFilesPaginatedQuery<Query extends PaginatedQueryReference>(
 							},
 					ongoingSplits: {},
 					skip,
+					refused,
 				};
 			},
 		[argsObject, queryReference, options.initialNumItems, skip],
@@ -210,22 +278,29 @@ export function useFilesPaginatedQuery<Query extends PaginatedQueryReference>(
 		number,
 		(PaginationResult<PaginatedQueryItem<Query>> & { directoryView?: files_IndexDirectoryView }) | Error | undefined
 	>;
-	const [results, lastResult, nextState, directoryView] = useMemo<
+	const pinPageEnds = options.pinPageEnds ?? false;
+	// Save each page's end when the next page loads. A refused page loses its saved end, so without this
+	// a row could fall between two pages after access comes back.
+	const pinsPageEnds = pinPageEnds || directory;
+	const [results, lastResult, nextState, directoryView, refused] = useMemo<
 		[
 			PaginatedQueryItem<Query>[],
 			(PaginationResult<PaginatedQueryItem<Query>> & { directoryView?: files_IndexDirectoryView }) | undefined,
-			PageState | "reset" | null,
+			PageState | "reset" | "refuse" | null,
 			files_IndexDirectoryView | undefined,
+			boolean,
 		]
 	>(() => {
 		let waitingForView = false;
 		let invalidCursor = false;
+		let refusal = false;
 		let directoryView: files_IndexDirectoryView | undefined;
 		// A failed split child is defined too. Check all pages before showing rows or swapping a split.
 		for (const key of [...current.pageKeys, ...Object.values(current.ongoingSplits).flat()]) {
 			const result = resultsObject[key];
 			if (!(result instanceof Error)) {
 				if (directory && result !== undefined) {
+					if ("refused" in result && result.refused === true) refusal = true;
 					const view = result.directoryView;
 					if (directoryView === undefined) directoryView = view;
 					else if (directoryView?.cohortId !== view?.cohortId || directoryView?.view !== view?.view)
@@ -234,6 +309,12 @@ export function useFilesPaginatedQuery<Query extends PaginatedQueryReference>(
 				continue;
 			}
 			const data = result instanceof ConvexError ? result.data : null;
+			if (directory && data !== null && typeof data === "object" && "reason" in data) {
+				if (data.reason === "listed_folder_refused") {
+					refusal = true;
+					continue;
+				}
+			}
 			if (
 				data !== null &&
 				typeof data === "object" &&
@@ -261,16 +342,49 @@ export function useFilesPaginatedQuery<Query extends PaginatedQueryReference>(
 			}
 			throw result;
 		}
+		// The caller cannot open the folder. Drop every later page and pending split, and keep one open
+		// first page that answers again when access comes back. A lone open first page that is refused
+		// stays as it is, so a refusal never loops.
+		if (refusal) {
+			const first = current.queries[0];
+			const firstResult = resultsObject[0];
+			if (
+				current.pageKeys.length === 1 &&
+				current.pageKeys[0] === 0 &&
+				Object.keys(current.ongoingSplits).length === 0 &&
+				first?.args.paginationOpts.endCursor == null &&
+				firstResult !== undefined &&
+				!(firstResult instanceof Error)
+			) {
+				return [[], firstResult, current.refused ? null : { ...current, refused: true }, null, true];
+			}
+			return [[], undefined, "refuse", undefined, true];
+		}
 		// A cursor reset still has old view args. Wait first, but never hide another error.
-		if (waitingForView) return [[], undefined, null, undefined];
-		if (invalidCursor) return [[], undefined, "reset", undefined];
+		if (waitingForView) return [[], undefined, null, undefined, current.refused];
+		if (invalidCursor) return [[], undefined, "reset", undefined, current.refused];
+		// Join two pages only when the first ends where the second starts. A page whose saved end was lost
+		// (it was refused, then access came back) can end at a new row, and a row between the two pages
+		// would never show. Start again from page 1 then, like a cursor error.
+		const pagesJoin =
+			!directory ||
+			current.pageKeys.every((key, index) => {
+				const previous = index === 0 ? undefined : resultsObject[current.pageKeys[index - 1]!];
+				return (
+					previous === undefined ||
+					previous instanceof Error ||
+					previous.continueCursor === current.queries[key]?.args.paginationOpts.cursor
+				);
+			});
+		if (!pagesJoin) return [[], undefined, "reset", undefined, current.refused];
 		const rows: PaginatedQueryItem<Query>[] = [];
 		let result: PaginationResult<PaginatedQueryItem<Query>> | undefined;
 		let next: PageState | null = null;
 		for (const key of current.pageKeys) {
 			const page = resultsObject[key];
-			if (page === undefined) return [rows, undefined, next, undefined];
+			if (page === undefined) return [rows, undefined, next, undefined, current.refused];
 			if (page instanceof Error) throw page;
+			if (!result && current.refused) next = { ...(next ?? current), refused: false };
 			result = page;
 			const split = current.ongoingSplits[key];
 			if (split) {
@@ -284,45 +398,35 @@ export function useFilesPaginatedQuery<Query extends PaginatedQueryReference>(
 			)
 				next = split_page(key, page.splitCursor, page.continueCursor, page.directoryView)(next ?? current);
 			// The caller keeps its previous complete display while a required split loads.
-			if (page.pageStatus === "SplitRequired") return [rows, undefined, next, undefined];
+			if (page.pageStatus === "SplitRequired") return [rows, undefined, next, undefined, false];
 			rows.push(...page.page);
 		}
 		// A directory reset refills the requested rows before it settles.
 		if (current.refilling && result) {
 			if (rows.length < current.requestedItems && !result.isDone) {
-				const previous = next ?? current;
-				const key = previous.nextPageKey;
 				return [
 					[],
 					undefined,
-					{
-						...previous,
-						nextPageKey: key + 1,
-						pageKeys: [...previous.pageKeys, key],
-						queries: {
-							...previous.queries,
-							[key]: {
-								query: previous.query,
-								args: {
-									...previous.args,
-									pageView: directoryView!,
-									paginationOpts: { numItems: options.initialNumItems, cursor: result.continueCursor, id: previous.id },
-								},
-							},
-						},
-					},
+					add_page(next ?? current, {
+						numItems: options.initialNumItems,
+						continueCursor: result.continueCursor,
+						directoryView,
+						pinPageEnds: true,
+					}),
 					undefined,
+					false,
 				];
 			}
 			next = { ...(next ?? current), refilling: false };
 		}
-		return [rows, result, next, directoryView];
+		return [rows, result, next, directoryView, false];
 	}, [resultsObject, current, options.initialNumItems, directory]);
 	// Keep the page calculation pure. Apply only its derived transition during render.
 	if (nextState === "reset")
 		setState(createInitialState(next_pagination_id(), directory ? current.requestedItems : undefined, directory));
+	else if (nextState === "refuse")
+		setState(createInitialState(next_pagination_id(), current.requestedItems, true, true));
 	else if (nextState !== null) setState(nextState);
-	const pinPageEnds = options.pinPageEnds ?? false;
 	const status = useMemo(() => {
 		if (!lastResult)
 			return {
@@ -345,54 +449,26 @@ export function useFilesPaginatedQuery<Query extends PaginatedQueryReference>(
 				setState((previous) => {
 					// New args can reuse the same ID, so check the args too.
 					if (previous.id !== current.id || previous.args !== current.args) return previous;
-					const key = previous.nextPageKey;
-					const next = {
-						...previous,
-						requestedItems: previous.requestedItems + numItems,
-						nextPageKey: key + 1,
-						pageKeys: [...previous.pageKeys, key],
-						queries: {
-							...previous.queries,
-							[key]: {
-								query: previous.query,
-								args: {
-									...previous.args,
-									...(lastResult.directoryView === undefined ? {} : { pageView: lastResult.directoryView }),
-									paginationOpts: { numItems, cursor: lastResult.continueCursor, id: previous.id },
-								},
-							},
+					return add_page(
+						{ ...previous, requestedItems: previous.requestedItems + numItems },
+						{
+							numItems,
+							continueCursor: lastResult.continueCursor,
+							directoryView: lastResult.directoryView,
+							pinPageEnds: pinsPageEnds,
 						},
-					};
-
-					// Load a copy of the last page that ends where the new page starts. It replaces the page
-					// once it has loaded, like the halves of a split, so the rows do not blink. A page that is
-					// being split needs no copy: both halves already have an end.
-					const lastKey = previous.pageKeys.at(-1)!;
-					const lastPage = previous.queries[lastKey]!;
-					if (!pinPageEnds || lastPage.args.paginationOpts.endCursor != null || previous.ongoingSplits[lastKey]) {
-						return next;
-					}
-					const pinKey = key + 1;
-					return {
-						...next,
-						nextPageKey: pinKey + 1,
-						queries: {
-							...next.queries,
-							[pinKey]: {
-								query: lastPage.query,
-								args: {
-									...lastPage.args,
-									paginationOpts: { ...lastPage.args.paginationOpts, endCursor: lastResult.continueCursor },
-								},
-							},
-						},
-						ongoingSplits: { ...previous.ongoingSplits, [lastKey]: [pinKey] },
-					};
+					);
 				});
 			},
 		};
-	}, [lastResult, current.id, current.args, current.nextPageKey, pinPageEnds]);
+	}, [lastResult, current.id, current.args, current.nextPageKey, pinsPageEnds]);
 	// The tree can retain an older result and its button while this view waits.
 	const loadMore = useFn(status.loadMore);
-	return { results, ...status, loadMore, directoryView: directoryView as QueryDirectoryView<Query> | undefined };
+	return {
+		results,
+		...status,
+		loadMore,
+		directoryView: directoryView as QueryDirectoryView<Query> | undefined,
+		refused,
+	};
 }

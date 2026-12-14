@@ -124,14 +124,13 @@ const folder_cursor_schema = z.object({
 });
 
 type FolderPageArgs = PageArgs & {
-	kind: Doc<"files_nodes">["kind"];
 	field: string;
 	match: { kind: "eq"; value: string | number | boolean } | { kind: "prefix"; value: string } | null;
 	order: "asc" | "desc";
 };
 
 /**
- * One page of the children of one folder that have a field. The node ids come back in order.
+ * One page of the files of one folder that have a field. The node ids come back in order.
  *
  * Answers `_nay` named `folder_unavailable` when the folder is missing or archived, `folder_locked`
  * when the caller cannot open it, `not_a_folder` when the path is a readable file, `listing_busy`
@@ -166,7 +165,6 @@ async function read_folder_page(ctx: ActionCtx, args: FolderPageArgs) {
 			subject,
 			folderId: root?._id ?? null,
 			field: args.field,
-			kind: args.kind,
 		});
 
 	const [membership, root] = await Promise.all([get_pinned_membership(ctx, args), get_root()]);
@@ -222,7 +220,6 @@ async function read_folder_page(ctx: ActionCtx, args: FolderPageArgs) {
 					workspaceId,
 					subject,
 					folderId: root?._id ?? null,
-					kind: args.kind,
 					field: args.field,
 					match: args.match,
 					order: args.order,
@@ -547,7 +544,6 @@ const body_validator = z
 			])
 			.optional(),
 		order: z.enum(["asc", "desc"]).optional(),
-		kind: z.enum(["file", "folder"]).optional(),
 		fields: z.array(z.string()).optional(),
 		limit: z.number().int().min(1).optional(),
 		// A real cursor is a few KB at most. The cap stops a huge string before the server decodes it.
@@ -698,20 +694,18 @@ export async function public_api_files_query_http(args: {
 				}
 			}
 			const order = body.order ?? "asc";
-			const kind = body.kind ?? "file";
 			page = await read_folder_page(ctx, {
 				...pageArgs,
-				kind,
 				field: body.field,
 				match: folderMatch,
 				order,
-				cursorScope: cursor_scope({ mode: "folder", match: folderMatch, order, kind }),
+				cursorScope: cursor_scope({ mode: "folder", match: folderMatch, order }),
 			});
 		} else {
 			const { match } = body;
-			if (body.order !== undefined || body.kind !== undefined) {
+			if (body.order !== undefined) {
 				return await invalid_input(
-					"order and kind work in folder mode only. Search mode returns files and folders in its own order.",
+					"order works in folder mode only. Search mode returns files and folders in its own order.",
 				);
 			}
 			if (!match) {

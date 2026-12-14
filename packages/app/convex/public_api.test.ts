@@ -43,7 +43,8 @@ import { mock_transfer_storage } from "./files_transfer.setup.test.ts";
 import { grant_plugin_file_access } from "./plugins.setup.test.ts";
 import { organizations_membership_lifetimes_db_ensure } from "./organizations_membership_lifetimes.ts";
 import { organizations_db_create_workspace } from "./organizations.ts";
-import { crypto_random_hex, crypto_sha256_hex } from "../server/crypto-utils.ts";
+import { crypto_random_hex, crypto_seal_cursor, crypto_sha256_hex } from "../server/crypto-utils.ts";
+import { files_metadata_MAX_STRING_VALUE_BYTES, files_metadata_validate_entries } from "../shared/files-metadata.ts";
 import { plugins_file_grants_db_ensure_pair } from "../server/plugins-file-grants.ts";
 import {
 	files_get_utf8_byte_size,
@@ -2112,6 +2113,16 @@ describe("public files API", () => {
 				"/api/v1/files/query",
 				{ mode: "folder", field: "metadata.status", match: { eq: "open", prefx: "o" } },
 				'Unknown request field "prefx" in "match". Remove it.',
+			],
+			[
+				"/api/v1/files/query",
+				{ mode: "folder", field: "metadata.status", kind: "file" },
+				'Unknown request field "kind". Remove it.',
+			],
+			[
+				"/api/v1/files/query",
+				{ mode: "search", field: "metadata.status", match: { exists: true }, kind: "folder" },
+				'Unknown request field "kind". Remove it.',
 			],
 		] as const) {
 			const response = await t.fetch(path, {
@@ -4422,6 +4433,120 @@ describe("public files API", () => {
 			expect(downloadResponse.status).toBe(403);
 		}
 	});
+
+	test("files/query refuses an old folder cursor scoped to kind", async () => {
+		const t = test_convex();
+		const db = await seed_signed_in_membership({ t, clerkUserId: "clerk-old-folder-cursor" });
+		const asUser = t.withIdentity({ issuer: "https://clerk.test", external_id: db.userId });
+		const key = await asUser.mutation(api.public_api.api_credential_create, {
+			serviceAccountId: null,
+			membershipId: db.membershipId,
+			name: "Folder cursor",
+			scopes: ["files:read", "files:list"],
+		});
+		if (key._nay) throw new Error(key._nay.message);
+		const principal = await t.query(internal.public_api.resolve_principal, { presented: key._yay.credential });
+		if (principal._nay) throw new Error(principal._nay.message);
+		const membership = await t.mutation(internal.public_api.pin_file_list_membership, {
+			membershipId: db.membershipId,
+		});
+		const body = { mode: "folder", field: "metadata.status" };
+		const page = async (kind?: "file") => {
+			const request = JSON.stringify([
+				principal._yay.principalKey,
+				db.userId,
+				principal._yay.subject,
+				"/",
+				body.field,
+				{ mode: "folder", match: null, order: "asc", kind },
+			]);
+			const cursor = await crypto_seal_cursor({
+				purpose: "files_query",
+				scope: JSON.stringify([request, membership, null]),
+				payload: { lastKey: ["open", "a.md", "a.md", "previous"] },
+			});
+			return await t.fetch("/api/v1/files/query", {
+				method: "POST",
+				headers: auth_headers(key._yay.credential),
+				body: JSON.stringify({ ...body, cursor }),
+			});
+		};
+		// The same signed cursor without kind must work, or an unrelated scope mismatch could pass this test.
+		expect((await page()).status).toBe(200);
+		const old = await page("file");
+		expect(old.status).toBe(400);
+		expect(await old.json()).toMatchObject({ errorCode: "invalid_cursor" });
+	});
+
+	test("files/query returns all twelve previews on a full page of large fields and continues at file 51", async () => {
+		vi.useFakeTimers();
+		const t = test_convex();
+		const db = await seed_signed_in_membership({ t, clerkUserId: "clerk-large-field-page" });
+		const asUser = t.withIdentity({ issuer: "https://clerk.test", external_id: db.userId });
+		const key = await asUser.mutation(api.public_api.api_credential_create, {
+			serviceAccountId: null,
+			membershipId: db.membershipId,
+			name: "Large fields",
+			scopes: ["files:read", "files:list"],
+		});
+		if (key._nay) throw new Error(key._nay.message);
+		const ids: Id<"files_nodes">[] = [];
+		const fields = Array.from({ length: 12 }, (_, i) => `metadata.key${i}`);
+		const previews = [];
+		for (let index = 0; index < 51; index++) {
+			const entries = fields.map((field, i) => ({
+				key: field.slice("metadata.".length),
+				value: String(index).padStart(2, "0") + String(i).padStart(2, "0") + "🍏".repeat(i === 0 ? 8191 : 2047),
+			}));
+			expect(files_get_utf8_byte_size(entries[0]!.value)).toBe(files_metadata_MAX_STRING_VALUE_BYTES);
+			expect(files_metadata_validate_entries(entries)._nay).toBeUndefined();
+			previews.push(
+				Object.fromEntries(
+					entries.map(({ value }, i) => [
+						fields[i]!,
+						{ value: Array.from(value).slice(0, 256).join(""), isPreview: true },
+					]),
+				),
+			);
+			const id = await test_run_with_flush(t, async (ctx) => {
+				const created = await files_nodes_db_create_node_recursively_at_path(ctx, {
+					organizationId: db.organizationId,
+					workspaceId: db.workspaceId,
+					userId: db.userId,
+					parentId: "root",
+					path: `file-${50 - index}.md`,
+					kind: "file",
+					contentType: "text/markdown",
+					now: Date.now(),
+				});
+				if (created._nay) throw new Error(created._nay.message);
+				await files_metadata_db_write_entries(ctx, {
+					fileNode: (await ctx.db.get("files_nodes", created._yay))!,
+					entries,
+				});
+				return created._yay;
+			});
+			await test_finish_file_index(t, id);
+			ids.push(id);
+		}
+		const read = async (cursor: string | null) => {
+			const response = await t.fetch("/api/v1/files/query", {
+				method: "POST",
+				headers: auth_headers(key._yay.credential),
+				body: JSON.stringify({ mode: "folder", field: fields[0], fields, limit: 50, cursor }),
+			});
+			expect(response.status).toBe(200);
+			return (await response.json()) as api_schemas_Main["/api/v1/files/query"]["POST"]["response"][200]["body"];
+		};
+		const first = await read(null);
+		expect(first.items.map((item) => item.nodeId)).toEqual(ids.slice(0, 50));
+		expect(new Set(first.items.map((item) => item.nodeId)).size).toBe(50);
+		expect(first.cursor).not.toBeNull();
+		const next = await read(first.cursor);
+		expect(next.items.map((item) => item.nodeId)).toEqual([ids[50]]);
+		expect(next.isDone).toBe(true);
+		for (const [i, item] of [...first.items, ...next.items].entries()) expect(item.fields).toEqual(previews[i]);
+	}, 120_000);
 
 	test("files/query needs both the files:read and the files:list scope", async () => {
 		const t = test_convex();

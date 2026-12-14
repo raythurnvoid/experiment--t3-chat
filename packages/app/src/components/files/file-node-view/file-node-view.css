@@ -1112,6 +1112,30 @@
 		contain: inline-size;
 	}
 
+	/* A custom field splits the table into the files and the folders. These rows hold the files' own
+	   Show more and Show less, and the "Folders" heading. They are not items. */
+	.FileNodeViewFolderExplorer-group-row:not(:last-child) {
+		border-bottom: 1px solid var(--color-fg-03);
+	}
+
+	.FileNodeViewFolderExplorer-group-cell {
+		grid-column: 1 / -1;
+
+		display: flex;
+		align-items: center;
+		gap: 8px;
+
+		min-height: 44px;
+		padding: 4px 12px;
+
+		contain: inline-size;
+	}
+
+	.FileNodeViewFolderExplorer-group-heading {
+		font-weight: 600;
+		color: var(--color-fg-11);
+	}
+
 	/* An empty folder has nothing else to do, so its body leads to the create actions. Like the
 	   message cell above, it does not make the table wider. */
 	.FileNodeViewFolderExplorerEmptyFolder-cell {

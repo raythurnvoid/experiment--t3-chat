@@ -26,7 +26,8 @@ export function convex_invalid_cursor_error(
 		| "saved_move_view_changed"
 		| "saved_search_view_changed"
 		| "saved_directory_view_changed"
-		| "saved_index_view_changed",
+		| "saved_index_view_changed"
+		| "listed_folder_refused",
 ) {
 	return new ConvexError({
 		message: `InvalidCursor: ${message}`,

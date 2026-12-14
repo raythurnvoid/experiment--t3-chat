@@ -1065,8 +1065,9 @@ The same rule holds for every caller: a list ordered or filtered by a custom fie
 table's field sort and filter, and `files/query` in both modes) leaves out a row the caller cannot
 open. Its place in the value order, or its match, would tell the value. A row that loses access
 during a `files/query` page is left out the same way: before the answer, the route checks the start
-folder and every item again, one query per batch of 10 items. The members' name-ordered group of
-restricted children stays (see "A custom field is never read for a locked row" below).
+folder and every item again, one query per batch of 10 items. A custom field sorts and filters
+files only, for every reader: the field-mode table lists the folders by name, locked ones too, in
+their own list (see "A custom field is never read for a locked row" below).
 
 The folder mode only reads again when background work tags docs of its own field range (the
 "range view" in "Field queries"). Two accepted residuals come with it. Both are the same class as
@@ -1186,8 +1187,8 @@ them resolve the reader with `files_nodes_db_get_tree_reader`. A node the caller
   path still names the locked folders above it.
 - `list_tree_shared_roots` pages every share of the member for the "Shared with you" group, one
   principal at a time (see "Share rows" under "File sharing"). It has no cap: it reads the share
-  rows with one index range per page and checks each row like `list_tree_children_shared`. The owner
-  gets nothing, because the owner reads the whole tree.
+  rows with one index range per page and checks each row again (its node must still be a readable
+  scope root of this workspace). The owner gets nothing, because the owner reads the whole tree.
 - `list_tree_children_sorted` (the sorted Files table) uses the same folder gate, and a grant-only
   member gets nothing for the root. It reads saved rows only (see the `files-explorer-tree` skill,
   "Saved-only lists"). Each stream is one kind and either the open or the restricted children:
@@ -1210,32 +1211,20 @@ them resolve the reader with `files_nodes_db_get_tree_reader`. A node the caller
     A mismatch throws `should_never_happen`, because a stale flag would put a row in the wrong stream.
   - Name, size, dates and extension show on a locked row, so built-in sorts and filters read the
     twin like the open stream.
-  - A custom field is never read for a locked row. Only the owner reads the twin by a custom-field
-    value. For a custom-field sort, other readers get the twin by name, as a trailing group after
-    the value rows (`parts: [null]`). For a custom-field filter, their twin is refused and they read
-    `list_tree_children_shared` instead. In the open stream a custom-field page leaves out a row
+  - A custom field is never read for a locked row. A custom field sorts and filters files only,
+    the same for every reader, owner included. A file is never its own restricted root, so the
+    field-mode file page reads one open field range, and every live file in it is readable by
+    anybody who can read the folder. Folders in field mode are read by name, open and twin, so a
+    locked folder shows as a locked row. A folder or twin stream asked with a custom field answers
+    "Invalid table filter or page limit.". In the open stream a custom-field page leaves out a row
     that comes back locked (job lag), so its value never places it.
-- `list_tree_children_shared` gives a member the restricted children shared with them that match a
-  custom-field text filter, one share stream per principal, for the table. It reads no drafts. The
-  owner, and any other order, gets an empty, done page.
-  - A non-owner can read a restricted scope root only through a user, role or workspace
-    `content.read` grant on it, so the share rows hold every candidate. Scanning the folder instead would not scale: a
-    folder of one private folder per person has thousands of restricted children.
-  - The server builds the `principalKey` from the caller (`principalIndex` 0 is the user, 1 and 2
-    their roles from `access_control_db_resolve_role_refs`, 3 "Everyone in this workspace can
-    view"), never from the client. A role the member does not have, or index 3 for a member without
-    workspace read, gets an empty, done page. "Shared with you" (`list_tree_shared_roots`) takes
-    0 to 2 only: those items are not shared with the member in particular.
-  - A member's filtered page must never depend on a custom field they cannot read. Otherwise a cut
-    would move when a locked child's value changes and leak that value. The stream reads only the
-    member's share rows (by name), then each row's own committed field doc, so a locked child's
-    value never changes a page, its cursor, or its length.
-  - A share row is a copy, and a grant can outlive the access, for example a plugin grant whose
-    membership ended. So each row is checked again: its node must be a restricted root of the
-    reader's organization and workspace, still under this parent, active, and readable. A plugin
-    grant's row must also carry the member's live membership lifetime, so after a re-invite the old
-    grant reads nothing, even while another grant keeps the node readable. A row that fails, or
-    whose field doc does not match, is dropped, so a page can be short.
+  - Every access refusal of `list_tree_children` and `list_tree_children_sorted` (no reader, no
+    workspace read at the root, a folder the reader cannot open, a missing folder) gives one
+    answer: a page without a cursor answers an empty, done page with `refused: true`; a page with
+    a cursor throws InvalidCursor (`listed_folder_refused`). The backend keeps a page's end only
+    when the query reads the index, so the client then drops its later pages, clears the rows it
+    shows, and starts again from one first page (`useFilesPaginatedQuery`). Locked, other-workspace
+    and missing folders still look the same.
 - A folder that the caller can read but that is in Trash gets empty pages, not a refusal, so the
   table shows no error there.
 - `isRestrictedScopeRoot` on `files_nodes` is a stored copy of `restrictedScopeNodeId === _id`, and
@@ -1244,8 +1233,7 @@ them resolve the reader with `files_nodes_db_get_tree_reader`. A node the caller
   `list_tree_children_sorted` throw `should_never_happen` when a node's flag does not match the range
   it came from. The metadata stream leaves out a field doc whose node is in Trash, has another
   parent, or has another flag: a background job copies the node's scope onto its docs later, so the
-  page can be short. A node of another workspace still throws. The share streams
-  need no such guard: they check every row.
+  page can be short. A node of another workspace still throws.
 - **Metadata suggestions are owner-only (decided 2026-12-13).** `list_search_fields`,
   `get_search_field`, `list_search_values` and `list_folder_fields` read the metadata catalog, which
   counts saved keys and values with no access data. Its counts follow a restrict late: the scope job
@@ -1700,9 +1688,7 @@ the folder table. Code: `packages/app/server/files-share-rows.ts`.
 - A share is a file `content.read` grant to a user, a role, a service account or the workspace. Its
   row lives while the grant lives and its node is a scope root (restricted or extended) in the
   grant's organization and workspace, active or trashed. A public grant has no row. "Shared with
-  you" (`list_tree_shared_roots`) lists both kinds, but not workspace rows; the custom-field filter
-  streams (`list_tree_children_shared`) list restricted roots only, by name
-  (`by_org_ws_principal_parent_kind_archive_sortName_name`).
+  you" (`list_tree_shared_roots`) lists both kinds, but not workspace rows.
 - A row also stores `isRestrictedScopeRoot`. The Trash view's area picker
   (`list_archive_areas`) pages a member's restricted folders by it
   (`by_org_ws_principal_restricted_archive_treePath`). The owner reads the restricted folders from
@@ -2231,8 +2217,8 @@ Be explicit about this when planning work; do not assume the subsystem is comple
   is 6× the single-file create oracle and sustained is 2×. The companion query
   `files_nodes.get_upload_conflicts` cannot be rate-limited (queries cannot charge the limiter), so
   it filters by per-node `content.read` and answers "no conflict" for anything the caller cannot
-  read — it must never reveal more than the tree pages (`list_tree_children` and the share streams)
-  do. The other skip reason, `"path_blocked"`,
+  read — it must never reveal more than the tree pages (`list_tree_children` and "Shared with
+  you") do. The other skip reason, `"path_blocked"`,
   says what kind of node blocks the path, so the mutation only answers it when the caller can
   `content.read` the blocking node; a locked folder at the target and a locked file at an ancestor
   both fall back to `"conflict"`.

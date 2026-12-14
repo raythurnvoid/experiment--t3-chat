@@ -10,8 +10,8 @@ import {
 	type RegisteredQuery,
 } from "convex/server";
 import { server_convex_get_user_fallback_to_anonymous, string_prefix_upper_bound } from "../server/server-utils.ts";
-import { compareValues, v, type Infer, type Value } from "convex/values";
-import { files_ROOT_ID, type files_DirectoryView, type files_IndexDirectoryView } from "../shared/files.ts";
+import { v, type Infer, type Value } from "convex/values";
+import { files_ROOT_ID, type files_IndexDirectoryView } from "../shared/files.ts";
 import {
 	files_sort_is_valid,
 	files_sort_text_key,
@@ -39,11 +39,9 @@ import app_convex_schema, {
 import { files_saved_placement_db_get_node } from "../server/files-saved-placement.ts";
 import { files_saved_stream_db_create, files_saved_stream_db_create_directory } from "../server/files-saved-stream.ts";
 import {
-	files_saved_index_db_get_directory,
+	files_saved_index_db_get_range_directory,
 	files_saved_index_db_get_range_stream,
 	files_saved_index_db_get_stream,
-	files_saved_index_db_get_table_field,
-	files_saved_index_db_get_view,
 } from "../server/files-saved-index.ts";
 import { files_index_range_apply, files_index_range_phases } from "../server/files-index-range.ts";
 import {
@@ -93,11 +91,6 @@ const TREE_PAGE_MAX_RANGES = 3000;
 // in `files_tree.budgets.test.ts` checks it), floor(3,000 / 18) = 166.
 const TREE_SHARE_PAGE_MAX_ITEMS = 166;
 
-// The page cap and the split guard of the custom-field filter share pages: the worst share row as
-// above, another saved node load and its field docs: up to 27 reads for a published Move file,
-// floor(3,000 / 27) = 111. Normal index docs can still point to reserved nodes during staging.
-const TREE_SHARE_FILTER_PAGE_MAX_ITEMS = 111;
-
 // The split guard of an owner's restricted rows in the tree and the folder table. An open row needs
 // no read: the open children of a folder share one access scope, and the rows check each scope once.
 // An owner restricted row is its own scope, so it checks access. The owner check is cached and
@@ -124,9 +117,8 @@ const TREE_COHORT_RESTRICTED_OWNER_SPLIT_GUARD = 428;
 
 // Metadata rows load the node separately from the access checker: an ordinary open file costs 10
 // reads, and a published Move file costs 18. Use the Move cost for both index streams: normal field
-// docs can point to reserved nodes before Move copies them. Owner restricted rows cost at most 7.
+// docs can point to reserved nodes before Move copies them.
 const TREE_METADATA_OPEN_SPLIT_GUARD = 166;
-const TREE_METADATA_RESTRICTED_SPLIT_GUARD = 428;
 
 // A published Move file costs 18 reads per Trash row, like a share row.
 const TRASH_ENTRIES_PAGE_MAX_ITEMS = 50;
@@ -592,8 +584,11 @@ function get_table_read_args(args: {
 }
 
 /**
- * Read one page of the children of one folder that have a custom field (metadata or frontmatter).
+ * Read one page of the files of one folder that have a custom field (metadata or frontmatter).
  * The page comes from the field's committed field docs, which carry the node's sort fields.
+ *
+ * Custom fields sort and filter files only, and a file is never its own restricted root. So the
+ * page reads the folder's open files, for every reader.
  *
  * `tail` is one index range after the fixed fields: the value first, then the name.
  *
@@ -607,8 +602,6 @@ async function db_page_children_by_field(
 		checker: files_tree_db_FileChecker;
 		folder: Doc<"files_nodes"> | null;
 		parentId: Doc<"files_nodes">["parentId"];
-		restricted: boolean;
-		kind: Doc<"files_nodes">["kind"];
 		metadataField: string;
 		direction: "asc" | "desc";
 		indexTag: Awaited<ReturnType<typeof files_saved_index_db_get_stream>>["tag"];
@@ -617,13 +610,11 @@ async function db_page_children_by_field(
 		paginationOpts: PaginationOptions;
 	},
 ) {
-	const guard = args.restricted
-		? await db_shrink_split_guard(ctx, TREE_METADATA_RESTRICTED_SPLIT_GUARD)
-		: await db_open_split_guard(ctx, {
-				checker: args.checker,
-				folder: args.folder,
-				guard: TREE_METADATA_OPEN_SPLIT_GUARD,
-			});
+	const guard = await db_open_split_guard(ctx, {
+		checker: args.checker,
+		folder: args.folder,
+		guard: TREE_METADATA_OPEN_SPLIT_GUARD,
+	});
 	const result = await ctx.db
 		.query("files_metadata_docs")
 		.withIndex("by_org_ws_source_archive_docKind_field_parent_restricted_sort", (q) =>
@@ -638,8 +629,8 @@ async function db_page_children_by_field(
 					.eq("docKind", "field")
 					.eq("fieldPath", args.metadataField)
 					.eq("parentId", args.parentId)
-					.eq("isRestrictedScopeRoot", args.restricted)
-					.eq("nodeKind", args.kind),
+					.eq("isRestrictedScopeRoot", false)
+					.eq("nodeKind", "file"),
 				args.tail,
 			),
 		)
@@ -672,9 +663,7 @@ async function db_page_children_by_field(
 			if (
 				node.organizationId === args.tenant.organizationId &&
 				node.workspaceId === args.tenant.workspaceId &&
-				(node.archiveOperationId !== null ||
-					node.parentId !== args.parentId ||
-					node.isRestrictedScopeRoot !== args.restricted)
+				(node.archiveOperationId !== null || node.parentId !== args.parentId || node.isRestrictedScopeRoot)
 			) {
 				return null;
 			}
@@ -828,15 +817,29 @@ export const list_tree_children = query({
 		...paginationResultValidator(v.union(v.object(tree_open_row_fields), v.object(files_tree_locked_row_fields)))
 			.fields,
 		directoryView: files_directory_view_validator,
+		/**
+		 * True when the caller cannot open the folder. The client then clears the rows it shows.
+		 */
+		refused: v.optional(v.literal(true)),
 	}),
 	handler: async (ctx, args) => {
 		// Every refusal gives this one answer: the caller cannot open this folder. The path door tells a
 		// locked folder from a missing one.
-		const refused = { page: [], isDone: true, continueCursor: "", directoryView: null };
+		//
+		// A page with a cursor throws instead. The backend saves a page's end only when the query reads
+		// the index, so a refused page loses it. If access came back, page 1 could end at a new row while
+		// page 2 still starts after its old start, and a row between them would never show. So the
+		// client drops its later pages and starts again from one first page (`useFilesPaginatedQuery`).
+		const refuse = () => {
+			if (args.paginationOpts.cursor !== null) {
+				throw convex_invalid_cursor_error("The listed folder changed.", "listed_folder_refused");
+			}
+			return { page: [], isDone: true, continueCursor: "", directoryView: null, refused: true as const };
+		};
 
 		const reader = await files_nodes_db_get_tree_reader(ctx, { membershipId: args.membershipId });
 		if (!reader) {
-			return refused;
+			return refuse();
 		}
 		const { userAuth, membership } = reader;
 
@@ -845,17 +848,17 @@ export const list_tree_children = query({
 		let folder: Doc<"files_nodes"> | null = null;
 		if (args.parentId === files_ROOT_ID) {
 			if (!reader.hasWorkspaceRead) {
-				return refused;
+				return refuse();
 			}
 		} else {
 			folder = await files_tree_db_get_readable_node(ctx, { reader, nodeId: args.parentId });
 			if (!folder) {
-				return refused;
+				return refuse();
 			}
 		}
 
 		const saved = await files_saved_stream_db_create_directory(ctx.db, membership, args);
-		if (saved.empty) return { ...refused, directoryView: saved.directoryView };
+		if (saved.empty) return { page: [], isDone: true, continueCursor: "", directoryView: saved.directoryView };
 
 		const baseGuard =
 			args.stream === "cohort"
@@ -919,11 +922,10 @@ export const list_tree_children = query({
  * read the folder, every such child is readable. Every reader gets the restricted stream; rows they
  * cannot open come back locked. So no row is dropped for access after paging, and pages are full.
  *
- * A custom field (metadata or frontmatter) is never read for a row the caller cannot open, and never
- * changes what they see. So only the owner reads the restricted stream by value. For other readers,
- * a custom-field sort gives the restricted stream by name, after every value row (its `sortKey` has
- * no value part), and a custom-field filter gives no restricted stream: the restricted children they
- * can open come from `list_tree_children_shared`.
+ * A custom field (metadata or frontmatter) sorts and filters files only, the same way for every
+ * reader: only the open file stream reads it. Folders show by name in their own list, locked ones
+ * too. A file is never its own restricted root, so the open file stream holds every file of the
+ * folder, and the caller can open each one.
  */
 export const list_tree_children_sorted = query({
 	args: {
@@ -966,6 +968,10 @@ export const list_tree_children_sorted = query({
 			),
 		).fields,
 		directoryView: files_index_directory_view_validator,
+		/**
+		 * True when the caller cannot open the folder, like `list_tree_children`.
+		 */
+		refused: v.optional(v.literal(true)),
 	}),
 	handler: async (
 		ctx,
@@ -973,17 +979,29 @@ export const list_tree_children_sorted = query({
 	): Promise<
 		PaginationResult<
 			Awaited<ReturnType<typeof files_tree_db_get_list_rows>>[number] & { sortKey: files_sort_RowKey }
-		> & { directoryView: files_IndexDirectoryView }
+		> & { directoryView: files_IndexDirectoryView; refused?: true }
 	> => {
 		// Saved rows only: UI lists never show drafts. Drafts show in the Pending tab and to the agent
 		// (files-explorer-tree skill, "Saved-only lists").
 
-		// Every refusal gives this one answer, like `list_tree_children`.
-		const refused = { page: [], isDone: true, continueCursor: "", directoryView: null };
+		// Every refusal gives this one answer, like `list_tree_children`. A page with a cursor throws, for
+		// the same reason as there.
+		const refuse = () => {
+			if (args.paginationOpts.cursor !== null) {
+				throw convex_invalid_cursor_error("The listed folder changed.", "listed_folder_refused");
+			}
+			return { page: [], isDone: true, continueCursor: "", directoryView: null, refused: true as const };
+		};
+		const empty_page = (directoryView: files_IndexDirectoryView) => ({
+			page: [],
+			isDone: true,
+			continueCursor: "",
+			directoryView,
+		});
 
 		const reader = await files_nodes_db_get_tree_reader(ctx, { membershipId: args.membershipId });
 		if (!reader) {
-			return refused;
+			return refuse();
 		}
 		const { userAuth, membership } = reader;
 
@@ -991,19 +1009,38 @@ export const list_tree_children_sorted = query({
 		let folder: Doc<"files_nodes"> | null = null;
 		if (args.parentId === files_ROOT_ID) {
 			if (!reader.hasWorkspaceRead) {
-				return refused;
+				return refuse();
 			}
 		} else {
 			folder = await files_tree_db_get_readable_node(ctx, { reader, nodeId: args.parentId });
 			if (!folder) {
-				return refused;
+				return refuse();
 			}
 		}
 
 		const table = get_table_read_args(args);
-		if (!table) return refused;
+		if (!table) return empty_page(null);
 		const { sort, filter, namePrefix, metadataField } = table;
-		const index = metadataField !== null ? await files_saved_index_db_get_directory(ctx.db, membership, args) : null;
+		// Custom fields sort and filter files only, for every reader. Folders show by name in their own
+		// list, and a file is never its own restricted root, so a folder or restricted stream of a custom
+		// field has nothing to read.
+		if (metadataField !== null && (args.kind === "folder" || args.restricted)) {
+			throw convex_error({ message: "Invalid table filter or page limit." });
+		}
+		// Only work in this folder's own field range changes the view of a field pager. A save or a Move
+		// elsewhere leaves it alone, so "Show more" keeps its rows.
+		const index =
+			metadataField !== null
+				? await files_saved_index_db_get_range_directory(ctx, {
+						tenant: membership,
+						checker: reader.checker,
+						field: metadataField,
+						parentId: args.parentId,
+						stream: args.stream,
+						pageView: args.pageView,
+						paginationOpts: args.paginationOpts,
+					})
+				: null;
 		const pageMoveId = args.pageView ? ctx.db.normalizeId("files_move_cohorts", args.pageView.cohortId) : null;
 		const saved = await files_saved_stream_db_create_directory(ctx.db, membership, {
 			...args,
@@ -1017,17 +1054,8 @@ export const list_tree_children_sorted = query({
 			paginationOpts: index ? { ...args.paginationOpts, cursor: null, endCursor: undefined } : args.paginationOpts,
 		});
 		const directoryView = index ? index.directoryView : saved.directoryView;
-		const empty = { ...refused, directoryView };
+		const empty = empty_page(directoryView);
 		if (index ? index.empty : saved.empty) return empty;
-
-		// Only the owner reads the restricted metadata twin: its values decide the order, and other
-		// readers may not see them. Other readers get the restricted children of a custom-field filter
-		// from `list_tree_children_shared`, and those of a custom-field sort by name, below.
-		const ownerOrOpen = !args.restricted || reader.isOwner;
-		if (!ownerOrOpen && saved.empty) return empty;
-		if (metadataField !== null && !ownerOrOpen && filter !== null) {
-			return empty;
-		}
 
 		const direction = sort.direction;
 
@@ -1062,7 +1090,7 @@ export const list_tree_children_sorted = query({
 		};
 
 		// A metadata or frontmatter key: its committed field docs carry the node's sort fields.
-		if (metadataField !== null && ownerOrOpen) {
+		if (metadataField !== null) {
 			const tail: Parameters<typeof files_index_range_apply>[1] = [];
 			// "is" reads one value. Its rows are in name order, so the name prefix is one more range.
 			if (filter?.kind === "text" && filter.op === "is") {
@@ -1086,8 +1114,6 @@ export const list_tree_children_sorted = query({
 				checker: reader.checker,
 				folder,
 				parentId: args.parentId,
-				restricted: args.restricted,
-				kind: args.kind,
 				metadataField,
 				direction,
 				indexTag: index?.tag,
@@ -1278,9 +1304,8 @@ export const list_tree_children_sorted = query({
 				};
 			}
 
-			// The name order: no filter with a name sort, a `name starts with` filter, folders in a size
-			// sort (they have no size, so their key is null), and the restricted rows of a custom-field sort
-			// for a reader who is not the owner (no value in their key, so they come after every value row).
+			// The name order: no filter with a name sort, a `name starts with` filter, and folders in a size
+			// sort (they have no size, so their key is null).
 			return {
 				result: await saved.queries
 					.by_parent_archive_restricted_kind_sort_name((q) => {
@@ -1322,15 +1347,14 @@ export const list_tree_children_sorted = query({
 const children_by_field_key_validator = v.array(v.union(v.string(), v.number(), v.boolean()));
 
 /**
- * One native page of one folder's children that have a custom field, for the public
+ * One native page of one folder's files that have a custom field, for the public
  * `/api/v1/files/query` route in folder mode. It reads the same field docs as the folder table.
  *
  * The caller is any subject: a user, a service account or a plugin pair. The rows are the ones the
  * subject can open. A row carries only its node id and its place in the order.
  *
- * Read the folder's own area only (`isRestrictedScopeRoot: false`), for every caller. In the folder
- * table only the owner reads the restricted children by value, because other readers may not see
- * those values. A public caller gets one rule instead: a restricted child is not in this list.
+ * Custom fields sort and filter files only, for every caller, like the folder table. A file is
+ * never its own restricted root, so the folder's open files are all its files.
  *
  * Page by seek, not by a native cursor. During a Move or an index run a file's field doc moves
  * between the normal docs and the view docs. A native cursor of one source would then skip it. So
@@ -1347,14 +1371,13 @@ export const list_children_by_field = internalQuery({
 		 * The folder to read. Null is the workspace root.
 		 */
 		folderId: v.union(v.id("files_nodes"), v.null()),
-		kind: doc(app_convex_schema, "files_nodes").fields.kind,
 		/**
 		 * A qualified field, such as `metadata.status` or `frontmatter.due`.
 		 */
 		field: v.string(),
 		/**
 		 * `eq` reads one value in name order. It is strict by type: the number 850 and the text "850"
-		 * are two values. `prefix` reads a range of text values in value order. Null reads every child
+		 * are two values. `prefix` reads a range of text values in value order. Null reads every file
 		 * that has a value, in value order.
 		 */
 		match: v.union(
@@ -1413,7 +1436,7 @@ export const list_children_by_field = internalQuery({
 					? { kind: "text", field: args.field, op: "is", value: args.match.value }
 					: { kind: "text", field: args.field, op: "starts_with", value: args.match.value };
 		const table = get_table_read_args({
-			kind: args.kind,
+			kind: "file",
 			sort: [{ field: files_table_filter_order_field(filter), direction: args.order }],
 			filter,
 			namePrefix: null,
@@ -1472,7 +1495,6 @@ export const list_children_by_field = internalQuery({
 			checker,
 			field: table.metadataField,
 			parentId,
-			kind: args.kind,
 			source: args.source,
 		});
 		const saved = await files_saved_stream_db_create_directory(ctx.db, args, {
@@ -1485,8 +1507,6 @@ export const list_children_by_field = internalQuery({
 			checker,
 			folder,
 			parentId,
-			restricted: false,
-			kind: args.kind,
 			metadataField: table.metadataField,
 			direction: args.order,
 			indexTag: index.tag,
@@ -1539,177 +1559,6 @@ export type files_tree_list_children_by_field_Result =
 	typeof list_children_by_field extends RegisteredQuery<infer _Visibility, infer _Args, infer ReturnValue>
 		? Awaited<ReturnValue>
 		: never;
-
-/**
- * One page of one share stream of one folder's children, for a custom-field (metadata or
- * frontmatter) filter of the folder table: the restricted children shared with a member that match.
- * Every other sort and filter reads the restricted twin of `list_tree_children_sorted`.
- *
- * A locked child's custom field is never read, so the filter never shows it, and its value never
- * changes the rows, the page size or the cursor. So a member reads their share rows instead of the
- * twin: they list only children the member can open (checked again per row), and a row is kept
- * when its own field doc matches. An "is" filter is in name order, so its rows merge with the open
- * rows by name. A "starts with" or "present" filter is in value order, so these rows have no value
- * in their key and come after the value rows, by name. The owner reads the restricted metadata twin
- * of `list_tree_children_sorted`, so the owner gets an empty page.
- *
- * A share row is one copy per share (one grant to a user, a role or the whole workspace), not one
- * per member who can read the node. A share to a role stays one row however many members hold the
- * role, and a role change writes nothing. So a member reads up to 4 streams per kind, by
- * `principalIndex` (`files_tree_db_get_share_principal_keys`), and the client drops a node it already
- * has.
- */
-export const list_tree_children_shared = query({
-	args: {
-		membershipId: v.id("organizations_workspaces_users"),
-		stream: v.union(v.literal("normal"), v.literal("cohort")),
-		pageView: v.optional(files_index_directory_view_validator),
-		parentId: doc(app_convex_schema, "files_nodes").fields.parentId,
-		kind: doc(app_convex_schema, "files_nodes").fields.kind,
-		/**
-		 * 0 reads the member's own shares, 1 and 2 the shares of their roles, 3 the items everyone in the
-		 * workspace can view.
-		 */
-		principalIndex: v.union(v.literal(0), v.literal(1), v.literal(2), v.literal(3)),
-		sort: files_sort_validator,
-		filter: v.union(files_table_filter_validator, v.null()),
-		namePrefix: v.union(v.string(), v.null()),
-		segment: v.union(v.literal("value"), v.literal("missing")),
-		paginationOpts: paginationOptsValidator,
-	},
-	returns: v.object({
-		...paginationResultValidator(
-			v.object({
-				...tree_open_row_fields,
-				/**
-				 * The row's index key in the table order. Compare it with `files_sort_compare`.
-				 */
-				sortKey: files_sort_row_key_validator,
-			}),
-		).fields,
-		directoryView: files_index_directory_view_validator,
-	}),
-	handler: async (
-		ctx,
-		args,
-	): Promise<
-		PaginationResult<
-			Awaited<ReturnType<typeof files_tree_db_get_rows>>[number] & { locked: false; sortKey: files_sort_RowKey }
-		> & { directoryView: files_IndexDirectoryView }
-	> => {
-		// Saved rows only: UI lists never show drafts. Drafts show in the Pending tab and to the agent
-		// (files-explorer-tree skill, "Saved-only lists").
-
-		// Every refusal gives this one answer, like `list_tree_children`.
-		const refused = { page: [], isDone: true, continueCursor: "", directoryView: null };
-
-		const reader = await files_nodes_db_get_tree_reader(ctx, { membershipId: args.membershipId });
-		if (!reader) {
-			return refused;
-		}
-		const { membership } = reader;
-
-		if (
-			args.parentId === files_ROOT_ID
-				? !reader.hasWorkspaceRead
-				: !(await files_tree_db_get_readable_node(ctx, { reader, nodeId: args.parentId }))
-		) {
-			return refused;
-		}
-		const table = get_table_read_args(args);
-		const index =
-			table?.metadataField && table.filter?.kind === "text"
-				? await files_saved_index_db_get_directory(ctx.db, membership, args)
-				: null;
-		const saved = await files_saved_stream_db_create_directory(ctx.db, membership, {
-			...args,
-			pageView: index ? undefined : (args.pageView as files_DirectoryView | undefined),
-			paginationOpts: index ? { ...args.paginationOpts, cursor: null, endCursor: undefined } : args.paginationOpts,
-		});
-		const directoryView = index ? index.directoryView : saved.directoryView;
-		const empty = { ...refused, directoryView };
-		if (saved.empty) return empty;
-
-		if (!table || reader.isOwner || table.metadataField === null || table.filter?.kind !== "text") {
-			return empty;
-		}
-		const { sort, filter, namePrefix, metadataField } = table;
-
-		// The server builds the key from the caller only, never from the client.
-		const principalKey = (await files_tree_db_get_share_principal_keys(ctx, reader))[args.principalIndex];
-		if (!principalKey) {
-			return empty;
-		}
-
-		// Each share row reads its node, checks its access and reads its field doc.
-		const guard = await db_shrink_split_guard(ctx, TREE_SHARE_FILTER_PAGE_MAX_ITEMS);
-		const { tag } = saved;
-		const result = await ctx.db
-			.query("files_share_rows")
-			.withIndex("by_org_ws_principal_parent_kind_archive_sortName_name", (q) => {
-				const children = q
-					.eq("organizationId", membership.organizationId)
-					.eq("workspaceId", membership.workspaceId)
-					.eq("principalKey", principalKey)
-					.eq("moveView.cohortId", tag?.cohortId)
-					.eq("moveView.view", tag?.view)
-					.eq("parentId", args.parentId)
-					.eq("kind", args.kind)
-					.eq("archiveOperationId", null);
-				if (!namePrefix) return children;
-				const fromName = children.gte("sortName", namePrefix.start);
-				return namePrefix.end === null ? fromName : fromName.lt("sortName", namePrefix.end);
-			})
-			// "is" reads one value, so its order is the name order. The value orders put these rows last, by name.
-			.order(sort.field === "name" ? sort.direction : "asc")
-			.paginate({ ...args.paginationOpts, numItems: Math.min(args.paginationOpts.numItems, guard) });
-
-		if (files_tree_db_page_needs_split(result, guard)) {
-			return { ...files_tree_db_page_split_required(result), directoryView };
-		}
-
-		const rows = await db_get_share_tree_rows(ctx, { reader, shareRows: result.page, extendedRoots: false });
-		// Reads only restricted children the caller can open; role streams are capped by
-		// MAX_FILE_SHARES_PER_ROLE. The workspace stream has no such cap, but it holds only items that
-		// everyone can view, and only a caller with workspace read gets it, so the caller can open
-		// them. Approved exception: a row that does not match is left out after this read, so a page
-		// can be short.
-		const selected = await files_saved_index_db_get_view(ctx.db, reader.membership);
-		const fieldDocs = await Promise.all(
-			rows.map(async ({ shareRow }) => {
-				const node = await files_saved_placement_db_get_node(ctx.db, shareRow.nodeId);
-				return node
-					? files_saved_index_db_get_table_field(ctx, { fileNode: node, field: metadataField, selected })
-					: null;
-			}),
-		);
-		const start = filter.op === "present" ? null : files_sort_value_key(filter.value);
-		const end = filter.op === "starts_with" ? string_prefix_upper_bound(files_sort_text_key(filter.value)) : null;
-		// "is" compares the key with its type. A number or boolean key sorts before every text key, so
-		// it never passes the `starts with` bounds.
-		const matches = (sortValue: string | number | boolean | undefined) =>
-			sortValue !== undefined &&
-			(filter.op === "present" ||
-				(filter.op === "is"
-					? sortValue === start
-					: compareValues(sortValue, start!) >= 0 && (end === null || compareValues(sortValue, end) < 0)));
-		return {
-			...result,
-			directoryView,
-			page: rows.flatMap(({ shareRow, treeRow }, index) => {
-				const fieldDoc = fieldDocs[index];
-				if (fieldDoc?.sourceKind !== "committed" || !matches(fieldDoc.sortValue)) return [];
-				// The key comes from the share row, the index key of this page, so the merge sees what the
-				// index sorted.
-				const sortKey: files_sort_RowKey = {
-					parts: [sort.field === "name" ? [shareRow.sortName, shareRow.name] : null],
-					nameKey: [shareRow.sortName, shareRow.name],
-				};
-				return [{ ...treeRow, locked: false as const, sortKey }];
-			}),
-		};
-	},
-});
 
 /**
  * A node and the readable folders above it, for deep links, reveal, and the breadcrumb.
@@ -1790,7 +1639,7 @@ export const get_tree_ancestors = query({
 
 /**
  * The "Shared with you" group of the Files tree: every share of the caller, one page of one
- * principal (see `list_tree_children_shared`). The client merges the 3 principal streams and drops
+ * principal (see `files_tree_db_get_share_principal_keys`). The client merges the 3 principal streams and drops
  * a node it already has. A share is always readable, so no row is locked.
  *
  * Saved rows only. A share inside a folder the member can open shows here and in its folder. The
@@ -1853,7 +1702,7 @@ export const list_tree_shared_roots = query({
  * The area picker of the Trash view: every active restricted folder the caller can open, by
  * `treePath`. The open part of the workspace is the picker's first choice and has no row.
  *
- * One page of one principal, like `list_tree_children_shared`. Members read their share rows. The
+ * One page of one principal, like `list_tree_shared_roots`. Members read their share rows. The
  * owner can open every folder, so the owner reads all restricted folders on principal 0 and gets
  * empty pages for 1 to 3. The client merges the streams by `treePath` and drops a node it already
  * has. Saved rows only. A guest has no Trash view and gets nothing.

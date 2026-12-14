@@ -5,7 +5,11 @@ import type { ComponentProps, ReactElement, ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { getFunctionName } from "convex/server";
 import { toast } from "sonner";
-import { files_table_filter_matches, type files_table_Filter } from "../../../../shared/files-table.ts";
+import {
+	files_table_filter_matches,
+	files_table_metadata_field,
+	type files_table_Filter,
+} from "../../../../shared/files-table.ts";
 import {
 	files_sort_compare,
 	files_sort_key_of,
@@ -433,9 +437,6 @@ function test_folder_keys(fields: string[], args: unknown) {
 	const prefix = (args as { prefix: string }).prefix.toLowerCase();
 	return fields.filter((field) => field.toLowerCase().startsWith(prefix));
 }
-// Restricted children shared with this member, on their own share stream. A member reads it only for
-// a custom-field filter.
-let sharedRows: (typeof NODE)[];
 // Children this member cannot open. The restricted twin gives them as locked rows.
 let lockedRows: (typeof NODE)[];
 // What `has_drafts_in_folder` answers.
@@ -495,7 +496,6 @@ beforeEach(() => {
 		savedParentId: null,
 	};
 	pendingChildren = [];
-	sharedRows = [];
 	lockedRows = [];
 	hasDrafts = false;
 	workspacePermissions = "all";
@@ -602,29 +602,19 @@ beforeEach(() => {
 				return node.path;
 			case "files_folder_sorts:get_folder_sort":
 				return folderSort;
-			case "files_tree:list_tree_children_sorted":
-			case "files_tree:list_tree_children_shared": {
-				// Serve a whole segment at once. The hook's paging has its own tests. The tree rows are open,
-				// `lockedRows` come on the twin, and `sharedRows` come on the member's own share stream.
-				const { parentId, kind, segment, sort, filter, restricted, principalIndex, stream } = args as {
+			case "files_tree:list_tree_children_sorted": {
+				// Serve a whole segment at once. The hook's paging has its own tests.
+				const { parentId, kind, segment, sort, filter, restricted, stream } = args as {
 					parentId: string;
 					kind: string;
 					segment: string;
 					sort: files_sort_Sort;
 					filter: files_table_Filter | null;
-					restricted?: boolean;
-					principalIndex?: number;
+					restricted: boolean;
 					stream: "normal" | "cohort";
 				};
 				if (stream === "cohort") return [];
-				const source =
-					principalIndex === undefined
-						? restricted
-							? lockedRows
-							: (treeNodes ?? [])
-						: principalIndex === 0
-							? sharedRows
-							: [];
+				const source = restricted ? lockedRows : (treeNodes ?? []);
 				return segment === "missing"
 					? []
 					: source
@@ -827,20 +817,31 @@ describe("FileNodeView folder filter", () => {
 		}));
 		result = {};
 		rowsByScope = new Map();
-		sortedChildrenMock.mockImplementation((props) => ({
-			rows:
-				props.filter === null
-					? rows
-					: (rowsByScope.get(JSON.stringify([props.membershipId, props.folderId, props.sort, props.filter])) ?? []),
-			rowsSort: props.sort,
-			rowsFilter: props.filter,
-			rowsNamePrefix: props.namePrefix,
-			isBusy: false,
-			isDone: true,
-			restrictedNote: null,
-			loadMore: loadMorePendingMock,
-			...result,
-		}));
+		sortedChildrenMock.mockImplementation((props) => {
+			const list = {
+				rows:
+					props.filter === null
+						? rows
+						: (rowsByScope.get(JSON.stringify([props.membershipId, props.folderId, props.sort, props.filter])) ?? []),
+				rowsSort: props.sort,
+				rowsFilter: props.filter,
+				rowsNamePrefix: props.namePrefix,
+				isBusy: false,
+				isDone: true,
+				folders: null,
+				loadMore: loadMorePendingMock,
+				...result,
+			};
+			return {
+				...list,
+				fieldMode: files_table_metadata_field({ sort: props.sort?.[0] ?? null, filter: props.filter }) !== null,
+				isShowingHeldRows:
+					list.rows !== undefined &&
+					(JSON.stringify(list.rowsFilter) !== JSON.stringify(props.filter) ||
+						list.rowsNamePrefix !== props.namePrefix ||
+						JSON.stringify(list.rowsSort) !== JSON.stringify(props.sort)),
+			};
+		});
 	});
 
 	test("a filter token narrows the rows in its own order, and Clear brings the saved sort back", async () => {
@@ -1386,26 +1387,85 @@ describe("FileNodeView folder filter", () => {
 		expect(within(table).getAllByRole("link", { name: /^Open / })).toHaveLength(5);
 	});
 
-	test("a member's custom-field filter shows their shares, leaves out locked rows and says so, through the real hook", async () => {
-		sortedChildrenMock.mockReset();
-		isOwner = false;
-		sharedRows = [
-			{ ...NODE, _id: "a-shared.html", name: "a-shared.html", path: "/Docs/a-shared.html", parentId: node._id },
-		];
-		lockedRows = [
-			{ ...NODE, _id: "a-locked.html", name: "a-locked.html", path: "/Docs/a-locked.html", parentId: node._id },
-		];
+	test("files and folders page and collapse separately while the other list waits", async () => {
+		const loadFolders = vi.fn();
+		const files = rows.slice(0, 6);
+		const folders = files.map((row, i) => {
+			const name = `folder-${i}`;
+			const id = name as app_convex_Id<"files_nodes">;
+			return {
+				...row,
+				name,
+				kind: "folder" as const,
+				target: { ...row.target, id },
+				treeRow: { ...row.treeRow, _id: id, name, kind: "folder" as const },
+			};
+		});
+		result = {
+			rows: files,
+			isDone: false,
+			folders: {
+				rows: folders,
+				rowsSort: [{ field: "name", direction: "asc" }],
+				rowsFilter: null,
+				rowsNamePrefix: null,
+				isShowingHeldRows: true,
+				isBusy: true,
+				isDone: false,
+				loadMore: loadFolders,
+			},
+		};
 		renderFileView({ nodeId: node._id, filter: "metadata.status:Open" });
-		await screen.findByRole("link", { name: "Open file-1.html" });
-		expect(await screen.findByRole("link", { name: "Open a-shared.html" })).toBeTruthy();
-		expect(screen.queryByRole("link", { name: /^Open a-locked\.html/ })).toBeNull();
-		expect(screen.getByText("Locked items are not included when you filter by a custom field.")).toBeTruthy();
+		const table = await screen.findByRole("table", { name: "Folder contents" });
+		const expectRows = (fileCount: number, folderCount: number) => {
+			const visible = [...files.slice(0, fileCount), ...folders.slice(0, folderCount)];
+			expect(
+				within(table)
+					.getAllByRole("link", { name: /^Open / })
+					.map((link) => link.getAttribute("aria-label")),
+			).toEqual(visible.map((row) => `Open ${row.name}`));
+		};
+		const button = (name: string) => screen.getByRole("button", { name });
+		expectRows(5, 5);
+		expect(button("Show more folders")).toHaveProperty("disabled", true);
+		fireEvent.click(button("Show more files"));
+		expectRows(6, 5);
+		expect(loadMorePendingMock).not.toHaveBeenCalled();
+		fireEvent.click(button("Show more files"));
+		expect(loadMorePendingMock).toHaveBeenCalledTimes(1);
+		expect(loadFolders).not.toHaveBeenCalled();
 
-		// A name filter reads the twin, so the locked row shows and the note goes.
-		cleanup();
-		renderFileView({ nodeId: node._id, filter: "file.name:a*" });
-		expect(await screen.findByRole("link", { name: "Open a-locked.html, you don't have access" })).toBeTruthy();
-		expect(screen.queryByText(/^Locked items are not included/)).toBeNull();
+		result = {
+			...result,
+			isBusy: true,
+			rowsFilter: { kind: "text", field: "metadata.status", op: "is", value: "closed" },
+			folders: { ...result.folders!, isBusy: false, isShowingHeldRows: false },
+		};
+		pushQueryChanges();
+		expect(button("Show more files")).toHaveProperty("disabled", true);
+		fireEvent.click(button("Show more folders"));
+		expectRows(6, 6);
+		expect(loadFolders).not.toHaveBeenCalled();
+		fireEvent.click(button("Show more folders"));
+		expect(loadFolders).toHaveBeenCalledTimes(1);
+		expect(loadMorePendingMock).toHaveBeenCalledTimes(1);
+		fireEvent.click(button("Show fewer files"));
+		expectRows(5, 6);
+		fireEvent.click(button("Show fewer folders"));
+		expectRows(5, 5);
+	});
+
+	test("a field filter with no matching files still shows open and locked folders", async () => {
+		sortedChildrenMock.mockReset();
+		const folder = { ...node, _id: "reports", name: "Reports", path: "/Docs/Reports", parentId: node._id };
+		treeNodes = [...treeNodes!, folder];
+		lockedRows = [{ ...folder, _id: "archive", name: "Archive", path: "/Docs/Archive" }];
+		renderFileView({ nodeId: node._id, filter: "metadata.status:Closed" });
+		const table = await screen.findByRole("table", { name: "Folder contents" });
+		expect(within(table).getByText("No files match this filter")).toBeTruthy();
+		expect(within(table).getByRole("link", { name: "Open Reports" })).toBeTruthy();
+		expect(within(table).getByRole("link", { name: "Open Archive, you don't have access" })).toBeTruthy();
+		expect(screen.getByText("Folders are listed by name. Custom fields sort and filter files only.")).toBeTruthy();
 	});
 });
 

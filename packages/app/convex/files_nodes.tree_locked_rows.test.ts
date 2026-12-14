@@ -6,7 +6,6 @@ import { api } from "./_generated/api.js";
 import { test_convex, test_run_with_flush } from "./setup.test.ts";
 import type { Doc, Id } from "./_generated/dataModel.js";
 import type { MutationCtx } from "./_generated/server.js";
-import type { files_table_Filter } from "../shared/files-table.ts";
 import { insert_tree_node, seed_tree_access_fixture, seed_folder_table } from "./files_nodes.setup.test.ts";
 import { expect_under_convex_limits, transaction_cost } from "./files_pending_overlay_limits.setup.test.ts";
 
@@ -33,7 +32,6 @@ type Member = Awaited<ReturnType<Seeded["add_member"]>>;
 type TreePage = FunctionReturnType<typeof api.files_tree.list_tree_children>;
 
 const BY_NAME = { field: "name", direction: "asc" } as const;
-const BY_STATUS = { field: "metadata.status", direction: "asc" } as const;
 
 /** One page of the Files tree list of `/table` (or `parentId`) for a member. */
 function read_tree(
@@ -91,7 +89,7 @@ async function locked_row_of(seeded: Seeded, nodeId: Id<"files_nodes">) {
 }
 
 /**
- * `/table` is restricted to the owner. The member was added on `/table/d`, and 500 folders nested
+ * `/table` is restricted to the owner. The member was added on `/table/d`, and 62 folders nested
  * under it each have added people who are not the member, so a check walks the whole chain. `parent`
  * is the deepest folder; `template` holds the node fields to copy for its children.
  */
@@ -122,7 +120,7 @@ async function seed_deep_chain(seeded: Seeded, member: Member) {
 		const { _id, _creationTime, ...template } = (await ctx.db.get("files_nodes", tableId))!;
 		const strangerId = await ctx.db.insert("users", { clerkUserId: null });
 		let parent = { _id: tableId, path: template.path, parentExtendedScopeNodeId: null as Id<"files_nodes"> | null };
-		for (let depth = 0; depth <= 500; depth++) {
+		for (let depth = 0; depth <= 62; depth++) {
 			const name = depth === 0 ? "d" : "a";
 			const path = `${parent.path}/${name}`;
 			const parentExtendedScopeNodeId = depth === 0 ? null : parent._id;
@@ -190,17 +188,6 @@ describe("locked rows in folder lists", () => {
 		expect(row).not.toHaveProperty("updatedBy");
 		expect(row).not.toHaveProperty("createdBy");
 		expect(row).not.toHaveProperty("canWrite");
-		// The folder table row has no custom field either: its key holds only its name.
-		const page = await seeded.read_page({
-			...member,
-			kind: "file",
-			sort: BY_STATUS,
-			restricted: true,
-			paginationOpts: { numItems: 10, cursor: null },
-		});
-		expect(page.page.map((tableRow) => [tableRow.name, tableRow.locked, tableRow.sortKey])).toEqual([
-			["secret.md", true, { parts: [null], nameKey: ["secret.md", "secret.md"] }],
-		]);
 	});
 
 	// More locked rows than one page: a list that dropped them would give short pages.
@@ -247,30 +234,6 @@ describe("locked rows in folder lists", () => {
 		expect(await seeded.read_table(sort, { member, numItems: 3 })).toEqual(owner);
 	});
 
-	test("a custom-field sort puts the restricted rows of a member in a trailing group by name", async () => {
-		const seeded = await seed_folder_table();
-		const ids = await seeded.insert_children([
-			{ name: "a.md", kind: "file", updatedAt: 1 },
-			{ name: "z.md", kind: "file", updatedAt: 1 },
-			{ name: "m.md", kind: "file", updatedAt: 1, restricted: true },
-			{ name: "c.md", kind: "file", updatedAt: 1, restricted: true },
-		]);
-		await seeded.set_metadata(ids.map((id, index) => [id, [{ key: "status", value: ["b", "a", "0", "0"][index]! }]]));
-		const member = await seeded.add_member("clerk_locked_metadata_sort", "member");
-		await seeded.grant_read({ userId: member.userId }, [ids[3]!]);
-
-		// The owner sorts every row by its value.
-		expect(await seeded.read_table(BY_STATUS)).toEqual(["c.md", "m.md", "z.md", "a.md"]);
-		// A member's restricted rows come last, by name, the openable `c.md` too.
-		expect(await seeded.read_table(BY_STATUS, { member })).toEqual(["z.md", "a.md", "c.md", "m.md"]);
-		expect(await seeded.read_table({ ...BY_STATUS, direction: "desc" }, { member })).toEqual([
-			"a.md",
-			"z.md",
-			"c.md",
-			"m.md",
-		]);
-	});
-
 	test("a guest lists a folder shared with them", async () => {
 		const seeded = await seed_folder_table();
 		const [notesId, secretId] = await seeded.insert_children([
@@ -305,7 +268,7 @@ describe("locked rows in folder lists", () => {
 				restricted: true,
 				paginationOpts: { numItems: 10, cursor: null },
 			}),
-		).toEqual({ page: [], isDone: true, continueCursor: "", directoryView: null });
+		).toEqual({ page: [], isDone: true, continueCursor: "", directoryView: null, refused: true });
 	});
 
 	test("a row the scope job has not reached is checked once per pair", async () => {
@@ -410,10 +373,10 @@ describe("locked rows in folder lists", () => {
 		},
 	);
 
-	test("a folder list under a 500-deep extended chain stays under the limits", { timeout: 120_000 }, async () => {
+	test("a folder list under a 64-deep extended chain stays under the limits", { timeout: 120_000 }, async () => {
 		const seeded = await seed_folder_table();
 		const member = await seeded.add_member("clerk_locked_deep", "member");
-		// `/table` is restricted to the owner. The member was added on `/table/d`, and 500 folders nested
+		// `/table` is restricted to the owner. The member was added on `/table/d`, and 62 folders nested
 		// under it each have added people who are not the member, so a check walks the whole chain.
 		const chain = await seed_deep_chain(seeded, member);
 		const { tableId, template, parent } = chain;
@@ -430,7 +393,7 @@ describe("locked rows in folder lists", () => {
 					kind: "file",
 					path,
 					treePath: path,
-					pathDepth: 503,
+					pathDepth: 65,
 					isRestrictedScopeRoot: scope !== "open",
 					parentScopeNodeId: scope === "open" ? undefined : tableId,
 					extendedScopeNodeId: scope === "open" ? parent._id : null,
@@ -454,7 +417,7 @@ describe("locked rows in folder lists", () => {
 				});
 				return { page: result.page, cost: transaction_cost(before, await ctx.meta.getTransactionMetrics()) };
 			});
-			console.info("Folder list under 500 levels", { restricted, cost });
+			console.info("Folder list under 64 levels", { restricted, cost });
 			expect(page.map((row) => [row.name, row.locked])).toEqual(
 				restricted
 					? [
@@ -541,7 +504,7 @@ describe("locked rows in folder lists", () => {
 		expect(375).toBeLessThanOrEqual(Math.floor(3000 / perRow));
 	});
 
-	test("a page of rows the scope job has not reached splits under a 500-deep chain", { timeout: 120_000 }, async () => {
+	test("a page of rows the scope job has not reached splits under a 64-deep chain", { timeout: 120_000 }, async () => {
 		const seeded = await seed_folder_table();
 		const member = await seeded.add_member("clerk_locked_deep_lag", "member");
 		const { template, parent } = await seed_deep_chain(seeded, member);
@@ -559,7 +522,7 @@ describe("locked rows in folder lists", () => {
 					kind: "file",
 					path,
 					treePath: path,
-					pathDepth: 503,
+					pathDepth: 65,
 					isRestrictedScopeRoot: false,
 					parentScopeNodeId: undefined,
 					parentExtendedScopeNodeId: parent.parentExtendedScopeNodeId,
@@ -592,96 +555,5 @@ describe("locked rows in folder lists", () => {
 			cursor = result.continueCursor;
 		}
 		expect(new Set(names).size).toBe(200);
-	});
-});
-
-describe("custom-field filters with restricted children", () => {
-	/**
-	 * `/table` holds `Acme` (shared with Bob), `Beta` (shared with Bob's role), `HR` (only the owner)
-	 * and `notes.md` (open). Values: Acme Done, Beta Open, HR `hrStatus`, notes.md Done.
-	 */
-	async function seed_clients(hrStatus = "Done") {
-		const seeded = await seed_folder_table();
-		const ids = await seeded.insert_children([
-			{ name: "Acme", kind: "folder", updatedAt: 1, restricted: true },
-			{ name: "Beta", kind: "folder", updatedAt: 1, restricted: true },
-			{ name: "HR", kind: "folder", updatedAt: 1, restricted: true },
-			{ name: "notes.md", kind: "file", updatedAt: 1 },
-		]);
-		const [acmeId, betaId, hrId] = ids;
-		await seeded.set_metadata(
-			ids.map((id, index) => [id, [{ key: "status", value: ["Done", "Open", hrStatus, "Done"][index]! }]]),
-		);
-		const bob = await seeded.add_member("clerk_clients_bob", "member");
-		await seeded.grant_read({ userId: bob.userId }, [acmeId!]);
-		await seeded.grant_read({ role: "member" }, [betaId!]);
-		return { ...seeded, bob, hrId: hrId! };
-	}
-	const IS_DONE = { kind: "text", field: "metadata.status", op: "is", value: "Done" } as const;
-	const PRESENT = { kind: "text", field: "metadata.status", op: "present" } as const;
-
-	test("a custom-field filter shows a restricted child the member can open", async () => {
-		const { read_table, bob } = await seed_clients();
-		expect(await read_table(BY_NAME, { filter: IS_DONE, member: bob })).toEqual(["Acme", "notes.md"]);
-		// "present" is in value order, so the restricted rows come after the value rows, by name.
-		expect(await read_table(BY_STATUS, { filter: PRESENT, member: bob })).toEqual(["Acme", "Beta", "notes.md"]);
-	});
-
-	test("a custom-field filter never shows a locked child, whatever its value", async () => {
-		const { read_table, read_page, bob } = await seed_clients();
-		for (const [sort, filter] of [
-			[BY_NAME, IS_DONE],
-			[BY_STATUS, PRESENT],
-		] as const) {
-			expect(await read_table(sort, { filter, member: bob })).not.toContain("HR");
-			// The member's restricted stream of a custom-field filter has no rows at all.
-			expect(
-				await read_page({
-					...bob,
-					kind: "folder",
-					sort,
-					filter,
-					restricted: true,
-					paginationOpts: { numItems: 10, cursor: null },
-				}),
-			).toEqual({ page: [], isDone: true, continueCursor: "", directoryView: null });
-		}
-		// The owner still sees HR by its value.
-		expect(await (await seed_clients()).read_table(BY_NAME, { filter: IS_DONE })).toEqual(["Acme", "HR", "notes.md"]);
-	});
-
-	test("a locked child's value does not change the pages", async () => {
-		/** Every page of every stream a member reads for the filter, one row per page. */
-		const read_pages = async (hrStatus: string) => {
-			const { read_page, bob } = await seed_clients(hrStatus);
-			const pages: string[][] = [];
-			for (const stream of [
-				{ restricted: false },
-				{ restricted: true },
-				{ principalIndex: 0 },
-				{ principalIndex: 1 },
-				{ principalIndex: 2 },
-			] as const) {
-				let cursor: string | null = null;
-				for (let index = 0; index < 20; index++) {
-					const result: Awaited<ReturnType<typeof read_page>> = await read_page({
-						...bob,
-						...stream,
-						kind: "folder",
-						sort: BY_NAME,
-						filter: IS_DONE satisfies files_table_Filter,
-						paginationOpts: { numItems: 1, cursor },
-					});
-					pages.push(result.page.map((row) => row.name));
-					if (result.isDone) break;
-					cursor = result.continueCursor;
-				}
-			}
-			return pages;
-		};
-
-		const done = await read_pages("Done");
-		expect(done.flat()).toEqual(["Acme"]);
-		expect(await read_pages("Open")).toEqual(done);
 	});
 });

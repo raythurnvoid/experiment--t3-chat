@@ -23,7 +23,7 @@ import type { Id } from "./_generated/dataModel.js";
 import type { MutationCtx } from "./_generated/server.js";
 import type { files_metadata_Entry, files_metadata_SearchPlan } from "../shared/files-metadata.ts";
 import { files_sort_compare, files_sort_text_key, type files_sort_Clause } from "../shared/files-sort.ts";
-import type { files_table_Filter } from "../shared/files-table.ts";
+import { files_table_metadata_field, type files_table_Filter } from "../shared/files-table.ts";
 import type { files_IndexDirectoryView } from "../shared/files.ts";
 
 /**
@@ -335,17 +335,14 @@ export async function seed_folder_table(options: Parameters<typeof test_convex>[
 		filter?: files_table_Filter | null;
 		namePrefix?: string | null;
 		restricted?: boolean;
-		/**
-		 * Read this principal's share stream (`list_tree_children_shared`, custom-field filters only) instead.
-		 */
-		principalIndex?: 0 | 1 | 2 | 3;
 	};
 	type PageArgs = Stream & {
+		stream?: "normal" | "cohort";
 		pageView?: files_IndexDirectoryView;
 		paginationOpts: { numItems: number; cursor: string | null; endCursor?: string };
 	};
 	const page_query_args = (args: PageArgs) => ({
-		stream: "normal" as const,
+		stream: args.stream ?? "normal",
 		pageView: args.pageView ?? null,
 		membershipId: args.membershipId ?? db.membershipId,
 		parentId,
@@ -357,26 +354,8 @@ export async function seed_folder_table(options: Parameters<typeof test_convex>[
 		segment: args.segment ?? "value",
 		paginationOpts: args.paginationOpts,
 	});
-	const shared_query_args = (args: PageArgs, principalIndex: 0 | 1 | 2 | 3) => ({
-		stream: "normal" as const,
-		pageView: args.pageView ?? null,
-		membershipId: args.membershipId ?? db.membershipId,
-		parentId,
-		kind: args.kind,
-		principalIndex,
-		sort: [args.sort],
-		filter: args.filter ?? null,
-		namePrefix: args.namePrefix ?? null,
-		segment: args.segment ?? "value",
-		paginationOpts: args.paginationOpts,
-	});
 	const read_page = (args: PageArgs) =>
-		args.principalIndex === undefined
-			? (args.as ?? asOwner).query(api.files_tree.list_tree_children_sorted, page_query_args(args))
-			: (args.as ?? asOwner).query(
-					api.files_tree.list_tree_children_shared,
-					shared_query_args(args, args.principalIndex),
-				);
+		(args.as ?? asOwner).query(api.files_tree.list_tree_children_sorted, page_query_args(args));
 
 	/**
 	 * Read one page inside a transaction and return what it cost: index ranges (`databaseQueries`)
@@ -385,10 +364,7 @@ export async function seed_folder_table(options: Parameters<typeof test_convex>[
 	const read_page_cost = (args: PageArgs) =>
 		(args.as ?? asOwner).run(async (ctx) => {
 			const before = await ctx.meta.getTransactionMetrics();
-			const result =
-				args.principalIndex === undefined
-					? await ctx.runQuery(api.files_tree.list_tree_children_sorted, page_query_args(args))
-					: await ctx.runQuery(api.files_tree.list_tree_children_shared, shared_query_args(args, args.principalIndex));
+			const result = await ctx.runQuery(api.files_tree.list_tree_children_sorted, page_query_args(args));
 			const after = await ctx.meta.getTransactionMetrics();
 			return {
 				rows: result.page.length,
@@ -398,8 +374,7 @@ export async function seed_folder_table(options: Parameters<typeof test_convex>[
 		});
 
 	/**
-	 * Read one stream to its end. Every page but the last must be full, except the share streams of a
-	 * custom-field filter, which leave out rows that do not match. The rows must come in `sortKey` order.
+	 * Read one stream to its end. Check page sizes and sort order.
 	 */
 	const walk = async (args: Stream & { numItems: number }) => {
 		const pages: Page["page"][] = [];
@@ -409,9 +384,7 @@ export async function seed_folder_table(options: Parameters<typeof test_convex>[
 			const result: Page = await read_page({ ...args, pageView, paginationOpts: { numItems: args.numItems, cursor } });
 			pages.push(result.page);
 			if (result.isDone) {
-				const full =
-					args.principalIndex !== undefined || pages.slice(0, -1).every((page) => page.length === args.numItems);
-				expect(full).toBe(true);
+				expect(pages.slice(0, -1).every((page) => page.length === args.numItems)).toBe(true);
 				const rows = pages.flat();
 				expect(
 					rows.every(
@@ -429,10 +402,7 @@ export async function seed_folder_table(options: Parameters<typeof test_convex>[
 	};
 
 	/**
-	 * The names in display order, like the browser: folders, then files. In each kind the value
-	 * segment comes before the missing one, and each segment merges the open and the restricted
-	 * stream by `sortKey`. For a `member` with a custom-field filter it merges the open stream and
-	 * their 4 share streams instead, and keeps a node shared twice once.
+	 * Folders come first. In field mode they stay in name order and only files use the field.
 	 */
 	const read_table = async (
 		sort: files_sort_Clause,
@@ -444,35 +414,29 @@ export async function seed_folder_table(options: Parameters<typeof test_convex>[
 		} = {},
 	) => {
 		const { member, ...pageOptions } = options;
-		const streams: Array<Pick<Stream, "restricted" | "principalIndex">> =
-			member && options.filter?.kind === "text"
-				? [
-						{ restricted: false },
-						{ principalIndex: 0 },
-						{ principalIndex: 1 },
-						{ principalIndex: 2 },
-						{ principalIndex: 3 },
-					]
-				: [{ restricted: false }, { restricted: true }];
+		const fieldMode = files_table_metadata_field({ sort, filter: options.filter ?? null }) !== null;
 		const names: string[] = [];
 		for (const kind of ["folder", "file"] as const) {
+			const folderByName = fieldMode && kind === "folder";
+			const order = folderByName ? { field: "name", direction: "asc" as const } : sort;
 			for (const segment of ["value", "missing"] as const) {
-				const rows = new Map<Id<"files_nodes">, Page["page"][number]>();
-				for (const stream of streams) {
+				if (fieldMode && segment === "missing") continue;
+				const rows: Page["page"] = [];
+				for (const restricted of fieldMode && kind === "file" ? [false] : [false, true]) {
 					const pages = await walk({
-						...pageOptions,
-						...stream,
+						...(folderByName ? {} : pageOptions),
 						...member,
+						restricted,
 						kind,
-						sort,
+						sort: order,
 						segment,
 						numItems: options.numItems ?? 2,
 					});
-					for (const row of pages.flat()) rows.set(row._id, row);
+					rows.push(...pages.flat());
 				}
 				names.push(
-					...[...rows.values()]
-						.sort((a, b) => files_sort_compare({ a: a.sortKey, b: b.sortKey, sort: [sort] }))
+					...rows
+						.sort((a, b) => files_sort_compare({ a: a.sortKey, b: b.sortKey, sort: [order] }))
 						.map((row) => row.name),
 				);
 			}

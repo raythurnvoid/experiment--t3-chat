@@ -1,5 +1,5 @@
 import { R2 } from "@convex-dev/r2";
-import { getFunctionName } from "convex/server";
+import { getFunctionName, type FunctionReturnType } from "convex/server";
 import { importSPKI, jwtVerify } from "jose";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { Doc as YDoc, encodeStateAsUpdate } from "yjs";
@@ -14,6 +14,7 @@ import { r2 } from "./r2_client.ts";
 import { files_metadata_db_insert_committed, files_metadata_db_write_entries } from "./files_metadata_db.ts";
 import { grant_plugin_file_access } from "./plugins.setup.test.ts";
 import { public_api_files_query_http } from "./public_api_files_query.ts";
+import { quotas_db_ensure } from "./quotas.ts";
 import {
 	test_convex,
 	test_db_hold_move_slot,
@@ -24,7 +25,7 @@ import {
 	test_rename_node,
 	test_wake_move_cohort,
 	test_run_with_flush,
-	test_restrict_old_file,
+	test_create_saved_text_file,
 } from "./setup.test.ts";
 import { crypto_sha256_hex } from "../server/crypto-utils.ts";
 import { files_ROOT_ID, files_u8_to_array_buffer } from "../server/files.ts";
@@ -2974,7 +2975,6 @@ describe("files/query", () => {
 					workspaceId: fixture.membership.workspaceId,
 					subject: { kind: "plugin_pair", pairId: fixture.filePairId },
 					folderId,
-					kind: "file",
 					field: "metadata.status",
 					match: { kind: "eq", value: "open" },
 					order,
@@ -3041,57 +3041,79 @@ describe("files/query", () => {
 		});
 	});
 
-	test("a restricted child with a matching value never shows in a folder page", async () => {
+	test("a private folder lists its files, but granting one file alone does not open its parent", async () => {
+		vi.useFakeTimers();
 		const t = test_convex();
-		const fixture = await install_gallery_plugin(t);
-		const [, secretId] = await seed_query_files(t, fixture, [
-			{ path: "listings/a.md", metadata: [{ key: "status", value: "open" }] },
-			{ path: "listings/b-secret.md", metadata: [{ key: "status", value: "open" }] },
-			{ path: "listings/c.md", metadata: [{ key: "status", value: "open" }] },
+		const fixture = await install_gallery_plugin(t, { fileConsent: false });
+		const { membershipId, userId } = fixture.membership;
+		const [inside] = await seed_query_files(t, fixture, [
+			{ path: "private/inside.md", metadata: [{ key: "status", value: "open" }] },
 		]);
-		const restricted = await test_restrict_old_file(fixture.asOwner, {
-			membershipId: fixture.membership.membershipId,
-			nodeId: secretId!,
+		const privateId = await get_folder_id(t, fixture, "/private");
+		expect(
+			await fixture.asOwner.mutation(api.files_sharing.restrict_node, { membershipId, nodeId: privateId }),
+		).toEqual({
+			_yay: null,
 		});
-		expect(restricted._nay).toBeUndefined();
 		await test_finish_saved_scope_jobs(t);
-		await test_finish_file_index(t, secretId!);
-		// Give the plugin the restricted file too. plugins_manage is a token bucket with capacity 2, and
-		// the install spent one token.
-		await t.run((ctx) =>
-			ctx.runMutation(components.rate_limiter.lib.resetRateLimit, {
-				name: "plugins_manage",
-				key: fixture.membership.userId,
-			}),
-		);
-		await grant_plugin_file_access({
-			t,
-			userId: fixture.membership.userId,
-			membershipId: fixture.membership.membershipId,
-			installationId: fixture.installationId,
-			rootNodeId: secretId!,
+		await test_finish_file_index(t, inside!);
+		const path = "/notes/one.md";
+		const single = await test_create_saved_text_file(t, { membershipId, path, textContent: "One file" });
+		const saved = await fixture.asOwner.mutation(api.files_metadata.set_entries, {
+			membershipId,
+			fileNodeId: single,
+			metadataYaml: "status: open",
+		});
+		expect(saved._nay).toBeUndefined();
+		await test_finish_file_index(t, single);
+		const reader = await seed_reader_member(t, fixture);
+		const added = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
+			membershipId,
+			nodeId: single,
+			principal: { kind: "user", userId: reader.userId },
 			level: "read",
 		});
-		const session = await mint_session_token(fixture);
-
-		// The plugin can open the restricted file: a search finds it.
-		const search = await query_files(t, session.token, {
-			mode: "search",
-			path: "/listings",
-			field: "metadata.status",
-			match: { eq: "open" },
+		expect(added._nay).toBeUndefined();
+		for (const rootNodeId of [privateId, single]) {
+			await t.run((ctx) =>
+				ctx.runMutation(components.rate_limiter.lib.resetRateLimit, { name: "plugins_manage", key: userId }),
+			);
+			await grant_plugin_file_access({
+				t,
+				userId,
+				membershipId,
+				installationId: fixture.installationId,
+				rootNodeId,
+				level: "read",
+			});
+		}
+		const { token } = await mint_session_token(fixture);
+		const query = { field: "metadata.status", match: { eq: "open" } };
+		const page = await query_files(t, token, { ...query, mode: "folder", path: "/private" });
+		expect(page.status, JSON.stringify(page.body)).toBe(200);
+		expect(page.body.items.map((item) => item.path)).toEqual(["/private/inside.md"]);
+		const direct = await t.fetch("/api/v1/files/read", {
+			method: "POST",
+			headers: auth_headers(token),
+			body: JSON.stringify({ path }),
 		});
+		expect(direct.status).toBe(200);
+		expect(await direct.text()).toContain("One file");
+		for (const parent of ["/notes", "/"]) {
+			for (const mode of ["folder", "search"]) {
+				const denied = await query_files(t, token, { ...query, mode, path: parent });
+				expect(denied.status, JSON.stringify(denied.body)).toBe(403);
+				expect(denied.body.errorCode).toBe("permission_denied");
+			}
+		}
+		const session = await t.withIdentity(user_identity(reader.userId)).action(api.plugins_ui.mint_page_session, {
+			membershipId: reader.membershipId,
+			pluginName: "gallery",
+		});
+		if (session._nay) throw new Error(session._nay.message);
+		const search = await query_files(t, session._yay.token, { ...query, mode: "search", path: "/notes" });
 		expect(search.status, JSON.stringify(search.body)).toBe(200);
-		expect(search.body.items.map((item) => item.path)).toContain("/listings/b-secret.md");
-
-		// Folder mode still leaves it out on purpose. It reads only the area of the folder itself, so a
-		// page never depends on a row of another area.
-		const body = { mode: "folder", path: "/listings", field: "metadata.status", match: { eq: "open" }, limit: 1 };
-		const first = await query_files(t, session.token, body);
-		expect(first.status, JSON.stringify(first.body)).toBe(200);
-		expect(first.body.items.map((item) => item.path)).toEqual(["/listings/a.md"]);
-		const second = await query_files(t, session.token, { ...body, cursor: first.body.cursor });
-		expect(second.body.items.map((item) => item.path)).toEqual(["/listings/c.md"]);
+		expect(search.body.items.map((item) => item.path)).toEqual([path]);
 	});
 
 	test("folder mode merges the normal and the Move docs, and returns each file once", async () => {
@@ -3893,7 +3915,7 @@ describe("files/query folder mode during index runs and Moves", () => {
 			]);
 			const boxId = await get_folder_id(t, fixture, "/listings/box");
 			const destId = await get_folder_id(t, fixture, "/dest");
-			// The moved folder has the field too, so the walks of both parents list it on one side.
+			// Even a matching folder must stay out of both parents' file lists.
 			await test_run_with_flush(t, async (ctx) =>
 				files_metadata_db_write_entries(ctx, {
 					fileNode: (await ctx.db.get("files_nodes", boxId))!,
@@ -3966,19 +3988,14 @@ describe("files/query folder mode during index runs and Moves", () => {
 					}
 				}
 
-				// Between two steps: the folder is at exactly one of its two paths, and each parent lists it only
-				// on its selected side.
+				// The folder has one path. Each parent lists only its own files.
 				const before = await walk_folder(t, session.token, { ...query("/listings/box"), limit: 20 }, null);
 				const after = await walk_folder(t, session.token, { ...query("/dest/box"), limit: 20 }, null);
 				expect([before === null, after === null].filter(Boolean).length, "the folder is at one path").toBe(1);
 				const at = before ? "/listings/box" : "/dest/box";
 				expect(before ?? after).toEqual(children(at));
-				expect(await walk_folder(t, session.token, { ...query("/listings"), kind: "folder" }, null)).toEqual(
-					at === "/listings/box" ? ["/listings/box"] : [],
-				);
-				expect(await walk_folder(t, session.token, { ...query("/dest"), kind: "folder" }, null)).toEqual(
-					at === "/dest/box" ? ["/dest/box"] : [],
-				);
+				expect(await walk_folder(t, session.token, query("/listings"), null)).toEqual(["/listings/z.md"]);
+				expect(await walk_folder(t, session.token, query("/dest"), null)).toEqual(["/dest/y.md"]);
 
 				// One more Move step inside a round of each page. A walk that finds the folder gone starts at its
 				// new path.
@@ -4199,7 +4216,6 @@ describe("files/query folder mode during index runs and Moves", () => {
 					workspaceId: fixture.membership.workspaceId,
 					subject: { kind: "plugin_pair", pairId: fixture.filePairId },
 					folderId: folderIds[path],
-					kind: "file",
 					field: "metadata.status",
 					match: null,
 					order: "asc",
@@ -4363,6 +4379,88 @@ describe("files/query final check", () => {
 		if (key._nay) throw new Error(key._nay.message);
 		return key._yay.credential;
 	}
+
+	test("owner, member, service and plugin pages match the table before and after a file grant", async () => {
+		const t = test_convex();
+		const fixture = await install_gallery_plugin(t);
+		const ids = await seed_query_files(
+			t,
+			fixture,
+			[3, 1, 4, 2, 1].map((value, i) => ({
+				path: `listings/${i}.md`,
+				metadata: [{ key: "status", value }],
+			})),
+		);
+		const parentId = await get_folder_id(t, fixture, "/listings");
+		const member = await seed_reader_member(t, fixture);
+		await t.run((ctx) =>
+			quotas_db_ensure(ctx, {
+				...fixture.membership,
+				userId: member.userId,
+				quotaName: "active_api_credentials",
+				now: Date.now(),
+			}),
+		);
+		const key = await t.withIdentity(user_identity(member.userId)).mutation(api.public_api.api_credential_create, {
+			membershipId: member.membershipId,
+			serviceAccountId: null,
+			name: "Member query",
+			scopes: ["files:read", "files:list"],
+		});
+		if (key._nay) throw new Error(key._nay.message);
+		const tokens = [
+			key._yay.credential,
+			await create_query_key(t, fixture, "personal key"),
+			await create_query_key(t, fixture, "service key"),
+			(await mint_session_token(fixture)).token,
+		];
+		const field = "metadata.status";
+		const check = async () => {
+			const table: string[] = [];
+			let cursor: string | null = null;
+			do {
+				const result: FunctionReturnType<typeof api.files_tree.list_tree_children_sorted> = await fixture.asOwner.query(
+					api.files_tree.list_tree_children_sorted,
+					{
+						membershipId: fixture.membership.membershipId,
+						parentId,
+						stream: "normal",
+						pageView: null,
+						kind: "file",
+						restricted: false,
+						sort: [{ field, direction: "asc" }],
+						filter: null,
+						namePrefix: null,
+						segment: "value",
+						paginationOpts: { cursor, numItems: 3 },
+					},
+				);
+				table.push(...result.page.map((row) => row.path));
+				cursor = result.isDone ? null : result.continueCursor;
+			} while (cursor !== null);
+			expect(table).toEqual([1, 4, 3, 0, 2].map((i) => `/listings/${i}.md`));
+			for (const token of tokens) {
+				const paths: string[] = [];
+				do {
+					const page = await query_files(t, token, { mode: "folder", path: "/listings", field, limit: 2, cursor });
+					expect(page.status, JSON.stringify(page.body)).toBe(200);
+					paths.push(...page.body.items.map((item) => item.path));
+					cursor = page.body.cursor;
+				} while (cursor !== null);
+				expect(paths).toEqual(table);
+			}
+		};
+		await check();
+		const added = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
+			membershipId: fixture.membership.membershipId,
+			nodeId: ids[3]!,
+			principal: { kind: "user", userId: member.userId },
+			level: "read",
+		});
+		expect(added._nay).toBeUndefined();
+		await test_finish_saved_scope_jobs(t);
+		await check();
+	});
 
 	test.each(["plugin page", "personal key", "service key"] as const)(
 		"an item archived after its details were read is left out, and the cursor goes on (%s)",

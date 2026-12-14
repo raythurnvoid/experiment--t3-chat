@@ -9,7 +9,7 @@ import {
 	type files_sort_Sort,
 } from "../../shared/files-sort.ts";
 import type { files_table_Filter } from "../../shared/files-table.ts";
-import type { files_DirectoryView } from "../../shared/files.ts";
+import type { files_DirectoryView, files_IndexDirectoryView } from "../../shared/files.ts";
 import { useFilesSearchSaved, useFilesSortedChildren } from "./files-search-hooks.ts";
 
 type SortedPage = FunctionReturnType<typeof app_convex_api.files_tree.list_tree_children_sorted>;
@@ -39,8 +39,9 @@ const { paginatedArgsSeen, sorted, saved } = vi.hoisted(() => ({
 		loadingKeys: new Set<string>(),
 		pages: new Map<string, SortedRow[][]>(),
 		splitting: new Set<string>(),
+		refused: new Set<string>(),
 		loadMoreCalls: new Map<string, number>(),
-		directoryViews: new Map<string, files_DirectoryView>(),
+		directoryViews: new Map<string, files_IndexDirectoryView>(),
 		revision: 0,
 		listeners: new Set<() => void>(),
 	},
@@ -55,16 +56,13 @@ const { paginatedArgsSeen, sorted, saved } = vi.hoisted(() => ({
 	},
 }));
 
-// The args of a `list_tree_children_sorted` stream (`restricted`) or of a `list_tree_children_shared`
-// stream (`principalIndex`).
 type SortedArgs = {
 	stream: "normal" | "cohort";
 	membershipId: app_convex_Id<"organizations_workspaces_users">;
 	parentId: app_convex_Id<"files_nodes"> | "root";
 	kind: "file" | "folder";
 	segment: "value" | "missing";
-	restricted?: boolean;
-	principalIndex?: 0 | 1 | 2 | 3;
+	restricted: boolean;
 	sort: files_sort_Sort;
 	filter: files_table_Filter | null;
 	namePrefix: string | null;
@@ -76,8 +74,7 @@ const sorted_key = (args: SortedArgs, directoryView: files_DirectoryView = null)
 		args.parentId,
 		args.kind,
 		args.segment,
-		args.restricted ?? null,
-		args.principalIndex ?? null,
+		args.restricted,
 		args.sort,
 		args.filter,
 		args.namePrefix,
@@ -90,8 +87,7 @@ const sorted_fixture_key = (args: {
 	field: string;
 	direction: "asc" | "desc";
 	restricted?: boolean;
-	principalIndex?: 0 | 1 | 2 | 3;
-	folderId?: typeof FOLDER_ID;
+	folderId?: typeof FOLDER_ID | "root";
 	filter?: files_table_Filter | null;
 	namePrefix?: string | null;
 	stream?: "normal" | "cohort";
@@ -103,7 +99,6 @@ const sorted_fixture_key = (args: {
 		kind,
 		segment,
 		restricted = false,
-		principalIndex,
 		folderId = FOLDER_ID,
 		filter = null,
 		namePrefix = null,
@@ -117,7 +112,7 @@ const sorted_fixture_key = (args: {
 			parentId: folderId,
 			kind,
 			segment,
-			...(principalIndex === undefined ? { restricted } : { principalIndex }),
+			restricted,
 			sort: [{ field, direction }],
 			filter,
 			namePrefix,
@@ -192,6 +187,9 @@ vi.mock("convex/react", async (importOriginal) => {
 						saved.answers.get(JSON.stringify(savedArgs.clause)) ?? { results: [], status: "Exhausted" }),
 					loadMore: () => {},
 				};
+			}
+			if (sorted.refused.has(key)) {
+				return { results: [], status: "LoadingFirstPage", directoryView: undefined, refused: true, loadMore: () => {} };
 			}
 			const numItems = loaded.key === key ? loaded.numItems : options.initialNumItems;
 			const pageCount = loaded.key === key ? loaded.pageCount : 1;
@@ -292,6 +290,7 @@ beforeEach(() => {
 	sorted.splitting.clear();
 	sorted.loadMoreCalls.clear();
 	sorted.directoryViews.clear();
+	sorted.refused.clear();
 	saved.argsSeen.length = 0;
 	saved.metadataArgsSeen.length = 0;
 	saved.metadataFails = null;
@@ -312,7 +311,6 @@ describe("useFilesSortedChildren", () => {
 					sort: props.sort,
 					filter: null,
 					namePrefix: null,
-					isOwner: null,
 				}),
 			{ initialProps: { sort } },
 		);
@@ -328,7 +326,7 @@ describe("useFilesSortedChildren", () => {
 				sort: files_sort_Sort;
 				filter: files_table_Filter | null;
 				namePrefix: string | null;
-			}) => useFilesSortedChildren({ ...props, isOwner: null }),
+			}) => useFilesSortedChildren(props),
 			{
 				initialProps: {
 					membershipId: MEMBERSHIP_ID,
@@ -374,12 +372,17 @@ describe("useFilesSortedChildren", () => {
 			result.current.rows?.map((row) => row.name),
 			"different directory views never form one table",
 		).toEqual(["a.md", "b.md"]);
-		expect(result.current.isBusy).toBe(true);
-		act(() => {
-			sorted.directoryViews.clear();
-			notify_sorted();
-		});
+		expect(result.current).toMatchObject({ isBusy: true, isDone: false });
+
+		// Both open file streams agree, but the other pairs are already on the next view.
+		sorted.directoryViews.set(sorted_fixture_key({ ...fixture, directoryView: after }), before);
+		act(notify_sorted);
+		expect(result.current.rows?.map((row) => row.name)).toEqual(["a.md", "b.md"]);
+		expect(result.current).toMatchObject({ isBusy: true, isDone: false });
+		sorted.directoryViews.clear();
+		act(notify_sorted);
 		expect(result.current.rows?.map((row) => row.name)).toEqual(["b.md", "c.md"]);
+		expect(result.current).toMatchObject({ isBusy: false, isDone: true });
 	});
 
 	test.each(["before", "after", "idle"] as const)("keeps Show more rows while a Move %s view refills", (view) => {
@@ -445,7 +448,7 @@ describe("useFilesSortedChildren", () => {
 		// A locked row has no "Updated by".
 		expect(result.current.rows?.find((row) => row.name === "zz.md")).toBeUndefined();
 		expect(result.current.rows?.find((row) => row.name === "file-005b.md")).toMatchObject({ updatedBy: null });
-		expect(result.current).toMatchObject({ isBusy: false, isDone: false, restrictedNote: null });
+		expect(result.current).toMatchObject({ isBusy: false, isDone: false, fieldMode: false, folders: null });
 
 		act(() => result.current.loadMore());
 		expect(result.current.rows?.map((row) => row.name)).toEqual([
@@ -477,7 +480,6 @@ describe("useFilesSortedChildren", () => {
 				sort: NAME_ASC,
 				filter: null,
 				namePrefix: null,
-				isOwner: null,
 			});
 			if (children.rows) shown.push(children.rows.map((row) => row.name));
 			return children;
@@ -519,7 +521,6 @@ describe("useFilesSortedChildren", () => {
 				sort,
 				filter: null,
 				namePrefix: null,
-				isOwner: null,
 			});
 			if (children.rows) shown.push(children.rows.map((row) => row.name));
 			return children;
@@ -532,41 +533,6 @@ describe("useFilesSortedChildren", () => {
 		expect(result.current.rows?.map((row) => row.name)).toEqual(all);
 		expect(result.current.isDone).toBe(true);
 		for (const names of shown) expect(names).toEqual(all.slice(0, names.length));
-	});
-
-	test("merges a member's locked rows by page and reads no share stream outside a custom-field filter", () => {
-		const open = file_names(150, "b");
-		const shared = [...file_names(75, "a"), ...file_names(75, "c")];
-		sorted.rows.set(
-			sorted_fixture_key({ kind: "file", segment: "value", field: "name", direction: "asc" }),
-			open.map((name) => saved_row({ kind: "file", name })),
-		);
-		sorted.rows.set(
-			sorted_fixture_key({ kind: "file", segment: "value", field: "name", direction: "asc", restricted: true }),
-			shared.map((name) => locked_row({ kind: "file", name })),
-		);
-		const all = [...open, ...shared].sort();
-		const shown: string[][] = [];
-		const { result } = renderHook(() => {
-			const children = useFilesSortedChildren({
-				membershipId: MEMBERSHIP_ID,
-				folderId: FOLDER_ID,
-				sort: NAME_ASC,
-				filter: null,
-				namePrefix: null,
-				isOwner: null,
-			});
-			if (children.rows) shown.push(children.rows.map((row) => row.name));
-			return children;
-		});
-
-		// The first pages end at b-099 and at c-024. The rows past b-099 must wait for the next open page.
-		expect(result.current.rows?.map((row) => row.name)).toEqual(all.slice(0, 175));
-		act(() => result.current.loadMore());
-		expect(result.current.rows?.map((row) => row.name)).toEqual(all);
-		expect(result.current.isDone).toBe(true);
-		for (const names of shown) expect(names).toEqual(all.slice(0, names.length));
-		expect(paginatedArgsSeen.some((args) => args.principalIndex !== undefined)).toBe(false);
 	});
 
 	test("reads the locked rows in the missing segment of an extension sort", () => {
@@ -607,35 +573,6 @@ describe("useFilesSortedChildren", () => {
 		expect(result.current.isDone).toBe(true);
 	});
 
-	test("reads the twin for the owner and a member, and no share stream outside a custom-field filter", () => {
-		const fixture = (args: { restricted?: boolean; principalIndex?: 0 }) =>
-			sorted_fixture_key({ kind: "file", segment: "value", field: "name", direction: "asc", ...args });
-		sorted.rows.set(fixture({}), [saved_row({ kind: "file", name: "b.md" })]);
-		sorted.rows.set(fixture({ restricted: true }), [saved_row({ kind: "file", name: "a.md" })]);
-		sorted.rows.set(fixture({ principalIndex: 0 }), [saved_row({ kind: "file", name: "c.md" })]);
-		const render_as = (isOwner: boolean) =>
-			renderHook(() =>
-				useFilesSortedChildren({
-					membershipId: MEMBERSHIP_ID,
-					folderId: FOLDER_ID,
-					sort: NAME_ASC,
-					filter: null,
-					namePrefix: null,
-					isOwner,
-				}),
-			);
-
-		for (const isOwner of [true, false]) {
-			paginatedArgsSeen.length = 0;
-			const view = render_as(isOwner);
-			expect(view.result.current.rows?.map((row) => row.name)).toEqual(["a.md", "b.md"]);
-			expect(view.result.current.isDone).toBe(true);
-			expect(paginatedArgsSeen.some((args) => args.restricted === true)).toBe(true);
-			expect(paginatedArgsSeen.some((args) => args.principalIndex !== undefined)).toBe(false);
-			cleanup();
-		}
-	});
-
 	test("keeps loading a stream whose pages are empty but not done, and still fills the page", () => {
 		// The restricted stream's first two pages are empty, like pages left empty by access checks. Its
 		// rows sort first, so no open row may show before them.
@@ -656,7 +593,7 @@ describe("useFilesSortedChildren", () => {
 		const { result } = render_sorted(NAME_ASC);
 
 		expect(result.current.rows?.map((row) => row.name)).toEqual([...restricted, ...open.slice(0, 100)]);
-		expect(result.current.isBusy).toBe(false);
+		expect(result.current).toMatchObject({ isBusy: false, isDone: false });
 		// One call per empty page, and no more.
 		expect(sorted.loadMoreCalls.get(restrictedKey)).toBe(2);
 	});
@@ -674,7 +611,7 @@ describe("useFilesSortedChildren", () => {
 
 		// The first 60 rows are fewer than a page, so the hook asks for the next page once and waits.
 		expect(result.current.rows?.map((row) => row.name)).toEqual(names.slice(0, 60));
-		expect(result.current.isBusy).toBe(true);
+		expect(result.current).toMatchObject({ isBusy: true, isDone: false });
 		expect(sorted.loadMoreCalls.get(fileKey)).toBe(1);
 
 		act(() => {
@@ -703,20 +640,28 @@ describe("useFilesSortedChildren", () => {
 	});
 
 	test("keeps folders A to Z when sorting by size, because folders have no size", () => {
-		sorted.rows.set(sorted_fixture_key({ kind: "folder", segment: "value", field: "size", direction: "desc" }), [
-			saved_row({ kind: "folder", name: "a", part: null }),
-			saved_row({ kind: "folder", name: "c", part: null }),
+		sorted.pages.set(sorted_fixture_key({ kind: "folder", segment: "value", field: "size", direction: "desc" }), [
+			[saved_row({ kind: "folder", name: "a", part: null })],
+			[saved_row({ kind: "folder", name: "c", part: null })],
 		]);
-		sorted.rows.set(sorted_fixture_key({ kind: "file", segment: "value", field: "size", direction: "desc" }), [
-			saved_row({ kind: "file", name: "big.md", part: [9, "big.md"] }),
-		]);
+		const files = file_names(101);
+		sorted.rows.set(
+			sorted_fixture_key({ kind: "file", segment: "value", field: "size", direction: "desc" }),
+			files.map((name, i) => saved_row({ kind: "file", name, part: [101 - i, name] })),
+		);
 		sorted.rows.set(
 			sorted_fixture_key({ kind: "folder", segment: "value", field: "size", direction: "desc", restricted: true }),
 			[locked_row({ kind: "folder", name: "b", part: null })],
 		);
 		const { result } = render_sorted([{ field: "size", direction: "desc" }]);
 
-		expect(result.current.rows?.map((row) => row.name)).toEqual(["a", "b", "c", "big.md"]);
+		// The missing segment has not started yet. Its absent reply must not block these pages.
+		expect(paginatedArgsSeen.some((args) => args.segment === "missing")).toBe(false);
+		expect(result.current.rows?.map((row) => row.name)).toEqual(["a", "b", "c", ...files.slice(0, 100)]);
+		expect(result.current).toMatchObject({ isBusy: false, isDone: false });
+		act(() => result.current.loadMore());
+		expect(result.current.rows?.map((row) => row.name)).toEqual(["a", "b", "c", ...files]);
+		expect(result.current).toMatchObject({ isBusy: false, isDone: true });
 	});
 
 	test("keeps the last rows while a new sort loads", () => {
@@ -756,24 +701,34 @@ describe("useFilesSortedChildren", () => {
 		expect(result.current.rowsSort).toEqual([{ field: "updated", direction: "desc" }]);
 	});
 
-	test("Show more loads only a segment that is shown", () => {
-		sorted.rows.set(
-			sorted_fixture_key({ kind: "file", segment: "value", field: "extension", direction: "asc" }),
-			file_names(150).map((name) => saved_row({ kind: "file", name, part: ["md", name] })),
-		);
-		// No folder has a file.extension, so the folders' missing rows start at once. Keep that page loading.
-		sorted.loadingKeys.add(
-			sorted_fixture_key({ kind: "folder", segment: "missing", field: "extension", direction: "asc" }),
-		);
-		const { result, rerender } = render_sorted([{ field: "extension", direction: "asc" }]);
-		expect(result.current.isBusy).toBe(true);
-
+	test("Show more adds a page to the wanted count during a refill", () => {
+		const fixture = { kind: "file", segment: "value", field: "name", direction: "asc" } as const;
+		const rows = file_names(450).map((name) => saved_row({ kind: "file", name }));
+		sorted.rows.set(sorted_fixture_key(fixture), rows);
+		const { result } = render_sorted(NAME_ASC);
 		act(() => result.current.loadMore());
-		sorted.loadingKeys.clear();
+		act(() => result.current.loadMore());
+		expect(result.current.rows).toHaveLength(300);
+
+		const directoryView = { cohortId: "move" as app_convex_Id<"files_move_cohorts">, view: "before" } as const;
+		sorted.view = { ...directoryView, generation: "move:before", searchGeneration: 1 };
+		const key = sorted_fixture_key({ ...fixture, directoryView });
+		sorted.pages.set(key, [
+			rows.slice(0, 100),
+			rows.slice(100, 200),
+			rows.slice(200, 300),
+			rows.slice(300, 400),
+			rows.slice(400),
+		]);
+		sorted.splitting.add(key);
 		act(notify_sorted);
-		rerender({ sort: [{ field: "extension", direction: "asc" }] });
-		expect(result.current.rows?.map((row) => row.name)).toEqual(file_names(100));
-		expect(result.current.isDone).toBe(false);
+		expect(result.current.isBusy).toBe(true);
+		expect(result.current.rows).toHaveLength(300);
+		act(() => result.current.loadMore());
+		sorted.splitting.clear();
+		act(notify_sorted);
+		expect(result.current.rows?.map((row) => row.name)).toEqual(file_names(400));
+		expect(result.current).toMatchObject({ isBusy: false, isDone: false });
 	});
 
 	test("waits for a sort before it loads anything", () => {
@@ -782,63 +737,159 @@ describe("useFilesSortedChildren", () => {
 		expect(result.current).toMatchObject({ rows: undefined, isBusy: true, isDone: false });
 	});
 
-	test("a custom-field sort puts a member's locked rows last, by name, and says so", () => {
-		const sort: files_sort_Sort = [{ field: "metadata.status", direction: "asc" }];
-		const fixture = (restricted: boolean) =>
-			sorted_fixture_key({ kind: "file", segment: "value", field: "metadata.status", direction: "asc", restricted });
-		sorted.rows.set(fixture(false), [
-			saved_row({ kind: "file", name: "b.md", part: ["done", "b.md"] }),
-			saved_row({ kind: "file", name: "z.md", part: ["open", "z.md"] }),
-		]);
-		// The server gives a member's restricted rows no value: the client never reads their custom fields.
-		sorted.rows.set(fixture(true), [
-			locked_row({ kind: "file", name: "a.md", part: null }),
-			locked_row({ kind: "file", name: "c.md", part: null }),
-		]);
-		const { result } = render_sorted(sort);
-
-		expect(result.current.rows?.map((row) => row.name)).toEqual(["b.md", "z.md", "a.md", "c.md"]);
-		expect(result.current).toMatchObject({ isDone: true, restrictedNote: "sort" });
-		expect(paginatedArgsSeen.some((args) => args.segment === "missing")).toBe(false);
-		expect(paginatedArgsSeen.some((args) => args.principalIndex !== undefined)).toBe(false);
-	});
-
-	test("a custom-field sort with no locked row and a built-in sort say nothing", () => {
-		sorted.rows.set(
-			sorted_fixture_key({ kind: "file", segment: "value", field: "metadata.status", direction: "asc" }),
-			[saved_row({ kind: "file", name: "a.md", part: ["open", "a.md"] })],
-		);
-		const metadata = render_sorted([{ field: "metadata.status", direction: "asc" }]);
-		expect(metadata.result.current.restrictedNote).toBeNull();
-		cleanup();
-
-		sorted.rows.set(
-			sorted_fixture_key({ kind: "file", segment: "value", field: "name", direction: "asc", restricted: true }),
-			[locked_row({ kind: "file", name: "a.md" })],
-		);
-		const byName = render_sorted(NAME_ASC);
-		expect(byName.result.current.restrictedNote).toBeNull();
-	});
-
-	test("a member's custom-field filter reads the share streams but no twin, and says locked items are left out", () => {
+	test("a field filter reads both folders by name and only matching files by field", () => {
 		const filter: files_table_Filter = { kind: "text", field: "metadata.status", op: "is", value: "open" };
-		const { result } = renderHook(() =>
-			useFilesSortedChildren({
-				membershipId: MEMBERSHIP_ID,
-				folderId: FOLDER_ID,
-				sort: NAME_ASC,
-				filter,
-				namePrefix: null,
-				isOwner: false,
-			}),
-		);
+		const fixture = { segment: "value", field: "name", direction: "asc" } as const;
+		const byField = { ...fixture, filter, namePrefix: "re" };
+		const byName = { ...fixture, filter: { ...NAME_FILTER, value: "re" } };
+		const match = saved_row({ kind: "folder", name: "reports" });
+		// The old field request would miss the folder without the field.
+		sorted.rows.set(sorted_fixture_key({ ...byField, kind: "folder" }), [match]);
+		sorted.rows.set(sorted_fixture_key({ ...byName, kind: "folder" }), [
+			saved_row({ kind: "folder", name: "receipts" }),
+			match,
+		]);
+		const file = { ...byField, kind: "file" } as const;
+		sorted.rows.set(sorted_fixture_key(file), [saved_row({ kind: "file", name: "readme.md" })]);
+		const { result } = render_filtered(NAME_ASC, filter, "re");
 
-		expect(result.current).toMatchObject({ isDone: true, restrictedNote: "filter" });
-		expect(paginatedArgsSeen.some((args) => args.restricted === true)).toBe(false);
-		expect(
-			new Set(paginatedArgsSeen.map((args) => args.principalIndex).filter((index) => index !== undefined)),
-		).toEqual(new Set([0, 1, 2, 3]));
+		expect(result.current.fieldMode).toBe(true);
+		expect(result.current.rows?.map((row) => row.name)).toEqual(["readme.md"]);
+		expect(result.current.folders?.rows?.map((row) => row.name)).toEqual(["receipts", "reports"]);
+		const expected = (["normal", "cohort"] as const).flatMap((stream) => [
+			sorted_fixture_key({ ...file, stream }),
+			sorted_fixture_key({ ...byName, kind: "folder", stream }),
+			sorted_fixture_key({ ...byName, kind: "folder", stream, restricted: true }),
+		]);
+		expect(new Set(paginatedArgsSeen.map((args) => sorted_key(args)))).toEqual(new Set(expected));
 	});
+
+	test("a descending field sort keeps open and locked folders A to Z across pages", () => {
+		const folders = { kind: "folder", segment: "value", field: "name", direction: "asc" } as const;
+		const names = file_names(220, "folder");
+		sorted.rows.set(
+			sorted_fixture_key(folders),
+			names.filter((_, i) => i % 2 === 0).map((name) => saved_row({ kind: "folder", name })),
+		);
+		sorted.rows.set(
+			sorted_fixture_key({ ...folders, restricted: true }),
+			names.filter((_, i) => i % 2 === 1).map((name) => locked_row({ kind: "folder", name })),
+		);
+		const field = { field: "metadata.priority", direction: "desc" } as const;
+		sorted.rows.set(sorted_fixture_key({ ...field, kind: "file", segment: "value" }), [
+			saved_row({ kind: "file", name: "z.md", part: [2] }),
+			saved_row({ kind: "file", name: "a.md", part: [1] }),
+		]);
+		const { result } = render_sorted([field]);
+		expect(result.current.rows?.map((row) => row.name)).toEqual(["z.md", "a.md"]);
+		expect(result.current.folders?.rows?.map((row) => row.name)).toEqual(names.slice(0, 199));
+		expect(result.current.folders?.isDone).toBe(false);
+
+		act(() => result.current.folders!.loadMore());
+		expect(result.current.folders?.rows?.map((row) => row.name)).toEqual(names);
+		expect(result.current.folders).toMatchObject({ isBusy: false, isDone: true });
+	});
+
+	test("field pages wait for their own matching views while folders stay ready", () => {
+		const field = { field: "metadata.priority", direction: "desc" } as const;
+		const file = { ...field, kind: "file", segment: "value" } as const;
+		const normal = sorted_fixture_key(file);
+		const cohort = sorted_fixture_key({ ...file, stream: "cohort" });
+		const cohortId = "index_run" as app_convex_Id<"files_index_runs">;
+		const tag = { cohortId, view: "before" } as const;
+		sorted.rows.set(normal, [saved_row({ kind: "file", name: "old.md", part: [1] })]);
+		sorted.loadingKeys.add(cohort);
+		const { result } = render_sorted([field]);
+		expect(result.current).toMatchObject({ rows: undefined, isBusy: true, isDone: false });
+		expect(result.current.folders).toMatchObject({ rows: [], isBusy: false, isDone: true });
+
+		// An exhausted empty cohort is a reply. The skipped twin never answers.
+		sorted.loadingKeys.clear();
+		act(notify_sorted);
+		expect(result.current).toMatchObject({ rows: [{ name: "old.md" }], isBusy: false, isDone: true });
+
+		sorted.rows.set(normal, [saved_row({ kind: "file", name: "new.md", part: [2] })]);
+		sorted.directoryViews.set(normal, tag);
+		act(notify_sorted);
+		expect(result.current).toMatchObject({ rows: [{ name: "old.md" }], isBusy: true, isDone: false });
+		sorted.directoryViews.set(cohort, { cohortId, view: "after" });
+		act(notify_sorted);
+		expect(result.current).toMatchObject({ rows: [{ name: "old.md" }], isBusy: true, isDone: false });
+
+		sorted.directoryViews.set(cohort, tag);
+		act(notify_sorted);
+		expect(result.current).toMatchObject({ rows: [{ name: "new.md" }], isBusy: false, isDone: true });
+		expect(result.current.folders).toMatchObject({ rows: [], isBusy: false, isDone: true });
+	});
+
+	test.each(["root", FOLDER_ID] as const)(
+		"clears both lists in %s before the new page answers and refills each to its own count",
+		(folderId) => {
+			const field = { field: "metadata.priority", direction: "desc" } as const;
+			const scope = { folderId, segment: "value" } as const;
+			const file = sorted_fixture_key({ ...scope, kind: "file", ...field });
+			const folder = sorted_fixture_key({ ...scope, kind: "folder", field: "name", direction: "asc" });
+			const files = file_names(350).map((name, i) => saved_row({ kind: "file", name, part: [350 - i] }));
+			const folders = file_names(250, "folder").map((name) => saved_row({ kind: "folder", name }));
+			sorted.rows.set(file, files);
+			sorted.rows.set(folder, folders);
+			const { result } = renderHook(() =>
+				useFilesSortedChildren({
+					membershipId: MEMBERSHIP_ID,
+					folderId,
+					sort: [field],
+					filter: null,
+					namePrefix: null,
+				}),
+			);
+			sorted.loadingKeys.add(folder);
+			act(notify_sorted);
+			act(() => result.current.loadMore());
+			act(() => result.current.loadMore());
+			expect(result.current.rows).toHaveLength(300);
+			expect(result.current.folders?.rows).toHaveLength(100);
+			expect(result.current.folders?.isBusy).toBe(true);
+
+			sorted.loadingKeys.clear();
+			sorted.loadingKeys.add(file);
+			act(notify_sorted);
+			act(() => result.current.folders!.loadMore());
+			expect(result.current.folders?.rows).toHaveLength(200);
+			expect(result.current.rows).toHaveLength(300);
+			expect(result.current.isBusy).toBe(true);
+
+			sorted.refused.add(folderId === "root" ? folder : file);
+			act(notify_sorted);
+			const cleared = { rows: [], isShowingHeldRows: false, isBusy: false, isDone: true };
+			expect(result.current).toMatchObject(cleared);
+			expect(result.current.folders).toMatchObject(cleared);
+
+			// A new view starts the pagers over. No held file may return while its first page is missing.
+			const cohortId = "move" as app_convex_Id<"files_move_cohorts">;
+			const directoryView = { cohortId, view: "after" } as const;
+			sorted.view = { ...directoryView, generation: "move:after", searchGeneration: 1 };
+			const newFile = sorted_fixture_key({ ...scope, kind: "file", ...field, directoryView });
+			const newFolder = sorted_fixture_key({
+				...scope,
+				kind: "folder",
+				field: "name",
+				direction: "asc",
+				directoryView,
+			});
+			sorted.rows.set(newFile, files);
+			sorted.rows.set(newFolder, folders);
+			sorted.refused.clear();
+			sorted.loadingKeys.add(newFile);
+			act(notify_sorted);
+			expect(result.current.rows).toBeUndefined();
+			expect(result.current.folders?.rows?.map((row) => row.target.id)).toEqual(
+				folders.slice(0, 200).map((row) => row._id),
+			);
+			sorted.loadingKeys.clear();
+			act(notify_sorted);
+			expect(result.current.rows?.map((row) => row.target.id)).toEqual(files.slice(0, 300).map((row) => row._id));
+		},
+	);
 
 	test("a built-in filter reads value segments with the name prefix, and the twin", () => {
 		const filter: files_table_Filter = { kind: "extension", field: "extension", op: "is", value: "md" };
@@ -863,9 +914,7 @@ describe("useFilesSortedChildren", () => {
 		expect(result.current.rows?.map((row) => row.name)).toEqual(["readme.md", "report.md"]);
 		expect(result.current.isDone).toBe(true);
 		expect(paginatedArgsSeen.every((args) => args.segment === "value" && args.namePrefix === "re")).toBe(true);
-		expect(new Set(paginatedArgsSeen.map((args) => args.restricted ?? args.principalIndex))).toEqual(
-			new Set([false, true]),
-		);
+		expect(new Set(paginatedArgsSeen.map((args) => args.restricted))).toEqual(new Set([false, true]));
 	});
 
 	test("holds the old filter label while applying and clears rows on a folder or membership change", () => {

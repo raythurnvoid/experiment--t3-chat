@@ -639,7 +639,6 @@ export const internal_get_range_index_view = internalQuery({
 		 */
 		folderId: v.union(v.id("files_nodes"), v.null()),
 		field: v.string(),
-		kind: doc(app_convex_schema, "files_nodes").fields.kind,
 	},
 	returns: v.union(
 		v.object({
@@ -656,7 +655,6 @@ export const internal_get_range_index_view = internalQuery({
 			checker: access_control_create_file_checker(ctx, args),
 			field: args.field,
 			parentId: args.folderId ?? files_ROOT_ID,
-			kind: args.kind,
 		});
 	},
 });

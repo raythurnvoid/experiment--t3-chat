@@ -393,6 +393,7 @@ type FilesSortedChildrenStream = {
 	rows: FilesSortedChildrenRow[];
 	status: FilesSortedChildrenStreamStatus;
 	directoryView: files_IndexDirectoryView | undefined;
+	refused: boolean;
 	loadMore: () => void;
 };
 
@@ -469,52 +470,36 @@ type useFilesSortedChildren_Props = {
 	 * The `file.name` prefix, like `report` for `file.name:report*`, that joins an "is" filter, or null.
 	 */
 	namePrefix: string | null;
+};
+
+type FilesSortedChildrenSegment_Props = {
+	membershipId: app_convex_Id<"organizations_workspaces_users">;
+	folderId: app_convex_Doc<"files_nodes">["parentId"];
+	sort: files_sort_Sort | null;
+	filter: files_table_Filter | null;
+	namePrefix: string | null;
+	kind: app_convex_Doc<"files_nodes">["kind"];
+	segment: FilesSortedChildrenRow["segment"];
+	active: boolean;
 	/**
-	 * Whether the reader owns the organization, or null while that loads. Once known, the streams
-	 * that cannot have rows for this reader are not read.
+	 * Read the restricted twin too. A custom field sorts and filters files only, and a file is never
+	 * its own restricted root, so a custom-field segment reads no twin.
 	 */
-	isOwner: boolean | null;
+	withTwin: boolean;
 };
 
 /**
- * The streams of one kind and one segment of the folder table: the open rows, the restricted
- * twin, then the restricted children shared with a member, one stream per principal. The twin gives
- * each child the user cannot open as a locked row. Only a custom-field filter of a member reads the
- * shares instead of the twin: a locked row's custom field is never read, so the filter never shows
- * it (`customFieldFilter`).
+ * The streams of one kind and one segment of the folder table: the open rows and the restricted
+ * twin. The twin gives each child the user cannot open as a locked row.
  */
 function useFilesSortedChildrenSource(
-	props: useFilesSortedChildren_Props & {
-		kind: app_convex_Doc<"files_nodes">["kind"];
-		segment: FilesSortedChildrenRow["segment"];
-		active: boolean;
-		customFieldFilter: boolean;
-		stream: "normal" | "cohort";
-	},
+	props: FilesSortedChildrenSegment_Props & { stream: "normal" | "cohort" },
 ): FilesSortedChildrenStream[] {
-	const { membershipId, folderId, sort, filter, namePrefix, kind, segment, active, isOwner } = props;
-	// Skip the streams that cannot have rows. While the role loads, read both: the server answers an
-	// empty page to the reader a stream is not for.
-	const skipsTwin = props.customFieldFilter && isOwner === false;
-	const skipsShares = !props.customFieldFilter || isOwner === true;
+	const { membershipId, folderId, sort, filter, namePrefix, kind, segment, active, withTwin, stream } = props;
 	const sortedArgs = (restricted: boolean) =>
-		!active || sort === null || (restricted && skipsTwin)
+		!active || sort === null || (restricted && !withTwin)
 			? ("skip" as const)
-			: { membershipId, parentId: folderId, kind, sort, filter, namePrefix, restricted, segment, stream: props.stream };
-	const sharedArgs = (principalIndex: 0 | 1 | 2 | 3) =>
-		!active || sort === null || skipsShares
-			? ("skip" as const)
-			: {
-					membershipId,
-					parentId: folderId,
-					kind,
-					principalIndex,
-					sort,
-					filter,
-					namePrefix,
-					segment,
-					stream: props.stream,
-				};
+			: { membershipId, parentId: folderId, kind, sort, filter, namePrefix, restricted, segment, stream };
 	const options = { initialNumItems: FILES_SORTED_CHILDREN_PAGE_SIZE };
 
 	const open = useFilesPaginatedQuery(app_convex_api.files_tree.list_tree_children_sorted, sortedArgs(false), options);
@@ -523,149 +508,82 @@ function useFilesSortedChildrenSource(
 		sortedArgs(true),
 		options,
 	);
-	const shared0 = useFilesPaginatedQuery(app_convex_api.files_tree.list_tree_children_shared, sharedArgs(0), options);
-	const shared1 = useFilesPaginatedQuery(app_convex_api.files_tree.list_tree_children_shared, sharedArgs(1), options);
-	const shared2 = useFilesPaginatedQuery(app_convex_api.files_tree.list_tree_children_shared, sharedArgs(2), options);
-	const shared3 = useFilesPaginatedQuery(app_convex_api.files_tree.list_tree_children_shared, sharedArgs(3), options);
 
-	return [open, restricted, shared0, shared1, shared2, shared3]
-		.filter((_result, index) => !((index === 1 && skipsTwin) || (index >= 2 && skipsShares)))
-		.map((result) => ({
-			rows: result.results.map((row): FilesSortedChildrenRow => ({
-				target: { kind: "saved", id: row._id },
-				name: row.name,
-				kind: row.kind,
-				createdAt: row._creationTime,
-				updatedAt: row.updatedAt,
-				contentByteSize: row.contentByteSize,
-				updatedBy: row.locked ? null : row.updatedBy,
-				contentType: row.contentType,
-				treeRow: row,
-				segment,
-				sortKey: row.sortKey,
-			})),
-			// A skipped query reports LoadingFirstPage, so an unstarted segment counts as inactive.
-			status: !active
-				? "inactive"
-				: result.status === "Exhausted"
-					? "done"
-					: result.status === "CanLoadMore"
-						? "more"
-						: "loading",
-			directoryView: result.directoryView,
-			loadMore: () => result.loadMore(FILES_SORTED_CHILDREN_PAGE_SIZE),
-		}));
+	return (withTwin ? [open, restricted] : [open]).map((result) => ({
+		rows: result.results.map((row): FilesSortedChildrenRow => ({
+			target: { kind: "saved", id: row._id },
+			name: row.name,
+			kind: row.kind,
+			createdAt: row._creationTime,
+			updatedAt: row.updatedAt,
+			contentByteSize: row.contentByteSize,
+			updatedBy: row.locked ? null : row.updatedBy,
+			contentType: row.contentType,
+			treeRow: row,
+			segment,
+			sortKey: row.sortKey,
+		})),
+		// A skipped query reports LoadingFirstPage, so an unstarted segment counts as inactive.
+		status: !active
+			? "inactive"
+			: result.status === "Exhausted"
+				? "done"
+				: result.status === "CanLoadMore"
+					? "more"
+					: "loading",
+		directoryView: result.directoryView,
+		refused: result.refused,
+		loadMore: () => result.loadMore(FILES_SORTED_CHILDREN_PAGE_SIZE),
+	}));
 }
 
-function useFilesSortedChildrenSegment(
-	props: useFilesSortedChildren_Props & {
-		kind: app_convex_Doc<"files_nodes">["kind"];
-		segment: FilesSortedChildrenRow["segment"];
-		active: boolean;
-		customFieldFilter: boolean;
-	},
-) {
+/**
+ * The streams of one segment, in pair order: the normal open stream and its twin, then the cohort
+ * open stream and its twin.
+ */
+function useFilesSortedChildrenSegment(props: FilesSortedChildrenSegment_Props) {
 	const normal = useFilesSortedChildrenSource({ ...props, stream: "normal" });
 	const cohort = useFilesSortedChildrenSource({ ...props, stream: "cohort" });
 	return [...normal, ...cohort];
 }
 
 /**
- * The saved children of one folder for the folder table, in the order of `sort`. Folders come
- * first. The table is saved-only on purpose: drafts show in the Pending tab and to the agent. See
- * "Saved-only lists" in `.agents/skills/files-explorer-tree/SKILL.md`.
+ * One list of the folder table. A segment shows only once every segment before it is done, so the
+ * next page of an earlier segment cannot push later rows down.
  *
- * Each kind reads a value segment and, for file.extension and file.size with no filter, a missing
- * segment with the rows that have no value. A missing segment starts only after its value segment is
- * done. Each segment merges the streams of `useFilesSortedChildrenSegment`, and a node that two
- * streams hold (shared to the member and to their role) shows once.
- *
- * A custom-field sort gives a member the restricted rows by name, with no value in their key, so
- * the merge puts them after the value rows. A custom-field filter of a member never shows a locked
- * row. `restrictedNote` tells the member why.
- *
- * While a page or a new sort loads, `rows` keeps the last settled rows and `isBusy` is true. `sort:
- * null` waits.
+ * While a page or a new sort loads, `rows` keeps the last settled rows and `isBusy` is true. A
+ * refusal clears the rows at once and keeps the wanted count, so the rows come back after access
+ * returns.
  */
-export function useFilesSortedChildren(props: useFilesSortedChildren_Props) {
-	const { membershipId, folderId, sort, filter, namePrefix, isOwner } = props;
-	const field = sort?.[0]?.field ?? null;
-	const metadataKey = files_table_metadata_field({ sort: sort?.[0] ?? null, filter });
-	const customFieldFilter = filter !== null && metadataKey !== null;
-	// No folder has a file.extension. A file.size sort keeps folders in the value segment, by name. A
-	// metadata sort has no missing segment: rows without the key are hidden.
-	const hasFolderMissing = filter === null && field === "extension";
-	const hasFileMissing = filter === null && (field === "extension" || field === "size");
+function useFilesSortedChildrenList(props: {
+	folderScope: string;
+	/**
+	 * A new value starts the list again from one page. Move view changes keep Show more.
+	 */
+	wantedScope: string;
+	/**
+	 * The order of this list, or null to wait.
+	 */
+	sort: files_sort_Sort | null;
+	filter: files_table_Filter | null;
+	namePrefix: string | null;
+	segments: FilesSortedChildrenStream[][];
+	refused: boolean;
+}) {
+	const { folderScope, wantedScope, sort, filter, namePrefix, segments, refused } = props;
 
-	// Keep Show more through Move view changes. A different folder, sort or filter starts one page.
-	const wantedScope = JSON.stringify([membershipId, folderId, sort, filter, namePrefix]);
 	const [wanted, setWanted] = useState({ wantedScope, count: FILES_SORTED_CHILDREN_PAGE_SIZE });
 	const wantedCount = wanted.wantedScope === wantedScope ? wanted.count : FILES_SORTED_CHILDREN_PAGE_SIZE;
 
-	// Load the first folders page and the first files page together, like the Files tree, so a normal
-	// folder needs one round trip.
-	const folderValue = useFilesSortedChildrenSegment({
-		...props,
-		kind: "folder",
-		segment: "value",
-		active: sort !== null,
-		customFieldFilter,
-	});
-	const fileValue = useFilesSortedChildrenSegment({
-		...props,
-		kind: "file",
-		segment: "value",
-		active: sort !== null,
-		customFieldFilter,
-	});
-	const sortScope = JSON.stringify([wantedScope, folderValue[0]?.directoryView]);
-	const [startedMissing, setStartedMissing] = useState({ sortScope, folder: false, file: false });
-	const started = startedMissing.sortScope === sortScope ? startedMissing : { sortScope, folder: false, file: false };
-	const folderMissing = useFilesSortedChildrenSegment({
-		...props,
-		kind: "folder",
-		segment: "missing",
-		active: hasFolderMissing && started.folder,
-		customFieldFilter,
-	});
-	const fileMissing = useFilesSortedChildrenSegment({
-		...props,
-		kind: "file",
-		segment: "missing",
-		active: hasFileMissing && started.file,
-		customFieldFilter,
-	});
+	// Every active stream of the list must report the same view, null included, and a stream with no
+	// reply yet is not settled. A list holds either Move view reads (names, dates, sizes) or the two
+	// sources of one field range, never both, so one rule covers both kinds of list.
+	const activeStreams = segments.flat().filter((stream) => stream.status !== "inactive");
+	const viewKey = JSON.stringify(activeStreams[0]?.directoryView);
+	const viewsMatch = activeStreams.every(
+		(stream) => stream.directoryView !== undefined && JSON.stringify(stream.directoryView) === viewKey,
+	);
 
-	// Keep a missing segment started once its value segment was exhausted. A page split briefly turns the
-	// value segment back to loading, and stopping the missing segment then would throw its pages away.
-	const folderValuesDone = sort !== null && folderValue.every((stream) => stream.status === "done");
-	const fileValuesDone = sort !== null && fileValue.every((stream) => stream.status === "done");
-	if (
-		(hasFolderMissing && !started.folder && folderValuesDone) ||
-		(hasFileMissing && !started.file && fileValuesDone)
-	) {
-		setStartedMissing({
-			sortScope,
-			folder: started.folder || folderValuesDone,
-			file: started.file || fileValuesDone,
-		});
-	}
-
-	// Display order: folders, then files, each value segment before its missing segment.
-	const segments = [
-		folderValue,
-		...(hasFolderMissing ? [folderMissing] : []),
-		fileValue,
-		...(hasFileMissing ? [fileMissing] : []),
-	];
-	const viewKey = JSON.stringify(folderValue[0]?.directoryView);
-	const viewsMatch = segments
-		.flat()
-		.filter((stream) => stream.status !== "inactive")
-		.every((stream) => stream.directoryView !== undefined && JSON.stringify(stream.directoryView) === viewKey);
-
-	// Show a segment only once every segment before it is done. Otherwise the next page of an earlier
-	// segment would push the later rows down.
 	const openSegmentIndex = segments.findIndex((streams) => streams.some((stream) => stream.status !== "done"));
 	const shownSegments = openSegmentIndex === -1 ? segments : segments.slice(0, openSegmentIndex + 1);
 	const merges = shownSegments.map((streams) => {
@@ -683,16 +601,17 @@ export function useFilesSortedChildren(props: useFilesSortedChildren_Props) {
 	const streamsSettled =
 		viewsMatch && sort !== null && segments.every((streams) => streams.every((stream) => stream.status !== "loading"));
 
-	// Load the next page of the stream that holds the merge back, until the table has the rows it wants.
+	// Load the next page of the stream that holds the merge back, until the list has the rows it wants.
 	useEffect(() => {
-		if (viewsMatch && mergedRows.length < wantedCount && blockingStream?.status === "more") blockingStream.loadMore();
+		if (!refused && viewsMatch && mergedRows.length < wantedCount && blockingStream?.status === "more") {
+			blockingStream.loadMore();
+		}
 	});
 
 	// Keep the last settled rows of this folder, to show while a new sort or a page loads. Compare by
 	// the rows and the sort, not by array identity, so storing them cannot loop the render. Compare the
 	// whole rows, so a renamed or updated row is not shown stale while the next page loads.
-	const folderScope = JSON.stringify([membershipId, folderId]);
-	const heldKey = JSON.stringify([sortScope, mergedRows]);
+	const heldKey = JSON.stringify([wantedScope, mergedRows]);
 	const [heldRows, setHeldRows] = useState<{
 		folderScope: string;
 		key: string;
@@ -701,9 +620,14 @@ export function useFilesSortedChildren(props: useFilesSortedChildren_Props) {
 		namePrefix: string | null;
 		rows: FilesSortedChildrenRow[];
 	} | null>(null);
-	const shownHeldRows = heldRows?.folderScope === folderScope ? heldRows : null;
+	// Never keep rows of a folder the reader cannot open.
+	if (refused && heldRows !== null) {
+		setHeldRows(null);
+	}
+	const shownHeldRows = !refused && heldRows?.folderScope === folderScope ? heldRows : null;
 	// Show the first rows at startup. A refreshed view keeps the old rows until it refills.
-	const isSettled = streamsSettled && (shownHeldRows === null || isDone || mergedRows.length >= wantedCount);
+	const isSettled =
+		!refused && streamsSettled && (shownHeldRows === null || isDone || mergedRows.length >= wantedCount);
 	if (isSettled && (wanted.wantedScope !== wantedScope || mergedRows.length > wantedCount)) {
 		setWanted({ wantedScope, count: Math.max(wantedCount, mergedRows.length) });
 	}
@@ -711,32 +635,180 @@ export function useFilesSortedChildren(props: useFilesSortedChildren_Props) {
 		setHeldRows({ folderScope, key: heldKey, sort, filter, namePrefix, rows: mergedRows });
 	}
 
-	// Show more asks for one more page of rows. The effect above loads them.
+	// Show more asks for one more page of rows. The effect above loads them. A click during a refill
+	// must not shrink a wanted count that is still loading.
 	const loadMore = useFn(() => {
-		setWanted({ wantedScope, count: mergedRows.length + FILES_SORTED_CHILDREN_PAGE_SIZE });
+		setWanted({ wantedScope, count: Math.max(wantedCount, mergedRows.length) + FILES_SORTED_CHILDREN_PAGE_SIZE });
 	});
-	const rows = isSettled ? mergedRows : shownHeldRows?.rows;
 
+	if (refused) {
+		return {
+			rows: [],
+			rowsSort: sort,
+			rowsFilter: filter,
+			rowsNamePrefix: namePrefix,
+			isShowingHeldRows: false,
+			isBusy: false,
+			isDone: true,
+			loadMore,
+		};
+	}
+	// Held rows keep their old sort keys, header arrows and table sort attributes.
+	const rowsSort = isSettled ? sort : (shownHeldRows?.sort ?? null);
+	const rowsFilter = isSettled ? filter : (shownHeldRows?.filter ?? null);
+	const rowsNamePrefix = isSettled ? namePrefix : (shownHeldRows?.namePrefix ?? null);
 	return {
-		rows,
-		// Held rows keep their old sort keys, header arrows and table sort attributes.
-		rowsSort: isSettled ? sort : (shownHeldRows?.sort ?? null),
-		rowsFilter: isSettled ? filter : (shownHeldRows?.filter ?? null),
-		rowsNamePrefix: isSettled ? namePrefix : (shownHeldRows?.namePrefix ?? null),
+		rows: isSettled ? mergedRows : shownHeldRows?.rows,
+		rowsSort,
+		rowsFilter,
+		rowsNamePrefix,
+		/**
+		 * The list shows held rows of another sort, filter or name prefix while the new ones load.
+		 */
+		isShowingHeldRows:
+			!isSettled &&
+			shownHeldRows !== null &&
+			(JSON.stringify(rowsFilter) !== JSON.stringify(filter) ||
+				rowsNamePrefix !== namePrefix ||
+				JSON.stringify(rowsSort) !== JSON.stringify(sort)),
 		isBusy: !isSettled,
 		isDone,
-		/**
-		 * Why the member sees some restricted rows apart or not at all, or null. In a custom-field sort
-		 * only a member's restricted rows have no value in their key.
-		 */
-		restrictedNote: customFieldFilter
-			? isOwner === false
-				? ("filter" as const)
-				: null
-			: metadataKey !== null &&
-				  segments.some((streams) => streams.some((stream) => stream.rows.some((row) => row.sortKey.parts[0] === null)))
-				? ("sort" as const)
-				: null,
 		loadMore,
+	};
+}
+
+/**
+ * The saved children of one folder for the folder table. The table is saved-only on purpose: drafts
+ * show in the Pending tab and to the agent. See "Saved-only lists" in
+ * `.agents/skills/files-explorer-tree/SKILL.md`.
+ *
+ * In ordinary mode (name, dates, size, extension) the table is one list, in the order of `sort`, with
+ * folders first. Each kind reads a value segment and, for file.extension and file.size with no filter,
+ * a missing segment with the rows that have no value. A missing segment starts only after its value
+ * segment is done.
+ *
+ * A custom field (`metadata.*`, `frontmatter.*`) sorts and filters files only, for every reader. Then
+ * the table has two lists: `rows` holds the files in the field order, and `folders` holds every folder
+ * by name, A to Z, locked ones too. A `file.name` prefix applies to folders too. The lists page apart,
+ * so a matching file never waits behind thousands of folders.
+ *
+ * While a page or a new sort loads, a list keeps its last settled rows and `isBusy` is true. `sort:
+ * null` waits. When the reader can no longer open the folder, both lists clear at once.
+ */
+export function useFilesSortedChildren(props: useFilesSortedChildren_Props) {
+	const { membershipId, folderId, sort, filter, namePrefix } = props;
+	const field = sort?.[0]?.field ?? null;
+	const fieldMode = files_table_metadata_field({ sort: sort?.[0] ?? null, filter }) !== null;
+	// No folder has a file.extension. A file.size sort keeps folders in the value segment, by name. A
+	// metadata sort has no missing segment: rows without the key are hidden.
+	const hasFolderMissing = filter === null && field === "extension";
+	const hasFileMissing = filter === null && (field === "extension" || field === "size");
+	// Folders in field mode: by name, A to Z, with the name prefix as a name filter.
+	const folderSort: files_sort_Sort | null = sort !== null && fieldMode ? [{ field: "name", direction: "asc" }] : sort;
+	const folderFilter: files_table_Filter | null = !fieldMode
+		? filter
+		: namePrefix === null
+			? null
+			: { kind: "name", field: "name", op: "starts_with", value: namePrefix };
+	const folderNamePrefix = fieldMode ? null : namePrefix;
+
+	// Load the first folders page and the first files page together, like the Files tree, so a normal
+	// folder needs one round trip.
+	const segmentProps = { membershipId, folderId, segment: "value" as const, active: sort !== null };
+	const folderValue = useFilesSortedChildrenSegment({
+		...segmentProps,
+		kind: "folder",
+		sort: folderSort,
+		filter: folderFilter,
+		namePrefix: folderNamePrefix,
+		withTwin: true,
+	});
+	const fileValue = useFilesSortedChildrenSegment({
+		...segmentProps,
+		kind: "file",
+		sort,
+		filter,
+		namePrefix,
+		withTwin: !fieldMode,
+	});
+	const wantedScope = JSON.stringify([membershipId, folderId, sort, filter, namePrefix]);
+	const sortScope = JSON.stringify([wantedScope, folderValue[0]?.directoryView]);
+	const [startedMissing, setStartedMissing] = useState({ sortScope, folder: false, file: false });
+	const started = startedMissing.sortScope === sortScope ? startedMissing : { sortScope, folder: false, file: false };
+	const missingProps = {
+		membershipId,
+		folderId,
+		sort,
+		filter,
+		namePrefix,
+		segment: "missing" as const,
+		withTwin: true,
+	};
+	const folderMissing = useFilesSortedChildrenSegment({
+		...missingProps,
+		kind: "folder",
+		active: hasFolderMissing && started.folder,
+	});
+	const fileMissing = useFilesSortedChildrenSegment({
+		...missingProps,
+		kind: "file",
+		active: hasFileMissing && started.file,
+	});
+
+	// Keep a missing segment started once its value segment was exhausted. A page split briefly turns the
+	// value segment back to loading, and stopping the missing segment then would throw its pages away.
+	const folderValuesDone = sort !== null && folderValue.every((stream) => stream.status === "done");
+	const fileValuesDone = sort !== null && fileValue.every((stream) => stream.status === "done");
+	if (
+		(hasFolderMissing && !started.folder && folderValuesDone) ||
+		(hasFileMissing && !started.file && fileValuesDone)
+	) {
+		setStartedMissing({
+			sortScope,
+			folder: started.folder || folderValuesDone,
+			file: started.file || fileValuesDone,
+		});
+	}
+
+	const folderScope = JSON.stringify([membershipId, folderId]);
+	const refused = [...folderValue, ...fileValue, ...folderMissing, ...fileMissing].some((stream) => stream.refused);
+	// Display order in ordinary mode: folders, then files, each value segment before its missing segment.
+	const main = useFilesSortedChildrenList({
+		folderScope,
+		wantedScope,
+		sort,
+		filter,
+		namePrefix,
+		segments: fieldMode
+			? [fileValue]
+			: [
+					folderValue,
+					...(hasFolderMissing ? [folderMissing] : []),
+					fileValue,
+					...(hasFileMissing ? [fileMissing] : []),
+				],
+		refused,
+	});
+	const folders = useFilesSortedChildrenList({
+		folderScope,
+		wantedScope: JSON.stringify([membershipId, folderId, "folders", folderFilter]),
+		sort: fieldMode ? folderSort : null,
+		filter: folderFilter,
+		namePrefix: null,
+		segments: fieldMode ? [folderValue] : [],
+		refused,
+	});
+
+	return {
+		...main,
+		/**
+		 * True when a custom field sorts or filters the table. The view then says that folders are
+		 * listed by name and that custom fields sort and filter files only.
+		 */
+		fieldMode,
+		/**
+		 * The folders by name in field mode, else null.
+		 */
+		folders: fieldMode ? folders : null,
 	};
 }

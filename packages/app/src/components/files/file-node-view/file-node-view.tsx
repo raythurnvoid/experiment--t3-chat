@@ -3064,28 +3064,23 @@ const FileNodeViewFolder = memo(function FileNodeViewFolder(props: FileNodeViewF
 					},
 				]
 			: (urlSort ?? folderSort?.sort ?? null);
-	const isOwner = FilesTreeProvider.useIsOwner();
 	const sortedChildren = useFilesSortedChildren({
 		membershipId,
 		folderId: folderItemId,
 		sort,
 		filter,
 		namePrefix,
-		isOwner,
 	});
+	const sortedFolders = sortedChildren.folders;
 	const isFolderFailed = folderSort === null;
-	const isShowingHeldRows =
-		sortedChildren.rows !== undefined &&
-		(JSON.stringify(sortedChildren.rowsFilter) !== JSON.stringify(filter) ||
-			sortedChildren.rowsNamePrefix !== namePrefix ||
-			JSON.stringify(sortedChildren.rowsSort) !== JSON.stringify(sort));
+	const isShowingHeldRows = sortedChildren.isShowingHeldRows;
 	// A table row can be on a page the tree store has not loaded, so the move checks read both lists.
 	// A set keeps this linear: both lists can hold thousands of rows. A locked row cannot move or take
 	// a drop, so it stays out.
 	const treeNodeIds = new Set(fileNodesList?.map((node) => node._id));
 	const savedNodesList = [
 		...(fileNodesList ?? []),
-		...(sortedChildren.rows ?? []).flatMap((row) =>
+		...[...(sortedChildren.rows ?? []), ...(sortedFolders?.rows ?? [])].flatMap((row) =>
 			row.treeRow && !row.treeRow.locked && !treeNodeIds.has(row.treeRow._id) ? [row.treeRow] : [],
 		),
 	];
@@ -3144,15 +3139,23 @@ const FileNodeViewFolder = memo(function FileNodeViewFolder(props: FileNodeViewF
 	});
 
 	const [showAllItems, setShowAllItems] = useState(false);
+	const [showAllFolders, setShowAllFolders] = useState(false);
 	const [isCreatingReadme, setIsCreatingReadme] = useState(false);
 
 	// The hook already sorts folders first, in the folder's sort. Pages that load later add rows at the end.
+	// With a custom field, `childItems` holds the files, and the folders are a second list with their own
+	// preview and Show more.
 	const childItems = sortedChildren.rows ?? [];
 	const visibleChildItems = showAllItems
 		? childItems
 		: childItems.slice(0, FILE_NODE_VIEW_FOLDER_INITIAL_VISIBLE_ITEMS_COUNT);
 	const hiddenChildItemsCount = childItems.length - visibleChildItems.length;
-	const valueTargets = visibleChildItems.flatMap((row) =>
+	const folderItems = sortedFolders?.rows ?? [];
+	const visibleFolderItems = showAllFolders
+		? folderItems
+		: folderItems.slice(0, FILE_NODE_VIEW_FOLDER_INITIAL_VISIBLE_ITEMS_COUNT);
+	const hiddenFolderItemsCount = folderItems.length - visibleFolderItems.length;
+	const valueTargets = [...visibleChildItems, ...visibleFolderItems].flatMap((row) =>
 		activeTargets.scope === folderScope && activeTargets.keys.includes(get_folder_target_key(row.target))
 			? [row.target]
 			: [],
@@ -3198,7 +3201,10 @@ const FileNodeViewFolder = memo(function FileNodeViewFolder(props: FileNodeViewF
 	const handleColumnsOpenChange = useFn((open: boolean) => setColumnsOpen({ scope: folderScope, open }));
 	const handleQueryChange = useFn<FileNodeViewFolderFilterBar_Props["onChange"]>((change) => {
 		// A new filter or sort starts the table again from the first rows.
-		if (change.committedQuery !== undefined) setShowAllItems(false);
+		if (change.committedQuery !== undefined) {
+			setShowAllItems(false);
+			setShowAllFolders(false);
+		}
 		onQueryChange(change);
 	});
 	const handleActiveTargetsChange = useFn((keys: string[]) => setActiveTargets({ scope: folderScope, keys }));
@@ -3247,6 +3253,17 @@ const FileNodeViewFolder = memo(function FileNodeViewFolder(props: FileNodeViewF
 
 	const handleShowLessClick = useFn(() => {
 		setShowAllItems(false);
+	});
+	const handleShowMoreFoldersClick = useFn(() => {
+		if (!sortedFolders || sortedFolders.isShowingHeldRows) return;
+		setShowAllFolders(true);
+		// Every loaded folder is already on screen, so ask the server for the next page.
+		if (hiddenFolderItemsCount === 0) {
+			sortedFolders.loadMore();
+		}
+	});
+	const handleShowLessFoldersClick = useFn(() => {
+		setShowAllFolders(false);
 	});
 
 	const handleCreateReadmeClick = useFn(() => {
@@ -3344,6 +3361,7 @@ const FileNodeViewFolder = memo(function FileNodeViewFolder(props: FileNodeViewF
 	// Collapse the folder table again when navigating into a different folder.
 	useEffect(() => {
 		setShowAllItems(false);
+		setShowAllFolders(false);
 	}, [folderScope]);
 
 	const folderBrowserContent = (
@@ -3374,7 +3392,19 @@ const FileNodeViewFolder = memo(function FileNodeViewFolder(props: FileNodeViewF
 					canSaveSort={folderSort?.canSave === true && urlSort !== null && filter === null}
 					isSavingSort={isSavingSort}
 					isSortBusy={sortedChildren.isBusy}
-					restrictedNote={sortedChildren.restrictedNote}
+					fieldMode={sortedChildren.fieldMode}
+					folderList={
+						sortedFolders === null
+							? null
+							: {
+									visibleItems: visibleFolderItems,
+									hasMore: hiddenFolderItemsCount > 0 || (sortedFolders.rows !== undefined && !sortedFolders.isDone),
+									isDone: sortedFolders.isDone,
+									isBusy: sortedFolders.isBusy,
+									isShowingHeldRows: sortedFolders.isShowingHeldRows,
+									canShowLess: showAllFolders && folderItems.length > FILE_NODE_VIEW_FOLDER_INITIAL_VISIBLE_ITEMS_COUNT,
+								}
+					}
 					hasDrafts={hasDrafts === true}
 					organizationName={organizationName}
 					workspaceName={workspaceName}
@@ -3393,6 +3423,8 @@ const FileNodeViewFolder = memo(function FileNodeViewFolder(props: FileNodeViewF
 					onShowMoreClick={handleShowMoreClick}
 					canShowLess={showAllItems && childItems.length > FILE_NODE_VIEW_FOLDER_INITIAL_VISIBLE_ITEMS_COUNT}
 					onShowLessClick={handleShowLessClick}
+					onShowMoreFoldersClick={handleShowMoreFoldersClick}
+					onShowLessFoldersClick={handleShowLessFoldersClick}
 				/>
 			)}
 			<FileNodeViewFolderReadme
@@ -5167,6 +5199,9 @@ type FileNodeViewFolderExplorer_ClassNames =
 	| "FileNodeViewFolderExplorer-skeleton"
 	| "FileNodeViewFolderExplorer-empty-row"
 	| "FileNodeViewFolderExplorer-empty-cell"
+	| "FileNodeViewFolderExplorer-group-row"
+	| "FileNodeViewFolderExplorer-group-cell"
+	| "FileNodeViewFolderExplorer-group-heading"
 	| "FileNodeViewFolderExplorer-show-more"
 	| "FileNodeViewFolderExplorer-show-more-skeleton"
 	| "FileNodeViewFolderExplorer-show-less"
@@ -5225,10 +5260,22 @@ type FileNodeViewFolderExplorer_Props = {
 	activeValueTargetCount: number;
 	valueQueryCount: number;
 	/**
-	 * Whether a custom-field sort lists the restricted rows last or a custom-field filter leaves the
-	 * locked rows out, or null.
+	 * True when a custom field sorts or filters the table. It then sorts and filters the files only,
+	 * and the folders follow as a second list by name.
 	 */
-	restrictedNote: "sort" | "filter" | null;
+	fieldMode: boolean;
+	/**
+	 * The folders list of field mode, or null. It has its own preview, Show more and Show less, so a
+	 * matching file never waits behind the folders.
+	 */
+	folderList: {
+		visibleItems: FileNodeViewFolderRow[];
+		hasMore: boolean;
+		isDone: boolean;
+		isBusy: boolean;
+		isShowingHeldRows: boolean;
+		canShowLess: boolean;
+	} | null;
 	/**
 	 * True when the user's own drafts add, move or remove items in this folder. The table shows saved
 	 * rows only, so a note points to the Pending tab.
@@ -5260,6 +5307,8 @@ type FileNodeViewFolderExplorer_Props = {
 	onShowMoreClick: () => void;
 	canShowLess: boolean;
 	onShowLessClick: () => void;
+	onShowMoreFoldersClick: () => void;
+	onShowLessFoldersClick: () => void;
 };
 
 const FileNodeViewFolderExplorer = memo(function FileNodeViewFolderExplorer(props: FileNodeViewFolderExplorer_Props) {
@@ -5285,7 +5334,8 @@ const FileNodeViewFolderExplorer = memo(function FileNodeViewFolderExplorer(prop
 		columnValues,
 		activeValueTargetCount,
 		valueQueryCount,
-		restrictedNote,
+		fieldMode,
+		folderList,
 		hasDrafts,
 		organizationName,
 		workspaceName,
@@ -5304,6 +5354,8 @@ const FileNodeViewFolderExplorer = memo(function FileNodeViewFolderExplorer(prop
 		onShowMoreClick,
 		canShowLess,
 		onShowLessClick,
+		onShowMoreFoldersClick,
+		onShowLessFoldersClick,
 	} = props;
 	const hasFilter = filter !== null || rowsFilter !== null;
 	const displayedSort = rowsSort ?? sort;
@@ -5312,6 +5364,9 @@ const FileNodeViewFolderExplorer = memo(function FileNodeViewFolderExplorer(prop
 	const filterState = isShowingHeldRows || (isSortBusy && hasFilter) ? "applying" : "ready";
 	// No rows to keep on screen while rows load, so the table shows skeleton rows in their place.
 	const isLoadingRows = visibleChildItems.length === 0 && isSortBusy;
+	const isLoadingFolders = folderList !== null && folderList.visibleItems.length === 0 && folderList.isBusy;
+	// In field mode the main list holds files only.
+	const rowsWord = fieldMode ? "files" : "rows";
 	const emptyMessage =
 		visibleChildItems.length > 0 || isLoadingRows || filterState === "applying"
 			? null
@@ -5321,11 +5376,19 @@ const FileNodeViewFolderExplorer = memo(function FileNodeViewFolderExplorer(prop
 					? "No matches loaded yet. Show more to keep looking."
 					: "No items on the loaded pages. Show more to keep looking."
 				: hasFilter
-					? "No rows match this filter"
+					? `No ${rowsWord} match this filter`
 					: files_sort_field_is_built_in(displayedSort[0]!.field)
 						? "This folder is empty"
-						: // A metadata sort hides the rows without its key, so the folder can still have rows.
-							`No rows have ${displayedSort[0]!.field}`;
+						: // A metadata sort hides the files without its key, so the folder can still have files.
+							`No files have ${displayedSort[0]!.field}`;
+	const folderEmptyMessage =
+		folderList === null || folderList.visibleItems.length > 0 || isLoadingFolders || folderList.isShowingHeldRows
+			? null
+			: !folderList.isDone
+				? "No folders on the loaded pages. Show more folders to keep looking."
+				: namePrefix !== null
+					? "No folders match this name"
+					: "No folders";
 	const isFolderEmpty = emptyMessage === "This folder is empty";
 	// With nothing in the folder and nothing typed in the bar, there is nothing to filter or sort.
 	// The bar stays enabled while it holds text or tokens, so the user can still clear them.
@@ -5357,7 +5420,7 @@ const FileNodeViewFolderExplorer = memo(function FileNodeViewFolderExplorer(prop
 			const left = rect.left + scrollRoot.clientLeft;
 			const bottom = top + scrollRoot.clientHeight;
 			const right = left + scrollRoot.clientWidth;
-			const orderedRows = visibleChildItems.flatMap((row) => {
+			const orderedRows = [...visibleChildItems, ...(folderList?.visibleItems ?? [])].flatMap((row) => {
 				const key = get_folder_target_key(row.target);
 				const element = rowElements.current.get(key);
 				return element ? [{ key, element }] : [];
@@ -5416,7 +5479,9 @@ const FileNodeViewFolderExplorer = memo(function FileNodeViewFolderExplorer(prop
 			nearbyRows.current.clear();
 		};
 	}, [hasMetadataColumns, scrollRoot, updateActiveTargets]);
-	const rowsText = JSON.stringify(visibleChildItems.map((row) => get_folder_target_key(row.target)));
+	const rowsText = JSON.stringify(
+		[...visibleChildItems, ...(folderList?.visibleItems ?? [])].map((row) => get_folder_target_key(row.target)),
+	);
 	useLayoutEffect(() => updateActiveTargets(), [rowsText, updateActiveTargets]);
 
 	const handleFilterField = useFn((field: string) => {
@@ -5430,6 +5495,81 @@ const FileNodeViewFolderExplorer = memo(function FileNodeViewFolderExplorer(prop
 		app_local_storage_set_value("app_state::files_last_tab", FILE_EDITOR_SIDEBAR_TAB_ID_PENDING);
 		document.getElementById(FILE_EDITOR_SIDEBAR_TAB_ID_PENDING)?.focus();
 	});
+	const renderRow = (row: FileNodeViewFolderRow) => {
+		const key = get_folder_target_key(row.target);
+		const values = columnValues[key];
+		const columnCells = <FileNodeViewFolderExplorerColumnCells row={row} columns={columns} columnValues={values} />;
+		const retryValues = values?.state === "failed" ? () => onRetryValues(key) : undefined;
+		const child = row.treeRow;
+		if (child.locked) {
+			return (
+				<FileNodeViewFolderExplorerLockedRow
+					key={key}
+					child={child}
+					visibleName={row.name}
+					columnCells={columnCells}
+					organizationName={organizationName}
+					workspaceName={workspaceName}
+				/>
+			);
+		}
+		return (
+			<FileNodeViewFolderExplorerRow
+				key={key}
+				child={child}
+				visibleName={row.name}
+				columnCells={columnCells}
+				onRegisterRow={registerRow}
+				onRetryValues={retryValues}
+				hasVisibleProtectedDescendant={protectedDescendantIds.has(child._id)}
+				canPasteIntoFolder={canPasteIntoFolder}
+				organizationName={organizationName}
+				workspaceName={workspaceName}
+				canMoveFileNodeToParent={canMoveFileNodeToParent}
+				onArchiveNode={onArchiveNode}
+				onMoveFileNodesToParent={onMoveFileNodesToParent}
+			/>
+		);
+	};
+	// Show as many rows as the table shows at first, in the same columns, so the real rows replace them
+	// without moving the page. The table's aria-busy tells that rows load.
+	const skeletonRows = Array.from({ length: FILE_NODE_VIEW_FOLDER_INITIAL_VISIBLE_ITEMS_COUNT }, (_, index) => (
+		<MyGridTableRow
+			key={index}
+			className={"FileNodeViewFolderExplorer-skeleton-row" satisfies FileNodeViewFolderExplorer_ClassNames}
+			aria-hidden="true"
+		>
+			<MyGridTableCell
+				className={cn(
+					"FileNodeViewFolderExplorer-cell" satisfies FileNodeViewFolderExplorerRow_ClassNames,
+					"FileNodeViewFolderExplorer-cell-name" satisfies FileNodeViewFolderExplorerRow_ClassNames,
+				)}
+			>
+				<MySkeleton
+					className={"FileNodeViewFolderExplorer-skeleton-icon" satisfies FileNodeViewFolderExplorer_ClassNames}
+				/>
+				<MySkeleton className={"FileNodeViewFolderExplorer-skeleton" satisfies FileNodeViewFolderExplorer_ClassNames} />
+			</MyGridTableCell>
+			{columns
+				.filter((field) => field !== "name")
+				.map((field) => (
+					<MyGridTableCell
+						key={field}
+						className={"FileNodeViewFolderExplorer-cell" satisfies FileNodeViewFolderExplorerRow_ClassNames}
+					>
+						<MySkeleton
+							className={"FileNodeViewFolderExplorer-skeleton" satisfies FileNodeViewFolderExplorer_ClassNames}
+						/>
+					</MyGridTableCell>
+				))}
+			<MyGridTableCell
+				className={cn(
+					"FileNodeViewFolderExplorer-cell" satisfies FileNodeViewFolderExplorerRow_ClassNames,
+					"FileNodeViewFolderExplorer-cell-actions" satisfies FileNodeViewFolderExplorerRow_ClassNames,
+				)}
+			/>
+		</MyGridTableRow>
+	));
 	const gridColumns = [
 		...columns.map((field) => (field === "name" ? "minmax(12rem, 1fr)" : "minmax(8rem, 15rem)")),
 		"max-content",
@@ -5493,15 +5633,13 @@ const FileNodeViewFolderExplorer = memo(function FileNodeViewFolderExplorer(prop
 			)}
 			{filter === null && metadataKey !== null && (
 				<p className={"FileNodeViewFolderExplorer-notice" satisfies FileNodeViewFolderExplorer_ClassNames}>
-					Rows without {metadataKey} are hidden
+					Files without {metadataKey} are hidden
 				</p>
 			)}
-			{/* A locked row's custom field is never read, so a member sees why some rows are apart or missing. */}
-			{restrictedNote !== null && (
+			{/* The same rule for every reader: a custom field sorts and filters files only. */}
+			{fieldMode && (
 				<p className={"FileNodeViewFolderExplorer-notice" satisfies FileNodeViewFolderExplorer_ClassNames}>
-					{restrictedNote === "sort"
-						? "Restricted items are listed last, by name, when you sort by a custom field."
-						: "Locked items are not included when you filter by a custom field."}
+					Folders are listed by name. Custom fields sort and filter files only.
 				</p>
 			)}
 			{hasDrafts && (
@@ -5587,90 +5725,10 @@ const FileNodeViewFolderExplorer = memo(function FileNodeViewFolderExplorer(prop
 						</MyGridTableRow>
 					</MyGridTableHeader>
 					<MyGridTableBody>
-						{visibleChildItems.map((row) => {
-							const key = get_folder_target_key(row.target);
-							const values = columnValues[key];
-							const columnCells = (
-								<FileNodeViewFolderExplorerColumnCells row={row} columns={columns} columnValues={values} />
-							);
-							const retryValues = values?.state === "failed" ? () => onRetryValues(key) : undefined;
-							const child = row.treeRow;
-							if (child.locked) {
-								return (
-									<FileNodeViewFolderExplorerLockedRow
-										key={key}
-										child={child}
-										visibleName={row.name}
-										columnCells={columnCells}
-										organizationName={organizationName}
-										workspaceName={workspaceName}
-									/>
-								);
-							}
-							return (
-								<FileNodeViewFolderExplorerRow
-									key={key}
-									child={child}
-									visibleName={row.name}
-									columnCells={columnCells}
-									onRegisterRow={registerRow}
-									onRetryValues={retryValues}
-									hasVisibleProtectedDescendant={protectedDescendantIds.has(child._id)}
-									canPasteIntoFolder={canPasteIntoFolder}
-									organizationName={organizationName}
-									workspaceName={workspaceName}
-									canMoveFileNodeToParent={canMoveFileNodeToParent}
-									onArchiveNode={onArchiveNode}
-									onMoveFileNodesToParent={onMoveFileNodesToParent}
-								/>
-							);
-						})}
+						{visibleChildItems.map(renderRow)}
 						{/* Show as many rows as the table shows at first, in the same columns, so the real rows
 						    replace them without moving the page. The table's aria-busy tells that rows load. */}
-						{isLoadingRows &&
-							Array.from({ length: FILE_NODE_VIEW_FOLDER_INITIAL_VISIBLE_ITEMS_COUNT }, (_, index) => (
-								<MyGridTableRow
-									key={index}
-									className={"FileNodeViewFolderExplorer-skeleton-row" satisfies FileNodeViewFolderExplorer_ClassNames}
-									aria-hidden="true"
-								>
-									<MyGridTableCell
-										className={cn(
-											"FileNodeViewFolderExplorer-cell" satisfies FileNodeViewFolderExplorerRow_ClassNames,
-											"FileNodeViewFolderExplorer-cell-name" satisfies FileNodeViewFolderExplorerRow_ClassNames,
-										)}
-									>
-										<MySkeleton
-											className={
-												"FileNodeViewFolderExplorer-skeleton-icon" satisfies FileNodeViewFolderExplorer_ClassNames
-											}
-										/>
-										<MySkeleton
-											className={"FileNodeViewFolderExplorer-skeleton" satisfies FileNodeViewFolderExplorer_ClassNames}
-										/>
-									</MyGridTableCell>
-									{columns
-										.filter((field) => field !== "name")
-										.map((field) => (
-											<MyGridTableCell
-												key={field}
-												className={"FileNodeViewFolderExplorer-cell" satisfies FileNodeViewFolderExplorerRow_ClassNames}
-											>
-												<MySkeleton
-													className={
-														"FileNodeViewFolderExplorer-skeleton" satisfies FileNodeViewFolderExplorer_ClassNames
-													}
-												/>
-											</MyGridTableCell>
-										))}
-									<MyGridTableCell
-										className={cn(
-											"FileNodeViewFolderExplorer-cell" satisfies FileNodeViewFolderExplorerRow_ClassNames,
-											"FileNodeViewFolderExplorer-cell-actions" satisfies FileNodeViewFolderExplorerRow_ClassNames,
-										)}
-									/>
-								</MyGridTableRow>
-							))}
+						{isLoadingRows && skeletonRows}
 						{isFolderEmpty ? (
 							<FileNodeViewFolderExplorerEmptyFolder columnCount={columns.length + 1} />
 						) : (
@@ -5689,22 +5747,84 @@ const FileNodeViewFolderExplorer = memo(function FileNodeViewFolderExplorer(prop
 								</MyGridTableRow>
 							)
 						)}
+						{/* Field mode: the files' own Show more and Show less, then the folders by name. */}
+						{folderList !== null && (hasMoreChildItems || canShowLess) && (
+							<MyGridTableRow
+								className={"FileNodeViewFolderExplorer-group-row" satisfies FileNodeViewFolderExplorer_ClassNames}
+							>
+								<MyGridTableCell
+									className={"FileNodeViewFolderExplorer-group-cell" satisfies FileNodeViewFolderExplorer_ClassNames}
+									aria-colspan={columns.length + 1}
+								>
+									{hasMoreChildItems && (
+										<MyButton variant="ghost" disabled={isShowingHeldRows} onClick={onShowMoreClick}>
+											Show more files
+										</MyButton>
+									)}
+									{canShowLess && (
+										<MyButton variant="ghost" onClick={onShowLessClick}>
+											Show fewer files
+										</MyButton>
+									)}
+								</MyGridTableCell>
+							</MyGridTableRow>
+						)}
+						{folderList !== null && (
+							<MyGridTableRow
+								className={"FileNodeViewFolderExplorer-group-row" satisfies FileNodeViewFolderExplorer_ClassNames}
+							>
+								<MyGridTableCell
+									className={cn(
+										"FileNodeViewFolderExplorer-group-cell" satisfies FileNodeViewFolderExplorer_ClassNames,
+										"FileNodeViewFolderExplorer-group-heading" satisfies FileNodeViewFolderExplorer_ClassNames,
+									)}
+									aria-colspan={columns.length + 1}
+								>
+									Folders
+								</MyGridTableCell>
+							</MyGridTableRow>
+						)}
+						{folderList?.visibleItems.map(renderRow)}
+						{isLoadingFolders && skeletonRows}
+						{folderEmptyMessage !== null && (
+							<MyGridTableRow
+								className={"FileNodeViewFolderExplorer-empty-row" satisfies FileNodeViewFolderExplorer_ClassNames}
+							>
+								<MyGridTableCell
+									className={"FileNodeViewFolderExplorer-empty-cell" satisfies FileNodeViewFolderExplorer_ClassNames}
+									aria-colspan={columns.length + 1}
+								>
+									<span role="status">{folderEmptyMessage}</span>
+								</MyGridTableCell>
+							</MyGridTableRow>
+						)}
 					</MyGridTableBody>
 				</MyGridTable>
 			</div>
-			{hasMoreChildItems && (
-				<MyButton
-					className={"FileNodeViewFolderExplorer-show-more" satisfies FileNodeViewFolderExplorer_ClassNames}
-					variant="ghost"
-					disabled={isShowingHeldRows}
-					onClick={onShowMoreClick}
-				>
-					Show more
-				</MyButton>
-			)}
+			{folderList === null
+				? hasMoreChildItems && (
+						<MyButton
+							className={"FileNodeViewFolderExplorer-show-more" satisfies FileNodeViewFolderExplorer_ClassNames}
+							variant="ghost"
+							disabled={isShowingHeldRows}
+							onClick={onShowMoreClick}
+						>
+							Show more
+						</MyButton>
+					)
+				: folderList.hasMore && (
+						<MyButton
+							className={"FileNodeViewFolderExplorer-show-more" satisfies FileNodeViewFolderExplorer_ClassNames}
+							variant="ghost"
+							disabled={folderList.isShowingHeldRows}
+							onClick={onShowMoreFoldersClick}
+						>
+							Show more folders
+						</MyButton>
+					)}
 			{/* Keep the Show more row's space while rows load. Then a folder with more rows than the table
 			    shows at first does not push the page down when the button appears. */}
-			{isLoadingRows && (
+			{(folderList === null ? isLoadingRows : isLoadingFolders) && (
 				<div
 					className={"FileNodeViewFolderExplorer-show-more-skeleton" satisfies FileNodeViewFolderExplorer_ClassNames}
 					aria-hidden="true"
@@ -5714,14 +5834,14 @@ const FileNodeViewFolderExplorer = memo(function FileNodeViewFolderExplorer(prop
 					/>
 				</div>
 			)}
-			{canShowLess && (
+			{(folderList === null ? canShowLess : folderList.canShowLess) && (
 				<>
 					<MyButton
 						className={"FileNodeViewFolderExplorer-show-less" satisfies FileNodeViewFolderExplorer_ClassNames}
 						variant="ghost"
-						onClick={onShowLessClick}
+						onClick={folderList === null ? onShowLessClick : onShowLessFoldersClick}
 					>
-						Show less
+						{folderList === null ? "Show less" : "Show fewer folders"}
 					</MyButton>
 					{/* Hide rows in the gap below the sticky Show less button. */}
 					<div

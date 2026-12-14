@@ -3,7 +3,7 @@ import { R2 } from "@convex-dev/r2";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api } from "../convex/_generated/api.js";
 import type { Doc } from "../convex/_generated/dataModel.js";
-import { list_tree_children, list_tree_children_shared, list_tree_children_sorted } from "../convex/files_tree.ts";
+import { list_tree_children, list_tree_children_sorted } from "../convex/files_tree.ts";
 import { test_convex, test_mocks_fill_db_with, test_spy_handler } from "../convex/setup.test.ts";
 import type { files_DirectoryView, files_IndexDirectoryView } from "../shared/files.ts";
 import { test_create_saved_placement_fixture as fixture } from "./files-saved-placement.test-fixtures.ts";
@@ -30,7 +30,7 @@ afterEach(() => {
 
 function read_directory(
 	f: Awaited<ReturnType<typeof fixture>>,
-	door: "tree" | "sorted" | "shared",
+	door: "tree" | "sorted",
 	args: {
 		parentId: Doc<"files_nodes">["parentId"];
 		stream: "normal" | "cohort";
@@ -52,8 +52,6 @@ function read_directory(
 		namePrefix: null,
 		segment: "value" as const,
 	};
-	if (door === "shared")
-		return f.asUser.query(api.files_tree.list_tree_children_shared, { ...sorted, principalIndex: 0 });
 	return f.asUser.query(api.files_tree.list_tree_children_sorted, { ...sorted, restricted: false });
 }
 
@@ -82,7 +80,7 @@ describe("saved directory streams", () => {
 		});
 		if (created._nay) throw new Error(created._nay.message);
 		let slotReads = 0;
-		for (const registered of [list_tree_children, list_tree_children_sorted, list_tree_children_shared])
+		for (const registered of [list_tree_children, list_tree_children_sorted])
 			test_spy_handler(registered, async (handler, ctx, args) => {
 				const db = new Proxy(ctx.db, {
 					get(target, key) {
@@ -98,7 +96,7 @@ describe("saved directory streams", () => {
 				});
 				return await handler({ ...ctx, db }, args);
 			});
-		for (const door of ["tree", "sorted", "shared"] as const)
+		for (const door of ["tree", "sorted"] as const)
 			for (const stream of ["normal", "cohort"] as const) {
 				const page = await read_directory(f, door, {
 					parentId: created._yay.nodeId,
@@ -111,7 +109,7 @@ describe("saved directory streams", () => {
 		expect(slotReads, "an unrelated directory never reads the workspace Move slot").toBe(0);
 	});
 
-	test.each(["tree", "sorted", "shared"] as const)("%s tags both parents and empty streams", async (door) => {
+	test.each(["tree", "sorted"] as const)("%s tags both parents and empty streams", async (door) => {
 		const f = await fixture();
 		for (const view of ["before", "after"] as const) {
 			if (view === "after") await f.publish();
@@ -126,10 +124,7 @@ describe("saved directory streams", () => {
 						cohortId: f.cohortId,
 						view,
 					});
-					const selected =
-						stream === "cohort" &&
-						door !== "shared" &&
-						(view === "before" ? parentId === "root" : parentId === f.parentId);
+					const selected = stream === "cohort" && (view === "before" ? parentId === "root" : parentId === f.parentId);
 					expect(page.page.map((node) => node._id)).toEqual(selected ? [f.nodeId] : []);
 				}
 		}
@@ -141,7 +136,7 @@ describe("saved directory streams", () => {
 				paginationOpts: { cursor: null, numItems: 1 },
 			});
 			expect(page.directoryView, "the last restored node and deleted places leave an idle directory").toBeNull();
-			expect(page.page.map((node) => node._id)).toEqual(stream === "normal" && door !== "shared" ? [f.nodeId] : []);
+			expect(page.page.map((node) => node._id)).toEqual(stream === "normal" ? [f.nodeId] : []);
 		}
 	});
 
@@ -198,7 +193,7 @@ describe("saved directory streams", () => {
 			} finally {
 				join.mockRestore();
 			}
-			for (const door of ["tree", "sorted", "shared"] as const)
+			for (const door of ["tree", "sorted"] as const)
 				for (const parentId of ["root", f.parentId] as const) {
 					const page = await read_directory(f, door, {
 						parentId,
@@ -209,7 +204,7 @@ describe("saved directory streams", () => {
 						cohortId: f.cohortId,
 						view,
 					});
-					const selected = door !== "shared" && (view === "before" ? parentId === "root" : parentId === f.parentId);
+					const selected = view === "before" ? parentId === "root" : parentId === f.parentId;
 					expect(page.page.map((node) => node._id)).toEqual(selected ? [f.nodeId] : []);
 				}
 			await f.materializeNode(f.nodeId);

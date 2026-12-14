@@ -529,16 +529,20 @@ text (`scalar_entry_value` in `shared/files-metadata.ts`); frontmatter has no su
 plugin runs. The route spec is "Field queries" in the `public-api` skill. It reads saved data only.
 
 - Folder mode reads the same index as the folder table sort and filter above, through
-  `files_tree.list_children_by_field`. It lists only the area of the folder itself: unlike the folder
-  table, it leaves out a child that is its own restricted root, also for the owner.
+  `files_tree.list_children_by_field`. Like the folder table, it lists files only: a custom field
+  sorts and filters files, never folders, for every caller. A file is never its own restricted
+  root, so every live file of the folder is in the one open field range.
+- A folder's own saved fields stay. They show in Columns and in the folder's Properties, but they do
+  not sort or filter the folder table: in field mode the table lists folders by name, in their own
+  list ("Two lists in field mode" in the `files-explorer-tree` skill).
 - Folder mode reads again only when background work tags docs of its own field range: one field,
-  one kind, the open stream of the folder, every value (the "range view",
+  files only, the open stream of the folder, every value (the "range view",
   `files_saved_index_db_get_range_view` in `server/files-saved-index.ts`). A save or a Move in
-  another folder, field or kind leaves it idle. A save that edits only `color` still counts for a
+  another folder or field leaves it idle. A save that edits only `color` still counts for a
   `status` query when its file has a `status`: the run copies every field doc of the file, so it
   tags that `status` doc too. An index run's docs count only while the reader can open its file
-  there. The folder table and its restricted-children filter still read the workspace view, so
-  any save anywhere can still reset "Show more" to page 1. Release 4 moves them to the range view.
+  there. The folder table's field pagers read the same range view, so a save or Move elsewhere
+  never resets their "Show more".
 - Search mode runs the same walk as the search box below, with no draft user. `prefix` and `range`
   need a caller who can open the workspace root.
 - The asked field values come from `files_metadata.get_query_items`, which reads the committed field

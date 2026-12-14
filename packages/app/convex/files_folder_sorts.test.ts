@@ -266,7 +266,7 @@ describe("get_folder_sort", () => {
 		).toBeNull();
 	});
 
-	test("gives a member with no role the default root sort, not the saved one", async () => {
+	test("gives a member with no role the default root sort, not the saved one, while the root list refuses them", async () => {
 		const { t, scope, asOwner } = await fixture();
 		await asOwner.mutation(api.files_folder_sorts.set_folder_sort, {
 			membershipId: scope.membershipId,
@@ -296,6 +296,22 @@ describe("get_folder_sort", () => {
 				folderId: files_ROOT_ID,
 			}),
 		).toEqual({ sort: [{ field: "name", direction: "asc" }], canSave: false });
+
+		// The table clears its rows from this refusal. The default sort above tells nothing about the data.
+		expect(
+			await asGrantOnly.query(api.files_tree.list_tree_children_sorted, {
+				stream: "normal" as const,
+				membershipId: grantOnly.membershipId,
+				parentId: files_ROOT_ID,
+				kind: "file",
+				sort: [{ field: "metadata.status", direction: "desc" }],
+				filter: null,
+				namePrefix: null,
+				restricted: false,
+				segment: "value",
+				paginationOpts: { numItems: 20, cursor: null },
+			}),
+		).toEqual({ page: [], isDone: true, continueCursor: "", directoryView: null, refused: true });
 	});
 
 	test("throws without a signed-in user", async () => {

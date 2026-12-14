@@ -3,14 +3,12 @@ import { api } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
 import {
 	test_create_saved_text_file,
-	test_finish_file_index,
 	test_move_nodes,
 	test_restrict_old_file,
 	test_run_with_flush,
 	test_spy_handler,
 } from "./setup.test.ts";
 import { get_node_share_state, restrict_node, set_node_workspace_view } from "./files_sharing.ts";
-import { files_metadata_db_write_entries } from "./files_metadata_db.ts";
 import { expect_under_convex_limits, transaction_cost } from "./files_pending_overlay_limits.setup.test.ts";
 import { access_control_ADDED_PEOPLE_LEVEL_MESSAGE } from "../shared/access-control.ts";
 import {
@@ -1206,54 +1204,6 @@ test("Everyone in this workspace can view lets members read but not edit, and le
 	expect((await share_with(f, folderId, "write"))._nay).toBeUndefined();
 	expect(await can(f, member(f), fileId, "content.write")).toBe(true);
 	expect(await member_has(f, fileId, "content.write")).toBe(true);
-});
-
-test("an item everyone can view shows in a member's filtered table, and not in a guest's", async () => {
-	const f = await fixture();
-	const folderId = await seed_folder(f, "/v");
-	const fileId = (await f.t.run((ctx) =>
-		ctx.db
-			.query("files_nodes")
-			.filter((q) => q.eq(q.field("path"), "/v/x.md"))
-			.first(),
-	))!._id;
-	// New files cannot restrict themselves any more. Old private files from before can still exist.
-	expect(
-		await test_restrict_old_file(f.asOwner, { membershipId: f.db.membershipId, nodeId: fileId, workspaceView: true }),
-	).toEqual({ _yay: null });
-	// Write the metadata after the restrict: the field docs copy the node's flag.
-	await f.t.run(async (ctx) =>
-		files_metadata_db_write_entries(ctx, {
-			fileNode: (await ctx.db.get("files_nodes", fileId))!,
-			entries: [{ key: "status", value: "open" }],
-		}),
-	);
-	// The field docs build in the background. Finish them so the filtered table can see them.
-	await test_finish_file_index(f.t, fileId);
-	// The share rows serve only custom-field filters.
-	const read = async () =>
-		(
-			await f.asMember.query(api.files_tree.list_tree_children_shared, {
-				stream: "normal",
-				membershipId: f.memberMembershipId,
-				parentId: folderId,
-				kind: "file",
-				principalIndex: 3,
-				sort: [{ field: "metadata.status", direction: "asc" }],
-				filter: { kind: "text", field: "metadata.status", op: "present" },
-				namePrefix: null,
-				segment: "value",
-				paginationOpts: { numItems: 10, cursor: null },
-			})
-		).page.map((row) => row.name);
-
-	expect(await read()).toEqual(["x.md"]);
-
-	// Add the guest to /v by name, so the read gets past the parent check and reaches the stream.
-	expect((await share_with(f, folderId, "read"))._nay).toBeUndefined();
-	await set_member_permissions(f, ["workspace.create"]);
-	expect(await can(f, member(f), folderId)).toBe(true);
-	expect(await read()).toEqual([]);
 });
 
 test("turning Everyone can view off, or opening the item, removes the grant for good", async () => {

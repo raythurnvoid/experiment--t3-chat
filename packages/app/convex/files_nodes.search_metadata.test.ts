@@ -9,11 +9,12 @@ import { api, components, internal } from "./_generated/api.js";
 import { db_insert_file_text_content } from "./files_nodes_create.ts";
 import { files_nodes_db_archive_node, files_nodes_db_restore_node } from "./files_nodes.ts";
 import { access_control_db_ensure_role_assignment, type access_control_Subject } from "./access_control.ts";
-import { files_metadata_db_insert_committed } from "./files_metadata_db.ts";
+import { files_metadata_db_insert_committed, files_metadata_db_write_entries } from "./files_metadata_db.ts";
 import { files_pending_nodes_db_create } from "./files_pending_nodes.ts";
 import {
 	test_apply_file_pending_move,
 	test_compact_metadata_catalog,
+	test_db_hold_move_slot,
 	test_convex,
 	test_finish_archive_jobs,
 	test_finish_saved_scope_jobs,
@@ -24,7 +25,6 @@ import {
 	test_mocks_fill_db_with,
 	test_run_with_flush,
 	test_finish_file_index,
-	test_restrict_old_file,
 } from "./setup.test.ts";
 import { files_pending_update_index_revision, files_ROOT_ID, files_u8_to_array_buffer } from "../server/files.ts";
 import {
@@ -37,11 +37,14 @@ import { files_chunk_markdown } from "../server/files-markdown-chunking-mastra.t
 import type { Id } from "./_generated/dataModel.js";
 import type { files_metadata_Entry, files_metadata_SearchPlan } from "../shared/files-metadata.ts";
 import { users_SYSTEM_AUTHOR } from "../shared/users.ts";
-import { files_sort_text_key } from "../shared/files-sort.ts";
+import { files_sort_compare, files_sort_text_key } from "../shared/files-sort.ts";
+import { files_merge_sorted_streams } from "../src/hooks/files-search-hooks.ts";
 import { files_table_filter_order_field, type files_table_Filter } from "../shared/files-table.ts";
 import {
 	seed_folder_table,
 	seed_billing_snapshot_for_user,
+	insert_tree_node,
+	seed_tree_access_fixture,
 	upsert_pending_update_internal_for_test,
 	propose_move_for_test,
 	test_setup_r2_capture,
@@ -2359,12 +2362,14 @@ describe("list_tree_children_sorted", () => {
 
 		expect(await read_table({ field: "metadata.status", direction: "asc" })).toEqual([
 			"alpha",
+			"beta",
 			"b.md",
 			"readme",
 			"a.txt",
 		]);
 		expect(await read_table({ field: "metadata.status", direction: "desc" })).toEqual([
 			"alpha",
+			"beta",
 			"a.txt",
 			"readme",
 			"b.md",
@@ -2760,7 +2765,6 @@ describe("list_tree_children_sorted", () => {
 	// guard, so only that mark can trip the split here. The cost test below checks the guard numbers.
 	test.each([
 		{ restricted: false, field: "metadata.status" },
-		{ restricted: true, field: "metadata.status" },
 		{ restricted: true, field: "name" },
 	])(
 		"a page whose end cursor holds more rows than it asks for asks for a split and reads no row ($field, restricted $restricted)",
@@ -2822,7 +2826,6 @@ describe("list_tree_children_sorted", () => {
 	// stream with one kind of row, so the cost per row is that stream's worst row.
 	test.each([
 		{ restricted: false, field: "metadata.status", guard: 375 },
-		{ restricted: true, field: "metadata.status", guard: 700 },
 		{ restricted: true, field: "name", guard: 1000 },
 	])(
 		"the $guard guard fits the measured reads of the worst row ($field, restricted $restricted)",
@@ -2918,7 +2921,7 @@ describe("list_tree_children_sorted", () => {
 			segment: "value" as const,
 			paginationOpts: { numItems: 10, cursor: null },
 		};
-		const refused = { page: [], isDone: true, continueCursor: "", directoryView: null };
+		const empty = { page: [], isDone: true, continueCursor: "", directoryView: null };
 
 		expect(
 			await asOwner.query(api.files_tree.list_tree_children_sorted, {
@@ -2926,7 +2929,7 @@ describe("list_tree_children_sorted", () => {
 				...args,
 				sort: [{ field: "metadata.bad key", direction: "asc" }],
 			}),
-		).toEqual(refused);
+		).toEqual(empty);
 
 		const other = await t.run((ctx) => test_mocks_fill_db_with.membership(ctx, { organizationName: "other" }));
 		const asOther = t.withIdentity({ issuer: "https://clerk.test", external_id: other.userId });
@@ -2936,7 +2939,7 @@ describe("list_tree_children_sorted", () => {
 				...args,
 				membershipId: other.membershipId,
 			}),
-		).toEqual(refused);
+		).toEqual({ ...empty, refused: true });
 	});
 
 	test("the table and the tree fail loudly on a stale restricted scope root flag", async () => {
@@ -3006,6 +3009,392 @@ describe("list_tree_children_sorted", () => {
 			});
 		});
 		await expect(read()).rejects.toThrow("files_nodes tree stream row scope is mismatched");
+	});
+});
+
+describe("list_tree_children_sorted field mode", () => {
+	const sort = { field: "metadata.status", direction: "asc" } as const;
+	const first = { numItems: 1, cursor: null };
+
+	test("rejects folder and restricted file requests, even for the owner", async () => {
+		const { read_page } = await seed_folder_table();
+		for (const request of [{ kind: "folder" }, { kind: "file", restricted: true }] as const) {
+			await expect(read_page({ ...request, sort, paginationOpts: first })).rejects.toThrow(
+				"Invalid table filter or page limit.",
+			);
+			await expect(
+				read_page({
+					...request,
+					sort: { field: "name", direction: "asc" },
+					filter: { kind: "text", field: sort.field, op: "is", value: "open" },
+					paginationOpts: first,
+				}),
+			).rejects.toThrow("Invalid table filter or page limit.");
+		}
+	});
+
+	test("the owner and a member get the same files and keys across pages, including a direct share", async () => {
+		const f = await seed_folder_table();
+		const member = await f.add_member("clerk_field_order", "member");
+		const ids = await f.insert_children(["a", "c", "b"].map((name) => ({ name, kind: "file", updatedAt: 1 })));
+		const grant = await f.asOwner.mutation(api.files_sharing.set_node_share_grant, {
+			membershipId: f.db.membershipId,
+			nodeId: ids[2]!,
+			principal: { kind: "user", userId: member.userId },
+			level: "read",
+		});
+		expect(grant._nay).toBeUndefined();
+		await f.set_metadata(ids.map((id, i) => [id, [{ key: "status", value: i === 0 ? "pending" : "open" }]]));
+		const args = { kind: "file" as const, sort, numItems: 1 };
+		const keys = (pages: Awaited<ReturnType<typeof f.walk>>) => pages.flat().map(({ _id, sortKey }) => [_id, sortKey]);
+		const owner = keys(await f.walk(args));
+		expect(owner.map(([id]) => id)).toEqual([ids[2], ids[1], ids[0]]);
+		expect(keys(await f.walk({ ...args, ...member }))).toEqual(owner);
+	});
+
+	test.each(["tree", "table"] as const)("%s distinguishes access refusals from empty pages", async (door) => {
+		const t = test_convex();
+		const f = await seed_tree_access_fixture(t);
+		const read = (
+			parentId: Id<"files_nodes">,
+			membershipId = f.admin.membershipId,
+			stream: "normal" | "cohort" = "normal",
+		) => {
+			const args = { stream, membershipId, parentId, kind: "file" as const, restricted: false, paginationOpts: first };
+			return door === "tree"
+				? f.asAdmin.query(api.files_tree.list_tree_children, args)
+				: f.asAdmin.query(api.files_tree.list_tree_children_sorted, {
+						...args,
+						sort: [sort],
+						filter: null,
+						namePrefix: null,
+						segment: "value",
+					});
+		};
+		const refused = { page: [], isDone: true, continueCursor: "", directoryView: null, refused: true };
+		expect(await read(f.nodes.openId, f.owner.membershipId)).toEqual(refused);
+		for (const id of [f.nodes.hiddenId, f.nodes.foreignFolderId, f.nodes.missingNodeId]) {
+			expect(await read(id)).toEqual(refused);
+		}
+		for (const stream of ["normal", "cohort"] as const) {
+			const empty = await read(f.nodes.boxId, f.admin.membershipId, stream);
+			expect(empty.page).toEqual([]);
+			expect(empty).not.toHaveProperty("refused");
+		}
+	});
+
+	test.each(["tree", "table"] as const)(
+		"%s restarts after losing folder or root access between pages",
+		async (door) => {
+			for (const root of [false, true]) {
+				const f = await seed_folder_table();
+				const member = await f.add_member("clerk_field_restart", "member");
+				const parentId = root ? files_ROOT_ID : f.parentId;
+				const add = async (name: string) => {
+					const id = await test_run_with_flush(f.t, (ctx) =>
+						insert_tree_node({ ctx, owner: f.db, parentId, path: (root ? "/" : "/table/") + name, kind: "file" }),
+					);
+					await f.set_metadata([[id, [{ key: "status", value: "open" }]]]);
+				};
+				for (const name of ["a", "c", "d"]) await add(name);
+				const read = (cursor: string | null, endCursor?: string) => {
+					const args = {
+						membershipId: member.membershipId,
+						parentId,
+						kind: "file" as const,
+						stream: "normal" as const,
+						pageView: null,
+						restricted: false,
+						paginationOpts: { cursor, endCursor, numItems: 2 },
+					};
+					return door === "tree"
+						? member.as.query(api.files_tree.list_tree_children, args)
+						: member.as.query(api.files_tree.list_tree_children_sorted, {
+								...args,
+								sort: [sort],
+								filter: null,
+								namePrefix: null,
+								segment: "value",
+							});
+				};
+				const page = await read(null);
+				expect(page.page.map((row) => row.name)).toEqual(["a", "c"]);
+				const cursor = page.continueCursor;
+				expect((await read(cursor)).page.map((row) => row.name)).toEqual(["d"]);
+				const access = async (open: boolean) => {
+					if (root) {
+						await f.t.run(async (ctx) => {
+							if (open) {
+								await access_control_db_ensure_role_assignment(ctx, {
+									organizationId: f.db.organizationId,
+									workspaceId: f.db.workspaceId,
+									userId: member.userId,
+									role: "member",
+									now: Date.now(),
+								});
+							} else {
+								const role = (await ctx.db.query("access_control_role_assignments").collect()).find(
+									(doc) => doc.userId === member.userId,
+								)!;
+								await ctx.db.delete("access_control_role_assignments", role._id);
+							}
+						});
+					} else {
+						await f.t.run((ctx) =>
+							ctx.db.patch("files_nodes", f.parentId, {
+								isRestrictedScopeRoot: !open,
+								restrictedScopeNodeId: open ? null : f.parentId,
+							}),
+						);
+					}
+				};
+				await access(false);
+				const refused = { page: [], isDone: true, continueCursor: "", directoryView: null, refused: true };
+				expect(await read(null)).toEqual(refused);
+				expect(await read(null, cursor)).toEqual(refused);
+				await expect(read(cursor)).rejects.toMatchObject({
+					data: { reason: "listed_folder_refused", paginationError: "InvalidCursor" },
+				});
+				await add("b");
+				await access(true);
+				const fresh = await read(null);
+				const next = await read(fresh.continueCursor);
+				expect([...fresh.page, ...next.page].map((row) => row.name)).toEqual(["a", "b", "c", "d"]);
+				expect(next.isDone).toBe(true);
+			}
+		},
+	);
+
+	test("a pinned field range that grows past the guard splits into two complete pages", async () => {
+		const f = await seed_folder_table();
+		const add = async (names: string[]) => {
+			const ids = await f.insert_children(names.map((name) => ({ name, kind: "file", updatedAt: 1 })));
+			await f.set_metadata(ids.map((id) => [id, [{ key: "status", value: "open" }]]));
+			return ids;
+		};
+		const [last, tail] = await add(["y", "z"]);
+		const args = { kind: "file" as const, sort };
+		const page = await f.read_page({ ...args, paginationOpts: first });
+		expect(page.page.map((row) => row._id)).toEqual([last]);
+		const endCursor = page.continueCursor;
+		const added = await add(Array.from({ length: 167 }, (_, i) => `a-${i}`));
+		const read = (cursor: string | null, end: string) =>
+			f.read_page({ ...args, paginationOpts: { cursor, endCursor: end, numItems: 166 } });
+		const split = await read(null, endCursor);
+		expect(split).toMatchObject({ pageStatus: "SplitRequired", page: [], splitCursor: expect.any(String) });
+		const left = await read(null, split.splitCursor!);
+		const right = await read(split.splitCursor!, endCursor);
+		expect([left.continueCursor, right.continueCursor]).toEqual([split.splitCursor, endCursor]);
+		expect([...left.page, ...right.page].map((row) => row._id)).toEqual([...added, last]);
+		const rest = await f.read_page({ ...args, paginationOpts: { ...first, cursor: endCursor } });
+		expect(rest.page.map((row) => row._id)).toEqual([tail]);
+	}, 60_000);
+
+	test("pinned field pages keep an exact prefix through Moves, publication and abort", async () => {
+		vi.useFakeTimers();
+		const f = await seed_folder_table();
+		const ids = await f.insert_children(
+			Array.from({ length: 7 }, (_, i) => ({ name: `file-${7 - i}.md`, kind: "file", updatedAt: 1 })),
+		);
+		// Give the moved file enough docs for a separate copy step before publication.
+		const extra = Array.from({ length: 127 }, (_, i) => ({ key: `extra${i}`, value: i }));
+		await f.set_metadata(ids.map((id, i) => [id, [{ key: "status", value: i }, ...(i === 2 ? extra : [])]]));
+		type Page = Awaited<ReturnType<typeof f.read_page>>;
+		const normalEnds: string[] = [];
+		let cohortView: Page["directoryView"] = null;
+		let cohortEnd: string | undefined;
+		const seen = new Set<string>();
+		const check = async (expected: typeof ids) => {
+			const read = (stream: "normal" | "cohort", cursor: string | null, endCursor?: string) =>
+				f.read_page({
+					kind: "file",
+					sort,
+					stream,
+					pageView: cohortView,
+					paginationOpts: { numItems: 2, cursor, endCursor },
+				});
+			// A Move or an index run owns just one file here. Only its tagged pager restarts.
+			const normal = await read("normal", null, normalEnds[0]);
+			const view = normal.directoryView;
+			if (view?.cohortId !== cohortView?.cohortId || view?.view !== cohortView?.view) {
+				if (cohortEnd) {
+					await expect(read("cohort", null, cohortEnd)).rejects.toMatchObject({
+						data: { reason: "saved_index_view_changed" },
+					});
+				}
+				cohortView = view;
+				cohortEnd = undefined;
+			}
+			const cohort = await read("cohort", null, cohortEnd);
+			expect(cohort.directoryView).toEqual(view);
+			expect(cohort.isDone).toBe(true);
+			if (view) {
+				seen.add(view.view);
+				cohortEnd = cohort.continueCursor;
+			}
+			const rows: Page["page"] = [];
+			let page = normal;
+			for (let i = 0; ; i++) {
+				expect(page.directoryView).toEqual(view);
+				expect(page.pageStatus).not.toBe("SplitRequired");
+				rows.push(...page.page);
+				const merged = files_merge_sorted_streams({
+					streams: [
+						{ rows, isDone: page.isDone },
+						{ rows: cohort.page, isDone: cohort.isDone },
+					],
+					compare: (a, b) => files_sort_compare({ a: a.sortKey, b: b.sortKey, sort: [sort] }),
+					key: (row) => row._id,
+				});
+				const shown = merged.rows.map((row) => row._id);
+				expect(shown).toEqual(expected.slice(0, shown.length));
+				if (page.isDone) {
+					expect(shown).toEqual(expected);
+					break;
+				}
+				normalEnds[i] ??= page.continueCursor;
+				expect(page.continueCursor).toBe(normalEnds[i]);
+				expect(i).toBeLessThan(ids.length);
+				page = await read("normal", normalEnds[i]!, normalEnds[i + 1]);
+			}
+		};
+		await check(ids);
+		const moving = ids[2]!;
+		const without = ids.filter((id) => id !== moving);
+		for (const targetParentId of [files_ROOT_ID, f.parentId] as const) {
+			const move = await test_move_nodes(f.t, f.asOwner, {
+				membershipId: f.db.membershipId,
+				itemIds: [moving],
+				targetParentId,
+				onStep: async () => {
+					const parent = await f.t.run(async (ctx) => {
+						const node = (await ctx.db.get("files_nodes", moving))!;
+						if (!node.moveCohortId) return node.parentId;
+						const run = (await ctx.db.get("files_move_cohorts", node.moveCohortId))!;
+						return run.publishedAt === null ? node.parentId : targetParentId;
+					});
+					await check(parent === f.parentId ? ids : without);
+				},
+			});
+			expect(move).toEqual({ _yay: null });
+			await check(targetParentId === f.parentId ? ids : without);
+		}
+		expect([...seen].sort()).toEqual(["after", "before"]);
+		seen.clear();
+		const save = async (value: number) => {
+			await test_run_with_flush(f.t, async (ctx) =>
+				files_metadata_db_write_entries(ctx, {
+					fileNode: (await ctx.db.get("files_nodes", moving))!,
+					entries: [{ key: "status", value }],
+				}),
+			);
+		};
+		// Once the new key is published this file sorts first, including after its tag comes off.
+		await save(-1);
+		const reordered = [moving, ...without];
+		let published = false;
+		await test_finish_file_index(f.t, moving, async (phase) => {
+			published ||= phase === "cleanup_text";
+			await check(published ? reordered : ids);
+		});
+		expect([...seen].sort()).toEqual(["after", "before"]);
+		await check(reordered);
+		await save(9);
+		let trashed = false;
+		let aborted = false;
+		await test_finish_file_index(f.t, moving, async (phase) => {
+			if (phase === "publish" && !trashed) {
+				const result = await f.asOwner.mutation(api.files_nodes.archive_nodes, {
+					membershipId: f.db.membershipId,
+					nodeIds: [moving],
+				});
+				expect(result._nay).toBeUndefined();
+				trashed = true;
+			}
+			const run = await f.t.run((ctx) => ctx.db.query("files_index_runs").first());
+			aborted ||= !!run?.aborting;
+			await check(trashed ? without : reordered);
+		});
+		expect(aborted).toBe(true);
+		await check(without);
+	}, 120_000);
+
+	test("only a save in this file range changes the cohort view and normal cursors stay valid", async () => {
+		vi.useFakeTimers();
+		const f = await seed_folder_table();
+		const member = await f.add_member("clerk_range", "member");
+		const ids = await f.insert_children(["a", "b", "c"].map((name) => ({ name, kind: "file", updatedAt: 1 })));
+		const other = await test_run_with_flush(f.t, (ctx) =>
+			insert_tree_node({ ctx, owner: f.db, parentId: "root", path: "/other", kind: "file" }),
+		);
+		const sub = await f.insert_child({ name: "sub", kind: "folder", updatedAt: 1 });
+		const color = await f.insert_child({ name: "color", kind: "file", updatedAt: 1 });
+		const status = { key: "status", value: "open" };
+		await f.set_metadata(
+			[...ids, other, sub, color].map((id) => [id, id === color ? [{ key: "color", value: "red" }] : [status]]),
+		);
+		await f.t.run(async (ctx) => {
+			for (const id of ids) {
+				await ctx.db.patch("files_nodes", id, { extendedScopeNodeId: id, parentExtendedScopeNodeId: null });
+			}
+		});
+		await f.grant_read({ userId: member.userId }, ids);
+		const args = { ...member, kind: "file" as const, sort, paginationOpts: first };
+		const start = await f.read_page(args);
+		expect(start.isDone).toBe(false);
+		const next = () => f.read_page({ ...args, paginationOpts: { numItems: 1, cursor: start.continueCursor } });
+		const names = (cursor: string | null) =>
+			f.read_page({ ...args, sort: { field: "name", direction: "asc" }, paginationOpts: { numItems: 1, cursor } });
+		const shares = (cursor: string | null) =>
+			member.as.query(api.files_tree.list_tree_shared_roots, {
+				membershipId: member.membershipId,
+				savedStream: { kind: "normal", generation: 0 },
+				principalIndex: 0,
+				paginationOpts: { numItems: 1, cursor },
+			});
+		const namePage = await names(null);
+		const sharePage = await shares(null);
+		expect([namePage.isDone, sharePage.isDone]).toEqual([false, false]);
+		for (const nodeId of [other, sub, color, ids[2]!]) {
+			await test_run_with_flush(f.t, async (ctx) =>
+				files_metadata_db_write_entries(ctx, {
+					fileNode: (await ctx.db.get("files_nodes", nodeId))!,
+					entries: [...(nodeId === color ? [] : [status]), { key: "color", value: "blue" }],
+				}),
+			);
+			let checked = false;
+			await test_finish_file_index(f.t, nodeId, async (phase) => {
+				if (phase !== "publish") return;
+				checked = true;
+				const normal = await next();
+				expect(normal.page.map((row) => row._id)).toEqual([ids[1]]);
+				const cohort = await f.read_page({ ...args, stream: "cohort" });
+				expect(cohort.directoryView).toEqual(normal.directoryView);
+				if (nodeId !== ids[2]) {
+					expect(normal.directoryView).toBeNull();
+					return;
+				}
+				expect(cohort.directoryView).toMatchObject({ view: "before" });
+				expect(cohort.page.map((row) => row._id)).toEqual([nodeId]);
+				const named = await names(namePage.continueCursor);
+				expect(named.directoryView).toBeNull();
+				expect(named.page.map((row) => row._id)).toEqual([ids[1]]);
+				const shared = await shares(sharePage.continueCursor);
+				expect(shared).not.toHaveProperty("directoryView");
+				expect(shared.page.map((row) => row._id)).toEqual([ids[1]]);
+				for (const paginationOpts of [
+					{ ...first, cursor: cohort.continueCursor },
+					{ ...first, endCursor: cohort.continueCursor },
+				]) {
+					await expect(f.read_page({ ...args, stream: "cohort", paginationOpts })).rejects.toMatchObject({
+						data: { reason: "saved_index_view_changed", paginationError: "InvalidCursor" },
+					});
+				}
+			});
+			expect(checked).toBe(true);
+		}
+		await f.t.run((ctx) => test_db_hold_move_slot(ctx, f.db));
+		expect((await next()).directoryView).toBeNull();
 	});
 });
 
@@ -3200,37 +3589,11 @@ describe("list_tree_children_sorted filter", () => {
 				}),
 			).rejects.toThrow("Invalid table filter or page limit.");
 	});
-
-	test("hidden children cannot change a member's filtered page", async () => {
-		const { db, asOwner, insert_child, set_metadata, add_member, read_page } = await seed_folder_table();
-		const publicId = await insert_child({ name: "task.md", kind: "file", updatedAt: 1 });
-		await set_metadata([[publicId, [{ key: "status", value: "ready" }]]]);
-		const member = await add_member("clerk_filter_hidden", "member");
-		const read = () =>
-			read_page({
-				as: member.as,
-				membershipId: member.membershipId,
-				kind: "file",
-				sort: { field: "name", direction: "asc" },
-				filter: { kind: "text", field: "metadata.status", op: "is", value: "ready" },
-				paginationOpts: { numItems: 50, cursor: null },
-			});
-
-		const before = await read();
-		expect(before.page.map((row) => row.name)).toEqual(["task.md"]);
-
-		const hiddenId = await insert_child({ name: "a-hidden-task.md", kind: "file", updatedAt: 1 });
-		await set_metadata([[hiddenId, [{ key: "status", value: "ready" }]]]);
-		expect(
-			(await test_restrict_old_file(asOwner, { membershipId: db.membershipId, nodeId: hiddenId }))._nay,
-		).toBeUndefined();
-		expect(await read()).toEqual(before);
-	});
 });
 
 describe("table filter caller", () => {
 	test.each([true, false])(
-		"both folder table doors throw Unauthenticated for a stale missing caller (membership active=%s)",
+		"the folder table throws Unauthenticated for a stale missing caller (membership active=%s)",
 		async (active) => {
 			const { t, db, asOwner, parentId } = await seed_folder_table();
 			await t.run(async (ctx) => {
@@ -3253,26 +3616,12 @@ describe("table filter caller", () => {
 						paginationOpts: { numItems: 50, cursor: null },
 					}),
 				).rejects.toThrow("Unauthenticated");
-				await expect(
-					as.query(api.files_tree.list_tree_children_shared, {
-						stream: "normal" as const,
-						membershipId: db.membershipId,
-						parentId,
-						kind: "file",
-						principalIndex: 0,
-						sort: [{ field: "name", direction: "asc" }],
-						filter: null,
-						namePrefix: null,
-						segment: "value",
-						paginationOpts: { numItems: 50, cursor: null },
-					}),
-				).rejects.toThrow("Unauthenticated");
 			}
 		},
 	);
 
 	test.each([true, false])(
-		"both folder table doors throw Unauthenticated for an anonymous tombstone (membership active=%s)",
+		"the folder table throws Unauthenticated for an anonymous tombstone (membership active=%s)",
 		async (active) => {
 			const { t, db, parentId } = await seed_folder_table();
 			await t.run(async (ctx) => {
@@ -3290,20 +3639,6 @@ describe("table filter caller", () => {
 					filter: null,
 					namePrefix: null,
 					restricted: false,
-					segment: "value",
-					paginationOpts: { numItems: 50, cursor: null },
-				}),
-			).rejects.toThrow("Unauthenticated");
-			await expect(
-				as.query(api.files_tree.list_tree_children_shared, {
-					stream: "normal" as const,
-					membershipId: db.membershipId,
-					parentId,
-					kind: "file",
-					principalIndex: 0,
-					sort: [{ field: "name", direction: "asc" }],
-					filter: null,
-					namePrefix: null,
 					segment: "value",
 					paginationOpts: { numItems: 50, cursor: null },
 				}),

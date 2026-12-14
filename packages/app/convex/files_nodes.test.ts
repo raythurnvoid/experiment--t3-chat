@@ -285,7 +285,7 @@ async function seed_paginated_bash_listing_fixture(ctx: MutationCtx) {
 }
 
 describe("list_tree_children", () => {
-	const REFUSED = { page: [], isDone: true, continueCursor: "", directoryView: null };
+	const REFUSED = { page: [], isDone: true, continueCursor: "", directoryView: null, refused: true };
 
 	test("pages live folders then files without their Trash siblings", async () => {
 		const t = test_convex();

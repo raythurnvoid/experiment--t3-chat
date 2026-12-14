@@ -8,7 +8,11 @@ import { toast } from "sonner";
 import { encodeStateAsUpdate } from "yjs";
 import { files_yjs_doc_create_from_text } from "../../../../shared/files-tiptap.ts";
 import { files_u8_to_array_buffer } from "../../../../shared/files.ts";
-import { files_table_filter_matches, type files_table_Filter } from "../../../../shared/files-table.ts";
+import {
+	files_table_filter_matches,
+	files_table_metadata_field,
+	type files_table_Filter,
+} from "../../../../shared/files-table.ts";
 import {
 	files_sort_compare,
 	files_sort_key_of,
@@ -605,22 +609,19 @@ beforeEach(() => {
 				return node.path;
 			case "files_folder_sorts:get_folder_sort":
 				return folderSort;
-			case "files_tree:list_tree_children_sorted":
-			case "files_tree:list_tree_children_shared": {
-				// Serve a whole segment at once. The hook's paging has its own tests. The tree rows are open, and
-				// `lockedRows` come on the twin. This member has no share streams.
-				const { parentId, kind, segment, sort, filter, restricted, principalIndex, stream } = args as {
+			case "files_tree:list_tree_children_sorted": {
+				// Serve a whole segment at once. The hook's paging has its own tests.
+				const { parentId, kind, segment, sort, filter, restricted, stream } = args as {
 					parentId: string;
 					kind: string;
 					segment: string;
 					sort: files_sort_Sort;
 					filter: files_table_Filter | null;
-					restricted?: boolean;
-					principalIndex?: number;
+					restricted: boolean;
 					stream: "normal" | "cohort";
 				};
 				if (stream === "cohort") return [];
-				const source = principalIndex !== undefined ? [] : restricted ? lockedRows : (treeNodes ?? []);
+				const source = restricted ? lockedRows : (treeNodes ?? []);
 				return segment === "missing"
 					? []
 					: source
@@ -2162,29 +2163,6 @@ describe("FileNodeView folder sort", () => {
 		).toContain("html");
 	});
 
-	test("a custom-field sort lists a member's locked rows last, by name, and says so", async () => {
-		node = { ...NODE, _id: "folder_1", name: "Docs", path: "/Docs", kind: "folder" };
-		treeNodes = [node, { ...NODE, _id: "b.html", name: "b.html", path: "/Docs/b.html", parentId: node._id }];
-		lockedRows = ["c.html", "a.html"].map((name) => ({
-			...NODE,
-			_id: name,
-			name,
-			path: `/Docs/${name}`,
-			parentId: node._id,
-		}));
-		folderSort = { sort: [{ field: "metadata.status", direction: "asc" }], canSave: false };
-		renderFileView({ nodeId: node._id });
-
-		expect(
-			await screen.findByText("Restricted items are listed last, by name, when you sort by a custom field."),
-		).toBeTruthy();
-		expect(screen.getAllByRole("link", { name: /^Open / }).map((link) => link.getAttribute("aria-label"))).toEqual([
-			"Open b.html",
-			"Open a.html, you don't have access",
-			"Open c.html, you don't have access",
-		]);
-	});
-
 	test("the Columns menu reads the folder field list only, never the fields of a locked row", async () => {
 		node = { ...NODE, _id: "folder_1", name: "Docs", path: "/Docs", kind: "folder" };
 		treeNodes = [node, { ...NODE, _id: "a.html", name: "a.html", path: "/Docs/a.html", parentId: node._id }];
@@ -2233,20 +2211,31 @@ describe("FileNodeView folder sort states", () => {
 		}));
 		folderSort = { sort: [{ field: "name", direction: "asc" }], canSave: false };
 		result = {};
-		sortedChildrenMock.mockImplementation((props) => ({
-			rows,
-			rowsSort: props.sort,
-			rowsFilter: props.filter,
-			rowsNamePrefix: props.namePrefix,
-			isBusy: false,
-			isDone: true,
-			restrictedNote: null,
-			loadMore: loadMorePendingMock,
-			...result,
-		}));
+		sortedChildrenMock.mockImplementation((props) => {
+			const list = {
+				rows,
+				rowsSort: props.sort,
+				rowsFilter: props.filter,
+				rowsNamePrefix: props.namePrefix,
+				isBusy: false,
+				isDone: true,
+				folders: null,
+				loadMore: loadMorePendingMock,
+				...result,
+			};
+			return {
+				...list,
+				fieldMode: files_table_metadata_field({ sort: props.sort?.[0] ?? null, filter: props.filter }) !== null,
+				isShowingHeldRows:
+					list.rows !== undefined &&
+					(JSON.stringify(list.rowsFilter) !== JSON.stringify(props.filter) ||
+						list.rowsNamePrefix !== props.namePrefix ||
+						JSON.stringify(list.rowsSort) !== JSON.stringify(props.sort)),
+			};
+		});
 	});
 
-	test("shows no aria-sort while the sorted column is hidden, and says rows without the key are hidden", async () => {
+	test("shows no aria-sort while the sorted column is hidden, and says files without the key are hidden", async () => {
 		const sort: files_sort_Sort = [{ field: "metadata.status", direction: "desc" }];
 		folderSort = { sort, canSave: false };
 		renderFileView({ nodeId: node._id });
@@ -2254,7 +2243,7 @@ describe("FileNodeView folder sort states", () => {
 		expect(table.getAttribute("data-sort-fields")).toBe(JSON.stringify(sort));
 		expect(table.querySelector('[data-column-field="metadata.status"]')).toBeNull();
 		expect(table.querySelector("[aria-sort]")).toBeNull();
-		expect(screen.getByText("Rows without metadata.status are hidden")).toBeTruthy();
+		expect(screen.getByText("Files without metadata.status are hidden")).toBeTruthy();
 		expect(
 			queryMock.mock.calls.filter(([reference]) => getFunctionName(reference) === "files_metadata:get_field_values"),
 		).toHaveLength(0);
@@ -2269,12 +2258,12 @@ describe("FileNodeView folder sort states", () => {
 		).toBe("descending");
 	});
 
-	test("under a metadata sort with no rows, says no row has the key instead of an empty folder", async () => {
+	test("under a metadata sort with no rows, says no file has the key instead of an empty folder", async () => {
 		folderSort = { sort: [{ field: "metadata.status", direction: "asc" }], canSave: false };
 		result = { rows: [] };
 		renderFileView({ nodeId: node._id });
 		await screen.findByRole("table", { name: "Folder contents" });
-		expect(screen.getByText("No rows have metadata.status")).toBeTruthy();
+		expect(screen.getByText("No files have metadata.status")).toBeTruthy();
 		expect(screen.queryByText("This folder is empty")).toBeNull();
 	});
 

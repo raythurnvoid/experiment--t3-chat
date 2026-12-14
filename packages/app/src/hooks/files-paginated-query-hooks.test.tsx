@@ -253,6 +253,116 @@ describe("directory pages", () => {
 	});
 });
 
+describe("directory refusals", () => {
+	const refusedPage = { ...page([], true, ""), directoryView: null, refused: true as const };
+	const folderRefused = () =>
+		new ConvexError({
+			message: "InvalidCursor: The listed folder changed.",
+			isConvexSystemError: true,
+			paginationError: "InvalidCursor",
+			reason: "listed_folder_refused",
+		});
+
+	test("drops a loading later page when page 1 is refused, and shows every row once after access returns", () => {
+		const hook = renderDirectoryPager();
+		const first = activeWatches()[0]!;
+		answer(first, { ...page(["a", "b"], false, "b"), directoryView: null });
+		act(() => hook.result.current.loadMore(2));
+		const later = activeWatches().find((watch) => watch.args.paginationOpts.cursor === "b")!;
+		expect(
+			activeWatches().find((watch) => watch.args.paginationOpts.endCursor === "b"),
+			"Show more also saves the end of page 1",
+		).toBeDefined();
+
+		// Page 2 has not answered yet.
+		answer(first, refusedPage);
+		expect(hook.result.current).toMatchObject({ results: [], refused: true });
+		expect(listeners.get(later.key)?.size, "the refusal drops the loading page 2 at once").toBe(0);
+		const fresh = activeWatches();
+		expect(fresh).toHaveLength(1);
+		expect(fresh[0]!.args.paginationOpts).toMatchObject({ cursor: null });
+		expect(fresh[0]!.args.paginationOpts.endCursor).toBeUndefined();
+
+		answer(fresh[0]!, refusedPage);
+		expect(activeWatches(), "a lone refused first page does not start again").toEqual(fresh);
+		expect(hook.result.current).toMatchObject({ results: [], refused: true, status: "Exhausted" });
+
+		// Access comes back, and a new row "aa" sorts between "a" and "b".
+		answer(fresh[0]!, { ...page(["a", "aa"], false, "aa"), directoryView: null });
+		expect(hook.result.current.refused).toBe(false);
+		const refill = activeWatches().find((watch) => watch.args.paginationOpts.cursor === "aa")!;
+		expect(refill, "the refill reads on to the wanted rows").toBeDefined();
+		expect(
+			activeWatches().find((watch) => watch.args.paginationOpts.endCursor === "aa"),
+			"the refill also saves the end of page 1",
+		).toBeDefined();
+		answer(refill, { ...page(["b", "c"], true, ""), directoryView: null });
+		expect(hook.result.current.results.map((row) => row.name)).toEqual(["a", "aa", "b", "c"]);
+	});
+
+	test("starts again when page 1 no longer ends where page 2 starts", () => {
+		const hook = renderDirectoryPager();
+		const first = activeWatches()[0]!;
+		answer(first, { ...page(["a", "b"], false, "b"), directoryView: null });
+		act(() => hook.result.current.loadMore(2));
+		const later = activeWatches().find((watch) => watch.args.paginationOpts.cursor === "b")!;
+
+		// Access went and came back between two replies, so the refusal never reached the browser. Page 1
+		// lost its saved end and now ends at the new row "aa"; page 2 still starts after "b".
+		answer(first, { ...page(["a", "aa"], false, "aa"), directoryView: null });
+		answer(later, { ...page(["c", "d"], true, ""), directoryView: null });
+		expect(
+			hook.result.current.results.map((row) => row.name),
+			"row b must never go missing",
+		).not.toEqual(["a", "aa", "c", "d"]);
+		const fresh = activeWatches().find((watch) => watch.args.paginationOpts.id !== first.args.paginationOpts.id)!;
+		expect(fresh, "pages that do not join start again from page 1").toBeDefined();
+
+		answer(fresh, { ...page(["a", "aa"], false, "aa"), directoryView: null });
+		const refill = activeWatches().find(
+			(watch) =>
+				watch.args.paginationOpts.id === fresh.args.paginationOpts.id && watch.args.paginationOpts.cursor === "aa",
+		)!;
+		answer(refill, { ...page(["b", "c", "d"], true, ""), directoryView: null });
+		expect(hook.result.current.results.map((row) => row.name)).toEqual(["a", "aa", "b", "c", "d"]);
+	});
+
+	test("a refused page with a cursor drops to one first page", () => {
+		const hook = renderDirectoryPager();
+		const first = activeWatches()[0]!;
+		answer(first, { ...page(["a", "b"], false, "b"), directoryView: null });
+		act(() => hook.result.current.loadMore(2));
+		const later = activeWatches().find((watch) => watch.args.paginationOpts.cursor === "b")!;
+		answer(later, folderRefused());
+		expect(hook.result.current).toMatchObject({ results: [], refused: true, isLoading: true });
+		const fresh = activeWatches();
+		expect(fresh).toHaveLength(1);
+		expect(fresh[0]!.args.paginationOpts.id).toBeLessThan(first.args.paginationOpts.id!);
+		expect(fresh[0]!.args.paginationOpts.cursor).toBeNull();
+	});
+
+	test.each(["left", "right"] as const)("a refused %s split child drops to one first page", (side) => {
+		const hook = renderDirectoryPager();
+		const parent = activeWatches()[0]!;
+		answer(parent, {
+			...page(["a", "z"], false, "z"),
+			directoryView: null,
+			pageStatus: "SplitRequired",
+			splitCursor: "m",
+		});
+		const left = activeWatches().find((watch) => watch.args.paginationOpts.endCursor === "m")!;
+		const right = activeWatches().find((watch) => watch.args.paginationOpts.cursor === "m")!;
+		// The left child has only an end, so it answers like a first page. The right child has a cursor.
+		if (side === "left") answer(left, refusedPage);
+		else answer(right, folderRefused());
+		expect(hook.result.current).toMatchObject({ results: [], refused: true });
+		const fresh = activeWatches();
+		expect(fresh).toHaveLength(1);
+		expect(fresh[0]!.args.paginationOpts.cursor).toBeNull();
+		expect(fresh[0]!.args.paginationOpts.endCursor).toBeUndefined();
+	});
+});
+
 describe("useFilesPaginatedQuery", () => {
 	test.each(["saved_move_view_changed", "saved_search_view_changed", "saved_index_view_changed"] as const)(
 		"waits for changed args after %s without retrying the old session",

@@ -364,7 +364,7 @@ filter to search inside the folder". `/*` takes words only. Both input footers s
   extra reads for each draft, so only the agent pays it.
 - So a saved row with a draft move, rename, or delete on it looks normal in the folder table, and a
   draft create does not show there.
-- The folder table and the sidebar (`list_tree_children`, `list_tree_children_shared`,
+- The folder table and the sidebar (`list_tree_children`, `list_tree_children_sorted`,
   `list_tree_shared_roots`) follow this rule now. The search box and the global search palette read
   `files_nodes.search_saved`, and their key and value suggestions are saved-only too (see "Search"
   and "Global Search").
@@ -443,8 +443,8 @@ and `find` also keep raw name order.
 
 ### Data path
 
-- The three directory doors (`list_tree_children`, `list_tree_children_sorted` and
-  `list_tree_children_shared`) take `stream: "normal" | "cohort"`. Each checks folder access,
+- The two directory doors (`list_tree_children` and `list_tree_children_sorted`) take
+  `stream: "normal" | "cohort"`. Each checks folder access,
   then reads one exact parent anchor in `files_saved_places`. A folder with no anchor never
   reads the workspace Move slot. A folder with an anchor reads the slot's selected side.
 - Every page returns `directoryView`: null when idle, else `{ cohortId, view }`. A continuation
@@ -536,39 +536,38 @@ and `find` also keep raw name order.
     write checks share its node and root reads. Under a 500-deep extended scope chain the open
     stream reads about 2,526 ranges (3,031 with a separate write checker); a test keeps it under
     3,000.
-- `files_tree.list_tree_children_shared` pages one share stream, only for a custom-field text filter
-  of a non-owner: the restricted children shared with a member that match, read from the share rows
-  (`files_share_rows`, the `access-control` skill explains them). It takes the args of
-  `list_tree_children_sorted` without `restricted`, plus `principalIndex`: 0 reads the member's own
-  shares, 1 and 2 the shares of their workspace role and organization role, and 3 the items that
-  everyone in the workspace can view (only for a member whose own workspace access reads open
-  items; a guest gets an empty page). The server builds the `principalKey` from the caller, never
-  from the client.
-  - A share row is one copy per share, not per member, so a role share is one row for every member
-    with the role. It reads only `by_org_ws_principal_parent_kind_archive_sortName_name`, then the
-    node's committed field doc, and keeps the row only when that doc matches the filter.
-  - An "is" filter is in name order, so its rows get key `[[sortName, name]]` and merge with the
-    open rows. A "starts with" or "present" filter is in value order, so its rows get `parts: [null]`
-    and come after the value rows, by name A to Z.
-  - It refuses (an empty, done page) the owner (the restricted twin has those rows), any order but a
-    custom-field text filter, a missing role, and a folder the caller cannot read (the root is
-    allowed, so a grant-only member gets their root shares).
-  - Each row is a copy, so each one is checked again: its node must be a restricted root of the
-    reader's workspace, still under this parent, active, and readable. A row that fails or does not
-    match is dropped, so a page can be short.
-  - The row's copied node fields must still match the node. A copy out of step is a bug: the row
-    is dropped and logged.
-  - Page guard 111 (`TREE_SHARE_FILTER_PAGE_MAX_ITEMS`, also the page size cap): a published Move
-    file can read 27 index ranges. `list_tree_shared_roots` uses guard 166
-    (`TREE_SHARE_PAGE_MAX_ITEMS`, 18 ranges). Both shrink by fixed reads before the page, and cover
-    normal share docs that still point to reserved nodes. Root rows are always open (`locked: false`).
-  - Refusals that need no folder read come before the folder check, so they cost nothing.
 - `useFilesSortedChildren` in `packages/app/src/hooks/files-search-hooks.ts` merges it all:
-  - Per kind and segment there are six streams: the open stream, the restricted twin, and the
-    member's 4 share streams. Each stream uses `usePaginatedQuery` from `convex/react`, with pages
-    of 100. Everyone reads the open stream and the twin. Only a custom-field filter (a text filter on
-    a metadata or frontmatter field) changes that: a member skips the twin and reads the share
-    streams, and the owner skips the share streams. While the role loads, it reads both.
+  - Per kind and segment there are two streams per source: the open stream and the restricted
+    twin, each from the normal and the cohort source. Each stream uses `useFilesPaginatedQuery`,
+    with pages of 100. Every reader reads the same streams; there are no per-reader share streams.
+  - **Field mode** (a `metadata.*` or `frontmatter.*` sort or filter, detected with
+    `files_table_metadata_field`, an "is" filter sorted by name included). A custom field sorts and
+    filters files only, for every reader. The file segment reads the field order with the open
+    stream only: a file is never its own restricted root, so there is no file twin, and the server
+    refuses a folder or twin stream with a custom field ("Invalid table filter or page limit.").
+    The folder segment reads every folder by name, A to Z, open and twin (locked folders show as
+    locked rows), with the `file.name` prefix as a name filter. Its merge uses the name order, not
+    the file order, so a descending field sort cannot reorder the folders.
+  - **Two lists in field mode (decided 2026-12-14).** The hook returns the files in `rows` and the
+    folders in `folders`, each with its own wanted count, held rows, `isBusy`, `isDone` and
+    `loadMore`. The view shows the files first, with "Show more files", then a "Folders" heading
+    and the folders, with "Show more folders". Each list has its own five-row preview. Why: the
+    field applies only to files, so files are what the user looks for, and one match must never
+    wait behind thousands of folders. Google Drive also shows folders and files in separate
+    sections. Ordinary mode keeps one list, folders first.
+  - **Field pagers read the range view.** A field pager's `directoryView` is the range view of its
+    own field range (`files_saved_index_db_get_range_directory`), not the workspace view. A save or
+    Move in another folder or field leaves it alone, so Show more keeps its rows. Only the cohort
+    source checks the view; the normal source reads the same index range in every view.
+  - **Pair rule.** Every active stream of one list must report exactly the same `directoryView`,
+    null included, and a stream with no reply yet is not settled. A list holds either Move view
+    reads or the two sources of one field range, never both, so the one rule covers both.
+  - **Refusals.** A refused page answers `refused: true` (first page) or throws
+    `listed_folder_refused` (a page with a cursor). `useFilesPaginatedQuery` then drops every later
+    page and pending split and keeps one open first page; it also saves each page's end when it
+    adds a page and resets when two pages do not join, so no row falls between pages after access
+    comes back. The table, the tree folder pager and the picker clear that folder's rows at once on
+    `refused`, and keep their wanted counts.
   - `files_merge_sorted_streams` merges the streams of one segment. A row shows only when every other
     stream that is not done has loaded strictly past it (`files_sort_compare`, then the stream
     order). Otherwise that stream's next page could still hold a row that sorts before it. The
@@ -577,19 +576,16 @@ and `find` also keep raw name order.
     segment shows only after every earlier one is done, so the next folder page never pushes
     files down. A missing segment starts once both value streams of its kind are done, and stays
     started for that sort.
-  - The hook loads pages until it has the rows the table wants. `loadMore()` asks for 100 more.
-    A Move view change keeps that requested count. A new folder, sort or filter starts one page.
-  - A node in two streams (shared to the member and to their role, or for a moment right after it
-    became restricted) shows once.
-  - A custom-field sort gives a member's twin rows no value (`sortKey.parts: [null]`), so the merge
-    puts them after the value rows, by name, in one trailing group.
+  - The hook loads pages until it has the rows the table wants. `loadMore()` asks for 100 more
+    than the larger of the wanted count and the shown rows, so a click during a refill never
+    shrinks the count. A Move view change keeps that requested count. A new folder, sort or filter starts one page.
+  - A node in two streams (for a moment right after it became restricted, or in both sources
+    during a Move) shows once.
   - While a new sort or a page loads, the last settled rows stay, with `aria-busy="true"` on the
     table. `rowsSort` and `rowsFilter` keep the sort and filter of the shown rows; the header
     arrows already show the requested sort. With no rows to keep (the first load of a folder), the
     table shows five skeleton rows at once, with no delay, and no header arrow until the first rows
-    answer, because the saved sort may still be loading. `restrictedNote` is `"sort"` when a
-    custom-field sort has loaded such a trailing row, `"filter"` for a member's custom-field filter,
-    else null.
+    answer, because the saved sort may still be loading. `fieldMode` is true in field mode.
   - No draft enters the table: no private rows.
 
 ### Table UI
@@ -676,11 +672,10 @@ and `find` also keep raw name order.
   URL sort token when it names the filter's field, else A to Z. `aria-sort` and the arrow follow
   this order. The static text "Sorted by <column> because of the filter" is tied to the grid with
   `aria-describedby`. The column menus of other columns explain why they cannot sort (see below).
-- A metadata sort with no filter shows the static text "Rows without <key> are hidden." With
-  `restrictedNote`, a custom-field sort also shows "Restricted items are listed last, by name, when
-  you sort by a custom field.", and a member's custom-field filter shows "Locked items are not
-  included when you filter by a custom field." The client cannot know if the folder has locked
-  children without reading the twin, so the filter note shows on every custom-field filter of a member.
+- A metadata sort with no filter shows the static text "Files without <key> are hidden". Field
+  mode shows, for every reader, "Folders are listed by name. Custom fields sort and filter files
+  only." Empty texts in field mode say "files"; the folders list says "No folders", "No folders
+  match this name" or "No folders on the loaded pages. Show more folders to keep looking.".
 - A locked row (class `FileNodeViewFolderExplorer-row-locked`, `data-file-locked="on"`) shows the
   `Lock` icon with the title "You don't have access" and a muted name, which links to its node
   route. It shows file.name, file.extension, file.size, file.created and file.updated, and "—" in
