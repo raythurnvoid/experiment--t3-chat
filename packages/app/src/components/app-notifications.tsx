@@ -29,7 +29,7 @@ import {
 } from "@/lib/app-convex-client.ts";
 import { format_relative_time } from "@/lib/date.ts";
 import type { AppClassName } from "@/lib/dom-utils.ts";
-import { files_MOVE_REPAIR_STUCK_CODE, files_MOVE_WAIT_CODE } from "@/lib/files.ts";
+import { files_INDEX_WAIT_CODE, files_MOVE_REPAIR_STUCK_CODE, files_MOVE_WAIT_CODE } from "@/lib/files.ts";
 import { cn } from "@/lib/utils.ts";
 import { path_name_of } from "@/lib/paths.ts";
 import { app_tenant_primary_workspace_for_organization } from "@/lib/urls.ts";
@@ -353,6 +353,7 @@ const AppNotificationsActivityItem = memo(function AppNotificationsActivityItem(
 	// The files already moved, but a cleanup step keeps failing. The server keeps trying.
 	const isRepairStuck = isActive && activity.errorCode === files_MOVE_REPAIR_STUCK_CODE;
 	const isWaitingForMove = isActive && activity.errorCode === files_MOVE_WAIT_CODE;
+	const isWaitingForIndex = isActive && activity.errorCode === files_INDEX_WAIT_CODE;
 	const [now, setNow] = useState(Date.now);
 	useEffect(() => {
 		if (!isActive || activity.expectedFinishAt === undefined) return;
@@ -471,13 +472,15 @@ const AppNotificationsActivityItem = memo(function AppNotificationsActivityItem(
 					`${Math.max(1, progress.blocked)} name ${progress.blocked > 1 ? "conflicts need" : "conflict needs"} your choice.`
 				: isWaitingForMove
 					? "Waiting for another Move in this workspace to finish."
-					: isActive
-						? progress.total === null
-							? `${job.verbs[0]}${trashSuffix}…`
-							: `${job.verbs[0]} ${handledCount} of ${count_label(progress.total, progress.unit)}${trashSuffix}…`
-						: missedCount > 0
-							? `${job.verbs[1]} ${progress.completed} of ${count_label(progress.completed + missedCount, progress.unit)}${trashSuffix}.`
-							: `${job.verbs[1]} ${count_label(progress.completed, progress.unit)}${trashSuffix}.`;
+					: isWaitingForIndex
+						? "Waiting for search indexing in this workspace to finish."
+						: isActive
+							? progress.total === null
+								? `${job.verbs[0]}${trashSuffix}…`
+								: `${job.verbs[0]} ${handledCount} of ${count_label(progress.total, progress.unit)}${trashSuffix}…`
+							: missedCount > 0
+								? `${job.verbs[1]} ${progress.completed} of ${count_label(progress.completed + missedCount, progress.unit)}${trashSuffix}.`
+								: `${job.verbs[1]} ${count_label(progress.completed, progress.unit)}${trashSuffix}.`;
 
 	return (
 		<article className={"AppNotificationsActivityItem" satisfies AppNotificationsActivityItem_ClassNames}>

@@ -327,6 +327,8 @@ export const get_activity_for_agent = internalQuery({
 			nextAction = "Open Files to resolve this transfer.";
 		} else if (activity.errorCode === "waiting_for_move" && activities_is_active(activity.status)) {
 			phase = "waiting for another Move in this workspace";
+		} else if (activity.errorCode === "waiting_for_index" && activities_is_active(activity.status)) {
+			phase = "waiting for search indexing in this workspace";
 		}
 		if (run.kind === "move" && run.publication === "saved") {
 			const slot = await ctx.db

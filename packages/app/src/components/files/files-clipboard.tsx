@@ -34,7 +34,12 @@ import {
 	type app_convex_FunctionReturnType,
 	type app_convex_Id,
 } from "@/lib/app-convex-client.ts";
-import { files_MOVE_REPAIR_STUCK_CODE, files_MOVE_WAIT_CODE, files_TRANSFER_SELECTION_PAGE_SIZE } from "@/lib/files.ts";
+import {
+	files_INDEX_WAIT_CODE,
+	files_MOVE_REPAIR_STUCK_CODE,
+	files_MOVE_WAIT_CODE,
+	files_TRANSFER_SELECTION_PAGE_SIZE,
+} from "@/lib/files.ts";
 import {
 	files_move_intake_delete,
 	files_move_intake_load,
@@ -1028,30 +1033,32 @@ const FilesTransferRunModal = memo(function FilesTransferRunModal(props: {
 						? "Files moved. Cleanup needs help."
 						: !isTerminal && run.activity.errorCode === files_MOVE_WAIT_CODE
 							? "Waiting for another Move in this workspace to finish."
-							: status === "queued" ||
-								  (status === "running" && (isSelecting || run.step === "discover" || run.step === "retry"))
-								? "Checking files…"
-								: status === "awaiting_input"
-									? "Choose how to handle these files."
-									: status === "running"
-										? isRename
-											? "Renaming…"
-											: run.kind === "move"
-												? "Moving files…"
-												: "Copying files…"
-										: status === "stopping"
-											? "Stopping…"
-											: status === "succeeded"
-												? run.publication === "proposal"
-													? "Ready for review."
-													: "Completed."
-												: status === "canceled"
-													? "Stopped."
-													: status === "partial"
-														? "Some files completed."
-														: status === "timed_out"
-															? "Timed out."
-															: "Failed.";
+							: !isTerminal && run.activity.errorCode === files_INDEX_WAIT_CODE
+								? "Waiting for search indexing in this workspace to finish."
+								: status === "queued" ||
+									  (status === "running" && (isSelecting || run.step === "discover" || run.step === "retry"))
+									? "Checking files…"
+									: status === "awaiting_input"
+										? "Choose how to handle these files."
+										: status === "running"
+											? isRename
+												? "Renaming…"
+												: run.kind === "move"
+													? "Moving files…"
+													: "Copying files…"
+											: status === "stopping"
+												? "Stopping…"
+												: status === "succeeded"
+													? run.publication === "proposal"
+														? "Ready for review."
+														: "Completed."
+													: status === "canceled"
+														? "Stopped."
+														: status === "partial"
+															? "Some files completed."
+															: status === "timed_out"
+																? "Timed out."
+																: "Failed.";
 
 	const handleStop = useFn(() => {
 		if (!run || !run.controls.canStop || isSaving || isStopPending) return;

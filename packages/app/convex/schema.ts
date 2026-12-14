@@ -6615,6 +6615,11 @@ const app_convex_schema = defineSchema({
 		preparedParent: v.union(files_pending_parent_validator, v.null()),
 		// The Activity holds the deadline. This flag stops a synchronous run from extending it.
 		fixedDeadline: v.boolean(),
+		/**
+		 * The workspace search generation when this Move last saw the publication queue move. It is set
+		 * only while the Move waits for its turn in that queue.
+		 */
+		queueWaitGeneration: v.optional(v.number()),
 		outputReviewUntil: v.optional(v.number()),
 		conflictPolicy: files_transfer_conflict_policy_validator,
 		// A folder moved or disappeared before Copy finished listing it.

@@ -799,6 +799,11 @@ export const files_MOVE_REPAIR_STUCK_CODE = "move_repair_stuck";
 export const files_MOVE_WAIT_CODE = "waiting_for_move";
 
 /**
+ * The Activity `errorCode` while a Move or Paste waits for search indexing in the workspace to finish.
+ */
+export const files_INDEX_WAIT_CODE = "waiting_for_index";
+
+/**
  * What `files_nodes.create_upload_node` answers when the target path is taken and the caller
  * asked it to fail instead of replacing.
  *

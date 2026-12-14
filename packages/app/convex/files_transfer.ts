@@ -115,6 +115,7 @@ import {
 	files_check_name_and_path_length,
 	files_NAME_MAX_LENGTH,
 	files_MOVE_WAIT_CODE,
+	files_INDEX_WAIT_CODE,
 } from "../shared/files.ts";
 
 // Make Convex reuse the loaded module between calls, so warm calls skip the module load cost.
@@ -787,7 +788,9 @@ export async function files_transfer_db_request_stop(
 				? null
 				: activity.errorCode === files_MOVE_WAIT_CODE
 					? `Another Move in this workspace did not finish in time.${activity.progress?.completed ? "" : " Nothing was moved."} Try again later.`
-					: "Paste timed out.",
+					: activity.errorCode === files_INDEX_WAIT_CODE
+						? `Search indexing in this workspace stopped making progress.${activity.progress?.completed ? "" : " Nothing was moved."} Try again later.`
+						: "Paste timed out.",
 		now: args.now,
 		errorCode: args.reason === "timeout" ? "timed_out" : "canceled",
 	});
@@ -3575,16 +3578,45 @@ async function db_commit_move(args: {
 		attemptFence: item.attempt,
 	});
 	if (started._nay) {
+		// The workspace publication queue is busy. Wait like a wait for another Move: keep the deadline
+		// alive and show a wait notice. Every index step and every Move step bumps the search generation,
+		// so a changed generation means the queue moved. A long queue that keeps moving never stops this
+		// Move. A queue that does not move for a whole deadline does: the deadline check in `advance` stops it.
 		if (started._nay.name === "move_busy") {
+			const generation = await ctx.db
+				.query("files_move_search_generations")
+				.withIndex("by_workspace", (q) => q.eq("organizationId", run.organizationId).eq("workspaceId", run.workspaceId))
+				.unique();
+			const first = await ctx.db
+				.query("files_index_tickets")
+				.withIndex("by_organization_workspace", (q) =>
+					q.eq("organizationId", run.organizationId).eq("workspaceId", run.workspaceId),
+				)
+				.first();
+			const searchGeneration = generation?.searchGeneration ?? 0;
+			const moved = run.queueWaitGeneration !== searchGeneration;
+			const errorCode = first?.owner.kind === "index" ? files_INDEX_WAIT_CODE : files_MOVE_WAIT_CODE;
+			if (moved) await ctx.db.patch("files_transfer_runs", run._id, { queueWaitGeneration: searchGeneration });
+			if (moved || activity.errorCode !== errorCode)
+				await ctx.db.patch("activities", activity._id, {
+					errorCode,
+					updatedAt: Date.now(),
+					...(moved && !run.fixedDeadline ? { deadlineAt: Date.now() + RUN_TIMEOUT_MS } : {}),
+				});
 			await ctx.scheduler.runAfter(1000, internal.files_transfer.advance, { runId: run._id });
 			return;
 		}
 		await db_stop_run({ ctx, run, errorMessage: started._nay.message });
 		return;
 	}
+	if (run.queueWaitGeneration !== undefined)
+		await ctx.db.patch("files_transfer_runs", run._id, { queueWaitGeneration: undefined });
 	await ctx.db.patch("activities", activity._id, {
 		updatedAt: Date.now(),
 		deadlineAt: run.fixedDeadline ? activity.deadlineAt : Date.now() + RUN_TIMEOUT_MS,
+		...(activity.errorCode === files_INDEX_WAIT_CODE || activity.errorCode === files_MOVE_WAIT_CODE
+			? { errorCode: undefined }
+			: {}),
 	});
 	await files_move_cohorts_db_schedule(ctx, { cohortId: started._yay });
 }
