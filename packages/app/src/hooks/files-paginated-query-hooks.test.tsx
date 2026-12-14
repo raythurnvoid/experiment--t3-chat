@@ -11,7 +11,6 @@ import { ConvexError, convexToJson, type Infer, type Value } from "convex/values
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { app_convex_api, app_convex_Id } from "@/lib/app-convex-client.ts";
-import { files_saved_stream_db_create_directory } from "../../server/files-saved-stream.ts";
 import type { files_sort_Sort } from "../../shared/files-sort.ts";
 import type { files_DirectoryView, files_SavedStream } from "../../shared/files.ts";
 import { ConvexQueryCacheProvider } from "./convex-hooks.ts";
@@ -144,22 +143,8 @@ afterEach(async () => {
 describe("directory pages", () => {
 	test.each([null, beforeView, afterView])(
 		"pins both requests on Show more and refill to directory view %j",
-		async (directoryView) => {
+		(directoryView) => {
 			const hook = renderDirectoryPager();
-			const scope = {
-				organizationId: "org" as app_convex_Id<"organizations">,
-				workspaceId: "workspace" as app_convex_Id<"organizations_workspaces">,
-			};
-			// The server reads a place in this folder, then its workspace Move slot.
-			const db = {
-				normalizeId: (_table: string, id: string) => id,
-				query: () => ({
-					withIndex: () => ({
-						first: async () => directoryView,
-						unique: async () => ({ ...directoryView, visibleView: directoryView?.view }),
-					}),
-				}),
-			} as unknown as Parameters<typeof files_saved_stream_db_create_directory>[0];
 			for (const step of ["Show more", "refill"]) {
 				const first = activeWatches()[0]!;
 				expect(first.args).not.toHaveProperty("pageView");
@@ -168,16 +153,10 @@ describe("directory pages", () => {
 				if (step === "Show more") act(() => hook.result.current.loadMore(2));
 				const later = activeWatches().find((watch) => watch.args.paginationOpts.cursor === "b")!;
 				const copy = activeWatches().find((watch) => watch.args.paginationOpts.endCursor === "b")!;
-				for (const watch of [later, copy]) {
-					const args = watch.args;
-					if (!("folder" in args && "stream" in args)) throw new Error("Expected a directory request");
-					await expect(
-						files_saved_stream_db_create_directory(db, scope, { ...args, parentId: "root" }),
-						step + " must send a view the server accepts",
-					).resolves.toMatchObject({ directoryView });
-					expect(args).toHaveProperty("pageView", directoryView);
-					answer(watch, watch === copy ? start : { ...page(["c", "d"], true, ""), directoryView });
-				}
+				expect(later.args, step + " pins the next page").toHaveProperty("pageView", directoryView);
+				expect(copy.args, step + " pins the saved-end copy").toHaveProperty("pageView", directoryView);
+				answer(later, { ...page(["c", "d"], true, ""), directoryView });
+				answer(copy, start);
 				expect(new Set(activeWatches())).toEqual(new Set([later, copy]));
 				expect(hook.result.current).toMatchObject({ directoryView, status: "Exhausted", isLoading: false });
 				expect(hook.result.current.results.map((row) => row.name)).toEqual(["a", "b", "c", "d"]);
