@@ -2843,9 +2843,12 @@ describe("move", () => {
 		}
 		expect((await status())?.activity).toMatchObject({ status: "running", errorCode: "waiting_for_move" });
 
-		// Now the holder only fails its repair. One more deadline ends the wait.
+		// Now the holder only fails its repair. The normal polls in between do not move the deadline, so
+		// one more deadline ends the wait.
 		await holder_step(true);
-		vi.setSystemTime(Date.now() + 35 * 60_000);
+		vi.setSystemTime(Date.now() + 20 * 60_000);
+		await t.mutation(internal.files_transfer.advance, { runId });
+		vi.setSystemTime(Date.now() + 15 * 60_000);
 		await t.mutation(internal.files_transfer.advance, { runId });
 		expect((await status())?.activity).toMatchObject({
 			status: "timed_out",
@@ -2863,6 +2866,10 @@ describe("move", () => {
 		// The index files end, and their wakes see the Move's pending poll and do nothing. Then the user
 		// stops the Move before that poll runs.
 		for (const nodeId of nodeIds) await test_finish_file_index(t, nodeId);
+		await t.run(async (ctx) => {
+			for (const job of await ctx.db.system.query("_scheduled_functions").collect())
+				if (job.name === "files_index:wake" && job.state.kind === "pending") await ctx.scheduler.cancel(job._id);
+		});
 		await t.mutation(internal.files_index.wake, { organizationId: db.organizationId, workspaceId: db.workspaceId });
 		expect(await asUser.mutation(api.files_transfer.stop, { membershipId: db.membershipId, runId })).toEqual({
 			_yay: null,
