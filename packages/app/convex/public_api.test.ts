@@ -4595,10 +4595,13 @@ describe("public files API", () => {
 		expect(await download.json()).toMatchObject({ items: [], errors: [{ fileNodeId: "missing-node" }] });
 	});
 
-	test("files/query never shows a file the caller cannot open, and such a file never changes the page", async () => {
-		// Scheduled index steps must not run on their own. The test runs them.
-		vi.useFakeTimers();
-		const t = test_convex();
+	/**
+	 * An owner and a guest with a `files/query` key. The guest is a member without workspace read, who
+	 * opens only what they were added to. `/notes` holds a.md, b.md and c.md, each with `status: open`.
+	 * The guest was added to `/notes` after b.md was written, and the scope job has not reached b.md.
+	 * So b.md stays locked for the guest for now, and a.md and c.md are readable.
+	 */
+	async function seed_query_guest(t: ReturnType<typeof test_convex>) {
 		const owner = await seed_signed_in_membership({ t, clerkUserId: "clerk-public-query-owner" });
 		const asOwner = t.withIdentity({ issuer: "https://clerk.test", external_id: owner.userId });
 		const keyId = `pk_${"6".repeat(32)}`;
@@ -4675,6 +4678,14 @@ describe("public files API", () => {
 		});
 		await write("notes/a.md");
 		const cId = await write("notes/c.md");
+		return { owner, asOwner, credential, guestUserId, bId, cId };
+	}
+
+	test("files/query never shows a file the caller cannot open, and such a file never changes the page", async () => {
+		// Scheduled index steps must not run on their own. The test runs them.
+		vi.useFakeTimers();
+		const t = test_convex();
+		const { owner, asOwner, credential, guestUserId, bId, cId } = await seed_query_guest(t);
 		const body = { mode: "folder", path: "/notes", field: "metadata.status", match: { eq: "open" } };
 
 		const pages: string[][] = [];
@@ -4845,13 +4856,22 @@ describe("public files API", () => {
 		});
 		expect(detailsRead).toBe(true);
 		expect(afterDetails).toEqual({ status: 200, paths: ["/notes/b.md"] });
+	});
 
-		// Page with a cursor, one row per page, while the save of a file the guest cannot open is held.
-		// a.md comes before b.md in the folder, and c.md after it. Every page must read the folder as
-		// often as a walk with no save does, and b.md must come once.
+	test("files/query pages with a cursor exactly while a locked file's save is held or aborts", async () => {
+		// Scheduled index steps must not run on their own. The test runs them.
+		vi.useFakeTimers();
+		const t = test_convex();
+		const { owner, asOwner, credential, bId } = await seed_query_guest(t);
+		const body = { mode: "folder", path: "/notes", field: "metadata.status", match: { eq: "open" }, limit: 1 };
+
+		// Walk the folder one row per page. Keep the rows, the folder reads of each page, and whether
+		// the first page had a cursor and the last page was done.
 		const walk_by_one = async () => {
 			const paths: string[] = [];
 			const reads: number[] = [];
+			let firstHasCursor: boolean | null = null;
+			let lastIsDone = false;
 			let walkCursor: string | null = null;
 			do {
 				let pageReads = 0;
@@ -4867,71 +4887,108 @@ describe("public files API", () => {
 						request: new Request("https://api.test/api/v1/files/query", {
 							method: "POST",
 							headers: auth_headers(credential),
-							body: JSON.stringify({ ...body, limit: 1, cursor: walkCursor }),
+							body: JSON.stringify({ ...body, cursor: walkCursor }),
 						}),
 						path: "/api/v1/files/query",
 					}),
 				);
-				const page = response.body as { items: Array<{ path: string }>; cursor: string | null };
+				const page = response.body as { items: Array<{ path: string }>; cursor: string | null; isDone: boolean };
 				expect(response.status, JSON.stringify(page)).toBe(200);
 				paths.push(...page.items.map((item) => item.path));
 				reads.push(pageReads);
+				firstHasCursor ??= page.cursor !== null;
+				lastIsDone = page.isDone;
 				walkCursor = page.cursor;
 				expect(reads.length).toBeLessThan(10);
 			} while (walkCursor !== null);
-			return { paths, reads };
+			return { paths, reads, firstHasCursor, lastIsDone };
 		};
 		const idle = await walk_by_one();
-		expect(idle.paths).toEqual(["/notes/b.md"]);
-		for (const nodeId of [aId, cId]) {
-			await test_run_with_flush(t, async (ctx) =>
-				files_metadata_db_write_entries(ctx, {
-					fileNode: (await ctx.db.get("files_nodes", nodeId))!,
-					entries: [
-						{ key: "status", value: "open" },
-						{ key: "color", value: "red" },
-					],
-				}),
-			);
-			const hold = new Error("hold");
-			await test_finish_file_index(t, nodeId, async (phase) => {
-				if (phase === "publish") throw hold;
-			}).catch((error: unknown) => {
-				if (error !== hold) throw error;
-			});
-			const tagged = await t.run(async (ctx) =>
-				(await ctx.db.query("files_metadata_docs").collect()).some(
-					(doc) => doc.fileNodeId === nodeId && doc.fieldPath === "metadata.status" && doc.moveView !== undefined,
+		expect(idle).toMatchObject({ paths: ["/notes/a.md", "/notes/c.md"], firstHasCursor: true, lastIsDone: true });
+		// A walk during b.md's work returns the same pages, and no page reads the folder more often. A
+		// page can read less: while b.md's run holds its doc, the round does not read and drop it. This
+		// is the accepted "Locked save" residual (access-control skill, "Locked, not hidden").
+		const expect_like_idle = (walk: Awaited<ReturnType<typeof walk_by_one>>, message: string) => {
+			expect({ ...walk, reads: walk.reads.length }, message).toEqual({ ...idle, reads: idle.reads.length });
+			walk.reads.forEach((reads, index) =>
+				expect(reads, `${message}: page ${index} reads no more than the idle walk`).toBeLessThanOrEqual(
+					idle.reads[index]!,
 				),
 			);
-			expect(tagged, "the held save tagged its status doc").toBe(true);
-			expect(await walk_by_one(), "a locked save is held").toEqual(idle);
-			// A held run keeps the next run of this folder waiting, so finish a.md before c.md saves.
-			if (nodeId === aId) await test_finish_file_index(t, aId);
-		}
+		};
 
-		// Moving c.md to the Trash changes its place, so its held run aborts. Walk while it aborts.
+		// b.md sits between a.md and c.md. Its save copies its status doc into the index run's view.
+		await test_run_with_flush(t, async (ctx) =>
+			files_metadata_db_write_entries(ctx, {
+				fileNode: (await ctx.db.get("files_nodes", bId))!,
+				entries: [
+					{ key: "status", value: "open" },
+					{ key: "color", value: "red" },
+				],
+			}),
+		);
+		const hold = new Error("hold");
+		await test_finish_file_index(t, bId, async (phase) => {
+			if (phase === "publish") throw hold;
+		}).catch((error: unknown) => {
+			if (error !== hold) throw error;
+		});
+		const heldDocs = await t.run(async (ctx) =>
+			(await ctx.db.query("files_metadata_docs").collect()).filter(
+				(doc) =>
+					doc.fileNodeId === bId &&
+					doc.docKind === "field" &&
+					doc.fieldPath === "metadata.status" &&
+					doc.moveView !== undefined,
+			),
+		);
+		const notesId = (await t.run((ctx) => ctx.db.get("files_nodes", bId)))!.parentId;
+		// The held docs (one per view) are in the open range of this folder's field, the range the walk
+		// reads.
+		expect(heldDocs.length, "the held save tagged b.md's status doc").toBeGreaterThan(0);
+		for (const doc of heldDocs) {
+			expect(
+				doc.docKind === "field"
+					? {
+							sourceKind: doc.sourceKind,
+							archiveOperationId: doc.archiveOperationId,
+							parentId: doc.parentId,
+							isRestrictedScopeRoot: doc.isRestrictedScopeRoot,
+							restrictedScopeNodeId: doc.restrictedScopeNodeId,
+						}
+					: null,
+			).toEqual({
+				sourceKind: "committed",
+				archiveOperationId: undefined,
+				parentId: notesId,
+				isRestrictedScopeRoot: false,
+				restrictedScopeNodeId: null,
+			});
+		}
+		expect_like_idle(await walk_by_one(), "b.md's save is held");
+
+		// Moving b.md to the Trash changes its place, so its held run aborts. Walk while it aborts.
 		let trashed = false;
 		let abortWalks = 0;
-		await test_finish_file_index(t, cId, async () => {
+		await test_finish_file_index(t, bId, async () => {
 			if (!trashed) {
 				trashed = true;
 				const result = await asOwner.mutation(api.files_nodes.archive_nodes, {
 					membershipId: owner.membershipId,
-					nodeIds: [cId],
+					nodeIds: [bId],
 				});
 				expect(result._nay, JSON.stringify(result._nay)).toBeUndefined();
 			}
 			const run = await t.run(async (ctx) =>
-				(await ctx.db.query("files_index_runs").collect()).find((doc) => doc.fileNodeId === cId),
+				(await ctx.db.query("files_index_runs").collect()).find((doc) => doc.fileNodeId === bId),
 			);
 			if (run?.aborting) {
 				abortWalks++;
-				expect(await walk_by_one(), "c.md's run aborts").toEqual(idle);
+				expect_like_idle(await walk_by_one(), "b.md's run aborts");
 			}
 		});
 		expect(abortWalks, "a walk ran while the run aborted").toBeGreaterThan(0);
-		expect(await walk_by_one()).toEqual(idle);
+		expect_like_idle(await walk_by_one(), "b.md is in the Trash");
 	});
 
 	test("refuses a write to a viewer's API key while still allowing it to read", async () => {

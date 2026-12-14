@@ -1065,8 +1065,8 @@ The same rule holds for every caller: a list ordered or filtered by a custom fie
 table's field sort and filter, and `files/query` in both modes) leaves out a row the caller cannot
 open. Its place in the value order, or its match, would tell the value. A row that loses access
 during a `files/query` page is left out the same way: before the answer, the route checks the start
-folder and every item again, one query per batch of 10 items. The members' name-ordered group of restricted children stays (see "A
-custom field is never read for a locked row" below).
+folder and every item again, one query per batch of 10 items. The members' name-ordered group of
+restricted children stays (see "A custom field is never read for a locked row" below).
 
 The folder mode only reads again when background work tags docs of its own field range (the
 "range view" in "Field queries"). Two accepted residuals come with it. Both are the same class as
@@ -1574,20 +1574,7 @@ inside it. Everybody who had access before keeps it: added people only add acces
   selections (see "Personal plugin file grants"), and match their Trash items by path too.
   People and service accounts have no per-subject grant limit, so they still walk the chain.
   Not fixed yet.
-- Known limit: access check cost per level. The check of one item walks its chain of shared
-  folders and reads each level. Measured on 10 items, each under its own chain of 62 shared
-  folders (depth 64, the agreed test maximum), with `files_metadata.recheck_query_page` and
-  `get_query_items` (`convex/files_visible.test.ts`):
-  - a person: about 4 index reads per item per level (2,483 for 10 items), and about 6 during a
-    Move that holds every folder (3,747);
-  - a service account: about 2 per item per level (1,260), and about 4 during a Move (2,526);
-  - a plugin pair: no cost per level, because its selections are bounded (96, and 242 during a
-    Move).
-
-  The worst case, a person during a Move at depth 64, uses 92% of the Convex limit of 4,096 index
-  reads per query. So callers that check 10 items in one query (the `files/query` detail reads and
-  final check) fit. Folders deeper than 64 can pass the limit for a person during a Move. A cheaper
-  chain walk for people during a Move is the fix. Not fixed yet.
+- Deep chains cost index reads per level. See "Known limit: access check cost per level" below.
 - Levels: added people get **Can view** or **Can edit** only. `manage` is only on a restricted root
   or from the workspace, so `content.permissions.manage` never comes from the chain. Message:
   `access_control_ADDED_PEOPLE_LEVEL_MESSAGE`.
@@ -1681,6 +1668,29 @@ Five rules that look like details and are not:
   reaches somebody who can act on it — share with the people instead — rather than an inviter who
   can fix nothing. Changing a level the role already has on a node writes no new share and is not
   counted.
+
+### Known limit: access check cost per level
+
+The check of one item walks its chain of shared folders and reads each level. Measured on 10 items,
+each under its own chain of 62 shared folders (depth 64, the agreed test maximum), in
+`convex/files_visible.test.ts`. One query checks the 10 items: `files_metadata.recheck_query_page`
+(the `files/query` final check), and `get_query_items` (the detail read) with 12 fields, the most a
+page allows. Index reads per query (limit 4,096), final check / detail read:
+
+| Caller | No Move | During a Move that holds every folder |
+| --- | --- | --- |
+| Person | 2,483 / 2,601 | 3,747 / 3,981 |
+| Service account | 1,260 / 1,378 | 2,526 / 2,760 |
+| Plugin pair | 96 / 215 | 242 / 479 |
+
+- A person reads about 4 index ranges per item per level, and about 6 during a Move. A service
+  account reads about 2, and about 4 during a Move. A plugin pair has no cost per level, because its
+  selections are bounded.
+- Each asked field adds about 1 read per item, and about 2 during a Move (the normal doc and the
+  view doc). The detail read reads the workspace index view once and reuses it for every field.
+- The worst case, a person's detail read during a Move at depth 64, uses 97% of the limit. So the
+  10-item queries fit. Folders deeper than 64 can pass the limit for a person during a Move. A
+  cheaper chain walk for people during a Move is the fix. Not fixed yet.
 
 ### Share rows
 

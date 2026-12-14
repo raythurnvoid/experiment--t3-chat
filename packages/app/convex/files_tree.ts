@@ -43,6 +43,7 @@ import {
 	files_saved_index_db_get_range_stream,
 	files_saved_index_db_get_stream,
 	files_saved_index_db_get_table_field,
+	files_saved_index_db_get_view,
 } from "../server/files-saved-index.ts";
 import { files_index_range_apply, files_index_range_phases } from "../server/files-index-range.ts";
 import {
@@ -1310,9 +1311,13 @@ export const list_tree_children_sorted = query({
 });
 
 /**
- * The place of one field doc in the order: `[sortValue, sortName, name, _creationTime, _id]`. The
- * last two parts are the field doc's own, so every doc has its own key. `sortValue` is a number, a
- * boolean or a text key.
+ * The place of one field doc in the order: `[sortValue, sortName, name, fileNodeId]`. `sortValue` is
+ * a number, a boolean or a text key.
+ *
+ * Docs of one file share a key on purpose. A save, a Move or an index run gives the file a new doc,
+ * and the file must keep its place across pages. So keep `fileNodeId` last, and do not end the key
+ * with a part of the doc itself, such as its `_creationTime` or `_id`: a new doc would then sort
+ * past the cursor, and the page would lose the file or return it twice.
  */
 const children_by_field_key_validator = v.array(v.union(v.string(), v.number(), v.boolean()));
 
@@ -1509,7 +1514,7 @@ export const list_children_by_field = internalQuery({
 		const last = fieldPage.result.page.at(-1);
 
 		return {
-			rows: fieldPage.rows.flatMap(({ node, fieldDoc, sortValue }) =>
+			rows: fieldPage.rows.flatMap(({ node, sortValue }) =>
 				lockedIds.has(node._id) || sortValue === null
 					? []
 					: [{ nodeId: node._id, key: [sortValue, node.sortName, node.name, node._id] }],
@@ -1669,10 +1674,13 @@ export const list_tree_children_shared = query({
 		// everyone can view, and only a caller with workspace read gets it, so the caller can open
 		// them. Approved exception: a row that does not match is left out after this read, so a page
 		// can be short.
+		const selected = await files_saved_index_db_get_view(ctx.db, reader.membership);
 		const fieldDocs = await Promise.all(
 			rows.map(async ({ shareRow }) => {
 				const node = await files_saved_placement_db_get_node(ctx.db, shareRow.nodeId);
-				return node ? files_saved_index_db_get_table_field(ctx, { fileNode: node, field: metadataField }) : null;
+				return node
+					? files_saved_index_db_get_table_field(ctx, { fileNode: node, field: metadataField, selected })
+					: null;
 			}),
 		);
 		const start = filter.op === "present" ? null : files_sort_value_key(filter.value);

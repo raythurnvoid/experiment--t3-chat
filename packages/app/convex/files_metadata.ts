@@ -794,13 +794,14 @@ export const get_field_values = query({
 			throw convex_error({ message: "Invalid metadata fields." });
 		const fileNode = await files_metadata_db_get_table_node(ctx, { ...caller, target: args.target });
 		if (!fileNode) return null;
+		const selected = await files_saved_index_db_get_view(ctx.db, fileNode);
 		const budget = { readBytes: 0 };
 		const values: Array<{ field: string; value: string | number | boolean | null; isPreview: boolean }> = [];
 		let afterField = args.afterField;
 		const start = afterField === null ? 0 : args.fields.indexOf(afterField) + 1;
 		for (const field of args.fields.slice(start)) {
 			if (!(await fits_table_read_budget({ ctx, budget, reserve: true }))) break;
-			const metadataDoc = await files_saved_index_db_get_table_field(ctx, { fileNode, field });
+			const metadataDoc = await files_saved_index_db_get_table_field(ctx, { fileNode, field, selected });
 			count_table_doc(budget, metadataDoc);
 			if (!(await fits_table_read_budget({ ctx, budget }))) break;
 			values.push({
@@ -891,6 +892,8 @@ export const get_query_items = internalQuery({
 			throw convex_error({ message: "Invalid metadata fields." });
 
 		const checker = access_control_create_file_checker(ctx, args);
+		// Every item is in this workspace, so one view serves every field of every item.
+		const selected = await files_saved_index_db_get_view(ctx.db, args);
 
 		const rows = await Promise.all(
 			args.nodeIds.map(async (nodeId) => {
@@ -909,7 +912,7 @@ export const get_query_items = internalQuery({
 				// those value docs. The bound is the write limit of 512 index docs per file.
 				const fields = await Promise.all(
 					args.fields.map(async (field) => {
-						const metadataDoc = await files_saved_index_db_get_table_field(ctx, { fileNode, field });
+						const metadataDoc = await files_saved_index_db_get_table_field(ctx, { fileNode, field, selected });
 						return {
 							field,
 							value: metadataDoc?.sortDisplayValue ?? null,

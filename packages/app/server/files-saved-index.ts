@@ -200,12 +200,20 @@ export function files_saved_index_check_table_field_source(
 /**
  * Read one folder table field from the complete selected index.
  * The range holds only this key's field doc and its value docs.
+ *
+ * `selected` is `files_saved_index_db_get_view` of the file's workspace. Read it once per query and
+ * pass it to every field read. A query sees one snapshot, so the view is the same for every file and
+ * field, and reading it again per field can pass the Convex limit of 4,096 index reads.
  */
 export async function files_saved_index_db_get_table_field(
 	ctx: QueryCtx,
-	args: { fileNode: Doc<"files_nodes">; field: string },
+	args: {
+		fileNode: Doc<"files_nodes">;
+		field: string;
+		selected: Awaited<ReturnType<typeof files_saved_index_db_get_view>>;
+	},
 ) {
-	const selected = await files_saved_index_db_get_view(ctx.db, args.fileNode);
+	const { selected } = args;
 	const views =
 		selected.cohortId && selected.view
 			? [undefined, { cohortId: selected.cohortId, view: selected.view }]

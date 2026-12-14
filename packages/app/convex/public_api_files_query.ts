@@ -789,7 +789,7 @@ export async function public_api_files_query_http(args: {
 			status: 400,
 			body: await fail({
 				status: 400,
-				message: "This query cursor changed. Start a new search.",
+				message: "This query cursor changed. Start a new page.",
 				errorCode: "invalid_cursor",
 			}),
 		} as const;

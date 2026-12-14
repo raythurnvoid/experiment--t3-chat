@@ -16,6 +16,7 @@ import type { files_visible_resolve_Store } from "../server/files-visible-resolv
 import { access_control_db_ensure_role_assignment } from "./access_control.ts";
 import type { files_PendingParent } from "../shared/files.ts";
 import { files_sort_text_key } from "../shared/files-sort.ts";
+import { files_metadata_QUERY_FIELDS_MAX } from "../shared/files-metadata.ts";
 import { files_content_heads_db_wrap } from "../server/files-content-heads.ts";
 import { insert_installation } from "./files_share_links.setup.test.ts";
 import { organizations_membership_lifetimes_db_ensure } from "./organizations_membership_lifetimes.ts";
@@ -1600,7 +1601,8 @@ describe("files_metadata.recheck_query_page", () => {
 	// The final check of a `files/query` page runs in batches of 10 items, like the detail reads. The
 	// worst case is a search page: each item at depth 64 under its own "Add people" chain, so no
 	// access answer is shared between items. A Move that holds every folder adds a placement read per
-	// folder.
+	// folder. The detail read asks for the most fields a page allows. A field the item does not have
+	// costs the same reads as one it has.
 	test.each(["user", "service_account", "plugin_pair"] as const)(
 		"one batch of the final check and of the detail reads fits one query at depth 64 (%s)",
 		async (principal) => {
@@ -1628,6 +1630,7 @@ describe("files_metadata.recheck_query_page", () => {
 					};
 				});
 			const scope = { organizationId: f.db.organizationId, workspaceId: f.db.workspaceId, subject: member.subject };
+			const fields = Array.from({ length: files_metadata_QUERY_FIELDS_MAX }, (_, index) => `metadata.key${index}`);
 			const measure = async (nodeIds: Array<Id<"files_nodes">>) => ({
 				recheck: await cost(
 					async (ctx) =>
@@ -1645,7 +1648,7 @@ describe("files_metadata.recheck_query_page", () => {
 							await ctx.runQuery(internal.files_metadata.get_query_items, {
 								...scope,
 								nodeIds,
-								fields: ["metadata.status"],
+								fields,
 							})
 						).length,
 				),
@@ -1698,11 +1701,13 @@ describe("files_metadata.recheck_query_page", () => {
 			}
 			const moved = await measure(batch);
 
-			// Measured on 2026-12-14, queries per batch of 10 (limit 4,096), final check / detail read:
-			// - person: 2,483 / 2,500; with the Move 3,747 / 3,770 (about 1.9 MB and 1,900 documents);
-			// - service account: 1,260 / 1,277; with the Move 2,526 / 2,549;
-			// - plugin pair: 96 / 114; with the Move 242 / 268.
-			// One query for all 50 items would pass the limit for a person or a service account.
+			// Measured on 2026-12-14, queries per batch of 10 (limit 4,096), final check / detail read
+			// with 12 fields:
+			// - person: 2,483 / 2,601; with the Move 3,747 / 3,981 (about 2.2 MB and 1,900 documents);
+			// - service account: 1,260 / 1,378; with the Move 2,526 / 2,760;
+			// - plugin pair: 96 / 215; with the Move 242 / 479.
+			// One query for all 50 items would pass the limit for a person or a service account. The
+			// detail read reads the index view once: read again per field, it passed the limit here.
 			for (const { recheck, detail } of [plain, moved]) {
 				expect(recheck.count).toBe(10);
 				expect(detail.count).toBe(10);

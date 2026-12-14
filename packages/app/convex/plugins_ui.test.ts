@@ -3165,7 +3165,7 @@ describe("files/query", () => {
 		const first = await query_files(t, session.token, body);
 		expect(first.body.cursor, JSON.stringify(first.body)).not.toBeNull();
 
-		const invalid = { message: "This query cursor changed. Start a new search.", errorCode: "invalid_cursor" };
+		const invalid = { message: "This query cursor changed. Start a new page.", errorCode: "invalid_cursor" };
 		const otherCaller = await query_files(t, reader.session.token, { ...body, cursor: first.body.cursor });
 		expect(otherCaller.status).toBe(400);
 		expect(otherCaller.body).toEqual(invalid);
@@ -3309,7 +3309,7 @@ describe("files/query", () => {
 		});
 		expect(changed.status).toBe(400);
 		expect(changed.body).toEqual({
-			message: "This query cursor changed. Start a new search.",
+			message: "This query cursor changed. Start a new page.",
 			errorCode: "invalid_cursor",
 		});
 	});
@@ -3447,7 +3447,7 @@ describe("files/query", () => {
 		});
 		expect(otherMatch.status).toBe(400);
 		expect(otherMatch.body).toEqual({
-			message: "This query cursor changed. Start a new search.",
+			message: "This query cursor changed. Start a new page.",
 			errorCode: "invalid_cursor",
 		});
 

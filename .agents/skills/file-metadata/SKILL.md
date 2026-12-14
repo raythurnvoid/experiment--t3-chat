@@ -537,9 +537,8 @@ plugin runs. The route spec is "Field queries" in the `public-api` skill. It rea
   another folder, field or kind leaves it idle. A save that edits only `color` still counts for a
   `status` query when its file has a `status`: the run copies every field doc of the file, so it
   tags that `status` doc too. An index run's docs count only while the reader can open its file
-  there. The folder table and its restricted-children filter still read the workspace
-  view, so any save anywhere can still reset "Show more" to page 1. Release 4 moves them to the range
-  view.
+  there. The folder table and its restricted-children filter still read the workspace view, so
+  any save anywhere can still reset "Show more" to page 1. Release 4 moves them to the range view.
 - Search mode runs the same walk as the search box below, with no draft user. `prefix` and `range`
   need a caller who can open the workspace root.
 - The asked field values come from `files_metadata.get_query_items`, which reads the committed field
