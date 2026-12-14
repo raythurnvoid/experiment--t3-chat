@@ -1091,16 +1091,22 @@ Backend rules, limits, billing, cleanup, and Activity privacy are in
   A root waits for its turn in the workspace publication queue (index runs, Moves and Reviews,
   `move_busy`). The wait keeps the Move's deadline alive while the queue moves. Each poll checks
   the first ticket, and the deadline moves when it changed. At the deadline the Move checks once
-  more, and also reads the step of the first index run: one file takes many steps, and a busy
-  scheduler can run each step minutes late. The Move's own poll and the Activity expiry job both
-  run this check. When another Move or Review is first, the deadline moves on every poll, like a
-  wait for another Move; that job has its own deadline. A long queue that keeps moving never stops
-  a Move. A first file that makes no step for a whole deadline (30 minutes) stops it as timed out,
-  after one or two deadlines: the first deadline check only records the step. An agent's fixed
-  deadline never moves. Why: a large import can keep the queue busy for hours, and a Move must then
-  wait, not fail. The poll reads neither the search generation nor the first index run: every
-  index step writes both, so the poll mutation lost its write conflicts again and again under a
-  busy queue and stopped polling (seen 2026-12-14).
+  more, and also asks whether the job that holds the first ticket did work: an index run took a
+  step, or a Move or Review group took a step that did not fail. One file or one group takes many
+  steps, and a busy scheduler can run each step minutes late. A failed repair retry is not work.
+  The Move's own poll and the Activity expiry job both run this check. The rule is the same for
+  every job at the front, also when it holds the slot. A long queue that keeps moving never stops a
+  Move, and a long healthy Move ahead does not either. A first job that does no work for a whole
+  deadline (30 minutes) stops it as timed out, after one or two deadlines: the first deadline check
+  only records the step. An agent's fixed deadline never moves. Why: a large import can keep the
+  queue busy for hours, and a Move must then wait, not fail. But a job ahead that only fails must
+  not keep everyone waiting forever. The poll reads neither the search generation nor the job at
+  the front: every step writes them, so the poll mutation lost its write conflicts again and again
+  under a busy queue and stopped polling (seen 2026-12-14).
+  A Paste that has not joined the queue yet (no ticket) and waits for another Move keeps the older
+  rule: its deadline moves on every poll, because that Move has its own deadline.
+  Stop, failure and timeout give up the Move's ticket and wake the queue, so the next job does not
+  wait for the recovery cron.
   A waiting Move has one poll chain (`waitPollId`). A wake starts a poll only when none is pending
   or running.
   A Move that gives way to another job (a Rename or Copy of the same person, a path repair, or a

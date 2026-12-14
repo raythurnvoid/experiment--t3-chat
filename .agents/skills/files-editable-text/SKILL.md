@@ -421,8 +421,10 @@ frees it. When the queue moves, the releasing run, Move or Review wakes only the
 wake does not schedule an index run again while its step is still pending or running, and it does
 not start a second poll for a Move that already polls. The `files_index.recover` cron retries
 failed steps and wakes each workspace that has a ticket. It skips from one workspace to the next in
-the ticket index, so idle workspaces cost nothing. `wake` does nothing while the slot is busy. So
-if a wake job fails, the queue waits only until the next cron run. This keeps queue work per step
+the ticket index, so idle workspaces cost nothing. Parking and admission do not schedule a wake
+while the slot is busy. The cron, a ticket release and a Review expiry can still schedule one;
+`wake` then does nothing. So if a wake job fails, the next cron run schedules another try. When
+that try runs depends on the scheduler. This keeps queue work per step
 about constant, also when thousands of files wait after a large import.
 
 Known limit: index queue speed (accepted 2026-12-14, review before any big-import feature).
@@ -431,8 +433,8 @@ steps, so one workspace indexes about 45-75 files per minute (measured on the lo
 4 CPUs; it was 5-10 before the parked queue). A 10,000-file import is fully searchable after about
 3.7 hours, and 500,000 files after about 7.7 days. Until then, search, custom-field sort and filter,
 and suggestions miss or show old values for the newest files. Opening and reading files is not
-affected. A Move or Review keeps waiting while the first ticket changes or the first index run
-takes steps. It can time out if that file stops making progress (see "waiting_for_index" in the
+affected. A Move or Review keeps waiting while the first ticket changes or the job at the front
+does work. It can time out if that job stops making progress (see "waiting_for_index" in the
 activities skill).
 
 A write burst also delays other background work. Each new file schedules about 12 index jobs

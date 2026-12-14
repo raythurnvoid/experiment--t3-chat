@@ -2154,7 +2154,7 @@ export const settle_cohort = internalMutation({
 	},
 });
 
-// A retry checks the first ticket. Only a deadline check reads the first index run, which
+// A retry checks the first ticket. Only a deadline check reads the job that holds it, which
 // changes on every step. A retry alone must never keep a stuck queue alive.
 async function db_refresh_queue_wait(
 	ctx: MutationCtx,
@@ -2182,7 +2182,12 @@ async function db_refresh_queue_wait(
 	});
 	await ctx.db.patch("files_pending_update_run_units", unit._id, { attemptDeadlineAt: deadlineAt });
 	await ctx.db.patch("activities", activity._id, {
-		errorCode: queue.otherJob ? files_MOVE_WAIT_CODE : files_INDEX_WAIT_CODE,
+		errorCode:
+			queue.waitingFor === "job"
+				? files_MOVE_WAIT_CODE
+				: queue.waitingFor === "index"
+					? files_INDEX_WAIT_CODE
+					: undefined,
 		deadlineAt,
 		updatedAt: now,
 	});

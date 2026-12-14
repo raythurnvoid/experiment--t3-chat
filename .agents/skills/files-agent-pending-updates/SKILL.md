@@ -398,10 +398,15 @@ Bulk review (`packages/app/convex/files_pending_update_runs.ts`):
   the Activity alive, but never move an agent's fixed deadline. A deadline that already passed is
   never moved, except while waiting for a Move or a moving publication queue.
 - A Review group waiting in the workspace publication queue stores the first ticket in
-  `queueWait`. Before timing out, it also checks the first index run's step. A new ticket, a
-  new step, or another Move or Review at the front renews both the Activity and unit deadlines.
-  The first check on the same file records its step. If it stays there for another 30 minutes,
-  the Review times out. Queue wakes, Move releases and recovery share one scheduled advance.
+  `queueWait`. Before timing out, it also asks whether the job that holds the first ticket did
+  work: an index run took a step, or a Move or Review group took a step that did not fail (a
+  failed repair retry is not work). A new ticket or such work renews both the Activity and unit
+  deadlines. The rule is the same for every job at the front, as for a waiting Move (see
+  `files-explorer-tree`). The first check on the same ticket records its step. If the job at the
+  front does no work for another 30 minutes, the Review times out. The notice says
+  `waiting_for_index` for an index run at the front and `waiting_for_move` for a Move or Review.
+  When the Review's own ticket is first, it shows no wait notice. Queue wakes, Move releases and
+  recovery share one scheduled advance.
   A Review gives up its ticket while a folder repair runs and takes a new one afterward. Once
   admitted, the group keeps its ticket through its own repair.
 - A review that waits for another Move does not poll. It parks in `files_move_waiters` with its
@@ -413,8 +418,8 @@ Bulk review (`packages/app/convex/files_pending_update_runs.ts`):
   for overlay jobs still poll: 100 ms first, doubling to 5 s while nothing changes.
 - Each group stores its current scheduled run ID, step and generation. Each delivery checks that
   generation before changing a step or resuming preparation. The generation changes at handoff or
-  replacement. Review kicks leave a pending or running owner alone. The existing five-minute Move
-  recovery cron visits idle groups in full indexed pages. It checks the exact scheduled job before
+  replacement. Review kicks leave a pending or running owner alone. The existing ten-minute Move
+  group recovery cron visits idle groups in full indexed pages. It checks the exact scheduled job before
   restarting a dead owner. A recovery kick does not renew deadlines or restart healthy preparation.
   A failed repair step waits for its delayed try (30 s, doubling up to 1 h); "Try again now" starts a
   new generation.

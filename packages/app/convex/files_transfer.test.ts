@@ -2794,6 +2794,91 @@ describe("move", () => {
 		expect(await t.run((ctx) => ctx.db.query("files_index_tickets").collect())).toEqual([]);
 	});
 
+	test("a Move behind another Move group waits while that group works and times out when it only fails", async () => {
+		const { fixture, nodeIds, runId: firstId } = await start_move_behind_index();
+		const { t, db, folders } = fixture;
+		const member = await add_member(fixture);
+		const started = await start_transfer(member.asUser, {
+			membershipId: member.membershipId,
+			requestId: "move-behind-move",
+			kind: "move",
+			sourceIds: [folders.get("/spare")!],
+			targetParentId: folders.get("/target")!,
+		});
+		if (started._nay) throw new Error(started._nay.message);
+		const runId = started._yay.runId;
+		await finish_discovery(
+			{ ...fixture, asUser: member.asUser, db: { ...db, membershipId: member.membershipId } },
+			runId,
+		);
+		await t.mutation(internal.files_transfer.advance, { runId });
+
+		// The first Move takes the slot once the index files are done. The second Move keeps its ticket.
+		for (const nodeId of nodeIds) await test_finish_file_index(t, nodeId);
+		await t.mutation(internal.files_transfer.advance, { runId: firstId });
+		const holder = await t.run(async (ctx) => {
+			const slot = await ctx.db.query("files_move_workspace_slots").unique();
+			return slot?.cohortId ? await ctx.db.get("files_move_cohorts", slot.cohortId) : null;
+		});
+		expect(holder?.origin.runId, "the first Move holds the slot").toBe(firstId);
+		// A normal poll sees the new first ticket.
+		await t.mutation(internal.files_transfer.advance, { runId });
+		const holder_step = (failed: boolean) =>
+			t.run(async (ctx) => {
+				const cohort = (await ctx.db.get("files_move_cohorts", holder!._id))!;
+				// A failed repair adds a step too, but counts the failure.
+				await ctx.db.patch("files_move_cohorts", cohort._id, {
+					step: cohort.step + 1,
+					repairFailureCount: failed ? (cohort.repairFailureCount ?? 0) + 1 : undefined,
+				});
+			});
+		const status = () =>
+			member.asUser.query(api.files_transfer_status.get, { membershipId: member.membershipId, runId });
+
+		// The holder takes one good step per deadline, so the wait goes on.
+		for (let deadline = 0; deadline < 3; deadline++) {
+			vi.setSystemTime(Date.now() + 35 * 60_000);
+			await holder_step(false);
+			await t.mutation(internal.files_transfer.advance, { runId });
+		}
+		expect((await status())?.activity).toMatchObject({ status: "running", errorCode: "waiting_for_move" });
+
+		// Now the holder only fails its repair. One more deadline ends the wait.
+		await holder_step(true);
+		vi.setSystemTime(Date.now() + 35 * 60_000);
+		await t.mutation(internal.files_transfer.advance, { runId });
+		expect((await status())?.activity).toMatchObject({
+			status: "timed_out",
+			errorMessage: "Another Move in this workspace did not finish in time. Nothing was moved. Try again later.",
+		});
+	});
+
+	test("a Stop of a waiting Move lets the next file in the queue run", async () => {
+		const { fixture, nodeIds, laterNodeId, runId } = await start_move_behind_index();
+		const { t, db, asUser } = fixture;
+		await t.run((ctx) => files_index_db_request(ctx, { nodeId: laterNodeId }));
+		await t.mutation(internal.files_index.start, { nodeId: laterNodeId });
+		for (let step = 0; step < 100; step++) if ((await step_index(t, laterNodeId)) === "ready") break;
+
+		// The index files end, and their wakes see the Move's pending poll and do nothing. Then the user
+		// stops the Move before that poll runs.
+		for (const nodeId of nodeIds) await test_finish_file_index(t, nodeId);
+		await t.mutation(internal.files_index.wake, { organizationId: db.organizationId, workspaceId: db.workspaceId });
+		expect(await asUser.mutation(api.files_transfer.stop, { membershipId: db.membershipId, runId })).toEqual({
+			_yay: null,
+		});
+		await t.finishAllScheduledFunctions(vi.runAllTimers, 5_000);
+
+		const state = await t.run((ctx) =>
+			ctx.db
+				.query("files_index_states")
+				.withIndex("by_fileNode", (q) => q.eq("fileNodeId", laterNodeId))
+				.unique(),
+		);
+		expect(state?.activeRunId, "the next file ran without waiting for the recovery cron").toBeNull();
+		expect(await t.run((ctx) => ctx.db.query("files_index_tickets").collect())).toEqual([]);
+	});
+
 	test("a waiting Move schedules nothing new while its poll is pending and the slot is busy", async () => {
 		const { fixture, runId } = await start_move_behind_index();
 		const { t } = fixture;

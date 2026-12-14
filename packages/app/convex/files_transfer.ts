@@ -566,6 +566,10 @@ async function db_cancel_items(args: { ctx: MutationCtx; run: Doc<"files_transfe
 	}
 
 	const activity = await files_transfer_status_db_require_activity(ctx, run._id);
+	// Give up the ticket before the items change, because it belongs to the first pending item. Stop,
+	// failure and timeout all come here. A wake may have skipped the next job because this Move's poll
+	// was pending, and that poll now ends without taking its turn. The release wakes the queue instead.
+	await db_leave_queue(ctx, run, activity);
 	let canceled = 0;
 	let blocked = 0;
 
@@ -749,6 +753,38 @@ async function db_leave_queue(ctx: MutationCtx, run: Doc<"files_transfer_runs">,
 		await ctx.db.patch("activities", activity._id, { errorCode: undefined });
 }
 
+/**
+ * Wait for this Move's turn in the workspace queue, and poll again in one second.
+ *
+ * Each poll checks only the first ticket, and moves the deadline when it changed. The commit already
+ * read that ticket, so this read adds no new write conflicts. The deadline check in
+ * `files_transfer_db_request_stop` also asks whether the job that holds the first ticket did work.
+ */
+async function db_wait_in_queue(ctx: MutationCtx, run: Doc<"files_transfer_runs">, activity: Doc<"activities">) {
+	const queue = await files_index_db_queue_moved(ctx, {
+		organizationId: run.organizationId,
+		workspaceId: run.workspaceId,
+		ownerRunId: run._id,
+		seen: run.queueWait ?? {},
+		readStep: false,
+	});
+	const errorCode =
+		queue.waitingFor === "job"
+			? files_MOVE_WAIT_CODE
+			: queue.waitingFor === "index"
+				? files_INDEX_WAIT_CODE
+				: undefined;
+	if (!run.queueWait || queue.seen.ticketId !== run.queueWait.ticketId)
+		await ctx.db.patch("files_transfer_runs", run._id, { queueWait: queue.seen });
+	if (queue.moved || activity.errorCode !== errorCode)
+		await ctx.db.patch("activities", activity._id, {
+			errorCode,
+			updatedAt: Date.now(),
+			...(queue.moved && !run.fixedDeadline ? { deadlineAt: Date.now() + RUN_TIMEOUT_MS } : {}),
+		});
+	await db_schedule_wait_poll(ctx, run);
+}
+
 async function db_stop_run(args: {
 	ctx: MutationCtx;
 	run: Doc<"files_transfer_runs">;
@@ -821,9 +857,10 @@ export async function files_transfer_db_request_stop(
 
 	// A Move that waits for its turn in the workspace queue checks the queue once more before it times
 	// out. Its own poll and the Activity expiry job both come here, and either can run late, just after
-	// the queue moved. This check also reads the step of the first index run, once per deadline.
+	// the queue moved. This check also asks whether the job that holds the first ticket did work, once
+	// per deadline: an index run took a step, or a Move or Review group took a step that did not fail.
 	//
-	// A first file that makes no step for a whole deadline stops the Move. The first check only records
+	// A first job that does no work for a whole deadline stops the Move. The first check only records
 	// the step, so a stuck queue stops the Move after one or two deadlines.
 	if (
 		args.reason === "timeout" &&
@@ -3647,30 +3684,11 @@ async function db_commit_move(args: {
 		attemptFence: item.attempt,
 	});
 	if (started._nay) {
-		// The workspace publication queue is busy. Wait like a wait for another Move: keep the deadline
-		// alive and show a wait notice. A long queue that keeps moving never stops this Move. A queue
-		// whose first file makes no progress for a whole deadline does: the deadline check stops it.
-		//
-		// Each poll checks only the first ticket. `begin_transfer_item` already read it, so this read
-		// adds no new write conflicts. The deadline check also reads the step of the first index run.
+		// The workspace publication queue is busy. Keep the deadline alive while the queue moves, and
+		// show a wait notice. A long queue that keeps moving never stops this Move. A queue whose first
+		// job does no work for a whole deadline does: the deadline check stops it.
 		if (started._nay.name === "move_busy") {
-			const queue = await files_index_db_queue_moved(ctx, {
-				organizationId: run.organizationId,
-				workspaceId: run.workspaceId,
-				ownerRunId: run._id,
-				seen: run.queueWait ?? {},
-				readStep: false,
-			});
-			const errorCode = queue.otherJob ? files_MOVE_WAIT_CODE : files_INDEX_WAIT_CODE;
-			if (!run.queueWait || queue.seen.ticketId !== run.queueWait.ticketId)
-				await ctx.db.patch("files_transfer_runs", run._id, { queueWait: queue.seen });
-			if (queue.moved || activity.errorCode !== errorCode)
-				await ctx.db.patch("activities", activity._id, {
-					errorCode,
-					updatedAt: Date.now(),
-					...(queue.moved && !run.fixedDeadline ? { deadlineAt: Date.now() + RUN_TIMEOUT_MS } : {}),
-				});
-			await db_schedule_wait_poll(ctx, run);
+			await db_wait_in_queue(ctx, run, activity);
 			return;
 		}
 		await db_stop_run({ ctx, run, errorMessage: started._nay.message });
@@ -3893,6 +3911,12 @@ async function db_advance(
 			const memberships = sealedMemberships ?? (await db_get_run_memberships({ ctx, run, activity }));
 			if (!memberships) {
 				await db_stop_run({ ctx, run, errorMessage: "Permission denied" });
+				return null;
+			}
+			// A Move that already has a ticket waits in the queue, whoever holds the slot. Only the queue
+			// rule moves its deadline. A Paste without a ticket waits for the other Move like before.
+			if (cohort && run.queueWait) {
+				await db_wait_in_queue(ctx, run, activity);
 				return null;
 			}
 			if (

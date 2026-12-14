@@ -194,12 +194,16 @@ progress (transfer, review, protection, moving to Trash, and restore) the same w
   never published gets no notice, and a Stop's `canceled` or `timed_out` code is never replaced.
 - A Move or Paste that waits for another Move has `errorCode: "waiting_for_move"`. The card line and
   the dialog say `Waiting for another Move in this workspace to finish.` They never name the other
-  Move or its files.
+  Move or its files. A Move that already waits in the publication queue and has a Move or Review
+  ahead follows the queue rule below: it times out with `Another Move in this workspace did not
+  finish in time.` when that job does no work for a whole deadline. A Paste without a ticket waits
+  for the other Move with no such limit.
 - A Move or Paste that waits for search indexing in its workspace (an index run is first in the
   publication queue) has `errorCode: "waiting_for_index"`. The card line and the dialog say
   `Waiting for search indexing in this workspace to finish.` It is a pause, not an error: the deadline
-  moves while the queue moves (its first ticket changes, or the first index run takes a step). Only a
-  queue whose first file makes no step for a whole deadline times it out, after one or two deadlines,
+  moves while the queue moves (its first ticket changes, or the job at the front does work: an index
+  step, or a Move or Review step that did not fail). Only a queue whose first job does no work for a
+  whole deadline times it out, after one or two deadlines,
   with `Search indexing in this workspace stopped making progress. Try again later.` (plus
   `Nothing was moved.` when no root moved yet).
 - The bell count adds each active Activity in `awaiting_input` to the unread notifications. It drops
