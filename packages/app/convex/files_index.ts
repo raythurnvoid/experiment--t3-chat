@@ -836,28 +836,26 @@ export const recover_requests = internalMutation({
 
 /**
  * Wake each workspace whose queue waits with nobody publishing. Parked runs wait for the run before
- * them to wake the queue, and this repairs a wake that failed. It reads one slot row per workspace
- * that ever published, in a background job no user waits on.
+ * them to wake the queue, and this repairs a wake that failed. It reads every workspace, not only
+ * the slot rows: a workspace gets its slot row only when its first run is admitted, so a queue whose
+ * first run was canceled before that has no slot row yet. This runs in a background job no user
+ * waits on.
  */
 export const recover_workspaces = internalMutation({
 	args: { cursor: v.union(v.string(), v.null()) },
 	returns: v.null(),
 	handler: async (ctx, args) => {
-		const page = await ctx.db.query("files_move_workspace_slots").paginate({ cursor: args.cursor, numItems: 32 });
-		for (const slot of page.page) {
-			// A busy slot has a publisher, and recovery of its run or cohort resumes it.
-			if (slot.cohortId !== null || "indexRunId" in slot) continue;
+		const page = await ctx.db.query("organizations_workspaces").paginate({ cursor: args.cursor, numItems: 32 });
+		for (const workspace of page.page) {
+			const scope = { organizationId: workspace.organizationId, workspaceId: workspace._id };
 			const ticket = await ctx.db
 				.query("files_index_tickets")
 				.withIndex("by_organization_workspace", (q) =>
-					q.eq("organizationId", slot.organizationId).eq("workspaceId", slot.workspaceId),
+					q.eq("organizationId", scope.organizationId).eq("workspaceId", scope.workspaceId),
 				)
 				.first();
-			if (ticket)
-				await ctx.scheduler.runAfter(0, internal.files_index.wake, {
-					organizationId: slot.organizationId,
-					workspaceId: slot.workspaceId,
-				});
+			// `wake` skips a busy slot: recovery of its run or cohort resumes that queue.
+			if (ticket) await ctx.scheduler.runAfter(0, internal.files_index.wake, scope);
 		}
 		if (!page.isDone)
 			await ctx.scheduler.runAfter(0, internal.files_index.recover_workspaces, { cursor: page.continueCursor });

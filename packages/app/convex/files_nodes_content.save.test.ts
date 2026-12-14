@@ -18,7 +18,7 @@ import {
 import { search_saved_metadata_all, seed_billing_snapshot_for_user } from "./files_nodes.setup.test.ts";
 import { upsert_file_pending_update_public_for_test } from "./files_pending_updates.setup.test.ts";
 import { files_get_utf8_byte_size } from "../shared/files.ts";
-import { files_index_db_request } from "../server/files-index.ts";
+import { files_index_db_request, files_index_RECOVER_MS } from "../server/files-index.ts";
 import { files_move_reservations_db_find_blocker } from "../server/files-move-reservations.ts";
 import { files_ROOT_ID } from "../server/files.ts";
 import * as pending_overlay from "../server/files-pending-overlay.ts";
@@ -837,6 +837,116 @@ test("ready index jobs share the workspace in their ready order", async () => {
 	const next = await index_until(second, "tag_text");
 	expect(next._id, "the next ready file progresses after the first releases its slot").toBe(secondReady._id);
 	await test_finish_file_index(f.t, second.nodeId);
+});
+
+async function parked_index_queue() {
+	const f = await fixture(true);
+	const first = await f.saved(null, "first.md");
+	await f.t.run((ctx) => files_index_db_request(ctx, { nodeId: first._id }));
+	const publisher = await index_until({ ...f, nodeId: first._id, path: first.path }, "tag_text");
+	await f.t.run((ctx) => ctx.scheduler.cancel(publisher.scheduledId!));
+
+	// Let each file try to publish while the first file holds the slot.
+	const waiting = [];
+	for (const name of ["second.md", "third.md"]) {
+		const node = await f.saved(null, name);
+		await f.t.run((ctx) => files_index_db_request(ctx, { nodeId: node._id }));
+		await f.t.finishAllScheduledFunctions(vi.runAllTimers);
+		const run = await index_run({ ...f, nodeId: node._id, path: node.path });
+		expect(run.phase).toBe("ready");
+		waiting.push(run);
+	}
+	await test_finish_file_index(f.t, first._id);
+	return { ...f, waiting };
+}
+
+test("repeated wakes schedule only one job for the first waiting index run", async () => {
+	const { t, u, waiting } = await parked_index_queue();
+	for (let i = 0; i < 3; i++)
+		await t.mutation(internal.files_index.wake, { organizationId: u.organizationId, workspaceId: u.workspaceId });
+	const jobs = await t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect());
+	const pending = jobs.filter((job) => job.state.kind === "pending" && job.args[0]?.runId === waiting[0]!._id);
+	expect(pending, "the first waiting run has one pending job").toHaveLength(1);
+});
+
+test("index recovery repairs a lost wake without retrying parked runs", async () => {
+	const { t, waiting } = await parked_index_queue();
+	await t.run(async (ctx) => {
+		for (const job of await ctx.db.system.query("_scheduled_functions").collect())
+			if (job.name === "files_index:wake" && job.state.kind === "pending") await ctx.scheduler.cancel(job._id);
+	});
+	vi.setSystemTime(Date.now() + files_index_RECOVER_MS + 1);
+	await t.mutation(internal.files_index.recover, {});
+	await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+	const jobs = await t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect());
+	for (const run of waiting) {
+		const state = await t.run((ctx) =>
+			ctx.db
+				.query("files_index_states")
+				.withIndex("by_fileNode", (q) => q.eq("fileNodeId", run.fileNodeId))
+				.unique(),
+		);
+		expect(state, "the queue publishes each waiting file after a lost wake").toMatchObject({
+			publishedRevision: run.indexRevision,
+			activeRunId: null,
+		});
+		// A retry by recover_page changes the generation. A queue wake keeps it.
+		const steps = jobs.filter((job) => job.args[0]?.runId === run._id && job.args[0].step === run.step);
+		expect(
+			steps.map((job) => job.args[0].generation),
+			"only the queue wakes the parked step",
+		).toEqual([run.generation]);
+	}
+});
+
+test("index recovery wakes a parked run when the first upload was canceled before publication", async () => {
+	const f = await fixture(true);
+	const create = async (filename: string) => {
+		const upload = await f.asU.mutation(api.files_nodes.create_upload_node, {
+			membershipId: f.db.membershipId,
+			parentId: files_ROOT_ID,
+			filename,
+			contentType: "text/plain",
+			size: 10,
+		});
+		if (upload._nay) throw new Error(upload._nay.message);
+		return await index_until({ ...f, nodeId: upload._yay.nodeId, path: "/" + filename }, "ready");
+	};
+	const first = await create("first.txt");
+	const second = await create("second.txt");
+	await f.t.mutation(internal.files_index.advance, {
+		runId: second._id,
+		step: second.step,
+		generation: second.generation,
+	});
+	expect(
+		await f.asU.mutation(api.files_nodes.discard_failed_upload_node, {
+			membershipId: f.db.membershipId,
+			nodeId: first.fileNodeId,
+		}),
+	).toEqual({ _yay: { removed: true } });
+	await test_finish_file_index(f.t, first.fileNodeId);
+	await f.t.run(async (ctx) => {
+		expect(await ctx.db.query("files_move_workspace_slots").first()).toBeNull();
+		expect((await ctx.db.query("files_index_tickets").unique())?.owner).toEqual({ kind: "index", runId: second._id });
+		// Lose the wakes and discard stale steps and unrelated storage timers.
+		for (const job of await ctx.db.system.query("_scheduled_functions").collect())
+			if (job.state.kind === "pending") await ctx.scheduler.cancel(job._id);
+	});
+	vi.setSystemTime(Date.now() + files_index_RECOVER_MS + 1);
+	await f.t.mutation(internal.files_index.recover, {});
+	await f.t.finishAllScheduledFunctions(vi.runAllTimers);
+	const state = await f.t.run((ctx) =>
+		ctx.db
+			.query("files_index_states")
+			.withIndex("by_fileNode", (q) => q.eq("fileNodeId", second.fileNodeId))
+			.unique(),
+	);
+	expect(state, "recovery publishes the next file even if the workspace never had a slot").toMatchObject({
+		publishedRevision: second.indexRevision,
+		activeRunId: null,
+	});
 });
 
 test("Properties and Save keep index rows for inputs that stayed the same", async () => {
