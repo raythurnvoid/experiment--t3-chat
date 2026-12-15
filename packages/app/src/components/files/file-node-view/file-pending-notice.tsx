@@ -24,12 +24,20 @@ export const FileRestoreFolder = memo(function FileRestoreFolder(props: FileRest
 	const convex = useConvex();
 	const [busy, setBusy] = useState(false);
 
-	const handleRestore = () => {
+	const handleRestore = (targetId: app_convex_Id<"files_nodes">) => {
 		setBusy(true);
 		convex
-			.mutation(app_convex_api.files_nodes.unarchive_nodes, { membershipId, nodeIds: [folderId] })
+			.mutation(app_convex_api.files_nodes.unarchive_nodes, { membershipId, nodeIds: [targetId] })
 			.then((result) => {
 				if (result._nay) {
+					// The folder above is in Trash too. Offer it next, like the sidebar does.
+					if (result._nay.name === "parent_in_trash" && result._nay.data?.folderId) {
+						const parentFolderId = result._nay.data.folderId;
+						toast.error(result._nay.message, {
+							action: { label: "Restore folder", onClick: () => handleRestore(parentFolderId) },
+						});
+						return;
+					}
 					toast.error(result._nay.message);
 					return;
 				}
@@ -41,7 +49,7 @@ export const FileRestoreFolder = memo(function FileRestoreFolder(props: FileRest
 				}
 			})
 			.catch((error) => {
-				console.error("[FileRestoreFolder.handleRestore] Failed to restore folder", { error, folderId });
+				console.error("[FileRestoreFolder.handleRestore] Failed to restore folder", { error, targetId });
 				toast.error("Failed to restore. Try again.");
 			})
 			.finally(() => setBusy(false));
@@ -50,7 +58,7 @@ export const FileRestoreFolder = memo(function FileRestoreFolder(props: FileRest
 	return (
 		<div className={"FileRestoreFolder" satisfies FileRestoreFolder_ClassNames}>
 			<p role="status">This folder is in Trash. Restore it first.</p>
-			<MyButton variant="outline" disabled={busy} onClick={handleRestore}>
+			<MyButton variant="outline" disabled={busy} onClick={() => handleRestore(folderId)}>
 				Restore folder
 			</MyButton>
 		</div>

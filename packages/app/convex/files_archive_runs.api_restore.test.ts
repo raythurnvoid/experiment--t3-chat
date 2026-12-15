@@ -29,6 +29,7 @@ import {
 	archive,
 	archive_to_end,
 	folder,
+	lock,
 	read_node,
 	restore,
 	type Fixture,
@@ -717,6 +718,70 @@ describe("files/restore", () => {
 			await post(f, "/api/v1/files/restore", ownerKey.credential, { paths: ["/clash.md"], requestId: "rest" }),
 		).toMatchObject({ status: 200, body: { isDone: true, refused: [] } });
 		expect(await read_node(f, leftId)).toMatchObject({ archiveOperationId: null, name: "clash-2.md" });
+	});
+
+	async function stop_keep_both() {
+		const f = await fixture();
+		const key = await create_owner_key(f);
+		const tree = await seed_tree(f, { name: "top", folderCount: 50, filesPerFolder: 1 });
+		const other = await folder(f, "/top-2");
+		const child = await folder(f, "/top-2/d1");
+		await run_to_end(f, (await archive(f, [tree.topId, child]))._yay!);
+		const deleteId = (await read_node(f, tree.topId)).archiveOperationId;
+		await test_rename_node(f.t, f.asOwner, { membershipId: f.db.membershipId, nodeId: other, path: "/old" });
+		expect((await read_node(f, other)).path).toBe("/old");
+		await folder(f, "/top");
+
+		const response = await post(f, "/api/v1/files/restore", key.credential, {
+			paths: ["/top"],
+			requestId: "keep-both",
+		});
+		const activityId = (response.body.jobIds as Array<Id<"activities">>)[0]!;
+		const runId = (await read_activity(f, activityId)).source.id as Id<"files_archive_runs">;
+		for (let count = 0; (await read_node(f, tree.topId)).archiveOperationId !== null; count++) {
+			if (count === 5) throw new Error("The folder did not come back");
+			await step(f, runId);
+		}
+		expect((await read_node(f, tree.topId)).path).toBe("/top-2");
+		// Lock the live folder before the last children come back. Unlock it once the job stops.
+		await lock({ f, nodeId: tree.topId, locked: true });
+		for (let count = 0; (await read_activity(f, activityId)).status !== "stopping"; count++) {
+			if (count === 5) throw new Error("The restore did not stop");
+			await step(f, runId);
+		}
+		await lock({ f, nodeId: tree.topId, locked: false });
+		const run = await step(f, runId);
+		return { f, key, tree, child, deleteId, job: { activityId, runId }, left: run!.restoreLeft! };
+	}
+
+	test("a second restore waits for repair under the Keep both name", async () => {
+		const { f, tree, job, deleteId } = await stop_keep_both();
+		// d9 sorts last. Repair has given it a new delete id, but its file still has the old one.
+		const branch = await read_node(f, tree.folderIds[9]!);
+		expect(branch.path).toBe("/top-2/d9");
+		expect(branch.archiveOperationId).not.toBeNull();
+		expect(branch.archiveOperationId).not.toBe(deleteId);
+		expect((await read_node(f, tree.fileIds[9]!)).archiveOperationId).toBe(deleteId);
+		const second = await restore(f, [branch._id]);
+		expect(second._nay).toBeUndefined();
+		await run_to_end(f, job);
+		if (second._yay) await run_to_end(f, second._yay);
+		expect((await read_node(f, branch._id)).archiveOperationId).toBeNull();
+		expect((await read_node(f, tree.fileIds[9]!)).archiveOperationId, "the file comes back with d9").toBeNull();
+	});
+
+	test("jobs/get ignores an unrelated delete at the Keep both path after recovery", async () => {
+		const { f, key, job, child, deleteId, left } = await stop_keep_both();
+		expect((await run_to_end(f, job)).activity.status).toBe("failed");
+		const get = () => post(f, "/api/v1/files/jobs/get", key.credential, { jobId: job.activityId });
+		expect((await get()).body.refused).toEqual([
+			expect.objectContaining({ path: (await read_node(f, left.nodeId)).path }),
+		]);
+		const recovered = await restore(f, [left.nodeId]);
+		if (recovered._yay) await run_to_end(f, recovered._yay);
+		expect((await read_node(f, left.nodeId)).archiveOperationId).toBeNull();
+		expect(await read_node(f, child)).toMatchObject({ path: "/top-2/d1", archiveOperationId: deleteId });
+		expect((await get()).body.refused, "the old job must not offer the child of /old").toEqual([]);
 	});
 
 	const repairs = [

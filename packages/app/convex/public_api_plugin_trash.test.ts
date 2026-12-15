@@ -1157,6 +1157,21 @@ describe("files/restore for a plugin run", () => {
 		expect(await count_restored(f, "/chosen/big/"), "every item comes back").toBe(41);
 	});
 
+	test("an exact choice restores a nested folder with every item inside", async () => {
+		const f = await fixture();
+		const p = await restorer(f);
+		const chosen = await folder(f, "/chosen");
+		await folder_with_files(f, "/chosen/sub");
+		await select(f, p.pairId, chosen, false, "write");
+		await to_trash(f, [chosen]);
+
+		const restored = await post(f, p.runToken, "restore", { paths: ["/chosen"], requestId: "nested" });
+		expect(restored).toMatchObject({ status: 200, body: { refused: [] } });
+		const jobId = restored.body.jobIds?.[0];
+		if (jobId) expect((await run_to_end(f, await job_of(f, jobId))).activity.status).toBe("succeeded");
+		expect(await count_restored(f, "/chosen/"), "the folder, its sub folder and the 40 files come back").toBe(42);
+	});
+
 	test("an upload run needs its source when the restore is accepted, not later", async () => {
 		const f = await fixture();
 		const p = await restorer(f);

@@ -1986,33 +1986,8 @@ async function db_restore_top(
 		(landing ? await db_check_restore_folder({ ctx, ...previousArgs, folder: landing }) : null);
 	if (refusal) return refusal;
 
-	// A move during the wait can put the destination outside every reserved path.
 	const op = await db_require_op(ctx, args.runId);
-	const destination = files_derive_tree_path_for_file_node(path_join(landing?.path ?? "/", node.name), node.kind);
-	if (!op.treePaths.some((path) => path === destination || (path.endsWith("/") && destination.startsWith(path)))) {
-		const paths = { discoverTreePaths: op.treePaths };
-		add_discover_tree_path(paths, destination);
-		const treePaths = paths.discoverTreePaths;
-		const blocker = await files_subtree_ops_db_find_blocker(ctx, { ...run, treePaths, waiter: op });
-		if (blocker) {
-			run.refusedItems.push({
-				nodeId: node._id,
-				refusal: { name: "busy", message: "Its folder moved while the restore waited. Restore it again." },
-			});
-			progress.blocked += 1;
-			return null;
-		}
-		await ctx.db.patch("files_subtree_ops", op._id, { treePaths });
-		await files_subtree_op_paths_db_replace(ctx, {
-			...op,
-			opId: op._id,
-			oldTreePaths: op.treePaths,
-			treePaths,
-			now: args.now,
-		});
-	}
-
-	const outcome = await db_land_node({ ctx, ...previousArgs, node, landing });
+	const outcome = await db_land_node({ ctx, ...previousArgs, node, landing, op });
 	if (outcome || node.kind !== "folder") return outcome;
 
 	// Older Trash items also follow a scope change.
@@ -2078,9 +2053,10 @@ async function db_land_node(
 		ctx: MutationCtx;
 		node: Doc<"files_nodes">;
 		landing: Doc<"files_nodes"> | null;
+		op?: Doc<"files_subtree_ops">;
 	},
 ): Promise<StepOutcome | null> {
-	const { ctx, node, landing, ...previousArgs } = args;
+	const { ctx, node, landing, op, ...previousArgs } = args;
 
 	const { run, progress } = previousArgs;
 	const landingParentId = landing?._id ?? files_ROOT_ID;
@@ -2226,6 +2202,34 @@ async function db_land_node(
 		return await db_wait_for_path({ ctx, ...previousArgs, path });
 	}
 
+	// A move or Keep both can change the selected root's destination. Hold its final path through repair.
+	const destination = files_derive_tree_path_for_file_node(path, node.kind);
+	if (
+		op &&
+		!op.treePaths.some((held) => held === destination || (held.endsWith("/") && destination.startsWith(held)))
+	) {
+		const paths = { discoverTreePaths: op.treePaths };
+		add_discover_tree_path(paths, destination);
+		const treePaths = paths.discoverTreePaths;
+		const blocker = await files_subtree_ops_db_find_blocker(ctx, { ...run, treePaths, waiter: op });
+		if (blocker) {
+			run.refusedItems.push({
+				nodeId: node._id,
+				refusal: { name: "busy", message: "Another job is changing the destination. Restore it again." },
+			});
+			progress.blocked += 1;
+			return null;
+		}
+		await ctx.db.patch("files_subtree_ops", op._id, { treePaths });
+		await files_subtree_op_paths_db_replace(ctx, {
+			...op,
+			opId: op._id,
+			oldTreePaths: op.treePaths,
+			treePaths,
+			now: args.now,
+		});
+	}
+
 	await files_nodes_db_restore_node(ctx, {
 		node,
 		parent: landing,
@@ -2288,8 +2292,8 @@ async function db_wait_for_path(args: StepArgs & { ctx: MutationCtx; path: strin
 }
 
 /**
- * Find one unfinished item under a selected id at its current saved path. A later Move can reuse
- * the old path for unrelated items. Job history must never name those items as unfinished work.
+ * Repair records a detached branch by id. For children still in the original delete, use the
+ * selected folder's id too. Keep both can reuse the path of another folder in that delete.
  */
 export async function files_archive_runs_db_find_saved_restore_left_node(
 	ctx: QueryCtx,
@@ -2309,14 +2313,13 @@ export async function files_archive_runs_db_find_saved_restore_left_node(
 	if (root.kind !== "folder") return null;
 	const node = await ctx.db
 		.query("files_nodes")
-		.withIndex("by_organization_workspace_archiveOperation_treePath", (q) =>
+		.withIndex("by_organization_workspace_parent_archiveOperation_name", (q) =>
 			q
 				.eq("organizationId", run.organizationId)
 				.eq("workspaceId", run.workspaceId)
 				.eq("moveCohortId", undefined)
-				.eq("archiveOperationId", run.archiveOperationId)
-				.gt("treePath", root.treePath)
-				.lt("treePath", path_tree_prefix_upper_bound(root.treePath)),
+				.eq("parentId", root._id)
+				.eq("archiveOperationId", run.archiveOperationId),
 		)
 		.first();
 	if (node) return node;
@@ -2324,13 +2327,12 @@ export async function files_archive_runs_db_find_saved_restore_left_node(
 	if (!view.cohortId || !view.view) return null;
 	const place = await ctx.db
 		.query("files_saved_places")
-		.withIndex("by_view_archive_tree", (q) =>
+		.withIndex("by_view_parent_archive_name", (q) =>
 			q
 				.eq("cohortId", view.cohortId!)
 				.eq("view", view.view!)
-				.eq("archiveOperationId", run.archiveOperationId)
-				.gt("treePath", root.treePath)
-				.lt("treePath", path_tree_prefix_upper_bound(root.treePath)),
+				.eq("parentId", root._id)
+				.eq("archiveOperationId", run.archiveOperationId),
 		)
 		.first();
 	return place ? await files_saved_placement_db_get_node(ctx.db, place.nodeId) : null;

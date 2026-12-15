@@ -221,7 +221,9 @@ export const get_current_user_file_write_permission = query({
 		if (args.nodeId === files_ROOT_ID) {
 			return true;
 		}
-		const node = await ctx.db.get("files_nodes", args.nodeId);
+		// Read the saved view like the save door does. A grouped delete shows Trash there before it
+		// rewrites the node doc, and the editor must stop typing at the same time.
+		const node = await files_saved_placement_db_get_node(ctx.db, args.nodeId);
 		return node !== null && !(await files_nodes_db_require_user_writable(ctx, { node, userId: userAuth.id }))._nay;
 	},
 });

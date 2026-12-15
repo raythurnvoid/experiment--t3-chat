@@ -630,7 +630,9 @@ export async function access_control_db_set_service_account_grant(
 	let resourceId: string = args.workspaceId;
 	let extendNode: Doc<"files_nodes"> | null = null;
 	if (args.resource.kind === "file") {
-		const node = await ctx.db.get("files_nodes", args.resource.nodeId);
+		// Read the item where the saved view shows it. A published Move or grouped delete shows its new
+		// place and Trash stamp before its cleanup rewrites the node doc.
+		const node = await files_saved_placement_db_get_node(ctx.db, args.resource.nodeId);
 		if (!node || node.organizationId !== args.organizationId || node.workspaceId !== args.workspaceId) {
 			return Result({ _nay: { message: "File is unavailable" } });
 		}
@@ -1296,8 +1298,14 @@ export function access_control_create_file_checker(
 		);
 
 	// As a Move shows it, so a moved item does not keep the added people of its old place.
-	const get_node = (nodeId: Id<"files_nodes">) =>
-		once(`node:${nodeId}`, () => files_saved_placement_db_get_node(ctx.db, nodeId));
+	// Keep only live copies. A Restore brings items back while one checker is in use, so a copy read
+	// in Trash would still say "in Trash" after the item came back.
+	const get_node = async (nodeId: Id<"files_nodes">) => {
+		const key = `node:${nodeId}`;
+		const node = await once(key, () => files_saved_placement_db_get_node(ctx.db, nodeId));
+		if (node && node.archiveOperationId !== null) cache.delete(key);
+		return node;
+	};
 
 	const pair_root_allows = async (
 		pairId: Id<"plugins_file_pairs">,
@@ -1321,12 +1329,7 @@ export function access_control_create_file_checker(
 				.query("plugins_file_consents")
 				.withIndex("by_pair_open", (q) => q.eq("pairId", pairId).eq("open", true))
 				.collect();
-			return await Promise.all(
-				consents.map(async (consent) => ({
-					consent,
-					root: consent.rootNodeId === null ? null : await get_node(consent.rootNodeId),
-				})),
-			);
+			return consents;
 		});
 
 	/**
@@ -1359,7 +1362,9 @@ export function access_control_create_file_checker(
 			return false;
 		}
 
-		for (const { consent, root } of await load_pair_choices(pairId)) {
+		for (const consent of await load_pair_choices(pairId)) {
+			// Read the root here, not with the choices: `get_node` reads a root in Trash again each time.
+			const root = consent.rootNodeId === null ? null : await get_node(consent.rootNodeId);
 			if (
 				root &&
 				root.organizationId === tenant.organizationId &&
@@ -2443,7 +2448,9 @@ export async function access_control_db_authorize_service_account_grant(
 		return authorized;
 	}
 
-	const node = args.resource.kind === "file" ? await ctx.db.get("files_nodes", args.resource.nodeId) : null;
+	// Where the saved view shows it, like `access_control_db_set_service_account_grant`.
+	const node =
+		args.resource.kind === "file" ? await files_saved_placement_db_get_node(ctx.db, args.resource.nodeId) : null;
 	if (
 		args.resource.kind === "file" &&
 		(!node ||

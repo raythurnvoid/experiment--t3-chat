@@ -21,7 +21,10 @@ import { files_ancestor_ids, files_archive_operation_id_new, files_PATH_MAX_LENG
 import { files_sort_text_key } from "../shared/files-sort.ts";
 import { channels_notifications_db_get_authority_pins } from "../server/channels-notifications.ts";
 import { organizations_membership_lifetimes_db_ensure } from "./organizations_membership_lifetimes.ts";
-import { access_control_db_ensure_role_assignment } from "./access_control.ts";
+import {
+	access_control_db_ensure_role_assignment,
+	access_control_db_set_service_account_grant,
+} from "./access_control.ts";
 import { files_pending_overlay_list } from "../server/files-pending-overlay.ts";
 
 beforeEach(() => {
@@ -1035,6 +1038,34 @@ describe("Move cohort and folder-wide jobs", () => {
 				readOnly: true,
 			}),
 		).toEqual({ _nay: { name: "in_trash", message: '"child" is in Trash. Restore it first.' } });
+		// The parent's doc is not in Trash yet, but the saved view already shows it there.
+		expect(
+			await w.t.run(async (ctx) => {
+				const serviceAccountId = await ctx.db.insert("access_control_service_accounts", {
+					organizationId: scope.organizationId,
+					workspaceId: scope.workspaceId,
+					name: "Script",
+					createdBy: scope.userId,
+					createdAt: 10,
+					updatedAt: 10,
+					revokedAt: null,
+				});
+				return await access_control_db_set_service_account_grant(ctx, {
+					organizationId: scope.organizationId,
+					workspaceId: scope.workspaceId,
+					serviceAccountId,
+					resource: { kind: "file", nodeId: parent },
+					level: "read",
+				});
+			}),
+		).toEqual({ _nay: { name: "in_trash", message: '"archive" is in Trash. Restore it first.' } });
+		expect(
+			await w.asUser.query(api.files_tree.get_current_user_file_write_permission, {
+				membershipId: w.db.membershipId,
+				nodeId: parent,
+			}),
+			"an open editor stops typing when the saved view shows Trash",
+		).toBe(false);
 		const during = await w.asUser.query(api.files_tree.list_trash_entries, {
 			membershipId: w.db.membershipId,
 			folderId: null,
