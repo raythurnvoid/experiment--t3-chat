@@ -2512,13 +2512,13 @@ async function db_land_node(
 	const path = path_join(landing?.path ?? "/", name);
 	let skipOperationId = null;
 	if (isSkipped) {
-		run.skipOperationId ??= files_archive_operation_id_new(args.now);
+		run.skipOperationId = files_archive_operation_id_new(args.now);
 		skipOperationId = run.skipOperationId;
 	} else if (
 		files_check_name_and_path_length({ path, oldPathLength: node.archivedPathLength ?? files_PATH_MAX_LENGTH })._nay
 	) {
 		add_long_path(run, { name: node.name, length: path.length });
-		run.longPathOperationId ??= files_archive_operation_id_new(args.now);
+		run.longPathOperationId = files_archive_operation_id_new(args.now);
 		skipOperationId = run.longPathOperationId;
 	}
 	if (skipOperationId !== null) {
@@ -2892,9 +2892,7 @@ async function db_apply_restore(ctx: MutationCtx, args: StepArgs): Promise<StepO
  * First finish the repair the apply still owes. The apply gives a folder its new path or scope, then
  * walks the items inside it in later steps. So when the job stops, the queue can still hold folders
  * whose items keep the old path and scope. This happens when a Stop, a refusal, a lost key, plugin or
- * membership, or a timeout comes between a folder's own step and the walk of its items. The repair only
- * fixes paths, scopes and Trash entries of this delete's items. It brings back nothing more and keeps
- * every delete stamp.
+ * membership, or a timeout comes between a folder's own step and the walk of its items. The repair gives each detached branch a fresh delete id. It brings back nothing more.
  *
  * Then read each selected root's items with the same index the apply uses, one native page per step.
  * The walk changes nothing else, so it needs no membership.
@@ -2957,16 +2955,17 @@ async function db_end_restore(
 			}
 			count += 1;
 
-			// Change only the path and scope. A folder that kept them keeps the paths inside too, so skip
-			// its walk, like the apply.
-			if (await files_nodes_db_rebuild_node(ctx, { node: child, parent: folder, keepPath: false })) {
-				args.budget.nodes -= 1;
-				args.writeState.isWritten = true;
-				if (child.kind === "folder") folderIds.push(child._id);
+			// A live folder leaves each child in Trash on its own. Never let a Keep both rename
+			// put that branch under an unrelated path of the old delete. A skipped folder already
+			// has a fresh id. Carry it down even when the path and scope stayed the same.
+			const archiveOperationId = folder.archiveOperationId ?? files_archive_operation_id_new(args.now);
+			await files_nodes_db_rebuild_node(ctx, { node: child, parent: folder, keepPath: false, archiveOperationId });
+			args.budget.nodes -= 1;
+			args.writeState.isWritten = true;
+			if (child.kind === "folder") folderIds.push(child._id);
+			if (folder.archiveOperationId === null) {
+				await insert_entry_if_alone((await ctx.db.get("files_nodes", child._id))!);
 			}
-			// Read the child again, so a new Trash entry gets its new area. An item of this delete may now
-			// be outside every selected root's path, so the walk below would not find it.
-			await insert_entry_if_alone((await ctx.db.get("files_nodes", child._id))!);
 		}
 		await files_subtree_ops_db_save_page(ctx, {
 			row,

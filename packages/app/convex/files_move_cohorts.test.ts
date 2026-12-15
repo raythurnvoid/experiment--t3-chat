@@ -1045,6 +1045,12 @@ describe("Move cohort and folder-wide jobs", () => {
 			"a cleaned child stays out of Trash while its parent is held",
 		).toEqual([]);
 		await finish_cohort({ t: w.t, runId, cohortId });
+		const [root, inside] = await w.t.run((ctx) =>
+			Promise.all([ctx.db.get("files_nodes", parent), ctx.db.get("files_nodes", child)]),
+		);
+		expect(inside!.archiveOperationId).toBe(root!.archiveOperationId);
+		expect(inside!.treePath.startsWith(root!.treePath)).toBe(true);
+		expect(inside!.parentId).toBe(parent);
 		const final = await w.asUser.query(api.files_tree.list_trash_entries, {
 			membershipId: w.db.membershipId,
 			folderId: null,

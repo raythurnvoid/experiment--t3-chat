@@ -199,6 +199,12 @@ describe("archive_nodes", () => {
 			activityId: job.activityId,
 		});
 		expect(stop._nay?.message).toBe("This activity cannot be stopped");
+		const parent = await read_node(f, tree.folderIds[0]!);
+		const child = await read_node(f, tree.fileIds[1]!);
+		expect(child.archiveOperationId).toBe(parent.archiveOperationId);
+		expect(child.archiveOperationId).not.toBe(olderOperationId);
+		expect(child.parentId).toBe(parent._id);
+		expect(child.treePath.startsWith(parent.treePath)).toBe(true);
 
 		const ended = await run_to_end(f, job);
 		expect(ended.activity.status).toBe("succeeded");

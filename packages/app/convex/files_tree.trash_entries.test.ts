@@ -68,7 +68,7 @@ async function seed_archive() {
 		const old = await insert({ parentId: "root", path: "/old.md", kind: "file", archiveOperationId: opOld });
 		const oldest = await insert({ parentId: "root", path: "/oldest.md", kind: "file", archiveOperationId: opOldest });
 		await insert_entries(ctx, [big, locked, inActive, old, oldest]);
-		return { big, locked, inActive, old, oldest };
+		return { active, big, locked, inActive, old, oldest };
 	});
 
 	const read = (
@@ -219,33 +219,15 @@ describe("list_trash_entries", () => {
 
 	test("pages equal paths in the owner list", async () => {
 		const f = await seed_archive();
-		const big = (await f.t.run((ctx) => ctx.db.get("files_nodes", f.ids.big)))!;
-		const inActive = (await f.t.run((ctx) => ctx.db.get("files_nodes", f.ids.inActive)))!;
-		const ids = await test_run_with_flush(f.t, async (ctx) => {
-			const nested = await insert_tree_node({
-				ctx,
-				owner: f.owner,
-				parentId: inActive.parentId,
-				path: "/big/nested",
-				kind: "folder",
-				archiveOperationId: big.archiveOperationId!,
-			});
-			const files = [];
-			for (let index = 0; index < 3; index++) {
-				files.push(
-					await insert_tree_node({
-						ctx,
-						owner: f.owner,
-						parentId: "root",
-						path: "/same.md",
-						kind: "file",
-						archiveOperationId: big.archiveOperationId!,
-					}),
-				);
-			}
-			await insert_entries(ctx, [nested, ...files]);
-			return { nested, files };
-		});
+		const nested = await folder(f, "/big/nested");
+		expect(await archive(f, [nested])).toEqual({ _yay: null });
+		const files = [];
+		for (let index = 0; index < 3; index++) {
+			vi.advanceTimersByTime(1);
+			const id = await folder(f, "/same");
+			expect(await archive(f, [id])).toEqual({ _yay: null });
+			files.unshift(id);
+		}
 		const listed: Array<Id<"files_nodes">> = [];
 		let cursor: string | null = null;
 		for (let index = 0; index < 12; index++) {
@@ -261,10 +243,10 @@ describe("list_trash_entries", () => {
 			cursor = page.continueCursor;
 		}
 		expect(listed, "overlapping paths and equal paths keep every distinct entry").toEqual([
+			...files,
+			nested,
 			f.ids.big,
-			ids.nested,
 			f.ids.locked,
-			...ids.files,
 			f.ids.inActive,
 			f.ids.old,
 			f.ids.oldest,
@@ -273,19 +255,11 @@ describe("list_trash_entries", () => {
 
 	test("Restore Skip keeps both equal-path folders as entries and hides their same-delete children", async () => {
 		const f = await seed_archive();
-		const big = (await f.t.run((ctx) => ctx.db.get("files_nodes", f.ids.big)))!;
-		const other = await test_run_with_flush(f.t, async (ctx) => {
-			const nodeId = await insert_tree_node({
-				ctx,
-				owner: f.owner,
-				parentId: "root",
-				path: "/big",
-				kind: "folder",
-				archiveOperationId: big.archiveOperationId!,
-			});
-			await insert_entries(ctx, [nodeId]);
-			return nodeId;
-		});
+		const other = f.ids.active;
+		const deleted = await archive(f, [other]);
+		if (deleted._yay) await run_to_end(f, deleted._yay);
+		await folder(f, "/big");
+		vi.advanceTimersByTime(1);
 		const started = await f.asOwner.mutation(api.files_nodes.unarchive_nodes, {
 			membershipId: f.db.membershipId,
 			nodeIds: [f.ids.big],
@@ -304,6 +278,19 @@ describe("list_trash_entries", () => {
 			}),
 		).toEqual({ _yay: null });
 		expect((await run_to_end(f, job)).activity.status).toBe("succeeded");
+		const skipId = (await read_node(f, f.ids.big)).archiveOperationId;
+		expect(skipId).not.toBe((await read_node(f, other)).archiveOperationId);
+		const children = await f.t.run(async (ctx) =>
+			(await ctx.db.query("files_nodes").collect()).filter((node) => node.parentId === f.ids.big),
+		);
+		expect(children.every((node) => node.archiveOperationId === skipId)).toBe(true);
+		const entry = await f.t.run((ctx) =>
+			ctx.db
+				.query("files_trash_entries")
+				.withIndex("by_node", (q) => q.eq("nodeId", f.ids.big))
+				.unique(),
+		);
+		expect(entry?.archiveOperationId, "the overlay flush updates the entry after Skip").toBe(skipId);
 		const page = await f.read(f.asOwner, f.db.membershipId, null, { numItems: 50, cursor: null });
 		expect(
 			page.page.slice(0, 2).map((row) => row._id),

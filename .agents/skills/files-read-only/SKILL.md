@@ -196,6 +196,12 @@ An agent can only ask for the human-approved delete exception, with `rm --ignore
 
 ## Trash and Restore
 
+Within a delete, an item under a folder's tree path is a real child or descendant.
+Two separate entries never share a path in that delete. A delete stamps live trees.
+Skip, a late path failure and a stopped Restore give each branch left on its own a
+fresh delete id. The walk follows parent ids and the old delete id, even when only
+the id changes. Move cleanup and the overlay flush keep entries in step with their nodes.
+
 `files_archive_runs` uses the existing `files_subtree_ops` scheduling and Activity records.
 Requests do a bounded first step; larger work continues in indexed pages.
 

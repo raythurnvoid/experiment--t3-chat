@@ -49,8 +49,7 @@ export const files_subtree_ops_STEP_MAX_NODES = 75;
  * after the parent is right, and checks the transaction limits between children. Returns whether it
  * wrote anything. The caller advances the media validation version once after its writes.
  *
- * It never writes `archiveOperationId`. An archive job may stamp the same child, and a patch keeps
- * the other field.
+ * A stopped restore also gives each branch left in Trash its own delete id.
  *
  * It does not check the path limit. A restore gives an item of its own delete that stays in Trash the
  * path of its folder, even when that path is a few characters over the limit. Its own restore uses its
@@ -61,7 +60,7 @@ export const files_subtree_ops_STEP_MAX_NODES = 75;
  */
 export async function files_nodes_db_rebuild_node(
 	ctx: MutationCtx,
-	args: { node: Doc<"files_nodes">; parent: Doc<"files_nodes">; keepPath: boolean },
+	args: { node: Doc<"files_nodes">; parent: Doc<"files_nodes">; keepPath: boolean; archiveOperationId?: string },
 ) {
 	const { node, parent } = args;
 	const path = args.keepPath ? node.path : path_join(parent.path, node.name);
@@ -70,6 +69,7 @@ export async function files_nodes_db_rebuild_node(
 	const isExtendedRoot = node.parentExtendedScopeNodeId !== undefined;
 	const restrictedScopeNodeId = node.restrictedScopeNodeId === node._id ? node._id : parent.restrictedScopeNodeId;
 	const fields = {
+		...(args.archiveOperationId ? { archiveOperationId: args.archiveOperationId } : {}),
 		path,
 		treePath: files_derive_tree_path_for_file_node(path, node.kind),
 		pathDepth: files_path_depth(path),
@@ -85,6 +85,7 @@ export async function files_nodes_db_rebuild_node(
 		isPublic: node.restrictedScopeNodeId === restrictedScopeNodeId ? node.isPublic : undefined,
 	};
 	if (
+		!args.archiveOperationId &&
 		node.path === fields.path &&
 		node.treePath === fields.treePath &&
 		node.pathDepth === fields.pathDepth &&
@@ -108,8 +109,9 @@ export async function files_nodes_db_rebuild_node(
 	}
 
 	await ctx.db.patch("files_nodes", node._id, fields);
-	// Only metadata docs store the tree path and area. The archive state did not change.
-	if (node.path !== path || node.restrictedScopeNodeId !== fields.restrictedScopeNodeId)
+	// A new delete id changes the saved chunks too.
+	if (args.archiveOperationId) await files_pending_overlay_db_follow_saved_scope(ctx, node);
+	else if (node.path !== path || node.restrictedScopeNodeId !== fields.restrictedScopeNodeId)
 		await files_pending_overlay_db_follow_saved_scope(ctx, node, { metadataOnly: true });
 	return true;
 }

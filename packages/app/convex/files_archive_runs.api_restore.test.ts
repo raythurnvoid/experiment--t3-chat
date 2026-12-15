@@ -1,6 +1,6 @@
 // The public API `files/restore` tests. The route starts the same restore job as Restore in the app.
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { api } from "./_generated/api.js";
+import { api, internal } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
 import { files_archive_runs_db_delete_run_batch, files_archive_runs_db_request_stop } from "./files_archive_runs.ts";
 import { restore_items } from "./public_api_files_organize.ts";
@@ -729,9 +729,14 @@ describe("files/restore", () => {
 		expect(await read_node(f, leftId)).toMatchObject({ archiveOperationId: null, name: "clash-2.md" });
 	});
 
-	test.each(["app", "key"] as const)(
-		"%s restore that stops partway finishes the path repair it owes, then ends",
-		async (mode) => {
+	const repairs = [
+		{ mode: "app", other: "empty" },
+		{ mode: "key", other: "child" },
+		{ mode: "app", other: "equal" },
+	];
+	test.each(repairs)(
+		"$mode restore that stops partway keeps the $other branch separate when paths overlap after Keep both",
+		async ({ mode, other }) => {
 			const f = await fixture();
 			const member = await add_member(f);
 			// 40 folders with a file each, more than one apply step changes. The member edits the restricted
@@ -758,7 +763,13 @@ describe("files/restore", () => {
 				const archived = await archive(f, [nodeId]);
 				if (archived._yay) await run_to_end(f, archived._yay);
 			}
-			await archive_to_end(f, tree.topId);
+			const otherTop = await folder(f, "/top-2");
+			const otherChild = other === "empty" ? null : await folder(f, "/top-2/d1");
+			const archived = await archive(f, [tree.topId, other === "equal" ? otherChild! : otherTop]);
+			await run_to_end(f, archived._yay!);
+			if (other === "equal") {
+				await test_rename_node(f.t, f.asOwner, { membershipId: f.db.membershipId, nodeId: otherTop, path: "/old" });
+			}
 			const topOperationId = (await read_node(f, tree.topId)).archiveOperationId;
 			// A new `/top` makes the restore bring the old one back as `/top-2`.
 			await folder(f, "/top");
@@ -855,7 +866,8 @@ describe("files/restore", () => {
 			const parent_of = (node: (typeof atEnd.nodes)[number]) =>
 				node.parentId === "root" ? null : nodeById.get(node.parentId)!;
 			const isOlderDelete = (node: (typeof atEnd.nodes)[number]) =>
-				node.archiveOperationId !== null && node.archiveOperationId !== topOperationId;
+				node.archiveOperationId !== null &&
+				atStop.nodes.find((old) => old._id === node._id)?.archiveOperationId !== topOperationId;
 			expect(
 				atEnd.nodes
 					.filter(isOlderDelete)
@@ -865,7 +877,7 @@ describe("files/restore", () => {
 			).toEqual(["/top/d5/f000.md", "/top/d7", "/top/d7/f000.md"]);
 			expect(
 				atEnd.nodes.flatMap((node) => {
-					if (isOlderDelete(node)) return [];
+					if (isOlderDelete(node) || node._id === otherChild) return [];
 					const parent = parent_of(node);
 					const scopeId = node.isRestrictedScopeRoot ? node._id : (parent?.restrictedScopeNodeId ?? null);
 					return node.path === `${parent?.path ?? ""}/${node.name}` && node.restrictedScopeNodeId === scopeId
@@ -885,6 +897,7 @@ describe("files/restore", () => {
 			).toEqual([]);
 			// Paths and areas are derived from the folder, and so are the `ancestor1..12` path fields.
 			const derivedFields = new Set([
+				"archiveOperationId",
 				"path",
 				"treePath",
 				"pathDepth",
@@ -900,16 +913,51 @@ describe("files/restore", () => {
 						Object.entries(node).filter(([field]) => !derivedFields.has(field) && !files_is_ancestor_field(field)),
 					),
 				);
-			expect(
-				without_derived(atEnd.nodes),
-				"the repair keeps every delete stamp and changes only paths and areas",
-			).toEqual(without_derived(atStop.nodes));
+			expect(without_derived(atEnd.nodes), "the repair changes only delete ids, paths and areas").toEqual(
+				without_derived(atStop.nodes),
+			);
 			expect(ended.progress, "nothing more comes back after the stop").toEqual(atStop.progress);
 			expect(atEnd.mediaRevision, "the repair moves the media validation version").toBeGreaterThan(
 				atStop.mediaRevision,
 			);
-			// Side docs follow their node.
 			await expect_consistent(f);
+			const detached = nodeById.get(restrictedId)!;
+			expect(detached.archiveOperationId, "the detached branch has its own delete id").not.toBe(topOperationId);
+			expect(nodeById.get(tree.fileIds[1]!)!.archiveOperationId).toBe(detached.archiveOperationId);
+			expect(detached.treePath).toBe("/top-2/d1/");
+			if (other === "equal") {
+				// Reproduce the old ending step. It changed both paths but kept the old id.
+				await test_run_with_flush(f.t, async (ctx) => {
+					for (const id of [restrictedId, tree.fileIds[1]!])
+						await ctx.db.patch("files_nodes", id, { archiveOperationId: topOperationId });
+				});
+				expect((await read_node(f, otherChild!)).treePath).toBe(detached.treePath);
+				await f.t.mutation(internal.migrations.split_trash_branch, {
+					nodeId: restrictedId,
+					archiveOperationId: topOperationId!,
+				});
+				await f.t.finishAllScheduledFunctions(vi.runAllTimers);
+				const fresh = (await read_node(f, restrictedId)).archiveOperationId;
+				expect(fresh).not.toBe(topOperationId);
+				expect((await read_node(f, tree.fileIds[1]!)).archiveOperationId).toBe(fresh);
+			}
+			const sibling = await restore(f, [other === "equal" ? otherChild! : otherTop]);
+			if (sibling._yay) {
+				const run = (await f.t.run((ctx) => ctx.db.get("files_archive_runs", sibling._yay!.runId)))!;
+				await f.asOwner.mutation(api.files_archive_runs.resolve_conflicts, {
+					membershipId: f.db.membershipId,
+					runId: run._id,
+					revision: run.revision,
+					choice: "keep_both",
+					applyToRemaining: { file: null, folder: null },
+				});
+				await run_to_end(f, sibling._yay);
+			}
+			expect((await read_node(f, otherChild ?? otherTop)).archiveOperationId).toBeNull();
+			expect(
+				(await read_node(f, restrictedId)).archiveOperationId,
+				"the other restore leaves d1 in Trash",
+			).not.toBeNull();
 		},
 	);
 

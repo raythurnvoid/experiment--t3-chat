@@ -1,5 +1,8 @@
 import { Migrations } from "@convex-dev/migrations";
+import { v } from "convex/values";
 import { components, internal } from "./_generated/api.js";
+import { files_pending_overlay_db_schedule_saved_scope } from "../server/files-pending-overlay.ts";
+import { files_archive_operation_id_new } from "../shared/files.ts";
 import { should_never_happen } from "../shared/shared-utils.ts";
 import { internalMutation } from "./functions.ts";
 import app_convex_schema from "./schema.ts";
@@ -67,3 +70,51 @@ export const fill_trash_draft_parent = app_migrations.define({
 });
 
 export const run_fill_trash_draft_parent = app_migrations.runner([internal.migrations.fill_trash_draft_parent]);
+
+// Run once for each inner entry from the delete path audit, with Files writes stopped.
+// Pass the old id too. A retry after the branch has changed must do nothing.
+export const split_trash_branch = internalMutation({
+	args: { nodeId: v.id("files_nodes"), archiveOperationId: v.string() },
+	handler: async (ctx, args) => {
+		const entry = await ctx.db
+			.query("files_trash_entries")
+			.withIndex("by_node", (q) => q.eq("nodeId", args.nodeId))
+			.unique();
+		if (entry?.archiveOperationId !== args.archiveOperationId) return;
+		const node = (await ctx.db.get("files_nodes", args.nodeId))!;
+		const archiveOperationId = files_archive_operation_id_new(Date.now());
+		await ctx.db.patch("files_nodes", node._id, { archiveOperationId });
+		await files_pending_overlay_db_schedule_saved_scope(ctx, node);
+		if (node.kind === "folder") {
+			await ctx.scheduler.runAfter(0, internal.migrations.split_trash_children, args);
+		}
+	},
+});
+
+// Each changed child leaves the index range. Queue every folder, even if only its id changed.
+export const split_trash_children = internalMutation({
+	args: { nodeId: v.id("files_nodes"), archiveOperationId: v.string() },
+	handler: async (ctx, args) => {
+		const folder = (await ctx.db.get("files_nodes", args.nodeId))!;
+		const archiveOperationId = folder.archiveOperationId!;
+		const children = await ctx.db
+			.query("files_nodes")
+			.withIndex("by_organization_workspace_parent_archiveOperation_name", (q) =>
+				q
+					.eq("organizationId", folder.organizationId)
+					.eq("workspaceId", folder.workspaceId)
+					.eq("moveCohortId", undefined)
+					.eq("parentId", folder._id)
+					.eq("archiveOperationId", args.archiveOperationId),
+			)
+			.take(50);
+		for (const child of children) {
+			await ctx.db.patch("files_nodes", child._id, { archiveOperationId });
+			await files_pending_overlay_db_schedule_saved_scope(ctx, child);
+			if (child.kind === "folder") {
+				await ctx.scheduler.runAfter(0, internal.migrations.split_trash_children, { ...args, nodeId: child._id });
+			}
+		}
+		if (children.length === 50) await ctx.scheduler.runAfter(0, internal.migrations.split_trash_children, args);
+	},
+});

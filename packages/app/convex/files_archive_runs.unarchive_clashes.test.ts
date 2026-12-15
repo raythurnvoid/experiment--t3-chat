@@ -300,7 +300,8 @@ describe("unarchive_nodes", () => {
 			expect(ended.activity.status).toBe("succeeded");
 			expect(ended.activity.progress).toMatchObject({ completed: 0, skipped: 2 });
 			const skipped = await read_node(f, tree.fileIds[0]!);
-			expect(skipped.archiveOperationId).toBe((await read_run(f, job.runId)).skipOperationId);
+			expect(skipped.archiveOperationId).not.toBeNull();
+			expect(skipped.archiveOperationId).not.toBe((await read_node(f, tree.fileIds[1]!)).archiveOperationId);
 		});
 
 		test("a folder waits to come back while the items of the folder in its place still move to Trash", async () => {
@@ -343,22 +344,6 @@ describe("unarchive_nodes", () => {
 			await run_to_end(f, archiveJob);
 			expect((await run_to_end(f, job)).activity.status, "the Keep both answer is still there").toBe("succeeded");
 			expect((await read_node(f, old.topId)).name).toBe("twin-2");
-		});
-
-		test("a pull that finds only the top items it queued before in the step fails instead of repeating", async () => {
-			const f = await fixture();
-			const { job } = await seed_clash(f);
-			// No real flow does this. A Skip that keeps the operation id leaves both files in the operation,
-			// so every pull finds the same top items again.
-			await f.t.run(async (ctx) => {
-				const run = (await ctx.db.get("files_archive_runs", job.runId))!;
-				await ctx.db.patch("files_archive_runs", job.runId, { skipOperationId: run.archiveOperationId });
-			});
-			expect(
-				await resolve({ f, runId: job.runId, choice: "skip", applyToRemaining: { file: "skip", folder: null } }),
-			).toEqual({ _yay: null });
-
-			await expect(step(f, job.runId)).rejects.toThrow("Restore pull found no new top item");
 		});
 
 		test("Replace archives the item in the way and never deletes it", async () => {
