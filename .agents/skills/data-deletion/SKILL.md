@@ -134,6 +134,10 @@ There is no public API or plugin door for permanent deletion.
   dialog lists the kept names under "Not deleted (N)".
 - Deleting a stored asset takes its `storedFileBytes` off the workspace `stored_file_bytes` counter.
   Assets settled before that field existed give nothing back. Credits are never refunded.
+- A stopped Restore gives each branch left on its own a fresh delete id. Its ending
+  steps follow parent ids and the old delete id. Wait for them before deleting the job.
+  An older delete in a deleted folder still allows Delete permanently. Restore needs
+  the folder to come back first.
 - Empty Trash needs Can manage on one live folder or on the workspace for the root.
   It reads only direct Trash entries by saved parent id. Another folder at the same path
   has a different Trash. The job still checks every item it walks.

@@ -99,6 +99,19 @@ async function view(f: Fixture, requestId: Id<"files_trash_requests">) {
 }
 
 describe("Trash requests", () => {
+	test("Restore names a deleted parent at proposal and again before approval", async () => {
+		const f = await fixture();
+		const item = await deleted_folder(f, "/parent/item");
+		const request = { kind: "restore" as const, ...item };
+		const requestId = await propose(f, request);
+		await deleted_folder(f, "/parent");
+		const message = 'Restore the folder "/parent" first.';
+		const refused = await f.t.mutation(internal.files_trash_requests.propose, { ...f.common, request });
+		expect(refused._nay).toMatchObject({ name: "parent_in_trash", message });
+		await finish(f, await approve(f, [requestId]));
+		expect(await view(f, requestId)).toMatchObject({ outcome: { status: "blocked", message } });
+	});
+
 	test("proposal and cancel change only requests; summaries and sources follow them", async () => {
 		const f = await fixture();
 		const item = await deleted_folder(f, "/docs");

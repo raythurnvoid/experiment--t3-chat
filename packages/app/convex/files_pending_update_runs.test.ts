@@ -1100,7 +1100,14 @@ describe("review jobs", () => {
 			{ status: "blocked", errorCode: "needs_review" },
 		]);
 		expect(await f.t.run((ctx) => ctx.db.query("files_nodes").collect())).toEqual(beforeReview);
-		expect(await f.t.run((ctx) => ctx.db.query("files_pending_updates").collect())).toEqual(proposals);
+		expect(await f.t.run((ctx) => ctx.db.query("files_pending_updates").collect())).toEqual(
+			// The child's draft delete follows its saved parent, so its Trash list is the new folder.
+			proposals.map((proposal) =>
+				proposal.target.id === childId
+					? { ...proposal, pendingArchive: { ...proposal.pendingArchive!, parentId } }
+					: proposal,
+			),
+		);
 	});
 
 	test("saves a reviewed private folder before archiving its saved parent", async () => {

@@ -441,6 +441,7 @@ export const file_quote_validator = v.object({ fileNodeId: v.union(v.string(), v
  * these codes too.
  */
 export const files_refused_error_code_validator = v.union(
+	v.literal("parent_in_trash"),
 	v.literal("permission_denied"),
 	v.literal("not_found"),
 	v.literal("read_only"),
@@ -5377,7 +5378,7 @@ const app_convex_schema = defineSchema({
 		/**
 		 * The path the node had when it moved to Trash. Set on every archived node, missing on active
 		 * nodes. A node stamped again in Trash keeps it, and later renames above it do not change it.
-		 * Restore lands a top item at this path and creates its missing folders, like `mkdir -p`.
+		 * Restore follows the parent id. The owner list shows this old path.
 		 */
 		archivedPath: v.optional(v.string()),
 		/**
@@ -7072,16 +7073,18 @@ const app_convex_schema = defineSchema({
 		 */
 		archiveOperationId: v.string(),
 		/**
-		 * Archive: the named items. The job stamps them first. Restore: the top items that land at their saved
-		 * path in another folder when the check ran, instead of in the folder they are in now.
+		 * Archive stamps these named items first.
 		 */
 		rootNodeIds: v.array(v.id("files_nodes")),
 		/**
-		 * Restore: the items the person selected, with their paths. A Move can change a path, so discovery
-		 * reads it again. Archive and purge keep this empty. rootNodeIds is a different list: the items
-		 * that land at their Trash path.
+		 * Restore selects by the Trash tree path and reserves the live destination separately.
 		 */
 		restoreRoots: v.array(v.object({ nodeId: v.id("files_nodes"), treePath: v.string() })),
+		/**
+		 * Restore: the first branch a stopped job left in Trash on its own, with its new delete id, so job
+		 * history can still name it. Missing when the job left no such branch.
+		 */
+		restoreLeft: v.optional(v.object({ nodeId: v.id("files_nodes"), archiveOperationId: v.string() })),
 		/**
 		 * Restore finds each selected root before checking overlaps. `check` walks everything before
 		 * `apply` changes the nodes. A fast archive starts in `apply`, because its request proved with
@@ -7112,7 +7115,7 @@ const app_convex_schema = defineSchema({
 		 */
 		active: v.boolean(),
 		/**
-		 * Restore: items the person chose to skip stay archived under this new operation id.
+		 * Restore keeps the last Skip id. Each skipped branch gets its own id.
 		 */
 		skipOperationId: v.union(v.string(), v.null()),
 		/**
@@ -7146,12 +7149,13 @@ const app_convex_schema = defineSchema({
 			v.null(),
 		),
 		/**
-		 * Archive: the named items the job leaves out, with everything inside them, and why. Like `rm`,
+		 * The named items the job leaves out, with everything inside them, and why. Like `rm`,
 		 * the job archives the other named items. At most one per named item, so at most 500.
 		 */
 		refusedItems: v.array(
 			v.object({
 				nodeId: v.id("files_nodes"),
+				parentId: v.optional(v.id("files_nodes")),
 				refusal: v.object({ name: v.union(v.string(), v.null()), message: v.string() }),
 			}),
 		),
@@ -7232,8 +7236,14 @@ const app_convex_schema = defineSchema({
 				 */
 				refused: v.array(
 					v.union(
-						v.object({ path: v.string(), message: v.string(), errorCode: files_refused_error_code_validator }),
 						v.object({
+							path: v.string(),
+							message: v.string(),
+							errorCode: files_refused_error_code_validator,
+							parentId: v.optional(v.id("files_nodes")),
+						}),
+						v.object({
+							parentId: v.optional(v.id("files_nodes")),
 							nodeId: v.string(),
 							path: v.union(v.string(), v.null()),
 							message: v.string(),

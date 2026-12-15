@@ -1549,6 +1549,9 @@ inside it. Everybody who had access before keeps it: added people only add acces
   no depth cap. The checker caches each root's answer per request. Cost tests in
   `files_sharing.extended.test.ts` use 64 nested folders, following the
   [Files depth test rule](../../../AGENTS.md#reads-must-scale-no-scans).
+- Restore writes only in the same live parent by id. A name match in another folder
+  grants nothing. The caller needs Can edit on the item and its parent. If the
+  parent is in Trash, show its path only after a current read check, including on retries.
 - A Trash item follows the access of its folder: scope jobs give it the pointers its parent implies,
   and it keeps its delete-time path
   ([Trash and Restore](../files-read-only/SKILL.md#trash-and-restore)). Its path can differ from its

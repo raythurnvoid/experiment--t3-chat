@@ -1030,13 +1030,12 @@ describe("paged folder moves and scope jobs", () => {
 		).toEqual([]);
 		expect(liveIds.filter((id) => !collected.has(id))).toEqual([]);
 
-		// Restore lands the item at its Trash path and makes the missing folder there.
 		const restored = await restore(f, [trashIds[0]!]);
 		expect(restored._nay).toBeUndefined();
 		if (restored._yay) await run_to_end(f, restored._yay);
 		const back = await read_node(f, trashIds[0]!);
-		expect(back).toMatchObject({ archiveOperationId: null, path: "/box/d0/f000.md" });
-		expect(back.parentId).not.toBe(folderId);
+		expect(back).toMatchObject({ archiveOperationId: null, path: "/other/renamed/f000.md" });
+		expect(back.parentId).toBe(folderId);
 	});
 
 	test("a restrict of a big folder commits now and a job gives every child the new scope", async () => {

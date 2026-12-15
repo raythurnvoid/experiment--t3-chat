@@ -191,6 +191,8 @@ import {
 } from "../shared/files-search-query.ts";
 import {
 	files_archive_runs_db_check_fast,
+	files_archive_runs_db_parent_refusal,
+	files_archive_runs_db_select_restore,
 	files_archive_runs_db_check_plugin_pins,
 	files_archive_runs_db_start,
 	files_archive_runs_db_start_purge,
@@ -3231,7 +3233,7 @@ export async function files_nodes_db_archive_node(
 					? args.node.path.length
 					: undefined
 				: args.node.archivedPathLength,
-		// Restore lands the item where it was when it first moved to Trash.
+		// The owner list shows the first delete path.
 		archivedPath: args.node.archiveOperationId === null ? args.node.path : args.node.archivedPath,
 		updatedBy: args.updatedBy,
 		updatedAt: args.now,
@@ -3677,7 +3679,7 @@ export const unarchive_nodes = mutation({
 		const fileNodes = Result_all(
 			await Promise.all(
 				nodeIds.map((nodeId) =>
-					ctx.db.get("files_nodes", nodeId).then((fileNode) => {
+					files_saved_placement_db_get_node(ctx.db, nodeId).then((fileNode) => {
 						if (
 							!fileNode ||
 							fileNode.organizationId !== membership.organizationId ||
@@ -3716,8 +3718,20 @@ export const unarchive_nodes = mutation({
 			applyToRemaining: { file: null, folder: null },
 			stopAtRefusal: true,
 		});
-		// A restore never leaves out one named item. One refusal ends the whole restore, so the caller
-		// needs only the job.
+		if (restored.parentRefusals.length) {
+			const checker = access_control_create_file_checker(ctx, {
+				...membership,
+				subject: { kind: "user", userId: userAuth.id, plugin: null },
+			});
+			const refusedItems = await Promise.all(
+				restored.parentRefusals.map(async ({ nodeId, parentId }) => ({
+					nodeId,
+					...(await files_archive_runs_db_parent_refusal(ctx, checker, parentId)),
+				})),
+			);
+			const { name, message, folderId } = refusedItems[0]!;
+			return Result({ _nay: { name, message, data: { folderId, refusedItems } } });
+		}
 		const refusal = restored.refusals[0];
 		if (refusal) {
 			return Result({ _nay: refusal.nay });
@@ -3968,18 +3982,8 @@ export async function files_nodes_db_restore_named_nodes(
 ) {
 	const { membership } = args;
 
-	// Keep every selected id, including separate deletes at the same path. The input has at most 500 items.
-	const rootsByOperationId = new Map<string, Doc<"files_archive_runs">["restoreRoots"]>();
-	for (const fileNode of args.nodes.toSorted((a, b) =>
-		a.treePath < b.treePath ? -1 : a.treePath > b.treePath ? 1 : 0,
-	)) {
-		const archiveOperationId = fileNode.archiveOperationId;
-		if (archiveOperationId === null) continue;
-		const roots = rootsByOperationId.get(archiveOperationId) ?? [];
-		if (roots.some((root) => root.nodeId === fileNode._id)) continue;
-		roots.push({ nodeId: fileNode._id, treePath: fileNode.treePath });
-		rootsByOperationId.set(archiveOperationId, roots);
-	}
+	const { rootsByOperationId, parentRefusals } = await files_archive_runs_db_select_restore(ctx, args.nodes);
+	if (!rootsByOperationId.size) return { jobs: [], refusals: [], parentRefusals };
 
 	// Each delete operation gets its own job. When they do not all fit, start none of them.
 	const liveLimit = await files_subtree_ops_db_check_live_limit(ctx, {
@@ -3990,6 +3994,7 @@ export async function files_nodes_db_restore_named_nodes(
 	if (liveLimit) {
 		return {
 			jobs: [],
+			parentRefusals,
 			refusals: [...rootsByOperationId.keys()].map((archiveOperationId) => ({ archiveOperationId, nay: liveLimit })),
 		};
 	}
@@ -4052,7 +4057,7 @@ export async function files_nodes_db_restore_named_nodes(
 		if (!started._yay.isDone) previousJob = started._yay;
 	}
 
-	return { jobs, refusals };
+	return { jobs, refusals, parentRefusals };
 }
 // #endregion archive nodes
 

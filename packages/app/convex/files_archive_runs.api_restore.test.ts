@@ -172,8 +172,8 @@ describe("files/restore", () => {
 			const tree = await seed_tree(f, { name: "selected", folderCount: 2, filesPerFolder: 55 });
 			expect(await archive(f, [tree.fileIds[0]!])).toEqual({ _yay: null });
 			const olderOperation = (await read_node(f, tree.fileIds[0]!)).archiveOperationId;
-			await archive_to_end(f, tree.topId);
-			const operationId = (await read_node(f, tree.topId)).archiveOperationId!;
+			await run_to_end(f, (await archive(f, tree.folderIds))._yay!);
+			const operationId = (await read_node(f, tree.folderIds[0]!)).archiveOperationId!;
 			const selectedIds = [tree.fileIds[1]!, tree.folderIds[0]!];
 			let job: { runId: Id<"files_archive_runs">; activityId: Id<"activities"> };
 			if (key) {
@@ -194,13 +194,12 @@ describe("files/restore", () => {
 				job = response._yay!;
 			}
 			const ended = await run_to_end(f, job);
-			expect((await read_node(f, tree.topId)).archiveOperationId, "unselected parent stays in Trash").toBe(operationId);
+			expect((await read_node(f, tree.topId)).archiveOperationId).toBeNull();
 			expect((await read_node(f, tree.folderIds[1]!)).archiveOperationId).toBe(operationId);
 			expect((await read_node(f, tree.fileIds.at(-1)!)).archiveOperationId).toBe(operationId);
-			// The folder comes back at its Trash path, in a new `/selected`.
 			const restored = await read_node(f, tree.folderIds[0]!);
 			expect(restored).toMatchObject({ archiveOperationId: null, path: "/selected/d0" });
-			expect(restored.parentId).not.toBe(tree.topId);
+			expect(restored.parentId).toBe(tree.topId);
 			expect((await read_node(f, tree.fileIds[0]!)).archiveOperationId).toBe(olderOperation);
 			expect((await read_node(f, tree.fileIds[54]!)).archiveOperationId).toBeNull();
 			expect(ended.activity.progress).toMatchObject({ total: 55, completed: 55 });
@@ -210,45 +209,22 @@ describe("files/restore", () => {
 	test.each([false, true])("equal-path folder selections keep their root ids (both: %s)", async (both) => {
 		const f = await fixture();
 		const key = await create_owner_key(f);
-		const operationId = crypto.randomUUID();
-		const roots = [];
-		const children = [];
-		for (const name of ["first.md", "second.md"]) {
-			const rootId = await insert_root_file(f, { name: "same", archiveOperationId: operationId });
-			const childId = await insert_root_file(f, { name, archiveOperationId: operationId });
-			await test_run_with_flush(f.t, async (ctx) => {
-				await ctx.db.patch("files_nodes", rootId, { kind: "folder", treePath: "/same/" });
-				await ctx.db.patch("files_nodes", childId, {
-					parentId: rootId,
-					path: `/same/${name}`,
-					treePath: `/same/${name}`,
-					pathDepth: 2,
-				});
-			});
-			roots.push(rootId);
-			children.push(childId);
+		const trees = [];
+		for (let index = 0; index < 2; index++) {
+			const tree = await seed_tree(f, { name: "same", folderCount: 1, filesPerFolder: 1 });
+			await archive_to_end(f, tree.topId);
+			trees.push(tree);
 		}
-		const selected = both ? roots : [roots[0]!];
-		const response = await post(f, "/api/v1/files/restore", key.credential, {
-			nodes: selected.map((nodeId) => ({ nodeId, archiveOperationId: operationId })),
-			requestId: "equal-folders",
-		});
-		expect((await read_node(f, roots[1]!)).archiveOperationId, "only selected folder ids come back").toBe(
-			both ? null : operationId,
-		);
-		const jobId = (response.body.jobIds as string[])[0]!;
-		expect(
-			await post(f, "/api/v1/files/jobs/get", key.credential, { jobId }),
-			"overlapping folder ranges count each item once",
-		).toMatchObject({
-			status: 200,
-			body: { status: "succeeded", progress: { total: both ? 4 : 3, completed: both ? 4 : 3 }, refused: [] },
-		});
-		expect((await read_node(f, roots[0]!)).archiveOperationId).toBeNull();
-		expect(await Promise.all(children.map(async (id) => (await read_node(f, id)).archiveOperationId))).toEqual([
-			null,
-			null,
-		]);
+		const nodes = [];
+		for (const { topId } of trees.slice(0, both ? 2 : 1))
+			nodes.push({ nodeId: topId, archiveOperationId: (await read_node(f, topId)).archiveOperationId! });
+		const response = await post(f, "/api/v1/files/restore", key.credential, { nodes, requestId: "equal-folders" });
+		expect(response.body.refused).toEqual([]);
+		for (const [index, tree] of trees.entries()) {
+			const selected = index === 0 || both;
+			expect((await read_node(f, tree.topId)).archiveOperationId === null).toBe(selected);
+			expect((await read_node(f, tree.fileIds[0]!)).archiveOperationId === null).toBe(selected);
+		}
 	});
 
 	test.each(["paths", "nodes"] as const)("%s previews only the selected item", async (mode) => {
@@ -314,8 +290,8 @@ describe("files/restore", () => {
 		const f = await fixture();
 		const key = await create_owner_key(f);
 		const tree = await seed_tree(f, { name: "old", folderCount: 1, filesPerFolder: 1 });
-		await archive_to_end(f, tree.topId);
-		const archiveOperationId = (await read_node(f, tree.topId)).archiveOperationId!;
+		await archive_to_end(f, tree.folderIds[0]!);
+		const archiveOperationId = (await read_node(f, tree.folderIds[0]!)).archiveOperationId!;
 		const restored = await post(f, "/api/v1/files/restore", key.credential, {
 			paths: ["/old/d0"],
 			requestId: "moved-recovery",
@@ -372,6 +348,32 @@ describe("files/restore", () => {
 			await post(f, "/api/v1/files/jobs/get", key.credential, { jobId }),
 			"recovery names the selected child at its published Move path",
 		).toMatchObject({ status: 200, body: { status: "failed", refused: [{ path: "/old/done/f000.md" }] } });
+	});
+
+	test.each([false, true])("a mixed API restore refuses just the earlier delete (reverse %s)", async (reverse) => {
+		const f = await fixture();
+		const key = await create_owner_key(f);
+		const tree = await seed_tree(f, { name: "mixed", folderCount: 2, filesPerFolder: 1 });
+		await archive_to_end(f, tree.folderIds[0]!);
+		await archive_to_end(f, tree.topId);
+		const paths = ["/mixed", "/mixed/d0", "/mixed/d1/f000.md"];
+		if (reverse) paths.reverse();
+		const body = { paths, requestId: "mixed" };
+		const preview = await post(f, "/api/v1/files/restore", key.credential, { paths, dryRun: true });
+		const first = await post(f, "/api/v1/files/restore", key.credential, body);
+		const jobId = (first.body.jobIds as string[])[0]!;
+		for (const response of [
+			preview,
+			first,
+			await post(f, "/api/v1/files/restore", key.credential, body),
+			await post(f, "/api/v1/files/jobs/get", key.credential, { jobId }),
+		]) {
+			expect(response.body.refused).toEqual([
+				{ path: "/mixed/d0", message: 'Restore the folder "/mixed" first.', errorCode: "parent_in_trash" },
+			]);
+		}
+		expect((await read_node(f, tree.folderIds[0]!)).archiveOperationId).not.toBeNull();
+		expect((await read_node(f, tree.fileIds[1]!)).archiveOperationId).toBeNull();
 	});
 
 	test("restores what it can and refuses each bad path alone", async () => {
@@ -617,22 +619,10 @@ describe("files/restore", () => {
 		expect(new Set(renamed.map((item) => JSON.stringify(item))).size).toBe(100);
 		expect(renamed).toContainEqual({ path: "/c099.md", newPath: "/c099-2.md" });
 
-		// Skip leaves the item in the Trash, and the job names the path it keeps there. Its Trash path is
-		// `/kept.md`, so it would land at the root, next to an item with its name.
 		const skippedId = await insert_root_file(f, { name: "kept.md", archiveOperationId: crypto.randomUUID() });
-		const goneFolderId = await folder(f, "/gone");
-		await f.t.run(async (ctx) => {
-			await ctx.db.delete("files_nodes", goneFolderId);
-			await ctx.db.patch("files_nodes", skippedId, {
-				parentId: goneFolderId,
-				path: "/gone/kept.md",
-				treePath: "/gone/kept.md",
-				pathDepth: 2,
-			});
-		});
 		await insert_root_file(f, { name: "kept.md", archiveOperationId: null });
 		const skipped = await post(f, "/api/v1/files/restore", ownerKey.credential, {
-			paths: ["/gone/kept.md"],
+			paths: ["/kept.md"],
 			onConflict: "skip",
 			requestId: "skipped",
 		});
@@ -646,7 +636,7 @@ describe("files/restore", () => {
 			body: {
 				refused: [
 					{
-						path: "/gone/kept.md",
+						path: "/kept.md",
 						message: "An item with this name is already there, so this item stays in the Trash.",
 					},
 				],
@@ -958,6 +948,10 @@ describe("files/restore", () => {
 				(await read_node(f, restrictedId)).archiveOperationId,
 				"the other restore leaves d1 in Trash",
 			).not.toBeNull();
+			const own = await restore(f, [restrictedId]);
+			if (own._yay) await run_to_end(f, own._yay);
+			expect(await read_node(f, restrictedId)).toMatchObject({ parentId: tree.topId, archiveOperationId: null });
+			if (otherChild) expect((await read_node(f, otherChild)).parentId).toBe(otherTop);
 		},
 	);
 
@@ -1133,15 +1127,13 @@ describe("files/restore", () => {
 		});
 	});
 
-	test("an account key cannot bring an item back into a folder the account cannot write", async () => {
+	test("an account key follows its folder grant after a rename", async () => {
 		const f = await fixture();
 		const ownerKey = await create_owner_key(f);
 		const sharedId = await folder(f, "/shared");
 		const accountKey = await create_account_key(f, [{ nodeId: sharedId, level: "write" }]);
 		const itemId = await folder(f, "/shared/item");
 		expect(await archive(f, [itemId])).toEqual({ _yay: null });
-		// The folder got a new name, and a new folder without the account's grant took its old path. The
-		// item comes back at its Trash path, so it lands in the new folder.
 		expect(
 			(await test_rename_node(f.t, f.asOwner, { membershipId: f.db.membershipId, nodeId: sharedId, path: "/renamed" }))
 				._nay,
@@ -1154,7 +1146,7 @@ describe("files/restore", () => {
 
 		expect(await post(f, "/api/v1/files/restore", accountKey.credential, body)).toMatchObject({
 			status: 200,
-			body: { refused: [{ nodeId: itemId, message: "Permission denied" }] },
+			body: { refused: [] },
 		});
 		expect(
 			await post(f, "/api/v1/files/restore", ownerKey.credential, body),
@@ -1162,7 +1154,7 @@ describe("files/restore", () => {
 		).toMatchObject({ status: 200, body: { refused: [] } });
 	});
 
-	test("an account key needs Can manage to bring an item out of its restricted folder, like a person", async () => {
+	test("Restore stays in the renamed restricted folder with Can edit", async () => {
 		const f = await fixture();
 		const ownerKey = await create_owner_key(f);
 		const teamId = await folder(f, "/team");
@@ -1171,8 +1163,6 @@ describe("files/restore", () => {
 		).toEqual({ _yay: null });
 		const itemId = await folder(f, "/team/item");
 		expect(await archive(f, [itemId])).toEqual({ _yay: null });
-		// The restricted folder got a new name, and a new open folder took its old path. The item comes back
-		// at its Trash path, so it leaves its restricted folder.
 		expect(
 			(await test_rename_node(f.t, f.asOwner, { membershipId: f.db.membershipId, nodeId: teamId, path: "/team-old" }))
 				._nay,
@@ -1189,9 +1179,7 @@ describe("files/restore", () => {
 
 		expect(await post(f, "/api/v1/files/restore", accountKey.credential, body)).toMatchObject({
 			status: 200,
-			body: {
-				refused: [{ nodeId: itemId, message: "You need Can manage on the shared folder to move this out of it." }],
-			},
+			body: { refused: [] },
 		});
 		expect(await post(f, "/api/v1/files/restore", ownerKey.credential, body), "the owner can manage it").toMatchObject({
 			status: 200,

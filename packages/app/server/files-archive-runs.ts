@@ -20,3 +20,7 @@ export const files_archive_runs_REQUEST_MAX_NODES = 10;
  * node on dev (measured 2026-10-19). A bigger tree is checked in the background.
  */
 export const files_archive_runs_REQUEST_MAX_CHECK_NODES = 100;
+
+export function files_archive_runs_parent_in_trash_message(path?: string) {
+	return path ? `Restore the folder "${path}" first.` : "Restore its folder first.";
+}

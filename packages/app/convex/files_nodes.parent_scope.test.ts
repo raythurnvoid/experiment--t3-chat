@@ -180,7 +180,7 @@ test("moving a file into a folder whose unrestrict op runs keeps that folder's b
 	expect((await get_node(f, folderId)).parentScopeNodeId).toBeUndefined();
 });
 
-test("restoring a restricted folder points at the area where it lands", async () => {
+test("restoring a restricted folder after its parent keeps its scope", async () => {
 	const f = await fixture();
 	const parentId = await seed_folder(f, "/p");
 	const childId = await seed_folder(f, "/p/r");
@@ -188,8 +188,6 @@ test("restoring a restricted folder points at the area where it lands", async ()
 	await set_restricted(f, childId, true);
 	expect((await get_node(f, childId)).parentScopeNodeId).toBe(parentId);
 
-	// Archive the child first, so it can come back alone. Its parent stays archived, so it lands at its
-	// Trash path in a new, open `/p`.
 	for (const nodeId of [childId, parentId]) {
 		await reset_rate_limits(f.t, [f.db.userId]);
 		const archived = await f.asOwner.mutation(api.files_nodes.archive_nodes, {
@@ -201,6 +199,8 @@ test("restoring a restricted folder points at the area where it lands", async ()
 	}
 
 	await reset_rate_limits(f.t, [f.db.userId]);
+	await f.asOwner.mutation(api.files_nodes.unarchive_nodes, { membershipId: f.db.membershipId, nodeIds: [parentId] });
+	await reset_rate_limits(f.t, [f.db.userId]);
 	const restored = await f.asOwner.mutation(api.files_nodes.unarchive_nodes, {
 		membershipId: f.db.membershipId,
 		nodeIds: [String(childId)],
@@ -211,8 +211,8 @@ test("restoring a restricted folder points at the area where it lands", async ()
 	const node = await get_node(f, childId);
 	expect(node.archiveOperationId).toBe(null);
 	expect(node).toMatchObject({ path: "/p/r" });
-	expect(node.parentId).not.toBe(parentId);
-	expect(node.parentScopeNodeId).toBe(null);
+	expect(node.parentId).toBe(parentId);
+	expect(node.parentScopeNodeId).toBe(parentId);
 });
 
 test("the boundary index lists only the restricted folders directly inside a scope", async () => {

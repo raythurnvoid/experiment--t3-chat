@@ -59,15 +59,8 @@ import {
 	files_trash_requests_db_hold_archive_history,
 	files_trash_requests_db_settle_child,
 } from "./files_trash_requests.ts";
-import {
-	authorize_leaving_restricted_scope,
-	files_nodes_db_archive_node,
-	files_nodes_db_restore_node,
-} from "./files_nodes.ts";
-import {
-	files_nodes_db_create_node_recursively_at_path,
-	files_nodes_db_find_live_under_path,
-} from "./files_nodes_create_db.ts";
+import { files_nodes_db_archive_node, files_nodes_db_restore_node } from "./files_nodes.ts";
+import { files_nodes_db_find_live_under_path } from "./files_nodes_create_db.ts";
 import {
 	files_nodes_db_require_user_writable,
 	files_nodes_db_require_writable,
@@ -115,6 +108,7 @@ import {
 import app_convex_schema from "./schema.ts";
 import { v_result } from "../server/convex-utils.ts";
 import {
+	files_archive_runs_parent_in_trash_message,
 	files_archive_runs_CHECK_STEP_MAX_NODES,
 	files_archive_runs_REQUEST_MAX_CHECK_NODES,
 	files_archive_runs_REQUEST_MAX_NODES,
@@ -128,7 +122,6 @@ import {
 import { files_trash_entries_db_insert, files_trash_entries_order } from "../server/files-trash-entries.ts";
 import { plugins_file_grants_db_validate_pair } from "../server/plugins-file-grants.ts";
 import {
-	path_extract_segments_from,
 	path_join,
 	path_tree_prefix_upper_bound,
 	server_convex_get_user_fallback_to_anonymous,
@@ -138,7 +131,6 @@ import {
 	files_check_name_and_path_length,
 	files_derive_tree_path_for_file_node,
 	files_NAME_MAX_LENGTH,
-	files_NEW_FOLDER_DEPTH_MAX,
 	files_PATH_MAX_LENGTH,
 } from "../shared/files.ts";
 import { should_never_happen } from "../shared/shared-utils.ts";
@@ -165,12 +157,6 @@ const RUN_TIMEOUT_MS = 30 * 60 * 1000;
  * A restore that waits for a name clash choice waits as long as a paste does. It writes nothing meanwhile.
  */
 const CHOICE_TIMEOUT_MS = 24 * 60 * 60 * 1000;
-
-/**
- * Restore lands at most this many top items at their Trash path in another folder. They are items the
- * archive named, so a normal operation has far fewer.
- */
-const MAX_ROOT_LANDINGS = 500;
 
 /**
  * Restore keeps the longest path inside at most this many top items, for Keep both. Past that, Keep
@@ -299,9 +285,7 @@ function get_plugin_restore_refusal(nay: { name?: string; message: string }) {
 			? "permission_denied"
 			: nay.name === "read_only" || nay.name === "name_conflict" || nay.name === "path_too_long" || nay.name === "busy"
 				? nay.name
-				: nay.name === "file_in_the_way"
-					? "name_conflict"
-					: "stopped";
+				: "stopped";
 	return { name, message: files_archive_runs_PLUGIN_RESTORE_MESSAGES[name] };
 }
 
@@ -706,52 +690,6 @@ async function db_check_restore_folder(
 					message: `The folder "${folder.path}" is read-only. Unlock it before you restore items into it or out of it.`,
 				},
 	} as const;
-}
-
-/**
- * Landing somewhere new is a move. It needs write access where the item lands and permission to
- * leave the item's restricted folder, like Move. An item that is its own restricted folder
- * keeps its scope wherever it lands, so it needs neither. `destParentId` is the folder it lands in,
- * or the deepest active folder on its Trash path when the restore still has to create folders there.
- * New folders take that folder's scope.
- */
-async function db_check_restore_move(
-	args: StepArgs & {
-		ctx: MutationCtx;
-		node: Doc<"files_nodes">;
-		destParentId: Doc<"files_nodes">["parentId"];
-	},
-) {
-	const { ctx, node, destParentId } = args;
-
-	const membership = args.membership;
-	if (!membership) return MEMBERSHIP_LOST;
-	if (node.restrictedScopeNodeId === node._id) return null;
-
-	const destParent = destParentId === files_ROOT_ID ? null : await ctx.db.get("files_nodes", destParentId);
-	if (
-		(destParentId !== files_ROOT_ID && !destParent) ||
-		!(await files_write_policy_db_has_write_context_permission(ctx, {
-			organizationId: membership.organizationId,
-			workspaceId: membership.workspaceId,
-			writeContext: args.writeContext,
-			membership,
-			node: destParent,
-			permission: "content.write",
-			checker: args.fileChecker,
-		}))
-	)
-		return { kind: "failed", nay: { message: "Permission denied" } } as const;
-
-	const authorizedLeaving = await authorize_leaving_restricted_scope(ctx, {
-		membership,
-		writeContext: args.writeContext,
-		fileNode: node,
-		destParentId,
-	});
-	if (authorizedLeaving._nay) return { kind: "failed", nay: authorizedLeaving._nay } as const;
-
-	return null;
 }
 
 /**
@@ -1723,10 +1661,56 @@ function add_discover_tree_path(run: Pick<RunFields, "discoverTreePaths">, treeP
 }
 
 /**
+ * Check the selected ids before starting any jobs. Inside one delete a folder prefix
+ * covers its real descendants. Only an accepted root can carry another selection.
+ */
+export async function files_archive_runs_db_select_restore(ctx: MutationCtx, nodes: Doc<"files_nodes">[]) {
+	const rootsByOperationId = new Map<string, RunFields["restoreRoots"]>();
+	const parentRefusals = [];
+	for (const node of [...new Map(nodes.map((item) => [item._id, item])).values()].sort(
+		(a, b) => a.pathDepth - b.pathDepth,
+	)) {
+		if (node.archiveOperationId === null) continue;
+		const roots = rootsByOperationId.get(node.archiveOperationId) ?? [];
+		if (roots.some((root) => root.treePath.endsWith("/") && node.treePath.startsWith(root.treePath))) continue;
+		if (node.parentId !== files_ROOT_ID) {
+			const parent = await files_saved_placement_db_get_node(ctx.db, node.parentId);
+			if (parent?.archiveOperationId !== null) {
+				parentRefusals.push({ nodeId: node._id, parentId: node.parentId });
+				continue;
+			}
+		}
+		roots.push({ nodeId: node._id, treePath: node.treePath });
+		rootsByOperationId.set(node.archiveOperationId, roots);
+	}
+	return { rootsByOperationId, parentRefusals };
+}
+
+/**
+ * Check the folder again for every reply. A saved message must not give away its path.
+ */
+export async function files_archive_runs_db_parent_refusal(
+	ctx: QueryCtx | MutationCtx,
+	checker: ReturnType<typeof access_control_create_file_checker>,
+	parentId: Id<"files_nodes">,
+) {
+	const folder = await files_saved_placement_db_get_node(ctx.db, parentId);
+	const readable = folder && (await checker.can(folder, "content.read"));
+	return {
+		name: "parent_in_trash" as const,
+		message: files_archive_runs_parent_in_trash_message(readable ? folder.path : undefined),
+		...(readable && { folderId: parentId }),
+	};
+}
+
+/**
  * Reserve the selected roots and their Restore destinations before checking access or writing nodes.
  * Trash paths do not change while the job waits.
  */
-async function db_discover_restore(ctx: MutationCtx, args: StepArgs): Promise<StepOutcome> {
+async function db_discover_restore(
+	ctx: MutationCtx,
+	args: Pick<StepArgs, "opId" | "now" | "run" | "budget">,
+): Promise<StepOutcome> {
 	const { run } = args;
 	while (run.checkCursor.rootIndex < run.restoreRoots.length) {
 		if (args.budget.checkNodes <= 0 || (await files_subtree_ops_db_is_near_limits(ctx))) return { kind: "continue" };
@@ -1735,8 +1719,9 @@ async function db_discover_restore(ctx: MutationCtx, args: StepArgs): Promise<St
 		args.budget.checkNodes -= 1;
 		if (node && node.archiveOperationId === run.archiveOperationId) {
 			add_discover_tree_path(run, root.treePath);
-			// The item may come back at its Trash path in another folder. Keep that place busy too.
-			add_discover_tree_path(run, files_derive_tree_path_for_file_node(get_archived_path(node), node.kind));
+			const parent = node.parentId === files_ROOT_ID ? null : await ctx.db.get("files_nodes", node.parentId);
+			const destination = path_join(parent?.path ?? "/", node.name);
+			add_discover_tree_path(run, files_derive_tree_path_for_file_node(destination, node.kind));
 		}
 		run.checkCursor.rootIndex += 1;
 	}
@@ -1762,205 +1747,11 @@ async function db_discover_restore(ctx: MutationCtx, args: StepArgs): Promise<St
 		defer: blocker !== null,
 		now: args.now,
 	});
-	// The selected paths stay frozen, so a queued job can continue straight to its access check.
+	// A queued job discovers its destinations again on promotion.
 	run.discoverTreePaths = [];
 	run.checkCursor = { rootIndex: 0, treePath: "" };
-	run.phase = "check";
+	if (!blocker) run.phase = "check";
 	return blocker ? { kind: "blocked" } : { kind: "done" };
-}
-
-/**
- * Say whether this item is selected or inside a selected folder.
- * An item with the same path as a selected folder is not inside it. Two folders can share a path,
- * and only the selected id counts.
- */
-function is_in_restore_selection(
-	run: Pick<RunFields, "restoreRoots">,
-	node: Pick<Doc<"files_nodes">, "_id" | "treePath">,
-) {
-	return run.restoreRoots.some(
-		(root) =>
-			root.nodeId === node._id ||
-			(root.treePath.endsWith("/") && node.treePath > root.treePath && node.treePath.startsWith(root.treePath)),
-	);
-}
-
-/**
- * The path an archived node had when it moved to Trash (`archivedPath`).
- */
-function get_archived_path(node: Doc<"files_nodes">) {
-	if (node.archivedPath === undefined) {
-		const errorMessage = "Archived node has no Trash path";
-		const errorData = { nodeId: node._id };
-		console.error(errorMessage, errorData);
-		throw should_never_happen(errorMessage, errorData);
-	}
-	return node.archivedPath;
-}
-
-/**
- * The folder a top item was in when it moved to Trash, as a path.
- */
-function get_trash_parent_path(node: Doc<"files_nodes">) {
-	const archivedPath = get_archived_path(node);
-	return archivedPath.slice(0, archivedPath.lastIndexOf("/")) || "/";
-}
-
-/**
- * Whether a top item comes back in the folder it is in now: that folder is active at the item's Trash
- * parent path, or the item is at the root and was there before. An active folder that was renamed or
- * moved after the delete does not count. The item then comes back at its Trash path instead.
- */
-function is_restore_in_place(node: Doc<"files_nodes">, parent: Doc<"files_nodes"> | null) {
-	const trashParentPath = get_trash_parent_path(node);
-	return parent
-		? parent.archiveOperationId === null && parent.path === trashParentPath
-		: node.parentId === files_ROOT_ID && trashParentPath === "/";
-}
-
-/**
- * Walk a top item's Trash folder path from the root through active folders, like `mkdir -p` does
- * before it creates anything. `folder` is the deepest active folder found, or null for the root.
- * `missingNames` are the folders the restore must create in it. `file` is set when an active file sits
- * where a folder should be. `folders` keeps the answers by path, so a step reads each folder once.
- *
- * The walk goes by parent id, not by stored path. So it never finds an item inside a folder that is
- * already in Trash while its Trash job still stamps the items inside. Restore waits for every Move,
- * so no active folder on the way is held by one.
- */
-async function db_find_trash_parent(
-	ctx: MutationCtx,
-	args: { run: RunFields; node: Doc<"files_nodes">; folders: Map<string, Doc<"files_nodes"> | null> },
-) {
-	const { run, node, folders } = args;
-
-	const names = path_extract_segments_from(get_trash_parent_path(node));
-	let folder: Doc<"files_nodes"> | null = null;
-	for (const [index, name] of names.entries()) {
-		const path = `/${names.slice(0, index + 1).join("/")}`;
-		let next = folders.get(path);
-		if (next === undefined) {
-			next = await ctx.db
-				.query("files_nodes")
-				.withIndex("by_organization_workspace_parent_name_archiveOperation", (q) =>
-					q
-						.eq("organizationId", run.organizationId)
-						.eq("workspaceId", run.workspaceId)
-						.eq("moveCohortId", undefined)
-						.eq("parentId", folder?._id ?? files_ROOT_ID)
-						.eq("name", name)
-						.eq("archiveOperationId", null),
-				)
-				.first();
-			folders.set(path, next);
-		}
-		if (!next || next.kind === "file") return { folder, missingNames: names.slice(index), file: next };
-		folder = next;
-	}
-	return { folder, missingNames: [], file: null };
-}
-
-/**
- * A top item lands in `folder`, the deepest active folder on its Trash path, or the restore creates
- * the missing folders there. `folder` is null for the root. Check write access there before the job
- * writes anything. An item that is its own restricted folder needs it too: new folders are open items
- * in the folder above them.
- */
-async function db_check_restore_create(
-	args: StepArgs & {
-		ctx: MutationCtx;
-		folder: Doc<"files_nodes"> | null;
-	},
-) {
-	const { ctx, folder } = args;
-
-	if (folder) return await db_check_restore_folder({ ...args, folder });
-	const membership = args.membership;
-	if (!membership) return MEMBERSHIP_LOST;
-
-	const authorized = await files_write_policy_db_has_write_context_permission(ctx, {
-		organizationId: membership.organizationId,
-		workspaceId: membership.workspaceId,
-		writeContext: args.writeContext,
-		membership,
-		node: null,
-		permission: "content.write",
-		checker: args.fileChecker,
-	});
-	return authorized ? null : ({ kind: "failed", nay: { message: "Permission denied" } } as const);
-}
-
-/**
- * An active file sits where an item's Trash path needs a folder. Name it only for somebody who may read it.
- */
-async function db_get_file_in_the_way_refusal(
-	args: StepArgs & {
-		ctx: MutationCtx;
-		node: Doc<"files_nodes">;
-		file: Doc<"files_nodes">;
-	},
-) {
-	const { ctx, node, file } = args;
-
-	const membership = args.membership;
-	if (!membership) return MEMBERSHIP_LOST;
-	const readable = await access_control_db_can_act_on_file_node(ctx, {
-		organizationId: membership.organizationId,
-		workspaceId: membership.workspaceId,
-		subject: args.writeContext.subject,
-		fileNode: file,
-		permission: "content.read",
-	});
-	return {
-		kind: "failed",
-		nay: !readable
-			? { message: "Permission denied" }
-			: {
-					name: "file_in_the_way",
-					message: `"${file.path}" is a file, so "${node.name}" cannot come back to its folder. Rename or move that file, then restore again.`,
-				},
-	} as const;
-}
-
-/**
- * How many characters longer an item's path gets when the restore lands it, and its top item. A top
- * item lands in its active parent, or at its Trash path when `rootNodeIds` has it. An item inside
- * follows its top item. `landings` keeps the answers, so each folder is read once per step.
- */
-async function db_get_restore_landing(
-	ctx: MutationCtx,
-	args: {
-		run: RunFields;
-		node: Doc<"files_nodes">;
-		parents: Map<Id<"files_nodes">, Doc<"files_nodes"> | null>;
-		landings: Map<Id<"files_nodes">, { growth: number; topId: Id<"files_nodes"> }>;
-	},
-): Promise<{ growth: number; topId: Id<"files_nodes"> }> {
-	const { run, node, parents, landings } = args;
-
-	const known = landings.get(node._id);
-	if (known !== undefined) return known;
-	const parentId = node.parentId;
-	let parent = parentId === files_ROOT_ID ? null : parents.get(parentId);
-	if (parent === undefined && parentId !== files_ROOT_ID) {
-		parent = await ctx.db.get("files_nodes", parentId);
-		parents.set(parentId, parent);
-	}
-	const landing =
-		parent && parent.archiveOperationId === run.archiveOperationId && is_in_restore_selection(run, parent)
-			? await db_get_restore_landing(ctx, { ...args, node: parent })
-			: {
-					growth: run.rootNodeIds.includes(node._id)
-						? path_join(get_trash_parent_path(node), node.name).length - node.path.length
-						: parent?.archiveOperationId === null
-							? path_join(parent.path, node.name).length - node.path.length
-							: // The item stays at the root or joins the restore of its folder. The landing check catches a
-								// path that got too long.
-								0,
-					topId: node._id,
-				};
-	landings.set(node._id, landing);
-	return landing;
 }
 
 /**
@@ -1998,17 +1789,11 @@ function get_long_paths_end_text(run: Pick<RunFields, "longPaths" | "longPathOpe
 }
 
 /**
- * Check the selected roots and the items inside them that were moved to Trash with them. Keep top items
- * that do not come back in their current folder in `rootNodeIds`. They land at their Trash path, and
- * the restore creates the missing folders there. This list stays fixed during the job. A folder
- * archived later keeps its restored items inside. A restore that would make any path too long is
- * refused here, so the person can fix it before any write.
+ * The door kept only disjoint roots. Each child grows by the same amount as its root.
+ * Check the whole selection before writing anything.
  */
 async function db_check_restore(ctx: MutationCtx, args: StepArgs): Promise<StepOutcome> {
 	const { run, progress } = args;
-	const parents = new Map<Id<"files_nodes">, Doc<"files_nodes"> | null>();
-	const landings = new Map<Id<"files_nodes">, { growth: number; topId: Id<"files_nodes"> }>();
-	const folders = new Map<string, Doc<"files_nodes"> | null>();
 
 	while (true) {
 		if (args.budget.checkNodes <= 0 || (await files_subtree_ops_db_is_near_limits(ctx))) {
@@ -2028,14 +1813,6 @@ async function db_check_restore(ctx: MutationCtx, args: StepArgs): Promise<StepO
 			}
 			return { kind: "done" };
 		}
-		const rootWasChecked = is_in_restore_selection(
-			{ restoreRoots: run.restoreRoots.slice(0, run.checkCursor.rootIndex) },
-			{ _id: root.nodeId, treePath: root.treePath },
-		);
-		if (rootWasChecked) {
-			run.checkCursor = { rootIndex: run.checkCursor.rootIndex + 1, treePath: "" };
-			continue;
-		}
 		const rootNode = await ctx.db.get("files_nodes", root.nodeId);
 		if (!rootNode || rootNode.archiveOperationId !== run.archiveOperationId) {
 			run.checkCursor = { rootIndex: run.checkCursor.rootIndex + 1, treePath: "" };
@@ -2044,12 +1821,23 @@ async function db_check_restore(ctx: MutationCtx, args: StepArgs): Promise<StepO
 		const page = run.checkCursor.treePath ? [] : [rootNode];
 		let isLastPage = true;
 		let nextCursor = "";
-		// Equal-path selected folders share one descendant range, but each root counts once.
-		const rangeWasChecked = run.restoreRoots.some(
-			(other, index) => index < run.checkCursor.rootIndex && other.treePath === root.treePath,
-		);
-		if (rootNode.kind === "folder" && !rangeWasChecked) {
-			// Exclude equal-path roots. Native pagination keeps ties between descendant paths.
+		const parent = rootNode.parentId === files_ROOT_ID ? null : await ctx.db.get("files_nodes", rootNode.parentId);
+		if (rootNode.parentId !== files_ROOT_ID && parent?.archiveOperationId !== null) {
+			run.refusedItems.push({
+				nodeId: root.nodeId,
+				parentId: rootNode.parentId,
+				refusal: { name: "parent_in_trash", message: files_archive_runs_parent_in_trash_message() },
+			});
+			progress.blocked += 1;
+			progress.discovered += 1;
+			run.checkCursor = { rootIndex: run.checkCursor.rootIndex + 1, treePath: "" };
+			continue;
+		}
+		if (parent && !run.checkCursor.treePath) {
+			const refusal = await db_check_restore_folder({ ctx, ...args, folder: parent });
+			if (refusal) return refusal;
+		}
+		if (rootNode.kind === "folder") {
 			const query = () =>
 				ctx.db
 					.query("files_nodes")
@@ -2081,76 +1869,10 @@ async function db_check_restore(ctx: MutationCtx, args: StepArgs): Promise<StepO
 		const refusal = await db_check_writable_nodes({ ctx, ...args, nodes: page });
 		if (refusal) return refusal;
 
+		const topId = root.nodeId;
+		const growth = path_join(parent?.path ?? "/", rootNode.name).length - rootNode.path.length;
 		for (const node of page) {
 			progress.discovered += 1;
-
-			const parentId = node.parentId;
-			let parent = parentId === files_ROOT_ID ? null : parents.get(parentId);
-			if (parent === undefined && parentId !== files_ROOT_ID) {
-				parent = await ctx.db.get("files_nodes", parentId);
-				parents.set(parentId, parent);
-			}
-			// A folder of the same operation brings this item back when the walk reaches it.
-			if (parent && parent.archiveOperationId === run.archiveOperationId && is_in_restore_selection(run, parent))
-				continue;
-
-			// The item leaves the list of the folder it is in now, even when it lands somewhere else.
-			if (parent) {
-				const folderRefusal = await db_check_restore_folder({ ctx, ...args, folder: parent });
-				if (folderRefusal) return folderRefusal;
-			}
-
-			// When another job is restoring the old folder, the item joins that job and comes back inside
-			// the folder. A restore of several operations at once relies on this.
-			const parentOperationId = parent?.archiveOperationId ?? null;
-			const parentRun =
-				parentOperationId !== null &&
-				(await ctx.db
-					.query("files_archive_runs")
-					.withIndex("by_organization_workspace_archiveOperation_active", (q) =>
-						q
-							.eq("organizationId", run.organizationId)
-							.eq("workspaceId", run.workspaceId)
-							.eq("archiveOperationId", parentOperationId)
-							.eq("active", true),
-					)
-					.first());
-			// An archive job of the old folder is still writing that operation, so the item cannot join it.
-			if (parentRun && parentRun.kind === "archive") {
-				return {
-					kind: "failed",
-					nay: { name: "busy", message: "These items are being moved to Trash. Wait for it to finish." },
-				};
-			}
-			const parentIsRestoring =
-				parent &&
-				parentRun &&
-				parentRun._id !== args.runId &&
-				parentRun.kind === "restore" &&
-				is_in_restore_selection(parentRun, parent);
-			if (parentIsRestoring || is_restore_in_place(node, parent ?? null)) continue;
-
-			// The item comes back at its Trash path. Check the deepest active folder there before any write:
-			// the item lands in it, or the restore creates the missing folders in it.
-			const target = await db_find_trash_parent(ctx, { run, node, folders });
-			const targetRefusal =
-				(target.file ? await db_get_file_in_the_way_refusal({ ctx, ...args, node, file: target.file }) : null) ??
-				(target.folder || target.missingNames.length > 0
-					? await db_check_restore_create({ ctx, ...args, folder: target.folder })
-					: null) ??
-				(await db_check_restore_move({ ctx, ...args, node, destParentId: target.folder?._id ?? files_ROOT_ID }));
-			if (targetRefusal) return targetRefusal;
-			if (run.rootNodeIds.length >= MAX_ROOT_LANDINGS) {
-				return { kind: "failed", nay: { message: "This delete has too many items to restore at once." } };
-			}
-			run.rootNodeIds.push(node._id);
-		}
-
-		// The top items of this page know where they land now. A path over the normal limit needs its
-		// first Archive allowance. A child archived on its own may have taken a longer path
-		// from its folder since then, and it cannot come back with it.
-		for (const node of page) {
-			const { growth, topId } = await db_get_restore_landing(ctx, { run, node, parents, landings });
 			const length = node.path.length + growth;
 			run.maxPathLength = Math.max(run.maxPathLength ?? 0, length);
 			// Keep the longest path inside each top item too, for a Keep both of that folder.
@@ -2230,120 +1952,61 @@ async function db_find_free_name(args: {
 }
 
 /**
- * Bring back one top item of the operation: in its current folder when that folder is live at the
- * item's Trash folder path, into the parent's archive when that parent is archived and the check did
- * not send the item elsewhere, or else at its Trash path. A name clash pauses the job until the
- * person chooses.
+ * A Restore can wait behind another job or pause for a name clash. Check the real
+ * parent again before writing. A refusal leaves this branch in its own delete.
  */
 async function db_restore_top(
-	args: StepArgs & {
-		ctx: MutationCtx;
-		node: Doc<"files_nodes">;
-		folders: Map<string, Doc<"files_nodes"> | null>;
-	},
+	args: StepArgs & { ctx: MutationCtx; node: Doc<"files_nodes"> },
 ): Promise<StepOutcome | null> {
-	const { ctx, node, folders, ...previousArgs } = args;
-
+	const { ctx, node, ...previousArgs } = args;
 	const { run, progress } = previousArgs;
 	if (!args.membership) return MEMBERSHIP_LOST;
 
-	// Read the parent again. This step may have just restored it.
-	const parent = node.parentId === files_ROOT_ID ? null : await ctx.db.get("files_nodes", node.parentId);
-	const parentOperationId = parent?.archiveOperationId ?? null;
-	let landing: Doc<"files_nodes"> | null;
-	if (is_restore_in_place(node, parent)) {
-		landing = parent;
-	}
-	// The item comes back at its Trash path, like `mkdir -p` and then a move. An active folder that was
-	// renamed after the delete keeps its new name, and an old folder in Trash stays there.
-	else if (parentOperationId === null || run.rootNodeIds.includes(node._id)) {
-		const target = await db_find_trash_parent(ctx, { run, node, folders });
-		if (target.file) return await db_get_file_in_the_way_refusal({ ctx, ...previousArgs, node, file: target.file });
-		landing = target.folder;
-		if (target.missingNames.length > 0) {
-			// Check what can refuse before the first new folder, so a refused item makes no folders.
-			const refusal =
-				(await db_check_writable_nodes({ ctx, ...previousArgs, nodes: [node] })) ??
-				(parent ? await db_check_restore_folder({ ctx, ...previousArgs, folder: parent }) : null) ??
-				(await db_check_restore_move({
-					ctx,
-					...previousArgs,
-					node,
-					destParentId: target.folder?._id ?? files_ROOT_ID,
-				}));
-			if (refusal) return refusal;
-
-			// The normal create checks write, Read-only, name and path limits, and Move reservations. New
-			// folders take nothing from an old folder in Trash.
-			const names = target.missingNames.slice(0, files_NEW_FOLDER_DEPTH_MAX);
-			const created = await files_nodes_db_create_node_recursively_at_path(ctx, {
-				userId: args.userAuth.id,
-				organizationId: run.organizationId,
-				workspaceId: run.workspaceId,
-				parentId: target.folder?._id ?? files_ROOT_ID,
-				path: names.join("/"),
-				kind: "folder",
-				writeContext: args.writeContext,
-				now: args.now,
-			});
-			if (created._nay) {
-				if (created._nay.name === "path_busy") {
-					const path = path_join(target.folder?.path ?? "/", names[0]!);
-					return await db_wait_for_path({ ctx, ...previousArgs, path });
-				}
-				return { kind: "failed", nay: created._nay };
-			}
-			args.writeState.isWritten = true;
-
-			// The walk found these paths missing. Read them again.
-			folders.clear();
-			// One create makes at most this many folders. The next step walks the path again and goes on
-			// from the deepest folder.
-			if (target.missingNames.length > names.length) return { kind: "continue" };
-			landing = await ctx.db.get("files_nodes", created._yay);
-		}
-	}
-	// The parent was skipped, or somebody archived it during the job, or another restore brings it back.
-	// Keep the node with it, so no active node sits inside an archived folder. The walk below it moves
-	// its items there too.
-	else {
-		const refusal = await db_check_writable_nodes({ ctx, ...previousArgs, nodes: [node] });
-		if (refusal) return refusal;
-		await files_nodes_db_archive_node(ctx, {
-			node,
-			archiveOperationId: parentOperationId,
-			updatedBy: args.userAuth.id,
-			now: args.now,
-			savedScope: "follow",
-			trashEntry: false,
+	const landing = node.parentId === files_ROOT_ID ? null : await ctx.db.get("files_nodes", node.parentId);
+	if (node.parentId !== files_ROOT_ID && landing?.archiveOperationId !== null) {
+		run.refusedItems.push({
+			nodeId: node._id,
+			parentId: node.parentId,
+			refusal: { name: "parent_in_trash", message: files_archive_runs_parent_in_trash_message() },
 		});
-		args.writeState.isWritten = true;
-		progress.skipped += 1;
+		progress.blocked += 1;
 		return null;
 	}
-	const landingParentId = landing?._id ?? files_ROOT_ID;
-
-	// Locks and access may change during the job. Nodes already restored stay restored.
 	const refusal =
 		(await db_check_writable_nodes({ ctx, ...previousArgs, nodes: [node] })) ??
-		(landing ? await db_check_restore_folder({ ctx, ...previousArgs, folder: landing }) : null) ??
-		(parent && parent._id !== landing?._id
-			? await db_check_restore_folder({ ctx, ...previousArgs, folder: parent })
-			: null) ??
-		(landingParentId !== node.parentId
-			? await db_check_restore_move({ ctx, ...previousArgs, node, destParentId: landingParentId })
-			: null);
+		(landing ? await db_check_restore_folder({ ctx, ...previousArgs, folder: landing }) : null);
 	if (refusal) return refusal;
+
+	// A move during the wait can put the destination outside every reserved path.
+	const op = await db_require_op(ctx, args.runId);
+	const destination = files_derive_tree_path_for_file_node(path_join(landing?.path ?? "/", node.name), node.kind);
+	if (!op.treePaths.some((path) => path === destination || (path.endsWith("/") && destination.startsWith(path)))) {
+		const paths = { discoverTreePaths: op.treePaths };
+		add_discover_tree_path(paths, destination);
+		const treePaths = paths.discoverTreePaths;
+		const blocker = await files_subtree_ops_db_find_blocker(ctx, { ...run, treePaths, waiter: op });
+		if (blocker) {
+			run.refusedItems.push({
+				nodeId: node._id,
+				refusal: { name: "busy", message: "Its folder moved while the restore waited. Restore it again." },
+			});
+			progress.blocked += 1;
+			return null;
+		}
+		await ctx.db.patch("files_subtree_ops", op._id, { treePaths });
+		await files_subtree_op_paths_db_replace(ctx, {
+			...op,
+			opId: op._id,
+			oldTreePaths: op.treePaths,
+			treePaths,
+			now: args.now,
+		});
+	}
 
 	const outcome = await db_land_node({ ctx, ...previousArgs, node, landing });
 	if (outcome || node.kind !== "folder") return outcome;
 
-	// This walk gives the folder's new scope only to the items of its own delete. Older Trash items
-	// inside the folder must follow it too, so a folder that landed in another scope starts a scope job.
-	//
-	// The job also writes the items of this delete that the Restore has not landed yet, so they are
-	// written twice. This is rare: a folder lands in another scope only when its old place is gone, or
-	// when no scope job reached it yet.
+	// Older Trash items also follow a scope change.
 	const landedNode = (await ctx.db.get("files_nodes", node._id))!;
 	if (
 		landedNode.archiveOperationId === null &&
@@ -2507,7 +2170,7 @@ async function db_land_node(
 		}
 	}
 
-	// Recheck the landing path. An item that joined another restore may now be too long.
+	// The parent may have moved to a longer path since the check.
 	// It stays archived under its own operation id. The job reports it when it ends.
 	const path = path_join(landing?.path ?? "/", name);
 	let skipOperationId = null;
@@ -2616,47 +2279,21 @@ async function db_wait_for_path(args: StepArgs & { ctx: MutationCtx; path: strin
 }
 
 /**
- * Read only unfinished items inside one selected root. A file uses its id. A folder uses the
- * operation and tree path index, so unrelated items of the same delete never enter the job.
- */
-async function db_get_restore_left(
-	ctx: QueryCtx | MutationCtx,
-	args: {
-		run: Pick<RunFields, "organizationId" | "workspaceId" | "archiveOperationId">;
-		root: RunFields["restoreRoots"][number];
-		numItems: number;
-	},
-) {
-	const { run, root } = args;
-	const node = await ctx.db.get("files_nodes", root.nodeId);
-	if (node?.archiveOperationId === run.archiveOperationId) return [node];
-	if (!root.treePath.endsWith("/")) return [];
-	return await ctx.db
-		.query("files_nodes")
-		.withIndex("by_organization_workspace_archiveOperation_treePath", (q) =>
-			q
-				.eq("organizationId", run.organizationId)
-				.eq("workspaceId", run.workspaceId)
-				.eq("moveCohortId", undefined)
-				.eq("archiveOperationId", run.archiveOperationId)
-				.gt("treePath", root.treePath)
-				.lt("treePath", path_tree_prefix_upper_bound(root.treePath)),
-		)
-		.take(args.numItems);
-}
-
-/**
  * Find one unfinished item under a selected id at its current saved path. A later Move can reuse
  * the old path for unrelated items. Job history must never name those items as unfinished work.
  */
 export async function files_archive_runs_db_find_saved_restore_left_node(
 	ctx: QueryCtx,
 	args: {
-		run: Pick<RunFields, "organizationId" | "workspaceId" | "archiveOperationId">;
+		run: Pick<RunFields, "organizationId" | "workspaceId" | "archiveOperationId" | "restoreLeft" | "restoreRoots">;
 		root: RunFields["restoreRoots"][number];
 	},
 ) {
 	const { run } = args;
+	if (run.restoreLeft && args.root === run.restoreRoots[0]) {
+		const left = await files_saved_placement_db_get_node(ctx.db, run.restoreLeft.nodeId);
+		if (left?.archiveOperationId === run.restoreLeft.archiveOperationId) return left;
+	}
 	const root = await files_saved_placement_db_get_node(ctx.db, args.root.nodeId);
 	if (!root) return null;
 	if (root.archiveOperationId === run.archiveOperationId) return root;
@@ -2691,20 +2328,12 @@ export async function files_archive_runs_db_find_saved_restore_left_node(
 }
 
 /**
- * Pull the selected roots' unfinished items, at most one page at a time, and land each one. Walk each
- * folder's children of the operation. A child comes back when its folder is active, or joins its
- * folder's archive when the folder was skipped. A name clash in an active folder asks, like a clash of
- * a top item. Trash items of other deletes stay in Trash and keep their delete-time path.
- *
- * The walk ends when no matching item is left inside any selected root.
+ * Land each accepted root once. Walk its children by parent and delete id.
+ * A skipped folder takes its children into its new delete.
  */
 async function db_apply_restore(ctx: MutationCtx, args: StepArgs): Promise<StepOutcome> {
 	const { run, progress } = args;
 	let count = 0;
-	let lastPullTopIds = new Set<Id<"files_nodes">>();
-	// The active folders on the Trash paths of top items, by path. See `db_find_trash_parent`.
-	const folders = new Map<string, Doc<"files_nodes"> | null>();
-
 	while (true) {
 		if (args.budget.nodes <= 0 || (count > 0 && (await files_subtree_ops_db_is_near_limits(ctx)))) {
 			return { kind: "continue" };
@@ -2714,43 +2343,11 @@ async function db_apply_restore(ctx: MutationCtx, args: StepArgs): Promise<StepO
 		if (!row) {
 			const selectedRoot = run.restoreRoots[run.applyRootIndex];
 			if (!selectedRoot) return { kind: "done" };
-			const left = await db_get_restore_left(ctx, { run, root: selectedRoot, numItems: PAGE_SIZE });
-			if (left.length === 0) {
-				run.applyRootIndex += 1;
-				lastPullTopIds = new Set();
-				continue;
-			}
-
-			// Queue the top item of each node that is left. Its folder may be of the operation too. Keep the
-			// folders read for this pull only: a later pull in this step may run after some came back.
-			const parents = new Map<Id<"files_nodes">, Doc<"files_nodes"> | null>();
-			const topIds = new Set<Id<"files_nodes">>();
-			for (const node of left) {
-				let top = node;
-				while (top.parentId !== files_ROOT_ID && top._id !== selectedRoot.nodeId) {
-					let parent = parents.get(top.parentId);
-					if (parent === undefined) {
-						parent = await ctx.db.get("files_nodes", top.parentId);
-						parents.set(top.parentId, parent);
-					}
-					if (!parent || parent.archiveOperationId !== run.archiveOperationId || !is_in_restore_selection(run, parent))
-						break;
-					top = parent;
-				}
-				topIds.add(top._id);
-			}
-			// Each top item leaves the operation when it lands, joins another archive, or is skipped. A
-			// pull that finds only the top items the last pull of this step queued would repeat forever.
-			if ([...topIds].every((nodeId) => lastPullTopIds.has(nodeId))) {
-				throw should_never_happen("Restore pull found no new top item", {
-					opId: args.opId,
-					topIds: [...topIds],
-				});
-			}
-			lastPullTopIds = topIds;
+			run.applyRootIndex += 1;
+			if (run.refusedItems.some((item) => item.nodeId === selectedRoot.nodeId)) continue;
 			await files_subtree_ops_db_enqueue_nodes(ctx, {
 				opId: args.opId,
-				nodes: [...topIds].map((nodeId) => ({ nodeId, nodeDone: false })),
+				nodes: [{ nodeId: selectedRoot.nodeId, nodeDone: false }],
 			});
 			continue;
 		}
@@ -2766,11 +2363,15 @@ async function db_apply_restore(ctx: MutationCtx, args: StepArgs): Promise<StepO
 
 		if (!row.nodeDone) {
 			if (node.archiveOperationId === run.archiveOperationId) {
-				const outcome = await db_restore_top({ ctx, ...args, node, folders });
+				const outcome = await db_restore_top({ ctx, ...args, node });
 				if (outcome) return outcome;
 				args.budget.nodes -= 1;
 			}
-			if (node.kind === "file") {
+			if (
+				node.kind === "file" ||
+				node.archiveOperationId !== run.archiveOperationId ||
+				run.refusedItems.some((item) => item.nodeId === node._id)
+			) {
 				await ctx.db.delete("files_subtree_op_nodes", row._id);
 				continue;
 			}
@@ -2801,74 +2402,62 @@ async function db_apply_restore(ctx: MutationCtx, args: StepArgs): Promise<StepO
 			}
 			count += 1;
 
-			let isWalked = child.kind === "folder";
-			// A top item in `rootNodeIds` lands at its Trash path and has its own row.
-			if (child.archiveOperationId === run.archiveOperationId && !run.rootNodeIds.includes(child._id)) {
-				// The run may finish a folder it just restored with the same read-only decision. A later
-				// decision or changed location ends that receipt. Access is checked every time.
-				const refusal =
-					(await db_check_writable_nodes({
-						ctx,
-						...args,
-						nodes: [child],
-						landing: folder.archiveOperationId === null ? folder : undefined,
-					})) ??
-					(folder.archiveOperationId === null
-						? await db_check_restore_folder({
-								ctx,
-								...args,
-								folder,
-								restoredParent: args.restoredParents.get(folder._id) ?? row.restoredParent,
-							})
-						: null);
-				// Somebody may have made an item with this name after the folder came back. The job then
-				// pauses. This child stays first in `pending`, and its row runs before the folders this page
-				// restored. A clash in one of them would ask first and drop the choice for this child.
-				//
-				// A refusal stops the job, so save the page for it too. The folders this page already
-				// changed need their rows: the ending steps repair the items inside them (`db_end_restore`).
-				const outcome =
-					refusal ??
-					(folder.archiveOperationId === null
-						? await db_land_node({ ctx, ...args, node: child, landing: folder })
-						: null);
-				if (outcome) {
-					await files_subtree_ops_db_save_page(ctx, {
-						row,
-						cursor: next.cursor,
-						isDone: next.isDone,
-						pending: next.children.slice(index).map((pendingChild) => pendingChild._id),
-						folderIds,
-						isRowFirst: true,
-						restoredParents: args.restoredParents,
-					});
-					return outcome;
-				}
-				if (folder.archiveOperationId !== null) {
-					await files_nodes_db_archive_node(ctx, {
-						node: child,
-						archiveOperationId: folder.archiveOperationId,
-						updatedBy: args.userAuth.id,
-						now: args.now,
-						savedScope: "follow",
-						trashEntry: false,
-					});
-					await files_nodes_db_rebuild_node(ctx, { node: child, parent: folder, keepPath: false });
-					progress.skipped += 1;
-				}
-				// Count only the items the step writes, not the ones it reads.
-				args.budget.nodes -= 1;
-				args.writeState.isWritten = true;
+			// The run may finish a folder it just restored with the same read-only decision. A later
+			// decision or changed location ends that receipt. Access is checked every time.
+			const refusal =
+				(await db_check_writable_nodes({
+					ctx,
+					...args,
+					nodes: [child],
+					landing: folder.archiveOperationId === null ? folder : undefined,
+				})) ??
+				(folder.archiveOperationId === null
+					? await db_check_restore_folder({
+							ctx,
+							...args,
+							folder,
+							restoredParent: args.restoredParents.get(folder._id) ?? row.restoredParent,
+						})
+					: null);
+			// Somebody may have made an item with this name after the folder came back. The job then
+			// pauses. This child stays first in `pending`, and its row runs before the folders this page
+			// restored. A clash in one of them would ask first and drop the choice for this child.
+			//
+			// A refusal stops the job, so save the page for it too. The folders this page already
+			// changed need their rows: the ending steps repair the items inside them (`db_end_restore`).
+			const outcome =
+				refusal ??
+				(folder.archiveOperationId === null
+					? await db_land_node({ ctx, ...args, node: child, landing: folder })
+					: null);
+			if (outcome) {
+				await files_subtree_ops_db_save_page(ctx, {
+					row,
+					cursor: next.cursor,
+					isDone: next.isDone,
+					pending: next.children.slice(index).map((pendingChild) => pendingChild._id),
+					folderIds,
+					isRowFirst: true,
+					restoredParents: args.restoredParents,
+				});
+				return outcome;
 			}
-			// A selected top item follows its folder here, then lands from its own row. A folder that kept its
-			// path keeps the paths inside too. Skip its walk.
-			else if (await files_nodes_db_rebuild_node(ctx, { node: child, parent: folder, keepPath: false })) {
-				args.budget.nodes -= 1;
-				args.writeState.isWritten = true;
-			} else {
-				isWalked = false;
+			if (folder.archiveOperationId !== null) {
+				await files_nodes_db_archive_node(ctx, {
+					node: child,
+					archiveOperationId: folder.archiveOperationId,
+					updatedBy: args.userAuth.id,
+					now: args.now,
+					savedScope: "follow",
+					trashEntry: false,
+				});
+				await files_nodes_db_rebuild_node(ctx, { node: child, parent: folder, keepPath: false });
+				progress.skipped += 1;
 			}
-			if (isWalked) {
+			// Count only the items the step writes, not the ones it reads.
+			args.budget.nodes -= 1;
+			args.writeState.isWritten = true;
+			if (child.kind === "folder") {
 				folderIds.push(child._id);
 			}
 		}
@@ -2892,7 +2481,8 @@ async function db_apply_restore(ctx: MutationCtx, args: StepArgs): Promise<StepO
  * First finish the repair the apply still owes. The apply gives a folder its new path or scope, then
  * walks the items inside it in later steps. So when the job stops, the queue can still hold folders
  * whose items keep the old path and scope. This happens when a Stop, a refusal, a lost key, plugin or
- * membership, or a timeout comes between a folder's own step and the walk of its items. The repair gives each detached branch a fresh delete id. It brings back nothing more.
+ * membership, or a timeout comes between a folder's own step and the walk of its items. The repair
+ * gives each detached branch a fresh delete id. It brings back nothing more.
  *
  * Then read each selected root's items with the same index the apply uses, one native page per step.
  * The walk changes nothing else, so it needs no membership.
@@ -2964,6 +2554,7 @@ async function db_end_restore(
 			args.writeState.isWritten = true;
 			if (child.kind === "folder") folderIds.push(child._id);
 			if (folder.archiveOperationId === null) {
+				run.restoreLeft ??= { nodeId: child._id, archiveOperationId };
 				await insert_entry_if_alone((await ctx.db.get("files_nodes", child._id))!);
 			}
 		}
@@ -3285,7 +2876,9 @@ async function db_settle_step(
 				ctx,
 				runId: args.runId,
 				status: status === "succeeded" && args.run.longPathOperationId !== undefined ? "partial" : status,
-				errorMessage: get_long_paths_end_text(args.run),
+				errorMessage:
+					get_long_paths_end_text(args.run) ??
+					(args.run.kind === "restore" ? (args.run.refusedItems[0]?.refusal.message ?? null) : null),
 				// The message names an item. A plugin reads only the code (see `get_plugin_restore_refusal`).
 				...(args.run.plugin !== undefined && args.run.longPathOperationId !== undefined
 					? { errorCode: "path_too_long" }
@@ -4147,6 +3740,23 @@ export async function files_archive_runs_db_promote(
 	ctx: MutationCtx,
 	args: { op: Extract<Doc<"files_subtree_ops">, { kind: "archive" | "restore" | "purge" }>; now: number },
 ) {
+	if (args.op.kind === "restore") {
+		const run = (await ctx.db.get("files_archive_runs", args.op.archiveRunId))!;
+		if (run.phase === "discover") {
+			const result = await db_discover_restore(ctx, {
+				run,
+				opId: args.op._id,
+				now: args.now,
+				budget: { checkNodes: files_archive_runs_CHECK_STEP_MAX_NODES, nodes: 0, hasPaginated: false },
+			});
+			await ctx.db.patch("files_archive_runs", run._id, {
+				phase: run.phase,
+				checkCursor: run.checkCursor,
+				discoverTreePaths: run.discoverTreePaths,
+			});
+			if (result.kind === "blocked") return;
+		}
+	}
 	const activity = await db_require_activity(ctx, args.op.archiveRunId);
 	await ctx.db.patch("activities", activity._id, {
 		status: "running",
@@ -4318,7 +3928,7 @@ export const get = query({
 		const { userAuth, run, activity, membership } = owned._yay;
 
 		const refusedNodeIds = new Set(run.refusedItems.map((refusedItem) => refusedItem.nodeId));
-		// Restore's `rootNodeIds` are not the items the person named, so only an archive lists them.
+		// Only Archive lists the items it stamped.
 		const archivedNodeIds =
 			run.kind === "archive" ? run.rootNodeIds.filter((nodeId) => !refusedNodeIds.has(nodeId)) : [];
 		// A named id that was not found can belong to another workspace. Never name it.

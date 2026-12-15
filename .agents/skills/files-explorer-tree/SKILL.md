@@ -1240,7 +1240,11 @@ Trash or Recycle Bin model. Do not promise automatic deletion after a time limit
 - Folder Trash rows show name, delete date and Changed by. Paths stay in the header.
   A deleted folder has Restore and Delete permanently in its menu. Only files open a preview.
   A locked row has only name, type, size and dates. It has no actions or path.
-- Restore brings back the selected item and the items inside it that were moved to Trash with it; see [Trash and Restore](../files-read-only/SKILL.md#trash-and-restore).
+- Restore follows the parent id after a rename or move. It brings back children of
+  the same delete. Older deletes stay in Trash. All deleted items shows the server's
+  reason and Restore folder when the parent is in Trash. Restore uses the folder id
+  from the server even when the sidebar has no row for it. A refusal after a click
+  offers the same action. See [Trash and Restore](../files-read-only/SKILL.md#trash-and-restore).
 - Delete permanently in a row menu deletes one item. Empty Trash covers only the folder shown
   in the header. It needs Can manage on that folder or on the workspace for the root.
   The confirmation names the path and sends the folder id, or null for the root.

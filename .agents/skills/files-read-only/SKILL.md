@@ -284,15 +284,11 @@ A file comes back alone. Unselected siblings and descendants from other deletes 
 The shared id groups a folder with what was moved to Trash with it. It does not widen a selection.
 Overlapping selections restore each item once. Access and Read-only checks cover that selection.
 
-Check the selected item and its direct parent, not an unselected ancestor from the same delete.
-An active parent at the item's Trash parent path keeps the item in place and needs Can edit; a live
-Read-only parent blocks it.
-An archived parent's own Read-only flag does not block Restore, but its access checks still apply.
-
-Restore brings a selected item back at its Trash path, like `mkdir -p` and then a move. Move to
-Trash saves the path in `archivedPath` at the first stamp. A later stamp, rename or Move above the
-item does not change it, and Restore clears it. Decided 2026-11-01: following the old parent folder
-gave too many edge cases, for example a parent that is in Trash too.
+Restore puts the item back in its parent by id, at the parent's current path. It
+creates no folders. The item and its live parent need Can edit. Read-only on a live
+parent blocks Restore. If the parent is in Trash, restore it first. Only the items
+of the same delete under an accepted selected folder come back with it. An earlier
+delete stays in Trash, even if the request also names its folder.
 
 Design principle (decided 2026-11-10, access part changed 2026-11-15): a Trash item keeps its
 delete-time path. This keeps Move, Rename and Restore simple. Its access follows its folder, like
@@ -347,7 +343,7 @@ items, a restrict did not lock them, and nothing updated the Messages totals.
   same workspace wait, like they wait for any scope job. For a small folder that is one step.
 - Cost of the Restore job, accepted 2026-11-15: the job can reach items of the Restore's own delete
   before the Restore lands them. Those items are then written twice. The result is the same. A folder
-  lands in another scope only when its old place is gone or no scope job reached it yet, so this is
+  can still have an old scope when no scope job reached it yet, so this is
   rare.
 - The scope job moves the Trash entry of each Trash item it writes to the item's new live area
   (`files_trash_entries_db_set_node_area`). So a restrict moves the folder's entries into the
@@ -384,45 +380,28 @@ A restore that ends early (Stop, a refusal, a lost key, plugin or membership, a 
 path repair it owes, then gives the Trash entries above (`db_end_restore`). The apply gives a folder
 its new path or area, then walks the items of its delete inside it in later steps. So the stopped
 job's queue can still hold folders whose items keep the old path and area. The ending walks each such
-folder by parent id, like the apply, and skips a folder whose path and area did not change. Each item
+folder by parent and old delete id, including folders whose path and area stayed the same. Each item
 of this delete gets its folder's path and area. Each item left in Trash alone gets its Trash entry.
 Items of other deletes keep their delete-time path. The scope job that a landing started gives
 them the folder's area.
-The ending brings back nothing more and keeps every delete stamp and the Restore counts. It keeps
+The ending keeps the Restore counts and gives each detached branch a new delete id. It keeps
 its op until this ends, so queued jobs still wait. A refusal inside a page first saves that page,
 so folders the page already changed keep their queue rows. The same rule holds for app, key and
 plugin jobs. Known limit: workspace deletion (`files_archive_runs_db_delete_run_batch`) ends the job
 at once and drops the repair. So does user deletion while the job's op waits in the queue.
 
-- The item stays in place when its live parent still has the Trash parent path, or when it was at
-  the root and still is.
-- It joins its parent's restore when another restore brings the parent back, or when somebody moved
-  the parent to Trash during the job.
-- Otherwise the job walks the Trash parent path from the root, by parent id, through live folders.
-  It creates the missing folders in the deepest live folder it finds, at most
-  `files_NEW_FOLDER_DEPTH_MAX` (32) per step, and lands the item there. A live folder that was
-  renamed keeps its new name. An old folder in Trash stays there with its other items.
-- The new folders are open folders, made by the normal folder create. So that create needs write
-  access in the deepest live folder, which must not be Read-only. The landing also needs permission
-  to leave the item's restricted scope. An item with its own restriction keeps it and needs no
-  scope-leave check, but the create check still applies.
-- A live file where a folder of the path should be refuses the job with `file_in_the_way`. The
-  message names the file only for somebody who may read it, else "Permission denied".
-- The check phase runs these checks before any write, so a refusal changes nothing.
-
-The job stores every selected id and path in required `restoreRoots`, separate from `rootNodeIds`,
-the top items that land at their Trash path in another folder. After the Move job fixes stored
-paths, discovery reads those ids again and refreshes their paths. When a selected folder contains another selected item, the check visits that
-item only once. Folder ids stay separate even when they have the same path. Each operation is
-one job; jobs in a request run one at a time. A refusal names every original selection of that
-operation, even a covered child. Other operations may start in the API; the app stops at the first
-refusal. Retrying keeps the original selection and answer.
+Before starting any job, sort the selected items by depth. A selected item under an
+accepted folder of its delete travels with it. A refused folder carries nothing.
+Keep the other accepted roots in `restoreRoots`. Each delete gets one job. When it
+starts, reserve both the selected paths and the real destinations. Read each parent
+again before writing. If it moved, reserve the new path or ask for a retry. If it
+went to Trash, record `parent_in_trash` for that item. Leave its delete id alone.
 
 Worker descendants use `by_organization_workspace_archiveOperation_treePath`: exact organization,
 workspace, `moveCohortId: undefined`, and operation id, with `treePath > root.treePath` and
 `< path_tree_prefix_upper_bound(root.treePath)`. Convex pagination cursors keep each item when
 several items inside the folder have the same path, including across pages.
-The worker waits until the Move job fixes stored paths. Recovery readback instead follows each
+The worker waits until the Move job fixes stored paths. Job history saves the first detached branch by id and delete id. It also checks each
 selected id's current saved path. It checks that bounded range in `files_nodes` and the same range
 in the published Move view (`files_saved_places` index `by_view_archive_tree`), with exact cohort,
 visible view, and operation id. Successful jobs need no recovery lookup. A stopped job
@@ -441,8 +420,7 @@ would give, and it saves nothing. See the `public-api` skill.
 Restore name clashes keep Keep both, Skip, and Replace. Keys and plugin runs get only Keep both and
 Skip, and their jobs never wait for an answer. Replace always refuses a Read-only occupant,
 even for a forced request. It keeps its existing empty-folder rules and bounded checks of content in Trash.
-Separate Trash operations remain separate. Landing an item in another folder still needs write
-access there and restricted-scope exit permissions.
+Separate Trash operations remain separate. Restore never moves an item out of its folder.
 
 Reviewed pending Delete uses the Save cohort. It checks active descendants before the group switch;
 already trashed descendants keep their stamps and do not block it. Stop before the switch keeps

@@ -2,7 +2,7 @@
 // files_archive_runs.unarchive_queue.test.ts, so the two files can run at the same time.
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api.js";
-import { test_finish_transfer_run } from "./setup.test.ts";
+import { test_finish_transfer_run, test_rename_node } from "./setup.test.ts";
 import { files_subtree_ops_db_delete, files_subtree_ops_db_insert } from "./files_subtree_ops_db.ts";
 import {
 	fixture,
@@ -37,11 +37,12 @@ afterEach(() => {
 });
 
 describe("unarchive_nodes", () => {
-	test("a restore waits for a job on its second root", async () => {
+	test("a restore reserves the real destination of its second root", async () => {
 		const f = await fixture();
 		const first = await seed_tree(f, { name: "a", folderCount: 1, filesPerFolder: 1 });
 		const second = await seed_tree(f, { name: "b", folderCount: 1, filesPerFolder: 1 });
 		expect(await archive(f, [first.fileIds[0]!, second.fileIds[0]!])).toEqual({ _yay: null });
+		await test_rename_node(f.t, f.asOwner, { membershipId: f.db.membershipId, nodeId: second.topId, path: "/new" });
 		const blockerId = await f.t.run((ctx) =>
 			files_subtree_ops_db_insert(ctx, {
 				op: {
@@ -52,7 +53,7 @@ describe("unarchive_nodes", () => {
 					status: "running",
 					blockedByOpId: null,
 					rootNodeIds: [second.topId],
-					treePaths: ["/b/"],
+					treePaths: ["/new/"],
 				},
 				now: Date.now(),
 			}),
@@ -67,6 +68,7 @@ describe("unarchive_nodes", () => {
 				.withIndex("by_archiveRun", (q) => q.eq("archiveRunId", restored._yay!.runId))
 				.unique(),
 		);
+		expect(op?.treePaths, "the moved destination is reserved").toContain("/new/d0/f000.md");
 		expect(op).toMatchObject({ kind: "restore", status: "queued", blockedByOpId: blockerId });
 		expect((await read_activity(f, restored._yay!.activityId)).feedVisible).toBe(false);
 		expect((await read_node(f, first.fileIds[0]!)).archiveOperationId).not.toBeNull();
@@ -96,21 +98,24 @@ describe("unarchive_nodes", () => {
 		expect((await read_node(f, tree.fileIds[0]!)).path).toBe("/back/d0/f000.md");
 	}, 60_000);
 
-	test("an item whose folder moves to Trash during its restore joins that delete", async () => {
+	test("a job reads the parent again before it writes a top item", async () => {
 		const f = await fixture();
 		// 151 items inside `/outer/d0`: more than one check step of 100, so the restore is still checking.
 		const tree = await seed_tree(f, { name: "outer", folderCount: 1, filesPerFolder: 150 });
 		const itemId = tree.folderIds[0]!;
 		await archive_to_end(f, itemId);
+		const original = (await read_node(f, itemId)).archiveOperationId;
 		const job = (await restore(f, [itemId]))._yay!;
 		expect((await read_activity(f, job.activityId)).status).toBe("running");
 
 		// The folder holds no active item, so its delete ends inside the request.
 		expect(await archive(f, [tree.topId])).toEqual({ _yay: null });
 		await run_to_end(f, job);
-		expect(await read_node(f, itemId), "the item stays with its folder in Trash").toMatchObject({
-			archiveOperationId: (await read_node(f, tree.topId)).archiveOperationId,
-		});
+		expect((await read_node(f, itemId)).archiveOperationId, "the item keeps its own delete id").toBe(original);
+		const run = await f.t.run((ctx) => ctx.db.get("files_archive_runs", job.runId));
+		expect(run?.refusedItems).toMatchObject([
+			{ nodeId: itemId, parentId: tree.topId, refusal: { name: "parent_in_trash" } },
+		]);
 	}, 60_000);
 
 	test("a public Move waits for Restore and then moves every child", async () => {
@@ -191,7 +196,7 @@ describe("unarchive_nodes", () => {
 
 		const restored = await restore(f, [tree.topId]);
 		expect(restored._yay).not.toBeNull();
-		const again = await restore(f, [tree.fileIds.at(-1)!]);
+		const again = await restore(f, [tree.topId]);
 		expect(again._nay?.name).toBe("busy");
 	});
 

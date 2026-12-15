@@ -1434,8 +1434,7 @@ describe("files_share_rows", () => {
 		await f.share(s, { kind: "user", userId: f.v.userId }, "read");
 		const membershipId = f.db.membershipId;
 
-		// `s` has its own archive, so a Rename of `a` and the restore of `b` never change it. `b` lands
-		// at its Trash path in a new `/a`.
+		// The older delete keeps its path when the parent comes back under /a2.
 		for (const node of [s, b])
 			await f.as_u(() => f.asU.mutation(api.files_nodes.archive_nodes, { membershipId, nodeIds: [node._id] }));
 		await f.as_u(() => test_rename_node(f.t, f.asU, { membershipId, nodeId: a._id, path: "a2" }));
@@ -1785,7 +1784,7 @@ describe("files_nodes ancestors", () => {
 		await expect_ancestors_true(f);
 	});
 
-	test("a restore under a new parent and an accepted draft move keep every node's ancestors", async () => {
+	test("a restore after its parent and an accepted draft move keep every node's ancestors", async () => {
 		const f = await fixture();
 		const membershipId = f.db.membershipId;
 		const a = await f.saved(null, "a", "folder");
@@ -1794,13 +1793,12 @@ describe("files_nodes ancestors", () => {
 		const z = await f.saved(null, "z", "folder");
 		expect((await node_at(f, "/a/b/x.md")).ancestors).toEqual([a._id, b._id]);
 
-		// `b` comes back while its folder stays archived by another operation, so it lands at its saved
-		// path in a new `/a`.
 		await f.as_u(() => f.asU.mutation(api.files_nodes.archive_nodes, { membershipId, nodeIds: [b._id] }));
 		await f.as_u(() => f.asU.mutation(api.files_nodes.archive_nodes, { membershipId, nodeIds: [a._id] }));
-		await f.as_u(() => f.asU.mutation(api.files_nodes.unarchive_nodes, { membershipId, nodeIds: [b._id] }));
+		for (const node of [a, b])
+			await f.as_u(() => f.asU.mutation(api.files_nodes.unarchive_nodes, { membershipId, nodeIds: [node._id] }));
 		const newA = (await node_at(f, "/a/b")).parentId;
-		expect(newA).not.toBe(a._id);
+		expect(newA).toBe(a._id);
 		expect((await node_at(f, "/a/b")).ancestors).toEqual([newA]);
 		expect((await node_at(f, "/a/b/x.md")).ancestors).toEqual([newA, b._id]);
 		await expect_ancestors_true(f);

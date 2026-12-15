@@ -75,6 +75,7 @@ type FilesSidebarArchiveRow_ClassNames =
 	| "FilesSidebarArchiveRow-text"
 	| "FilesSidebarArchiveRow-name"
 	| "FilesSidebarArchiveRow-details"
+	| "FilesSidebarArchiveRow-restore-folder"
 	| "FilesSidebarArchiveRow-actions";
 
 type FilesSidebarArchiveRow_CustomAttributes = {
@@ -85,14 +86,13 @@ type FilesSidebarArchiveRow_Props = {
 	row: FilesSidebarArchive_EntryRow;
 	isCurrent: boolean;
 	canManageFolder: boolean;
-	canRestoreItem: (row: Extract<FilesSidebarArchive_EntryRow, { locked: false }>) => boolean;
 	onOpen: (nodeId: string, kind: string) => void;
 	onRestore: (nodeId: string) => void;
 	onDelete: (row: FilesSidebarArchive_EntryRow, returnFocusElement: HTMLElement | null) => void;
 };
 
 const FilesSidebarArchiveRow = memo(function FilesSidebarArchiveRow(props: FilesSidebarArchiveRow_Props) {
-	const { row, isCurrent, canManageFolder, canRestoreItem, onOpen, onRestore, onDelete } = props;
+	const { row, isCurrent, canManageFolder, onOpen, onRestore, onDelete } = props;
 	const { membershipId } = AppTenantProvider.useContext();
 	const menuButtonRef = useRef<HTMLButtonElement | null>(null);
 
@@ -109,7 +109,10 @@ const FilesSidebarArchiveRow = memo(function FilesSidebarArchiveRow(props: Files
 		isRestrictedRoot ? { membershipId, nodeId: row._id } : "skip",
 	);
 	const canDelete = !row.locked && (isRestrictedRoot ? ownShareState?.canManage === true : canManageFolder);
-	const canRestore = !row.locked && canRestoreItem(row);
+	const restoreFolder = "restoreFolder" in row ? row.restoreFolder : undefined;
+	// Restore keeps the item's own flag. A read_only reason means its ACL already allowed writing. The
+	// server checks the parent folder.
+	const canRestore = !row.locked && (row.canWrite || row.writeBlockedReason === "read_only") && !restoreFolder;
 
 	const archivedAt = files_archive_operation_id_time(row.archiveOperationId);
 	const details = [
@@ -227,6 +230,14 @@ const FilesSidebarArchiveRow = memo(function FilesSidebarArchiveRow(props: Files
 					</MyMenuPopoverContent>
 				</MyContextMenuPopover>
 			</MyContextMenu>
+			{restoreFolder && (
+				<div className={"FilesSidebarArchiveRow-restore-folder" satisfies FilesSidebarArchiveRow_ClassNames}>
+					{restoreFolder.message}
+					<MyButton type="button" variant="ghost" onClick={() => onRestore(restoreFolder.folderId)}>
+						Restore folder
+					</MyButton>
+				</div>
+			)}
 		</li>
 	);
 });
@@ -292,7 +303,6 @@ type FilesSidebarArchive_Props = {
 	folderId: app_convex_Id<"files_nodes"> | null;
 	onFolderChange: (id: app_convex_Id<"files_nodes"> | null) => void;
 	selectedNodeId: string | null;
-	canRestoreItem: FilesSidebarArchiveRow_Props["canRestoreItem"];
 	onOpen: (nodeId: string, kind: string) => void;
 	onRestore: (nodeId: string) => void;
 	/**
@@ -303,7 +313,7 @@ type FilesSidebarArchive_Props = {
 };
 
 export const FilesSidebarArchive = memo(function FilesSidebarArchive(props: FilesSidebarArchive_Props) {
-	const { folderId, onFolderChange, selectedNodeId, canRestoreItem, onOpen, onRestore, onDeleted, onExit } = props;
+	const { folderId, onFolderChange, selectedNodeId, onOpen, onRestore, onDeleted, onExit } = props;
 	const { membershipId } = AppTenantProvider.useContext();
 	const rootRef = useRef<HTMLElement | null>(null);
 	const backButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -531,7 +541,6 @@ export const FilesSidebarArchive = memo(function FilesSidebarArchive(props: File
 								row={row}
 								isCurrent={row._id === selectedNodeId}
 								canManageFolder={canManageFolder}
-								canRestoreItem={canRestoreItem}
 								onOpen={onOpen}
 								onRestore={onRestore}
 								onDelete={handleDelete}

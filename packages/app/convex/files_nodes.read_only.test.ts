@@ -1015,7 +1015,7 @@ test("archive_nodes and unarchive_nodes include generated siblings as normal fol
 	expect(unarchivedDocs.generatedFileNode?.archiveOperationId).toBeNull();
 });
 
-test("unarchive_nodes restores a named child folder and keeps its parent in Trash", async () => {
+test("unarchive_nodes refuses a child folder while its parent is in Trash", async () => {
 	const t = test_convex();
 	const db = await t.run(async (ctx) => test_mocks_fill_db_with.nested_files(ctx));
 	const asUser = t.withIdentity({
@@ -1034,19 +1034,17 @@ test("unarchive_nodes restores a named child folder and keeps its parent in Tras
 		membershipId: db.membershipId,
 		nodeIds: [db.files.file_root_1_child_1._id],
 	});
-	expect(unarchiveResult).toEqual({ _yay: null });
+	expect(unarchiveResult._nay?.name).toBe("parent_in_trash");
 
-	// The parent stays in Trash. The selected folder comes back at its Trash path in a new folder, and
-	// brings back the child moved to Trash with it.
 	await t.run(async (ctx) => {
 		const fileRoot1 = await ctx.db.get("files_nodes", db.files.file_root_1._id);
 		const fileRoot1Child1 = await ctx.db.get("files_nodes", db.files.file_root_1_child_1._id);
 		const fileRoot1Child1Deep1 = await ctx.db.get("files_nodes", db.files.file_root_1_child_1_deep_1._id);
 
 		expect(fileRoot1?.archiveOperationId, "the unselected parent stays in Trash").not.toBeNull();
-		expect(fileRoot1Child1?.archiveOperationId).toBeNull();
-		expect(fileRoot1Child1Deep1?.archiveOperationId).toBeNull();
-		expect(fileRoot1Child1?.parentId).not.toBe(db.files.file_root_1._id);
+		expect(fileRoot1Child1?.archiveOperationId).toBe(fileRoot1?.archiveOperationId);
+		expect(fileRoot1Child1Deep1?.archiveOperationId).toBe(fileRoot1?.archiveOperationId);
+		expect(fileRoot1Child1?.parentId).toBe(db.files.file_root_1._id);
 		expect(fileRoot1Child1?.path).toBe(db.files.file_root_1_child_1.path);
 		expect(fileRoot1Child1Deep1?.parentId).toBe(db.files.file_root_1_child_1._id);
 	});

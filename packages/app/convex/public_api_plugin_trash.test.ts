@@ -781,6 +781,7 @@ describe("files_nodes_db_restore_named_nodes", () => {
 			}),
 		]);
 		expect(await restore_as(f, p, [item], { force: true }), "force needs Read-only management").toEqual({
+			parentRefusals: [],
 			jobs: [],
 			refusals: [expect.objectContaining({ nay: { message: "Permission denied" } })],
 		});
@@ -831,6 +832,7 @@ describe("files_nodes_db_restore_named_nodes", () => {
 			items: [{ kind: "plugin_restore", nodeId: skipped, path: "/skipped.md", newPath: null }],
 		});
 		expect(await restore_as(f, p, [full]), "no free name fails at once with the fixed message").toEqual({
+			parentRefusals: [],
 			jobs: [],
 			refusals: [
 				expect.objectContaining({
@@ -1331,6 +1333,35 @@ describe("files/restore for a plugin run", () => {
 			await post(f, upgraded.runToken, "restore", { ...body, requestId: "forced-again" }),
 			"a new forced request needs Read-only management",
 		).toMatchObject({ status: 403, body: { message: "Permission denied" } });
+	});
+
+	test("a plugin sees the deleted parent only while it can open it", async () => {
+		const f = await fixture();
+		const p = await restorer(f);
+		const chosen = await folder(f, "/chosen");
+		const consentId = await select(f, p.pairId, chosen, false, "write");
+		const parent = await folder(f, "/chosen/parent");
+		const early = await file(f, parent, "/chosen/parent/early.md");
+		const good = await file(f, chosen, "/chosen/good.md");
+		for (const id of [early, parent, good]) await to_trash(f, [id]);
+		const body = { paths: ["/chosen/parent/early.md", "/chosen/good.md"], requestId: "parent" };
+		const first = await post(f, p.runToken, "restore", body);
+		const jobId = first.body.jobIds![0]!;
+		expect(first.body.refused).toMatchObject([
+			{ errorCode: "parent_in_trash", message: 'Restore the folder "/chosen/parent" first.' },
+		]);
+		await f.t.run((ctx) =>
+			ctx.db.patch("plugins_file_consents", consentId, { open: false, appliedLevel: null, state: "ended" }),
+		);
+		for (const result of [
+			await post(f, p.runToken, "restore", body),
+			await post(f, p.runToken, "jobs/get", { jobId }),
+		]) {
+			expect(result.body.refused).toMatchObject([
+				{ path: null, message: "Restore its folder first.", errorCode: "parent_in_trash" },
+			]);
+			expect(JSON.stringify(result.body)).not.toContain("/chosen");
+		}
 	});
 
 	test("answers name only the paths the plugin sent and can read now", async () => {

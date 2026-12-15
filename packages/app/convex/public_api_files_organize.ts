@@ -26,8 +26,10 @@ import {
 import { activities_is_active } from "./activities_db.ts";
 import {
 	files_archive_runs_db_find_saved_restore_left_node,
+	files_archive_runs_db_parent_refusal,
 	files_archive_runs_PLUGIN_RESTORE_MESSAGES,
 } from "./files_archive_runs.ts";
+import { files_archive_runs_parent_in_trash_message } from "../server/files-archive-runs.ts";
 import { files_nodes_db_archive_named_nodes, files_nodes_db_restore_named_nodes } from "./files_nodes.ts";
 import { files_nodes_db_create_node_recursively_at_path } from "./files_nodes_create_db.ts";
 import { files_transfer_db_start_for_api } from "./files_transfer.ts";
@@ -510,6 +512,7 @@ function get_refusal_error_code(refusal: { name?: string | null; message: string
 	if (refusal.message === "Not found" || refusal.message === files_archive_runs_PLUGIN_RESTORE_MESSAGES.not_in_trash) {
 		return "not_found" as const;
 	}
+	if (refusal.name === "parent_in_trash") return "parent_in_trash" as const;
 	if (refusal.name === "read_only") return "read_only" as const;
 	if (refusal.name === "move_busy") return "move_busy" as const;
 	// `busy`: another job holds these items, or a purge has started the item.
@@ -1352,22 +1355,29 @@ const restore_principal_validator = v.union(
 );
 
 /**
- * The refusals a plugin's request saved, for a retry or a job reader. A plugin may see a path only
+ * The refusals a request saved, for a retry or a job reader. A plugin may see a path only
  * when it sent it and can read the item now. A path selector that kept the item's id is checked
  * again with `checker`. A path selector without an id gets a null path, because looking up an old
  * refusal by its path could find another item. A node selector has no path.
  */
-async function db_render_plugin_restore_refusals(
+async function db_render_restore_refusals(
 	ctx: QueryCtx | MutationCtx,
 	args: {
 		organizationId: Id<"organizations">;
 		workspaceId: Id<"organizations_workspaces">;
 		refused: NonNullable<Doc<"files_archive_runs">["apiRequest"]>["refused"];
+		pluginRetry?: boolean;
 		checker: ReturnType<typeof access_control_create_file_checker>;
 	},
 ) {
 	return await Promise.all(
-		args.refused.map(async (refusal) => {
+		args.refused.map(async ({ parentId, ...refusal }) => {
+			if (parentId) {
+				const reason = await files_archive_runs_db_parent_refusal(ctx, args.checker, parentId);
+				refusal.message = reason.message;
+				if (!reason.folderId) return { ...refusal, path: null };
+			}
+			if (!args.pluginRetry) return refusal;
 			if (!("nodeId" in refusal)) return { path: null, message: refusal.message, errorCode: refusal.errorCode };
 			if (refusal.path === null) return refusal;
 			const nodeId = ctx.db.normalizeId("files_nodes", refusal.nodeId);
@@ -1390,7 +1400,7 @@ async function db_render_plugin_restore_refusals(
  * alone, and the other items are still restored.
  *
  * A plugin run acts as its file pair, with fixed refusal messages. Its replies and its saved request
- * name only paths the plugin sent (see `db_render_plugin_restore_refusals`).
+ * name only paths the plugin sent (see `db_render_restore_refusals`).
  */
 export const restore_items = internalMutation({
 	args: {
@@ -1619,9 +1629,12 @@ export const restore_items = internalMutation({
 				isDone: activities.every((activity) => !activity || !activities_is_active(activity.status)),
 				// A retry starts no work, so it needs no check of force, targets or landing. A plugin sees again
 				// only the paths it may read now.
-				refused: pluginRestore
-					? await db_render_plugin_restore_refusals(ctx, { ...args, refused: previous.apiRequest.refused, checker })
-					: previous.apiRequest.refused,
+				refused: await db_render_restore_refusals(ctx, {
+					...args,
+					refused: previous.apiRequest.refused,
+					checker,
+					pluginRetry: !!pluginRestore,
+				}),
 			};
 		}
 		// A forced plugin restore needs Read-only management on the run and the installation. Only new work
@@ -1648,14 +1661,12 @@ export const restore_items = internalMutation({
 		// paths it sent. A path it sent keeps the id of the one item found there when the plugin can read it,
 		// so a retry can check that item again. A node it sent never gets a path.
 		type Selector = { path: string } | { nodeId: string; path: string | null };
-		const refused: Array<Selector & { message: string; errorCode: Infer<typeof files_refused_error_code_validator> }> =
-			[];
+		const refused: NonNullable<Doc<"files_archive_runs">["apiRequest"]>["refused"] = [];
 		const nodes: Doc<"files_nodes">[] = [];
-		const selectorsByOperationId = new Map<string, Selector[]>();
+		const selectors = new Map<Id<"files_nodes">, Selector>();
 		const add_node = (node: Doc<"files_nodes">, selector: Selector) => {
 			nodes.push(node);
-			const selectors = selectorsByOperationId.get(node.archiveOperationId!) ?? [];
-			selectorsByOperationId.set(node.archiveOperationId!, [...selectors, selector]);
+			selectors.set(node._id, selector);
 		};
 		const notFoundMessage = pluginRestore ? files_archive_runs_PLUGIN_RESTORE_MESSAGES.not_in_trash : "Not found";
 		for (const path of args.paths) {
@@ -1773,10 +1784,6 @@ export const restore_items = internalMutation({
 			}
 			add_node(node, { nodeId: selector.nodeId, path });
 		}
-		if (nodes.length === 0) {
-			return { jobIds: [], isDone: true, refused };
-		}
-
 		const restored = await files_nodes_db_restore_named_nodes(ctx, {
 			userAuth: { id: args.userId },
 			membership,
@@ -1788,9 +1795,19 @@ export const restore_items = internalMutation({
 			applyToRemaining: { file: args.onConflict, folder: args.onConflict },
 			stopAtRefusal: false,
 		});
-		// A refused delete operation refuses every path or node that named an item of it.
+		for (const { nodeId, parentId } of restored.parentRefusals) {
+			refused.push({
+				...selectors.get(nodeId)!,
+				parentId,
+				message: files_archive_runs_parent_in_trash_message(),
+				errorCode: "parent_in_trash",
+			});
+			selectors.delete(nodeId);
+		}
 		for (const refusal of restored.refusals) {
-			for (const selector of selectorsByOperationId.get(refusal.archiveOperationId)!) {
+			for (const node of nodes) {
+				const selector = selectors.get(node._id);
+				if (!selector || node.archiveOperationId !== refusal.archiveOperationId) continue;
 				refused.push({ ...selector, message: refusal.nay.message, errorCode: get_refusal_error_code(refusal.nay) });
 			}
 		}
@@ -1805,7 +1822,11 @@ export const restore_items = internalMutation({
 				apiRequest: { requestId, inputHash, refused, activityIds: jobIds },
 			});
 		}
-		return { jobIds, isDone: restored.jobs.every((job) => job.isDone), refused };
+		return {
+			jobIds,
+			isDone: restored.jobs.every((job) => job.isDone),
+			refused: await db_render_restore_refusals(ctx, { ...args, refused, checker }),
+		};
 	},
 });
 
@@ -2712,6 +2733,7 @@ export const get_job = internalQuery({
 			!activities_is_active(activity.status)
 		) {
 			for (const root of run.restoreRoots) {
+				if (run.refusedItems.some((item) => item.nodeId === root.nodeId)) continue;
 				leftNode = await files_archive_runs_db_find_saved_restore_left_node(ctx, { run, root });
 				if (leftNode) break;
 			}
@@ -2775,7 +2797,9 @@ export const get_job = internalQuery({
 				...(args.cursor
 					? []
 					: [
-							...(run.apiRequest?.refused ?? []).filter(
+							...(
+								await db_render_restore_refusals(ctx, { ...run, refused: run.apiRequest?.refused ?? [], checker })
+							).filter(
 								(item) =>
 									!run.refusedItems.some(
 										(refusedItem) =>
@@ -2783,11 +2807,15 @@ export const get_job = internalQuery({
 											refusedItem.refusal.message === item.message,
 									),
 							),
-							...run.refusedItems.map((refusedItem) => ({
-								path: pathByNodeId.get(refusedItem.nodeId) ?? null,
-								message: refusedItem.refusal.message,
-								errorCode: get_refusal_error_code(refusedItem.refusal),
-							})),
+							...(await Promise.all(
+								run.refusedItems.map(async (item) => ({
+									path: pathByNodeId.get(item.nodeId) ?? null,
+									message: item.parentId
+										? (await files_archive_runs_db_parent_refusal(ctx, checker, item.parentId)).message
+										: item.refusal.message,
+									errorCode: get_refusal_error_code(item.refusal),
+								})),
+							)),
 						]),
 				...(leftNode && pathByNodeId.has(leftNode._id)
 					? [
@@ -2877,6 +2905,7 @@ async function db_get_plugin_restore_job(
 	let leftNode = null;
 	if (isFirstPage && activity.status !== "succeeded" && !activities_is_active(activity.status)) {
 		for (const root of run.restoreRoots) {
+			if (run.refusedItems.some((item) => item.nodeId === root.nodeId)) continue;
 			leftNode = await files_archive_runs_db_find_saved_restore_left_node(ctx, { run, root });
 			if (leftNode) break;
 		}
@@ -2927,12 +2956,25 @@ async function db_get_plugin_restore_job(
 		refused: [
 			// The items the request refused at the start come on the first page of its last job only.
 			...(isFirstPage && run.apiRequest
-				? await db_render_plugin_restore_refusals(ctx, {
+				? await db_render_restore_refusals(ctx, {
 						organizationId: run.organizationId,
 						workspaceId: run.workspaceId,
 						refused: run.apiRequest.refused,
 						checker,
+						pluginRetry: true,
 					})
+				: []),
+			...(isFirstPage
+				? await Promise.all(
+						run.refusedItems.map(async (item) => ({
+							nodeId: item.nodeId,
+							path: null,
+							message: item.parentId
+								? (await files_archive_runs_db_parent_refusal(ctx, checker, item.parentId)).message
+								: item.refusal.message,
+							errorCode: get_refusal_error_code(item.refusal),
+						})),
+					)
 				: []),
 			...(leftNode
 				? [

@@ -556,7 +556,7 @@ describe("saved file media validation clocks", () => {
 		await expect_clock({ f, before, changed: true });
 	});
 
-	test("advances the workspace clock when Unarchive restores below an archived parent", async () => {
+	test("advances the workspace clock when Unarchive restores after its parent", async () => {
 		const f = await fixture();
 		const parent = await folder({ f, path: "parent" });
 		const child = await folder({ f, path: "child", parentId: parent });
@@ -566,7 +566,7 @@ describe("saved file media validation clocks", () => {
 			expect(
 				await f.asUser.mutation(api.files_sharing.restrict_node, { membershipId: f.db.membershipId, nodeId }),
 			).toEqual({ _yay: null });
-		// Archive the child first, so its restore leaves the parent archived.
+		// Archive the child first, so it has a separate delete.
 		// The child has items, so its archive is a job.
 		for (const nodeId of [child, parent]) {
 			expect(
@@ -574,23 +574,29 @@ describe("saved file media validation clocks", () => {
 			).toEqual(nodeId === child ? { _yay: expect.objectContaining({ isDone: false }) } : { _yay: null });
 			await test_finish_archive_jobs(f.t);
 		}
+		const blocked = await snapshot(f);
+		const result = await f.asUser.mutation(api.files_nodes.unarchive_nodes, {
+			membershipId: f.db.membershipId,
+			nodeIds: [child],
+		});
+		expect(result._nay?.name).toBe("parent_in_trash");
+		await expect_clock({ f, before: blocked, changed: false });
+		await f.asUser.mutation(api.files_nodes.unarchive_nodes, { membershipId: f.db.membershipId, nodeIds: [parent] });
 		const before = await snapshot(f);
 		expect(
 			await f.asUser.mutation(api.files_nodes.unarchive_nodes, { membershipId: f.db.membershipId, nodeIds: [child] }),
 		).toEqual({ _yay: null });
-		expect((await f.t.run((ctx) => ctx.db.get("files_nodes", parent)))?.archiveOperationId).toBeTruthy();
-		// The child comes back at its Trash path in a new, open `/parent`.
 		const restoredChild = await f.t.run((ctx) => ctx.db.get("files_nodes", child));
 		expect(restoredChild).toMatchObject({
 			path: "/parent/child",
-			restrictedScopeNodeId: null,
+			restrictedScopeNodeId: parent,
 			archiveOperationId: null,
 		});
-		expect(restoredChild?.parentId).not.toBe(parent);
+		expect(restoredChild?.parentId).toBe(parent);
 		expect(await f.t.run((ctx) => ctx.db.get("files_nodes", nested))).toMatchObject({
 			parentId: child,
 			path: "/parent/child/nested",
-			restrictedScopeNodeId: null,
+			restrictedScopeNodeId: parent,
 			archiveOperationId: null,
 		});
 		expect(await f.t.run((ctx) => ctx.db.get("files_nodes", restricted))).toMatchObject({
@@ -953,7 +959,7 @@ describe("saved file media validation clocks", () => {
 			membershipId: member.membershipId,
 			nodeIds: [child],
 		});
-		expect(result._nay?.message).toContain("Can manage");
+		expect(result._nay?.name).toBe("parent_in_trash");
 		expect((await snapshot(f)).nodes).toEqual(before.nodes);
 		await expect_clock({ f, before, changed: false });
 	});

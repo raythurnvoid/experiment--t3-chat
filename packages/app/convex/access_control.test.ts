@@ -10129,7 +10129,7 @@ describe("file sharing", () => {
 		expect(outerNode?.archiveOperationId).not.toBeUndefined();
 	});
 
-	test("restoring a node whose restricted parent stayed archived opens it again", async () => {
+	test("restoring a node while its restricted parent is in Trash keeps it locked", async () => {
 		const t = test_convex();
 		const fixture = await access_control_test_seed_enforcement_fixture(t, {
 			name: "unarchive-orphan-org",
@@ -10149,26 +10149,15 @@ describe("file sharing", () => {
 
 		await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
 
-		// Only the child comes back. Its parent is still archived, so it lands at its Trash path in a new,
-		// open `/closed` folder. That is a move to a new parent and follows the same rule a move does: it
-		// takes the access of where it lands. Keeping the old pointer would leave it locked to a folder
-		// nobody can open the share dialog on.
 		const unarchived = await fixture.asOwner.mutation(api.files_nodes.unarchive_nodes, {
 			membershipId: fixture.ownerMembershipId,
 			nodeIds: [String(childId)],
 		});
-		expect(unarchived._nay).toBeUndefined();
-
-		const childNode = await t.run(async (ctx) => await ctx.db.get("files_nodes", childId));
-		expect(childNode?.parentId).not.toBe(folderId);
-		expect(childNode?.path.startsWith("/closed/")).toBe(true);
-		expect(childNode?.restrictedScopeNodeId).toBeNull();
-
-		const visible = await fixture.asMember.query(api.files_tree.get_file_node_for_membership, {
-			membershipId: fixture.memberMembershipId,
-			fileNodeId: String(childId),
-		});
-		expect(visible?._id).toBe(childId);
+		expect(unarchived._nay?.name).toBe("parent_in_trash");
+		const childNode = await t.run((ctx) => ctx.db.get("files_nodes", childId));
+		expect(childNode?.parentId).toBe(folderId);
+		expect(childNode?.restrictedScopeNodeId).toBe(folderId);
+		expect(childNode?.archiveOperationId).not.toBeNull();
 	});
 
 	test("mkdir does not tell somebody a restricted folder is already there", async () => {
@@ -10643,22 +10632,19 @@ describe("file sharing", () => {
 		expect(blocker._nay).toBeUndefined();
 		await access_control_test_reset_write_rate_limit(t, fixture.memberId);
 
-		// Restoring the child on its own lands it at the top of the tree, and that drops the restriction.
-		// Landing there is a write at the root, which this guest does not have, so the call has to be
-		// refused. Letting it through would hand the file to everybody who can read workspace content.
 		const unarchived = await fixture.asMember.mutation(api.files_nodes.unarchive_nodes, {
 			membershipId: fixture.memberMembershipId,
 			nodeIds: [String(childId)],
 		});
-		expect(unarchived._nay?.message).toBe("Permission denied");
-		expect(unarchived._nay?.data).toBeUndefined();
+		expect(unarchived._nay?.message).toBe('Restore the folder "/closed" first.');
+		expect(unarchived._nay?.data).toHaveProperty("folderId", folderId);
 
 		const childNode = await t.run(async (ctx) => await ctx.db.get("files_nodes", childId));
 		expect(childNode?.parentId).toBe(folderId);
 		expect(childNode?.restrictedScopeNodeId).toBe(folderId);
 	});
 
-	test("a node grant does not replace the destination write permission for Restore", async () => {
+	test("a node grant alone does not reveal the deleted parent", async () => {
 		const t = test_convex();
 		const fixture = await access_control_test_seed_enforcement_fixture(t, {
 			name: "guest-restore-org",
@@ -10713,7 +10699,8 @@ describe("file sharing", () => {
 			membershipId: fixture.memberMembershipId,
 			nodeIds: [String(closed._yay!.nodeId)],
 		});
-		expect(unarchived._nay?.message).toBe("Permission denied");
+		expect(unarchived._nay?.message).toBe("Restore its folder first.");
+		expect(unarchived._nay?.data).not.toHaveProperty("folderId");
 
 		const closedNode = await t.run(async (ctx) => await ctx.db.get("files_nodes", closed._yay!.nodeId));
 		expect(closedNode?.parentId).toBe(outer._yay!.nodeId);
@@ -10752,15 +10739,11 @@ describe("file sharing", () => {
 		}
 		await access_control_test_reset_write_rate_limit(t, fixture.memberId);
 
-		// Unlike the guest two tests above, this member keeps the workspace role, so the write at the root
-		// passes and only the leaving check can refuse. Restoring the child alone lands it at the root and
-		// drops the restriction, which hands a file the share list closed to everybody who can read the
-		// workspace. Move refuses the same move, so restoring has to refuse it too.
 		const unarchived = await fixture.asMember.mutation(api.files_nodes.unarchive_nodes, {
 			membershipId: fixture.memberMembershipId,
 			nodeIds: [String(childId)],
 		});
-		expect(unarchived._nay?.message).toBe("You need Can manage on the shared folder to move this out of it.");
+		expect(unarchived._nay?.message).toBe('Restore the folder "/closed" first.');
 
 		const childNode = await t.run(async (ctx) => await ctx.db.get("files_nodes", childId));
 		expect(childNode?.parentId).toBe(folderId);
@@ -10802,28 +10785,17 @@ describe("file sharing", () => {
 		});
 		expect(granted._nay).toBeUndefined();
 
-		// The restricted folder goes first, so a restore of it alone leaves the old `/outer` in Trash.
-		for (const nodeId of [closed._yay!.nodeId, outer._yay!.nodeId]) {
-			await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
-			const archived = await fixture.asOwner.mutation(api.files_nodes.archive_nodes, {
-				membershipId: fixture.ownerMembershipId,
-				nodeIds: [String(nodeId)],
-			});
-			expect(archived._nay).toBeUndefined();
-		}
-
-		// The Trash path `/outer/closed`, in a new live `/outer`, taken by a restricted folder this guest
-		// holds nothing on.
 		await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
-		const newOuter = await fixture.asOwner.mutation(api.files_nodes.create_folder_node, {
+		const archived = await fixture.asOwner.mutation(api.files_nodes.archive_nodes, {
 			membershipId: fixture.ownerMembershipId,
-			parentId: files_ROOT_ID,
-			path: "outer",
+			nodeIds: [closed._yay!.nodeId],
 		});
-		expect(newOuter._nay).toBeUndefined();
+		expect(archived._nay).toBeUndefined();
+
+		await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
 		const blocker = await fixture.asOwner.mutation(api.files_nodes.create_folder_node, {
 			membershipId: fixture.ownerMembershipId,
-			parentId: newOuter._yay!.nodeId,
+			parentId: outer._yay!.nodeId,
 			path: "closed",
 		});
 		expect(blocker._nay).toBeUndefined();

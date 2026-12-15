@@ -709,8 +709,6 @@ test("restoring an item from an extended folder points at the area where it land
 	expect((await share_with_account(f, parentId, serviceAccountId, "read"))._nay).toBeUndefined();
 	expect((await get_node(f, childId)).extendedScopeNodeId).toBe(parentId);
 
-	// Archive the child first, so it can come back alone. Its parent stays archived, so it lands at its
-	// Trash path in a new `/p` that is shared with nobody.
 	for (const nodeId of [childId, parentId]) {
 		await reset_rate_limits(f.t, [f.db.userId]);
 		const archived = await f.asOwner.mutation(api.files_nodes.archive_nodes, {
@@ -722,6 +720,8 @@ test("restoring an item from an extended folder points at the area where it land
 	}
 
 	await reset_rate_limits(f.t, [f.db.userId]);
+	await f.asOwner.mutation(api.files_nodes.unarchive_nodes, { membershipId: f.db.membershipId, nodeIds: [parentId] });
+	await reset_rate_limits(f.t, [f.db.userId]);
 	const restored = await f.asOwner.mutation(api.files_nodes.unarchive_nodes, {
 		membershipId: f.db.membershipId,
 		nodeIds: [String(childId)],
@@ -731,8 +731,8 @@ test("restoring an item from an extended folder points at the area where it land
 
 	const node = await get_node(f, childId);
 	expect(node).toMatchObject({ path: "/p/c" });
-	expect(node.parentId).not.toBe(parentId);
-	expect(node.extendedScopeNodeId).toBe(null);
+	expect(node.parentId).toBe(parentId);
+	expect(node.extendedScopeNodeId).toBe(parentId);
 });
 
 test.each([
@@ -1019,7 +1019,7 @@ test("a Trash item follows its folder when a Move takes the folder into a restri
 	expect(await can(f, member(f), fileId), "the member cannot open the folder now").toBe(false);
 });
 
-test("older Trash items follow a folder that a Restore lands in a restricted folder", async () => {
+test("older Trash items stay with their folder when a restricted folder takes its name", async () => {
 	const f = await fixture();
 	const oldParentId = await seed_folder(f, "/p");
 	const folderId = await seed_folder(f, "/p/d");
@@ -1048,7 +1048,6 @@ test("older Trash items follow a folder that a Restore lands in a restricted fol
 	await f.t.finishAllScheduledFunctions(vi.runAllTimers);
 	expect(await can(f, member(f), fileId)).toBe(true);
 
-	// The folder comes back at its Trash path, so it lands in the new restricted folder.
 	await reset_rate_limits(f.t, [f.db.userId]);
 	const restored = await f.asOwner.mutation(api.files_nodes.unarchive_nodes, {
 		membershipId: f.db.membershipId,
@@ -1058,11 +1057,11 @@ test("older Trash items follow a folder that a Restore lands in a restricted fol
 	await f.t.finishAllScheduledFunctions(vi.runAllTimers);
 
 	expect(await get_node(f, folderId)).toMatchObject({
-		parentId: newParentId,
+		parentId: oldParentId,
 		archiveOperationId: null,
-		restrictedScopeNodeId: newParentId,
+		restrictedScopeNodeId: null,
 	});
-	expect(await can(f, member(f), fileId), "the member cannot open the folder now").toBe(false);
+	expect(await can(f, member(f), fileId), "the member still has access").toBe(true);
 });
 
 test("Can edit lets an added person create inside the item, and Can view does not", async () => {

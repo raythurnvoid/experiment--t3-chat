@@ -282,30 +282,6 @@ function can_rename_item(args: {
 	}).canRelocateOrRename;
 }
 
-/**
- * Mirror Restore's item and loaded live-parent checks. The tree has no Trash parents.
- * The backend checks the landing when the parent is in Trash, missing, or renamed after delete.
- */
-function can_unarchive_item(args: {
-	item: Pick<files_VisibleTreeNode, "canWrite" | "writeBlockedReason" | "parentId">;
-	itemById: Map<string, FilesSidebarItem> | undefined;
-	canWriteItem: (item: FilesSidebarItem) => boolean;
-}) {
-	// Restore keeps the item's own flag. A read_only reason means its ACL already allowed writing.
-	if (!args.item.canWrite && args.item.writeBlockedReason !== "read_only") {
-		return false;
-	}
-
-	if (args.item.parentId === files_ROOT_ID) {
-		return true;
-	}
-	const parentItem = args.itemById?.get(args.item.parentId);
-	return (
-		!parentItem ||
-		(is_open_node(parentItem) && parentItem.writeBlockedReason !== "read_only" && args.canWriteItem(parentItem))
-	);
-}
-
 function get_clipboard_source_ids(nodes: files_VisibleTreeNode[]) {
 	// A selected folder already includes its selected descendants.
 	return nodes
@@ -5584,14 +5560,6 @@ export const FilesSidebar = memo(function FilesSidebar(props: FilesSidebar_Props
 		const parentItem = parentId === files_ROOT_ID ? files_SYNTHETIC_ROOT_FOLDER : treeItems?.itemById.get(parentId);
 		return parentItem ? getItemCapabilities(parentItem).canReceiveChildren : false;
 	});
-	const canUnarchiveItem = useFn((item: Parameters<typeof can_unarchive_item>[0]["item"]) =>
-		can_unarchive_item({
-			item,
-			itemById: treeItems?.itemById,
-			canWriteItem,
-		}),
-	);
-
 	const canExpandAll = ((/* iife */) => {
 		const topLevelItems = treeItems?.itemsIdsByParentId.get(files_ROOT_ID);
 
@@ -7171,6 +7139,13 @@ export const FilesSidebar = memo(function FilesSidebar(props: FilesSidebar_Props
 			.then((result) => {
 				if (result._nay) {
 					console.error("[FilesSidebar.handleUnarchive] Failed to unarchive file", { result, nodeId });
+					if (result._nay.name === "parent_in_trash" && result._nay.data?.folderId) {
+						const folderId = result._nay.data.folderId;
+						toast.error(result._nay.message, {
+							action: { label: "Restore folder", onClick: () => handleUnarchive(folderId) },
+						});
+						return;
+					}
 					if (result._nay.message === "Permission denied") {
 						toast.error("You don't have permission to edit files in this workspace.");
 						return;
@@ -7629,7 +7604,6 @@ export const FilesSidebar = memo(function FilesSidebar(props: FilesSidebar_Props
 					folderId={trashFolder}
 					onFolderChange={setTrashFolder}
 					selectedNodeId={selectedNodeId}
-					canRestoreItem={canUnarchiveItem}
 					onOpen={onPrimaryAction}
 					onRestore={handleUnarchive}
 					onDeleted={handleArchiveViewDeleted}
@@ -7951,87 +7925,6 @@ if (process.env.NODE_ENV === "test" && import.meta.vitest) {
 					canWriteRoot: true,
 				}),
 			).toBe(true);
-		});
-	});
-
-	describe("can_unarchive_item", () => {
-		test("ignores the archived item's flag but keeps the live parent's flag", () => {
-			const folder = test_node({ id: "folder", parentId: files_ROOT_ID, kind: "folder", name: "folder" });
-			const child = test_node({
-				id: "file",
-				parentId: "folder",
-				kind: "file",
-				name: "file.md",
-				archiveOperationId: "archive-operation",
-				canWrite: false,
-			});
-			const args = {
-				item: child,
-				canWriteItem: (item: FilesSidebarItem) => is_open_node(item) && item.canWrite,
-			};
-
-			expect(can_unarchive_item({ ...args, itemById: new Map([[folder._id, folder]]) })).toBe(true);
-			expect(
-				can_unarchive_item({
-					...args,
-					itemById: new Map([[folder._id, { ...folder, canWrite: false, writeBlockedReason: "read_only" }]]),
-				}),
-			).toBe(false);
-		});
-
-		test("allows an in-place restore with only node write permission", () => {
-			const activeFolder = test_node({ id: "folder", parentId: files_ROOT_ID, kind: "folder", name: "folder" });
-			const archivedChild = test_node({
-				id: "file",
-				parentId: "folder",
-				kind: "file",
-				name: "file.md",
-				archiveOperationId: "archive-operation",
-			});
-
-			expect(
-				can_unarchive_item({
-					item: archivedChild,
-					itemById: new Map([[activeFolder._id, activeFolder]]),
-					canWriteItem: () => true,
-				}),
-			).toBe(true);
-		});
-
-		test("allows Restore when the Trash item's parent is not loaded", () => {
-			const item = test_node({
-				id: "file",
-				parentId: "folder",
-				kind: "file",
-				name: "file.md",
-				archiveOperationId: "archive-operation",
-			});
-
-			expect(
-				can_unarchive_item({
-					item,
-					itemById: new Map(),
-					canWriteItem: () => true,
-				}),
-			).toBe(true);
-		});
-
-		test("refuses without write permission on the node itself", () => {
-			const archivedFile = test_node({
-				id: "file",
-				parentId: files_ROOT_ID,
-				kind: "file",
-				name: "file.md",
-				archiveOperationId: "archive-operation",
-			});
-
-			expect(
-				can_unarchive_item({
-					item: { ...archivedFile, canWrite: false, writeBlockedReason: "permission" },
-					itemById: new Map(),
-					canWriteItem: () => false,
-				}),
-			).toBe(false);
 		});
 	});
 

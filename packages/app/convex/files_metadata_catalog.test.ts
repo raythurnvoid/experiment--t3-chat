@@ -1561,7 +1561,7 @@ describe("catalog lifecycle", () => {
 		expect(await list_deltas(t)).toEqual([]);
 	});
 
-	test("restoring a file out of an archived folder moves its parent row", async () => {
+	test("restoring a file after its folder keeps its parent row", async () => {
 		const { t, db, asOwner, scope } = await seed();
 		const folder = await create_folder(t, scope, "/a");
 		const file = await create_folder(t, scope, "/a/f");
@@ -1582,6 +1582,8 @@ describe("catalog lifecycle", () => {
 		expect(await list_rows(t)).toEqual([]);
 
 		await reset_tree_write_limit(t, db.userId);
+		await asOwner.mutation(api.files_nodes.unarchive_nodes, { membershipId: db.membershipId, nodeIds: [folder] });
+		await reset_tree_write_limit(t, db.userId);
 		expect(
 			(
 				await asOwner.mutation(api.files_nodes.unarchive_nodes, {
@@ -1591,7 +1593,7 @@ describe("catalog lifecycle", () => {
 			)._nay,
 		).toBeUndefined();
 		const restored = await t.run(async (ctx) => await ctx.db.get("files_nodes", file));
-		expect(restored?.parentId).not.toBe(folder);
+		expect(restored?.parentId).toBe(folder);
 		await test_finish_saved_scope_jobs(t);
 		await test_compact_metadata_catalog(t);
 		expect((await list_rows(t)).filter((row) => row.family === "parent")).toEqual([

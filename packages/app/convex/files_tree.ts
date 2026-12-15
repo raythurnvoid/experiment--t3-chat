@@ -36,6 +36,7 @@ import app_convex_schema, {
 	files_index_directory_view_validator,
 	files_index_stream_validator,
 } from "./schema.ts";
+import { files_archive_runs_parent_in_trash_message } from "../server/files-archive-runs.ts";
 import { files_trash_entries_db_range } from "../server/files-trash-entries.ts";
 import { files_saved_placement_db_get_node } from "../server/files-saved-placement.ts";
 import { files_saved_stream_db_create, files_saved_stream_db_create_directory } from "../server/files-saved-stream.ts";
@@ -1794,7 +1795,13 @@ export const list_all_trash_entries = query({
 		membershipId: v.id("organizations_workspaces_users"),
 		paginationOpts: paginationOptsValidator,
 	},
-	returns: paginationResultValidator(v.object({ ...trash_open_row_fields, archivedPath: v.string() })),
+	returns: paginationResultValidator(
+		v.object({
+			...trash_open_row_fields,
+			archivedPath: v.string(),
+			restoreFolder: v.optional(v.object({ folderId: v.id("files_nodes"), message: v.string() })),
+		}),
+	),
 	handler: async (ctx, args) => {
 		const reader = await files_nodes_db_get_tree_reader(ctx, args);
 		if (!reader?.hasWorkspaceRead || !reader.isOwner) return { page: [], isDone: true, continueCursor: "" };
@@ -1804,14 +1811,25 @@ export const list_all_trash_entries = query({
 			folder: "all",
 			paginationOpts: args.paginationOpts,
 		});
-		return {
-			...result,
-			page: result.page.map((row) => {
-				const fields = trash_row(row);
-				if (fields.locked) throw should_never_happen("The owner cannot open a Trash item", { nodeId: row._id });
-				return { ...fields, archivedPath: row.path };
-			}),
-		};
+		const parents = new Map<Id<"files_nodes">, Doc<"files_nodes"> | null>();
+		const page = [];
+		for (const row of result.page) {
+			const fields = trash_row(row);
+			if (fields.locked) throw should_never_happen("The owner cannot open a Trash item", { nodeId: row._id });
+			const parentId = fields.parentId;
+			if (parentId !== files_ROOT_ID && !parents.has(parentId))
+				parents.set(parentId, await files_tree_db_get_readable_node(ctx, { reader, nodeId: parentId }));
+			const parent = parentId !== files_ROOT_ID && parents.get(parentId);
+			page.push({
+				...fields,
+				archivedPath: row.path,
+				...(parent &&
+					parent.archiveOperationId && {
+						restoreFolder: { folderId: parent._id, message: files_archive_runs_parent_in_trash_message(parent.path) },
+					}),
+			});
+		}
+		return { ...result, page };
 	},
 });
 

@@ -30,6 +30,8 @@ import { files_nodes_db_get_tree_reader_for_user } from "./files_tree_db.ts";
 import { files_trash_agent_db_get_folder, files_trash_agent_db_get_reader } from "./files_trash_agent.ts";
 import {
 	files_archive_runs_db_request_stop,
+	files_archive_runs_db_select_restore,
+	files_archive_runs_db_parent_refusal,
 	files_archive_runs_db_start,
 	files_archive_runs_db_start_purge,
 } from "./files_archive_runs.ts";
@@ -285,6 +287,13 @@ export const propose = internalMutation({
 			...(node && { fileNode: node }),
 		});
 		if (writable._nay) return writable;
+		if (args.request.kind === "restore" && node) {
+			const [refused] = (await files_archive_runs_db_select_restore(ctx, [node])).parentRefusals;
+			if (refused) {
+				const { name, message } = await files_archive_runs_db_parent_refusal(ctx, reader.checker, refused.parentId);
+				return Result({ _nay: { name, message } });
+			}
+		}
 
 		const now = Date.now();
 		const fields = {
@@ -751,7 +760,12 @@ async function db_start_request(
 	});
 	if (access._nay) return await db_finish_request(ctx, request, { status: "blocked", message: access._nay.message });
 	// A purge checks this limit when it starts.
-	if (request.kind === "restore") {
+	if (request.kind === "restore" && node) {
+		const [refused] = (await files_archive_runs_db_select_restore(ctx, [node])).parentRefusals;
+		if (refused) {
+			const { message } = await files_archive_runs_db_parent_refusal(ctx, reader.checker, refused.parentId);
+			return await db_finish_request(ctx, request, { status: "blocked", message });
+		}
 		const liveLimit = await files_subtree_ops_db_check_live_limit(ctx, {
 			organizationId: batch.organizationId,
 			workspaceId: batch.workspaceId,

@@ -152,6 +152,11 @@ describe("list_trash_entries", () => {
 			paginationOpts,
 		});
 		expect(denied.page, "member gets nothing").toEqual([]);
+		expect(await f.asOwner.mutation(api.files_nodes.unarchive_nodes, { membershipId, nodeIds: [x] })).toEqual({
+			_yay: null,
+		});
+		expect(await read_node(f, x)).toMatchObject({ parentId: may, path: "/B/may/x", archiveOperationId: null });
+		expect((await list(other)).page).toEqual([]);
 	});
 
 	test("reads 50 entries for 50 rows with or without unrelated deletes and live siblings", async () => {

@@ -52,17 +52,6 @@ async function rename_directly(f: Fixture, args: { path: string; name: string; i
 	});
 }
 
-/**
- * Give an archived top item a Trash path 7 characters longer than its folder has now, at
- * `/pppppppp`. Restore takes it back to that path, so every path inside gets 7 characters longer.
- */
-async function lengthen_trash_path(f: Fixture, nodeId: Id<"files_nodes">) {
-	await f.t.run(async (ctx) => {
-		const node = (await ctx.db.get("files_nodes", nodeId))!;
-		await ctx.db.patch("files_nodes", nodeId, { archivedPath: `/pppppppp/${node.name}` });
-	});
-}
-
 async function resolve(f: Fixture, runId: Id<"files_archive_runs">, choice: "keep_both" | "skip") {
 	const run = (await f.t.run((ctx) => ctx.db.get("files_archive_runs", runId)))!;
 	return await f.asOwner.mutation(api.files_archive_runs.resolve_conflicts, {
@@ -83,7 +72,7 @@ describe("unarchive_nodes path limit", () => {
 		const top = await find_node(f, `/p/${NAMES[0]}`);
 		const selectedChild = await find_node(f, `${chain}/${"f".repeat(252)}`);
 		await archive_to_end(f, top._id);
-		await lengthen_trash_path(f, top._id);
+		await rename_directly(f, { path: "/p", name: "pppppppp" });
 		const nodesBefore = (await read_state(f)).nodes;
 
 		expect(await restore(f, [top._id, selectedChild._id]), "overlapping selections keep the path check").toEqual({
@@ -104,7 +93,7 @@ describe("unarchive_nodes path limit", () => {
 		expect(await archive(f, [first])).toEqual({ _yay: null });
 		await archive_to_end(f, top._id);
 		await folder(f, "/first");
-		await lengthen_trash_path(f, top._id);
+		await rename_directly(f, { path: "/p", name: "pppppppp" });
 
 		const firstJob = (await restore(f, [first, top._id]))._yay!;
 		expect(await resolve(f, firstJob.runId, "skip")).toEqual({ _yay: null });
@@ -291,7 +280,7 @@ describe("unarchive_nodes path limit", () => {
 			"Archive within the limit stores no allowance",
 		).toBeUndefined();
 		await archive_to_end(f, top._id);
-		const newX = await folder(f, "/p/x");
+		await folder(f, "/p/x");
 		const job = (await restore(f, [top._id]))._yay!;
 		expect(await resolve(f, job.runId, "keep_both")).toEqual({ _yay: null });
 		expect((await run_to_end(f, job)).activity.status).toBe("succeeded");
@@ -300,14 +289,8 @@ describe("unarchive_nodes path limit", () => {
 		// The Restore of another delete never changes this child, so it does not reach 1,025 characters.
 		expect(kept.path, "the child keeps its delete-time path").toBe(`/p/x/${chain}`);
 
-		// The child comes back where it was deleted, inside the live `/p/x`, not inside `/p/x-2`.
-		expect(await restore(f, [deepestId])).toEqual({ _yay: null });
-		const restored = await read_node(f, deepestId);
-		expect(restored).toMatchObject({ archiveOperationId: null, path: `/p/x/${chain}` });
-		expect((await find_node(f, `/p/x/${NAMES[0]}`)).parentId, "the missing folders are new, in the live /p/x").toBe(
-			newX,
-		);
-		expect(restored.archivedPathLength, "an active restored child has no allowance").toBeUndefined();
+		expect((await restore(f, [deepestId]))._nay?.name).toBe("path_too_long");
+		expect((await read_node(f, deepestId)).archiveOperationId).toBe(kept.archiveOperationId);
 	});
 
 	test("a child archived by a Move replacement keeps its Trash path when its folder comes back at a longer path", async () => {
@@ -407,8 +390,7 @@ describe("unarchive_nodes path limit", () => {
 			archiveOperationId: archived.archiveOperationId,
 		});
 		expect(kept.archivedPathLength, "parent Restore preserves the child's missing allowance").toBeUndefined();
-		// The Move saved the child's Trash path, so it comes back there, within the normal limit.
-		expect(await restore(f, [childId])).toEqual({ _yay: null });
-		expect(await read_node(f, childId)).toMatchObject({ archiveOperationId: null, path: `/p/x/${chain}` });
+		expect((await restore(f, [childId]))._nay?.name).toBe("path_too_long");
+		expect((await read_node(f, childId)).archiveOperationId).toBe(archived.archiveOperationId);
 	});
 });

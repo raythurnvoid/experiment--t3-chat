@@ -683,7 +683,7 @@ describe("writers", () => {
 		expect(await shown(f, link.token)).toEqual([false]);
 	});
 
-	test("a restore to the same place keeps a public image public, and a restore to another area clears it", async () => {
+	test("a restore after the parent keeps public images in their original scopes", async () => {
 		const f = await fixture();
 		const archive = async (nodeIds: Id<"files_nodes">[]) => {
 			await reset_rate_limits(f.t, [f.db.userId]);
@@ -722,16 +722,16 @@ describe("writers", () => {
 
 		await archive([openId, teamImageId]);
 		expect(await shown(f, link.token)).toEqual([false, false]);
-		// Archive the folder too, so the team image alone lands at its Trash path in a new, open `/team`.
 		await archive([teamId]);
+		await restore([teamId]);
 
 		await restore([openId, teamImageId]);
 		expect(await read_node(f, openId)).toMatchObject({ archiveOperationId: null, isPublic: true });
 		const teamImage = await read_node(f, teamImageId);
-		expect(teamImage).toMatchObject({ archiveOperationId: null, path: "/team/a.png", restrictedScopeNodeId: null });
-		expect(teamImage?.parentId).not.toBe(teamId);
-		expect(teamImage?.isPublic).toBeUndefined();
-		expect(await shown(f, link.token)).toEqual([true, false]);
+		expect(teamImage).toMatchObject({ archiveOperationId: null, path: "/team/a.png", restrictedScopeNodeId: teamId });
+		expect(teamImage?.parentId).toBe(teamId);
+		expect(teamImage?.isPublic).toBe(true);
+		expect(await shown(f, link.token)).toEqual([true, true]);
 	});
 
 	test("a copy of a public image is not public", async () => {
