@@ -4865,18 +4865,6 @@ const app_convex_schema = defineSchema({
 			"sortName",
 			"name",
 		])
-		// The Trash area picker: the restricted folders one principal can open, by path.
-		.index("by_org_ws_principal_restricted_kind_archive_treePath", [
-			"organizationId",
-			"workspaceId",
-			"principalKey",
-			"moveView.cohortId",
-			"moveView.view",
-			"isRestrictedScopeRoot",
-			"kind",
-			"archiveOperationId",
-			"treePath",
-		])
 		.index("by_node", ["nodeId", "moveView.cohortId", "moveView.view"])
 		.index("by_grant", ["grantId", "moveView.cohortId", "moveView.view"]),
 
