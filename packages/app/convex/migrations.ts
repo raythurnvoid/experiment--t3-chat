@@ -1,5 +1,5 @@
 import { Migrations } from "@convex-dev/migrations";
-import { components, internal } from "./_generated/api.js";
+import { components } from "./_generated/api.js";
 import { internalMutation } from "./functions.ts";
 import app_convex_schema from "./schema.ts";
 
@@ -13,27 +13,3 @@ const app_migrations = new Migrations(components.migrations, {
  * Run from packages/app: `vp env exec pnpm exec convex run migrations:run_<migration_name>`.
  */
 export const run = app_migrations.runner();
-
-// Release 2 made the metadata catalog owner-only, so nothing reads the `area_*` families any more.
-// Delete their rows and the deltas that still wait for the compactor. Run both after the deploy that
-// stopped writing them, then remove these runners and the families from the schema.
-const AREA_FAMILIES = new Set(["area_key", "area_value", "check_area_key", "check_area_value"]);
-
-export const delete_area_catalog_rows = app_migrations.define({
-	table: "files_metadata_catalog",
-	migrateOne: async (ctx, row) => {
-		if (AREA_FAMILIES.has(row.family)) await ctx.db.delete("files_metadata_catalog", row._id);
-	},
-});
-
-export const delete_area_catalog_deltas = app_migrations.define({
-	table: "files_metadata_catalog_deltas",
-	migrateOne: async (ctx, delta) => {
-		if (AREA_FAMILIES.has(delta.family)) await ctx.db.delete("files_metadata_catalog_deltas", delta._id);
-	},
-});
-
-export const run_delete_area_catalog_rows = app_migrations.runner([
-	internal.migrations.delete_area_catalog_deltas,
-	internal.migrations.delete_area_catalog_rows,
-]);

@@ -317,11 +317,6 @@ export async function files_metadata_catalog_db_compact(
 	let firstDrift: Row | null = null;
 	for (const change of sums.values()) {
 		if (is_zero(change)) continue;
-		// Temporary (sharing release 2): drop old `area_*` and `check_area_*` changes. A delta queued
-		// before the deploy, or an old rebuild job that resumes after it, can still carry them. Every
-		// row write passes here, so no old area row comes back. Remove this together with the `area_*`
-		// schema entries and the `delete_area_catalog_rows` migration.
-		if (change.family.startsWith("area_") || change.family.startsWith("check_area_")) continue;
 		const row = await db_get_row(ctx, change);
 		let count = (row?.count ?? 0) + change.count;
 		let drift = count < 0;

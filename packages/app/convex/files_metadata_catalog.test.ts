@@ -433,44 +433,6 @@ describe("catalog hook and compactor", () => {
 		expect(await t.run(async (ctx) => await ctx.db.query("files_metadata_catalog_compactors").collect())).toEqual([]);
 	});
 
-	// Temporary (sharing release 2): remove with the `area_*` schema entries and the migration.
-	test("drops old area changes that were queued before the deploy", async () => {
-		const { t, scope } = await seed();
-		const base = {
-			organizationId: scope.organizationId,
-			workspaceId: scope.workspaceId,
-			fieldPathLower: "metadata.status",
-			fieldPath: "metadata.status",
-		};
-		await t.run(async (ctx) => {
-			await ctx.db.insert("files_metadata_catalog_deltas", {
-				...base,
-				family: "area_key",
-				parentId: "root",
-				count: 1,
-				kindCounts: { ...NO_KINDS, string: 1 },
-			});
-			await ctx.db.insert("files_metadata_catalog_deltas", {
-				...base,
-				family: "check_area_value",
-				parentId: "root",
-				stringValue: "open",
-				count: 1,
-			});
-			await ctx.db.insert("files_metadata_catalog_deltas", { ...base, family: "key", count: 1, kindCounts: NO_KINDS });
-			await ctx.db.insert("files_metadata_catalog_compactors", {
-				organizationId: scope.organizationId,
-				workspaceId: scope.workspaceId,
-				phase: "draining",
-			});
-		});
-		await test_compact_metadata_catalog(t);
-		expect(await list_rows(t)).toEqual([
-			{ family: "key", fieldPath: "metadata.status", count: 1, kindCounts: NO_KINDS },
-		]);
-		expect(await list_deltas(t)).toEqual([]);
-	});
-
 	test("drift clamps to zero and logs one line without values", async () => {
 		const { t, scope } = await seed();
 		const errors = vi.spyOn(console, "error").mockImplementation(() => {});

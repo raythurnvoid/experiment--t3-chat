@@ -726,24 +726,6 @@ leaf module `server/files-metadata-catalog.ts` holds the rules; its header is th
   move between `parent` and `parent_restricted`. It waits while Move or index publication owns those
   docs. Descendant scope work uses the same paged refresh when an item has many docs.
   The `key` and `value` rows do not change. A grant change writes nothing here.
-  The schema still lists the old `area_*` families. Nothing writes or reads them, and the compactor
-  drops any old `area_*` or `check_area_*` change it still finds (an old queued delta, or an old
-  rebuild job that resumes after the deploy).
-- **Rollout of the owner-only change (sharing release 2, temporary until the cleanup below).**
-  - Deploy order: the new backend refuses the `folderPath` argument that the old frontend still sends
-    to `list_search_fields`, `get_search_field` and `list_search_values`. So between the backend
-    deploy and the frontend publish, suggestions show their error row for everyone. Publish the new
-    frontend right after the backend. Release 1 needs the backend first (`reviewedParents`), so
-    deploy the backend, then publish at once.
-  - On each deployment, run `migrations:run_delete_area_catalog_rows` after the deploy. When every
-    rebuild job and the compactor have drained, check that `files_metadata_catalog` and
-    `files_metadata_catalog_deltas` hold no row whose `family` starts with `area_` or `check_area_`.
-    If one is left, run the migration again from the start.
-  - **Follow-up, open:** after it has run on both deployments (self-hosted: done 2026-12-13; cloud
-    `grand-finch-267`: not yet), remove the migration and its runner in `convex/migrations.ts`, the
-    four `area_*` literals and their schema comment, the compactor's `area_*` filter in
-    `server/files-metadata-catalog.ts` and its test ("drops old area changes..."), and this rollout
-    note.
 - **Move views.** A doc tagged with a Move cohort's `moveView` counts in the rows of that view, like share
   rows. Readers merge the normal rows with the visible view's rows, so a key never disappears or doubles
   while a Move stages, publishes, cleans up or aborts. Publication writes nothing here.

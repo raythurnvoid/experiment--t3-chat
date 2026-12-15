@@ -901,23 +901,16 @@ const files_metadata_catalog_row_fields = {
 	/**
 	 * The `check_*` families are shadow copies that only the audit writes and reads
 	 * (`check_metadata_catalog`); suggestion reads never read them.
-	 *
-	 * Nothing writes or reads the `area_*` families any more. Remove them, and `check_area_*`, after
-	 * the `delete_area_catalog_rows` migration has run on both deployments.
 	 */
 	family: v.union(
 		v.literal("key"),
 		v.literal("value"),
 		v.literal("parent"),
 		v.literal("parent_restricted"),
-		v.literal("area_key"),
-		v.literal("area_value"),
 		v.literal("check_key"),
 		v.literal("check_value"),
 		v.literal("check_parent"),
 		v.literal("check_parent_restricted"),
-		v.literal("check_area_key"),
-		v.literal("check_area_value"),
 	),
 	/**
 	 * Families `parent` and `parent_restricted`: the folder whose children have the key. `parent`
