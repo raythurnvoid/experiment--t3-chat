@@ -3835,14 +3835,13 @@ export const purge_nodes = mutation({
 });
 
 /**
- * Delete permanently every Trash entry of one area of the Trash view that was archived before now.
- * `area` is null for the open part of the workspace, or a restricted folder. It needs Can manage on
- * the area. The job keeps the items inside that the person may not delete.
+ * Empty one live folder's Trash. The workspace root uses null.
+ * The job keeps items the caller cannot delete.
  */
 export const empty_archive = mutation({
 	args: {
 		membershipId: v.id("organizations_workspaces_users"),
-		area: v.union(v.null(), v.id("files_nodes")),
+		folderId: v.union(v.null(), v.id("files_nodes")),
 	},
 	returns: v_result({
 		_yay: v.object({
@@ -3877,21 +3876,20 @@ export const empty_archive = mutation({
 			return Result({ _nay: { message: "Unauthorized" } });
 		}
 
-		// The area is an active restricted folder the person can open, like in the Archive view.
-		const areaNode = args.area && (await ctx.db.get("files_nodes", args.area));
-		if (args.area !== null) {
+		const folder = args.folderId && (await ctx.db.get("files_nodes", args.folderId));
+		if (args.folderId !== null) {
 			const readable =
-				areaNode &&
-				areaNode.organizationId === membership.organizationId &&
-				areaNode.workspaceId === membership.workspaceId &&
-				areaNode.archiveOperationId === null &&
-				areaNode.restrictedScopeNodeId === args.area &&
+				folder &&
+				folder.organizationId === membership.organizationId &&
+				folder.workspaceId === membership.workspaceId &&
+				folder.archiveOperationId === null &&
+				folder.kind === "folder" &&
 				(
 					await access_control_db_authorize_membership(ctx, {
 						userAuth,
 						membership,
 						permission: "content.read",
-						fileNode: areaNode,
+						fileNode: folder,
 					})
 				)._yay;
 			if (!readable) {
@@ -3902,7 +3900,7 @@ export const empty_archive = mutation({
 			userAuth,
 			membership,
 			permission: "content.permissions.manage",
-			...(areaNode && { fileNode: areaNode }),
+			...(folder && { fileNode: folder }),
 		});
 		if (manageable._nay) {
 			return Result({ _nay: { message: "Permission denied" } });
@@ -3941,7 +3939,7 @@ export const empty_archive = mutation({
 			userAuth,
 			membership,
 			nodes: [],
-			emptyArchive: { area: args.area, cutoff: files_archive_operation_id_cutoff(Date.now()) },
+			emptyArchive: { parentId: args.folderId ?? files_ROOT_ID, cutoff: files_archive_operation_id_cutoff(Date.now()) },
 		});
 	},
 });

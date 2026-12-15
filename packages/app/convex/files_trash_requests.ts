@@ -11,13 +11,14 @@ import { internalMutation, mutation } from "./functions.ts";
 import app_convex_schema, { ai_chat_workspaces_source_validator } from "./schema.ts";
 import { convex_error, v_result } from "../server/convex-utils.ts";
 import { crypto_sha256_hex } from "../server/crypto-utils.ts";
-import { files_DRAFT_IDLE_EXPIRY_MS } from "../server/files.ts";
+import { files_DRAFT_IDLE_EXPIRY_MS, files_ROOT_ID } from "../server/files.ts";
 import { files_saved_placement_db_get_node } from "../server/files-saved-placement.ts";
 import {
 	files_archive_runs_REQUEST_MAX_CHECK_NODES,
 	files_archive_runs_REQUEST_MAX_NODES,
 } from "../server/files-archive-runs.ts";
 import { files_archive_operation_id_cutoff } from "../shared/files.ts";
+import { should_never_happen } from "../shared/shared-utils.ts";
 import { organizations_db_get_membership } from "./organizations_memberships_db.ts";
 import {
 	organizations_membership_lifetimes_db_ensure,
@@ -26,7 +27,7 @@ import {
 import { access_control_db_authorize_membership } from "./access_control.ts";
 import { activities_db_get_by_source_id, activities_is_active } from "./activities_db.ts";
 import { files_nodes_db_get_tree_reader_for_user } from "./files_tree_db.ts";
-import { files_trash_agent_db_check_area, files_trash_agent_db_get_reader } from "./files_trash_agent.ts";
+import { files_trash_agent_db_get_folder, files_trash_agent_db_get_reader } from "./files_trash_agent.ts";
 import {
 	files_archive_runs_db_request_stop,
 	files_archive_runs_db_start,
@@ -143,13 +144,18 @@ async function db_get_view(
 		userAuth: { id: membership.userId },
 		membershipId: membership._id,
 	});
-	const nodeId = request.source.kind === "node" ? request.source.nodeId : request.source.area;
+	const nodeId =
+		request.source.kind === "node"
+			? request.source.nodeId
+			: request.source.kind === "folder"
+				? request.source.folderId
+				: undefined;
 	const node = nodeId ? await files_saved_placement_db_get_node(ctx.db, nodeId) : null;
 	const inWorkspace = node?.organizationId === membership.organizationId && node.workspaceId === membership.workspaceId;
 	const readable =
 		!!reader?.hasWorkspaceRead &&
 		(nodeId === null || (!!node && inWorkspace && (await reader.checker.can(node, "content.read"))));
-	const locked = !reader?.hasWorkspaceRead || (!!node && !readable);
+	const locked = !reader?.hasWorkspaceRead || nodeId === undefined || (!!node && !readable);
 	const batch = request.batchId ? await ctx.db.get("files_trash_request_batches", request.batchId) : null;
 	const lifetime = await organizations_membership_lifetimes_db_get(ctx, membership);
 	let canAccept =
@@ -172,7 +178,7 @@ async function db_get_view(
 		requestId: request._id,
 		kind: request.kind,
 		status: request.status,
-		path: readable ? request.originalPath : null,
+		path: readable ? (request.source.kind === "folder" ? (node?.path ?? "/") : request.originalPath) : null,
 		locked,
 		outcome:
 			locked && request.outcome
@@ -237,7 +243,7 @@ export const propose = internalMutation({
 				nodeId: v.string(),
 				archiveOperationId: v.string(),
 			}),
-			v.object({ kind: v.literal("empty"), area: v.union(v.id("files_nodes"), v.null()) }),
+			v.object({ kind: v.literal("empty"), folderId: v.union(v.id("files_nodes"), v.null()) }),
 		),
 	},
 	returns: v_result({
@@ -255,10 +261,10 @@ export const propose = internalMutation({
 		let path: string;
 		let node: Doc<"files_nodes"> | null;
 		if (args.request.kind === "empty") {
-			const checked = await files_trash_agent_db_check_area(ctx, { reader, area: args.request.area });
+			const checked = await files_trash_agent_db_get_folder(ctx, reader, args.request.folderId);
 			if (checked._nay) return checked;
-			node = args.request.area ? await files_saved_placement_db_get_node(ctx.db, args.request.area) : null;
-			source = { kind: "area", area: args.request.area };
+			node = checked._yay;
+			source = { kind: "folder", folderId: args.request.folderId };
 			path = node?.path ?? "/";
 		} else {
 			const nodeId = ctx.db.normalizeId("files_nodes", args.request.nodeId);
@@ -715,9 +721,11 @@ async function db_start_request(
 				message: "The item is live or belongs to a newer delete. No files were changed.",
 			});
 	} else {
-		const area = await files_trash_agent_db_check_area(ctx, { reader, area: request.source.area });
-		if (area._nay) return await db_finish_request(ctx, request, { status: "blocked", message: area._nay.message });
-		node = request.source.area ? await files_saved_placement_db_get_node(ctx.db, request.source.area) : null;
+		if (request.source.kind !== "folder")
+			throw should_never_happen("Missing folder for Empty Trash", { requestId: request._id });
+		const folder = await files_trash_agent_db_get_folder(ctx, reader, request.source.folderId);
+		if (folder._nay) return await db_finish_request(ctx, request, { status: "blocked", message: folder._nay.message });
+		node = folder._yay;
 		const busy = await ctx.db
 			.query("files_archive_runs")
 			.withIndex("by_org_ws_active_emptyArchive_cutoff", (q) =>
@@ -791,8 +799,11 @@ async function db_start_request(
 			trashRequestId: request._id,
 			nodes: request.source.kind === "node" && node ? [node] : [],
 			emptyArchive:
-				request.source.kind === "area"
-					? { area: request.source.area, cutoff: files_archive_operation_id_cutoff(batch.approvedAt!) }
+				request.source.kind === "folder"
+					? {
+							parentId: request.source.folderId ?? files_ROOT_ID,
+							cutoff: files_archive_operation_id_cutoff(batch.approvedAt!),
+						}
 					: null,
 		});
 		runId = started._yay?.runId ?? null;

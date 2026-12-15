@@ -307,6 +307,7 @@ export const FilesSidebarArchive = memo(function FilesSidebarArchive(props: File
 	const { membershipId } = AppTenantProvider.useContext();
 	const rootRef = useRef<HTMLElement | null>(null);
 	const backButtonRef = useRef<HTMLButtonElement | null>(null);
+	const emptyButtonRef = useRef<HTMLButtonElement | null>(null);
 	const purgeReturnFocusRef = useRef<HTMLElement | null>(null);
 	/**
 	 * Set when a delete was sent. The effect that runs after the dialog closes focuses it and clears it.
@@ -367,6 +368,11 @@ export const FilesSidebarArchive = memo(function FilesSidebarArchive(props: File
 		purgeReturnFocusRef.current = returnFocusElement;
 		const path = "archivedPath" in row ? row.archivedPath : `${folder?.path ?? ""}/${row.name}`;
 		setPurgeRequest({ kind: "items", nodes: [{ _id: row._id, name: row.name, path, kind: row.kind }] });
+	});
+
+	const handleEmptyArchiveClick = useFn(() => {
+		purgeReturnFocusRef.current = emptyButtonRef.current;
+		setPurgeRequest({ kind: "empty_archive", folderId, folderPath: folder?.path ?? "/" });
 	});
 
 	const handlePurgeClose = useFn(() => {
@@ -491,6 +497,17 @@ export const FilesSidebarArchive = memo(function FilesSidebarArchive(props: File
 							{up && (
 								<MyButton variant="outline" onClick={() => onFolderChange(up === files_ROOT_ID ? null : up)}>
 									Up
+								</MyButton>
+							)}
+							{header?.status === "ok" && (
+								<MyButton
+									ref={emptyButtonRef}
+									type="button"
+									variant="outline_destructive"
+									disabled={!canManageFolder || (entryStatus === "done" && entryRows.length === 0)}
+									onClick={handleEmptyArchiveClick}
+								>
+									Empty Trash…
 								</MyButton>
 							)}
 							{header?.isOwner && (

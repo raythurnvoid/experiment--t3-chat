@@ -468,7 +468,41 @@ describe("files_nodes.purge_nodes", () => {
 		expect(await f.t.run((ctx) => ctx.db.get("files_nodes", fileId))).toBeNull();
 	});
 
-	test("Empty Trash deletes only what was archived before it started, in its own area", async () => {
+	test("Empty of one keeps the other and refuses a member without Can manage", async () => {
+		const f = await fixture();
+		const left = await folder(f, "/left");
+		const right = await folder(f, "/right");
+		const first = await folder(f, "/left/first");
+		const second = await folder(f, "/right/second");
+		const root = await folder(f, "/root");
+		expect(await archive(f, [first, second, root])).toEqual({ _yay: null });
+		vi.setSystemTime(Date.now() + 1000);
+
+		const member = await add_member(f);
+		expect(
+			await member.asUser.mutation(api.files_nodes.empty_archive, {
+				membershipId: member.membershipId,
+				folderId: left,
+			}),
+		).toMatchObject({ _nay: { message: "Permission denied" } });
+		const empty = (folderId: Id<"files_nodes"> | null) =>
+			f.asOwner.mutation(api.files_nodes.empty_archive, { membershipId: f.db.membershipId, folderId });
+		expect(await empty(first)).toMatchObject({ _nay: { message: "Not found" } });
+		const result = await empty(left);
+		if (result._nay) throw new Error(result._nay.message);
+		if (result._yay.runId) await step_to_end(f, await purge_job(f, result._yay.runId));
+		expect(await read_node(f, first)).toBeNull();
+		expect(await read_node(f, second), "Empty of one keeps the other").toMatchObject({ parentId: right });
+		expect(await read_node(f, root)).not.toBeNull();
+
+		const rootResult = await empty(null);
+		if (rootResult._nay) throw new Error(rootResult._nay.message);
+		if (rootResult._yay.runId) await step_to_end(f, await purge_job(f, rootResult._yay.runId));
+		expect(await read_node(f, root)).toBeNull();
+		expect(await read_node(f, second)).not.toBeNull();
+	});
+
+	test("Empty Trash skips a late entry on the second page and keeps a running archive", async () => {
 		const f = await fixture();
 		const insert_archived = (fields: { name: string; archiveOperationId: string }) =>
 			test_run_with_flush(f.t, async (ctx) => {
@@ -497,7 +531,7 @@ describe("files_nodes.purge_nodes", () => {
 				archiveOperationId: files_archive_operation_id_new(Date.now() - 10_000 - index),
 			});
 		}
-		// A restricted folder is another area, so its archive stays.
+		// A restricted folder has its own Trash.
 		await test_run_with_flush(f.t, async (ctx) => {
 			const restrictedId = await ctx.db.insert("files_nodes", {
 				...test_mocks.files.base(),
@@ -543,20 +577,31 @@ describe("files_nodes.purge_nodes", () => {
 
 		const emptied = await f.asOwner.mutation(api.files_nodes.empty_archive, {
 			membershipId: f.db.membershipId,
-			area: null,
+			folderId: null,
 		});
 		if (emptied._nay) throw new Error(emptied._nay.message);
 		expect(
-			await f.asOwner.mutation(api.files_nodes.empty_archive, { membershipId: f.db.membershipId, area: null }),
+			await f.asOwner.mutation(api.files_nodes.empty_archive, { membershipId: f.db.membershipId, folderId: null }),
 			"one Empty Trash at a time",
 		).toMatchObject({ _nay: { name: "busy" } });
+		const firstPage = await f.t.run((ctx) => ctx.db.get("files_archive_runs", emptied._yay.runId!));
+		expect(firstPage?.emptyArchive?.cursor).toBeTruthy();
+		expect(firstPage?.emptyArchive?.cursor).not.toBe("done");
+		// A stopped Restore can add an entry with an older delete id after the first page.
+		vi.setSystemTime(Date.now() + 1000);
+		await insert_archived({ name: "late.md", archiveOperationId: files_archive_operation_id_new(Date.now() - 30_000) });
 		// The archive job ends after Empty Trash started, so its items still stay.
 		await run_to_end(f, stamping._yay!);
 		const ended = await step_to_end(f, await purge_job(f, emptied._yay.runId));
 
 		expect(ended.status).toBe("succeeded");
 		const paths = await list_workspace_paths(f);
-		expect(paths.filter((path) => !path.startsWith("/stamping"))).toEqual(["/private", "/private/inner.md"]);
+		expect(paths, "late entry is kept").toContain("/late.md");
+		expect(paths.filter((path) => !path.startsWith("/stamping"))).toEqual([
+			"/late.md",
+			"/private",
+			"/private/inner.md",
+		]);
 		expect(paths, "the archive that was still running keeps its items").toContain("/stamping");
 		const run = await f.t.run((ctx) => ctx.db.get("files_archive_runs", emptied._yay.runId!));
 		expect(run?.emptyArchive).toMatchObject({ foundCount: 55, deletedCount: 55, keptCount: 0 });

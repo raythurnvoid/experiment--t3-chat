@@ -1268,7 +1268,7 @@ async function db_check_purge_node(
 }
 
 /**
- * Empty Trash: queue the next page of Trash entries of the area as named items, so the walk deletes
+ * Empty Trash: queue the next page of one folder's Trash entries as named items, so the walk deletes
  * them like a Delete permanently of the same items. Returns null when the walk can go on, or the
  * step's outcome.
  *
@@ -1290,20 +1290,22 @@ async function db_queue_empty_archive_page(ctx: MutationCtx, args: StepArgs): Pr
 	// millisecond as the cutoff still sorts in. The check below skips it.
 	const result = await ctx.db
 		.query("files_trash_entries")
-		.withIndex("by_org_ws_area_order_path", (q) =>
+		.withIndex("by_org_ws_parent_order_path", (q) =>
 			q
 				.eq("organizationId", args.run.organizationId)
 				.eq("workspaceId", args.run.workspaceId)
-				.eq("area", emptyArchive.area)
+				.eq("parentId", emptyArchive.parentId!)
 				.gt("order", files_trash_entries_order(emptyArchive.cutoff)),
 		)
 		.paginate({ cursor: emptyArchive.cursor || null, numItems: PAGE_SIZE });
-	// The overlay flush deletes an entry with its node, so every entry has its node.
-	const page = await Promise.all(result.page.map(async (entry) => (await ctx.db.get("files_nodes", entry.nodeId))!));
-	args.budget.checkNodes -= page.length + 1;
+	args.budget.checkNodes -= result.page.length + 1;
 	emptyArchive.cursor = result.isDone ? "done" : result.continueCursor;
 
 	const startedAt = Number(emptyArchive.cutoff.slice(1));
+	// Restore can add an entry late under an older delete id. Filtering the page here is safe
+	// because Empty runs in the background. No user waits for a full page.
+	const entries = result.page.filter((entry) => entry._creationTime <= startedAt);
+	const page = await Promise.all(entries.map(async (entry) => (await ctx.db.get("files_nodes", entry.nodeId))!));
 	const tops = [];
 	for (const node of page) {
 		const operationId = node.archiveOperationId!;
@@ -3857,7 +3859,7 @@ export async function files_archive_runs_db_start(
  * person can manage it. The job checks every node inside again and keeps what it may not delete.
  *
  * Empty Trash passes no nodes and `emptyArchive` instead. The job then finds the Trash entries itself,
- * one page at a time. The caller checked that the person can manage the area.
+ * one page at a time. The caller checked that the person can manage the folder.
  *
  * Returns `runId` null when the work finished inside this request with nothing kept. The counts are
  * of Trash entries only.
@@ -3868,7 +3870,7 @@ export async function files_archive_runs_db_start_purge(
 		userAuth: { id: Id<"users"> };
 		membership: Doc<"organizations_workspaces_users">;
 		nodes: Doc<"files_nodes">[];
-		emptyArchive: { area: Id<"files_nodes"> | null; cutoff: string } | null;
+		emptyArchive: { parentId: Doc<"files_nodes">["parentId"]; cutoff: string } | null;
 		/**
 		 * Missing for work that is not owned by an approved Trash request.
 		 */

@@ -6920,6 +6920,8 @@ const app_convex_schema = defineSchema({
 		kind: v.union(v.literal("restore"), v.literal("purge"), v.literal("empty")),
 		source: v.union(
 			v.object({ kind: v.literal("node"), nodeId: v.id("files_nodes"), archiveOperationId: v.string() }),
+			v.object({ kind: v.literal("folder"), folderId: v.union(v.id("files_nodes"), v.null()) }),
+			// Only finished requests can still have this shape until the history migration.
 			v.object({ kind: v.literal("area"), area: v.union(v.id("files_nodes"), v.null()) }),
 		),
 		originalPath: v.string(),
@@ -7174,15 +7176,16 @@ const app_convex_schema = defineSchema({
 		 */
 		longPathOperationId: v.optional(v.string()),
 		/**
-		 * Set only on an Empty Trash job: a purge of every Trash entry of one area that was archived before
-		 * the job started. `area` is null for the open part of the workspace. `cutoff` is
-		 * `files_archive_operation_id_cutoff` of the start time; only operation ids below it are deleted.
+		 * Empty Trash covers the entries of one folder before the click or agent approval.
+		 * Only operation ids below `cutoff` count. An entry created later stays in Trash.
 		 * `cursor` is a native entry-index cursor: empty before the first page, `done` after the last.
 		 * The counts are of entries: found so far, deleted, and kept.
 		 */
 		emptyArchive: v.optional(
 			v.object({
-				area: v.union(v.null(), v.id("files_nodes")),
+				// Old finished jobs keep area until the history migration.
+				area: v.optional(v.union(v.null(), v.id("files_nodes"))),
+				parentId: v.optional(v.union(v.id("files_nodes"), v.literal("root"))),
 				cutoff: v.string(),
 				cursor: v.string(),
 				foundCount: v.number(),

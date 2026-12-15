@@ -406,8 +406,9 @@ describe("bash_run_command", () => {
 			const purge = await runner.run({ command: `trash purge --id ${nodeId}:${node.archiveOperationId}` });
 			expect(purge.metadata.exitCode, purge.stderr).toBe(0);
 			expect(purge.stdout).toContain("purge request created:");
-			const empty = await runner.run({ command: "trash empty" });
+			const empty = await runner.run({ command: "trash empty docs" });
 			expect(empty.metadata.exitCode, empty.stderr).toBe(0);
+			expect(empty.stdout).toContain(`${test_db_files_mount}/docs`);
 			expect(empty.stdout).toContain("when accepted");
 			expect(await read_node(runner, nodeId)).toEqual(node);
 			const pending = await runner.run({ command: `trash purge --id ${nodeId}:pending` });

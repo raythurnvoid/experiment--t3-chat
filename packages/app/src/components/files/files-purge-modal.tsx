@@ -29,18 +29,14 @@ type FilesPurgeModal_ClassNames =
 	| "FilesPurgeModal-error";
 
 /**
- * What to delete forever: archived items the person picked, or every item archived in one area of
- * the Archive view before now (Empty Trash).
+ * Delete the selected items or empty one folder's Trash.
  */
 export type FilesPurgeModal_Request =
 	| { kind: "items"; nodes: FilesArchiveModal_Node[] }
 	| {
 			kind: "empty_archive";
-			/**
-			 * The open part of the workspace (null) or one restricted folder.
-			 */
-			area: app_convex_Id<"files_nodes"> | null;
-			areaLabel: string;
+			folderId: app_convex_Id<"files_nodes"> | null;
+			folderPath: string;
 	  };
 
 export type FilesPurgeModal_Props = {
@@ -79,7 +75,7 @@ export const FilesPurgeModal = memo(function FilesPurgeModal(props: FilesPurgeMo
 	const hasList = nodes.length > 0;
 	const description =
 		request?.kind === "empty_archive"
-			? `Everything in the Trash of ${request.areaLabel} is deleted forever. You can't undo this.`
+			? `Permanently delete items in the Trash of “${request.folderPath}”? You can't undo this.`
 			: "You can't undo this.";
 
 	const handleClose = useFn(() => {
@@ -108,7 +104,7 @@ export const FilesPurgeModal = memo(function FilesPurgeModal(props: FilesPurgeMo
 				? `“${request.nodes[0]!.name}”`
 				: `${request.nodes.length} items`;
 		(isEmptyArchive
-			? app_convex.mutation(app_convex_api.files_nodes.empty_archive, { membershipId, area: request.area })
+			? app_convex.mutation(app_convex_api.files_nodes.empty_archive, { membershipId, folderId: request.folderId })
 			: app_convex.mutation(app_convex_api.files_nodes.purge_nodes, {
 					membershipId,
 					nodeIds: request.nodes.map((node) => node._id),

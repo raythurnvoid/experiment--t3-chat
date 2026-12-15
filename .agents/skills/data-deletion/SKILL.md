@@ -99,9 +99,10 @@ Load each companion skill that owns the affected boundary:
 # Delete Permanently (Items in Trash)
 
 A person deletes trashed items for good from the Files UI (`files_nodes.purge_nodes` for named
-items, `files_nodes.empty_archive` for one area of the Trash view). The UI is in
-`../files-explorer-tree/SKILL.md` ("Trash view and Delete permanently"). No agent tool, public
-API or plugin door can do it yet.
+items, `files_nodes.empty_archive` for one folder). The UI is in
+`../files-explorer-tree/SKILL.md` ("Trash view and Delete permanently"). The agent can ask for either action in
+[Files Pending](../files-agent-pending-updates/SKILL.md#trash-requests). A person must approve it.
+There is no public API or plugin door for permanent deletion.
 
 - Only trashed items. The caller needs `content.permissions.manage` on the workspace for the open
   part, or on the restricted folder. The request refuses the whole list when one named item is
@@ -133,14 +134,20 @@ API or plugin door can do it yet.
   dialog lists the kept names under "Not deleted (N)".
 - Deleting a stored asset takes its `storedFileBytes` off the workspace `stored_file_bytes` counter.
   Assets settled before that field existed give nothing back. Credits are never refunded.
-- Empty Trash deletes every Trash entry of the area trashed strictly before the request's millisecond
-  (`emptyArchive.cutoff`, a `t<ms>` prefix of the operation id). It skips ids with no time, except
-  plain old UUIDs, and skips items whose Trash job was still running or ended after the start. It
-  reads the Trash entries index from the cutoff on, with native pages, and keeps only counts
-  (`foundCount`, `deletedCount`, `keptCount`), never a list. Its cursor is empty before the first
-  page and `done` after the last.
+- Empty Trash needs Can manage on one live folder or on the workspace for the root.
+  It reads only direct Trash entries by saved parent id. Another folder at the same path
+  has a different Trash. The job still checks every item it walks.
+- The cutoff is the time of the request or the agent request's approval. The worker pages
+  `by_org_ws_parent_order_path` by parent and `order > files_trash_entries_order(cutoff)`.
+  Keep deletes from the same millisecond or later and archives that were still running at the cutoff.
+  Also keep entries created after the cutoff, even under an older delete id. A stopped Restore can
+  write one late. This background job can check creation time after reading each page.
+  It saves only counts and the native index cursor, empty before the first page and `done` at the end.
   Only one Empty Trash runs per workspace. It refuses while a Move view is selected. Its worker
   waits for Move cleanup before advancing its cursor.
+- Before switching from areas to folders, clear every active batch with `hasEmpty`, including uploads.
+  Clear every unfinished Empty request and active Empty job. Check that all three counts are zero.
+  Old area approvals and cursors cannot select a folder.
 - Workspace deletion force-finishes a running purge job. A member's account drain skips it; the job
   ends by itself on the lost membership.
 

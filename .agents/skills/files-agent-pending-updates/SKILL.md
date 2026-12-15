@@ -152,7 +152,10 @@ transaction. It waits for that review's Activity to finish, then runs Restore, P
 and Empty in that order, by request creation within each group. A draft save or Restore
 that does not fully succeed blocks later destructive requests in that batch. Other
 restores can still finish. A queued Restore that finds nothing left is a no-op, not
-successful recovery. Empty freezes its cutoff at approval, not job start.
+successful recovery. Empty pins one live folder by id. Null means the workspace root.
+Pending shows the current folder path. The job checks the folder and Can manage again.
+Only direct deletes already in that folder's Trash at approval count. Entries added
+later stay there, even when their delete started before approval.
 
 `convex/files_trash_requests.ts` owns intake, fresh permissions, execution, summaries,
 cancel, recovery and cleanup. Jobs reuse `files_archive_runs`; a request's optional

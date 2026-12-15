@@ -189,7 +189,7 @@ describe("Trash requests", () => {
 		const other = await deleted_folder(f, "/other");
 		const restoreId = await propose(f, { kind: "restore", ...item });
 		const otherId = await propose(f, { kind: "restore", ...other });
-		const emptyId = await propose(f, { kind: "empty", area: null });
+		const emptyId = await propose(f, { kind: "empty", folderId: null });
 		const replacement = await folder(f, "/docs");
 		vi.setSystemTime(Date.now() + 1000);
 		await finish(f, await approve(f, [emptyId, restoreId, otherId]));
@@ -210,7 +210,7 @@ describe("Trash requests", () => {
 			nodeId: tree.topId,
 			archiveOperationId: (await read_node(f, tree.topId)).archiveOperationId!,
 		});
-		const emptyId = await propose(f, { kind: "empty", area: null });
+		const emptyId = await propose(f, { kind: "empty", folderId: null });
 		const purged = await f.asOwner.mutation(api.files_nodes.purge_nodes, {
 			membershipId: f.db.membershipId,
 			nodeIds: [tree.topId],
@@ -250,16 +250,21 @@ describe("Trash requests", () => {
 
 	test("Empty freezes its cutoff at approval and excludes later deletes", async () => {
 		const f = await fixture();
-		const old = await deleted_folder(f, "/old");
-		const requestId = await propose(f, { kind: "empty", area: null });
+		const folderId = await folder(f, "/work");
+		const old = await deleted_folder(f, "/work/old");
+		const outside = await deleted_folder(f, "/outside");
+		const requestId = await propose(f, { kind: "empty", folderId });
+		expect(await view(f, requestId)).toMatchObject({ kind: "empty", path: "/work", canAccept: true });
 		vi.setSystemTime(Date.now() + 1000);
 		const approvedAt = Date.now();
 		const batchId = await approve(f, [requestId]);
 		vi.setSystemTime(Date.now() + 1000);
-		const newer = await deleted_folder(f, "/new");
+		const newer = await deleted_folder(f, "/work/new");
+		vi.setSystemTime(Date.now() + 1000);
 		await finish(f, batchId);
 		expect(await f.t.run((ctx) => ctx.db.get("files_nodes", old.nodeId))).toBeNull();
-		expect(await f.t.run((ctx) => ctx.db.get("files_nodes", newer.nodeId))).not.toBeNull();
+		expect(await read_node(f, newer.nodeId), "a later delete is kept").not.toBeNull();
+		expect(await read_node(f, outside.nodeId)).not.toBeNull();
 		const result = (await view(f, requestId))!;
 		expect((await f.t.run((ctx) => ctx.db.get("files_archive_runs", result.archiveRunId!)))?.emptyArchive?.cutoff).toBe(
 			files_archive_operation_id_cutoff(approvedAt),
@@ -286,7 +291,7 @@ describe("Trash requests", () => {
 		const page = { membershipId: f.db.membershipId, batchId, offset: 1, requestIds: [second] };
 		expect(await f.asOwner.mutation(api.files_trash_requests.append_items, page)).toEqual({ _yay: null });
 		expect(await f.asOwner.mutation(api.files_trash_requests.append_items, page)).toEqual({ _yay: null });
-		const newer = await propose(f, { kind: "empty", area: null });
+		const newer = await propose(f, { kind: "empty", folderId: null });
 		expect(
 			await f.asOwner.mutation(api.files_trash_requests.seal, { membershipId: f.db.membershipId, batchId }),
 		).toEqual({ _yay: null });
@@ -313,7 +318,7 @@ describe("Trash requests", () => {
 		const item = { nodeId: tree.topId, archiveOperationId: (await read_node(f, tree.topId)).archiveOperationId! };
 		const first = await propose(f, { kind: "restore", ...item });
 		const canceled = await propose(f, { kind: "restore", ...item });
-		const empty = await propose(f, { kind: "empty", area: null });
+		const empty = await propose(f, { kind: "empty", folderId: null });
 		const batchId = await approve(f, [first, canceled, empty]);
 		await f.t.mutation(internal.files_trash_requests.advance, { batchId });
 		expect(await view(f, first)).toMatchObject({ status: "running" });
@@ -345,7 +350,7 @@ describe("Trash requests", () => {
 		const tree = await seed_tree(f, { name: "late", folderCount: 2, filesPerFolder: 10 });
 		const archived = await archive(f, [tree.topId]);
 		expect(archived._yay).not.toBeNull();
-		const requestId = await propose(f, { kind: "empty", area: null });
+		const requestId = await propose(f, { kind: "empty", folderId: null });
 		vi.setSystemTime(Date.now() + 1000);
 		const batchId = await approve(f, [requestId]);
 		vi.setSystemTime(Date.now() + 1000);
@@ -426,7 +431,7 @@ describe("Trash requests", () => {
 			nodeId: tree.topId,
 			archiveOperationId: (await read_node(f, tree.topId)).archiveOperationId!,
 		});
-		const empty = await propose(f, { kind: "empty", area: null });
+		const empty = await propose(f, { kind: "empty", folderId: null });
 		const batchId = await approve(f, [requestId, empty]);
 		await f.t.mutation(internal.files_trash_requests.advance, { batchId });
 		const runId = (await view(f, requestId))!.archiveRunId!;

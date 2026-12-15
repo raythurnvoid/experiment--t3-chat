@@ -31,7 +31,7 @@ const USAGE =
 	"Usage: trash ls --all [--format text|json]   (owner only, saved deletes only)\n" +
 	"Restore a deleted folder before listing it. Locked rows show a name without an id or path.\n" +
 	"Usage: trash restore PATH... | --id ID...   (Agent mode)\n" +
-	"Usage: trash purge --id ID... | trash empty [AREA_PATH]   (Agent mode)\n" +
+	"Usage: trash purge --id ID... | trash empty [FOLDER]   (Agent mode)\n" +
 	"Usage: trash requests [--format text|json]\n" +
 	"Usage: trash cancel REQUEST_ID...   (Agent mode)\n" +
 	"Usage: trash cat ID [--start-line N]\n" +
@@ -341,11 +341,11 @@ export function bash_trash_command_create(ctx: ActionCtx, roots: bash_DbFilesRoo
 		if (command === "empty") {
 			const proposed = await ctx.runMutation(internal.files_trash_requests.propose, {
 				...common,
-				request: { kind: "empty", area: folderId },
+				request: { kind: "empty", folderId },
 			});
 			if (proposed._nay) return fail(`cannot empty '${render(folderPath)}': ${proposed._nay.message}`);
 			return {
-				stdout: `empty request created: ${proposed._yay.requestId} - ${render(proposed._yay.path)}; deletes items already in this area's Trash when accepted; review it in Files Pending\n`,
+				stdout: `empty request created: ${proposed._yay.requestId} - ${render(proposed._yay.path)} — deletes items already in this folder's Trash when accepted. Review it in Files Pending.\n`,
 				stderr: "",
 				exitCode: 0,
 			};

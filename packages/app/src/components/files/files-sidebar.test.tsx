@@ -37,6 +37,7 @@ const {
 	// `sharedListeners` re-render the group after a change.
 	treeState: {
 		nodes: [] as files_VisibleTreeNode[],
+		canManageFolder: undefined as boolean | undefined,
 		sharedRoots: [] as files_VisibleTreeNode[],
 		sharedRootsStatus: "done" as "loading" | "more" | "done",
 		loadMoreShared: vi.fn(),
@@ -146,11 +147,9 @@ vi.mock("convex/react", async (importOriginal) => {
 			if (args === "skip") return undefined;
 			queryCalls.push([getFunctionName(query), args]);
 			// The share and properties dialogs stay loading.
-			if (
-				getFunctionName(query) === "files_sharing:get_node_share_state" ||
-				getFunctionName(query) === "files_tree:get_file_node_for_membership"
-			)
-				return undefined;
+			if (getFunctionName(query) === "files_sharing:get_node_share_state")
+				return treeState.canManageFolder === undefined ? undefined : { canManage: treeState.canManageFolder };
+			if (getFunctionName(query) === "files_tree:get_file_node_for_membership") return undefined;
 			if (getFunctionName(query) === "files_transfer_status:get") return transferRun;
 			if (getFunctionName(query) === "files_tree:get_workspace_move_view")
 				return { cohortId: null, view: null, generation: 0, searchGeneration: 0 };
@@ -312,6 +311,7 @@ beforeEach(() => {
 	treeState.sharedRootsStatus = "done";
 	treeState.loadMoreShared.mockReset();
 	treeState.requestedFolderIds = [];
+	treeState.canManageFolder = undefined;
 	treeState.nodes = ["alpha", "bravo", "charlie", "delta"].map((name) => ({
 		...files_SYNTHETIC_ROOT_FOLDER,
 		_id: name as app_convex_Id<"files_nodes">,
@@ -1200,6 +1200,38 @@ describe("FilesSidebar", () => {
 		expect(view.queryByRole("button", { name: "Up" })).toBeNull();
 		fireEvent.click(view.getByRole("button", { name: "All deleted items" }));
 		expect(await view.findByText(/\/old\/bravo/)).toBeTruthy();
+		expect(view.queryByRole("button", { name: /Empty Trash/ })).toBeNull();
+	});
+
+	test.each([null, "alpha"])("confirms Empty Trash for the shown folder %s", async (folderId) => {
+		treeState.canManageFolder = true;
+		treeState.nodes = treeState.nodes.map((node) =>
+			node._id === "bravo"
+				? {
+						...node,
+						parentId: (folderId as app_convex_Id<"files_nodes"> | null) ?? files_ROOT_ID,
+						archiveOperationId: "qa-archive",
+					}
+				: node,
+		);
+		const submit = vi.spyOn(app_convex, "mutation").mockResolvedValue({
+			_yay: { runId: null, itemCount: 1, deletedCount: 1, keptCount: 0 },
+		});
+		const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory() });
+		const view = render(<CreateSidebar router={router} selectedNodeId="alpha" />);
+		fireEvent.click(await view.findByRole("button", { name: folderId ? "More actions for alpha" : "More options" }));
+		fireEvent.click(await view.findByRole("menuitem", { name: "Open Trash" }));
+		fireEvent.click(await view.findByRole("button", { name: "Empty Trash…" }));
+		const dialog = await view.findByRole("dialog", { name: "Empty Trash?" });
+		expect(dialog.textContent).toContain(folderId ? "“/alpha”" : "“/”");
+		expect(submit).not.toHaveBeenCalled();
+		fireEvent.click(within(dialog).getByRole("button", { name: "Empty Trash" }));
+		await waitFor(() =>
+			expect(submit).toHaveBeenCalledWith(app_convex_api.files_nodes.empty_archive, {
+				membershipId: "membership",
+				folderId,
+			}),
+		);
 	});
 
 	test("keeps pinned and locked Trash rows out of Files", async () => {

@@ -1241,9 +1241,11 @@ Trash or Recycle Bin model. Do not promise automatic deletion after a time limit
   A deleted folder has Restore and Delete permanently in its menu. Only files open a preview.
   A locked row has only name, type, size and dates. It has no actions or path.
 - Restore brings back the selected item and the items inside it that were moved to Trash with it; see [Trash and Restore](../files-read-only/SKILL.md#trash-and-restore).
-- Delete permanently needs `content.permissions.manage`. The row menu deletes one item.
-  The shared `FilesPurgeModal` asks first and shows a refusal inline. Do not send a folder
-  to the old area Empty job. An area can include items outside the listed folder.
+- Delete permanently in a row menu deletes one item. Empty Trash covers only the folder shown
+  in the header. It needs Can manage on that folder or on the workspace for the root.
+  The confirmation names the path and sends the folder id, or null for the root.
+  The button is disabled without permission or when the list is empty. All deleted items has no Empty.
+  The shared `FilesPurgeModal` asks first and shows a refusal inline.
 - Delete permanently and Empty Trash run as a `files_archive_runs` job of kind "purge" (rules in `../data-deletion/SKILL.md`). A
   small delete ends in the request with a toast. A bigger one shows a job toast
   (`AppActivitiesProvider.watchArchiveRun`). After a delete in the Trash view, focus moves to the

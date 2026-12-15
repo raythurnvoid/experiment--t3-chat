@@ -132,42 +132,6 @@ export async function files_trash_agent_db_get_reader(
 }
 
 /**
- * Check that `area` is a Trash area the reader can open: the open part of the workspace (null) or an
- * active restricted folder. A folder inside an area names the area it lists in, or null when the reader
- * cannot open that area.
- */
-export async function files_trash_agent_db_check_area(
-	ctx: QueryCtx,
-	args: { reader: files_tree_db_Reader; area: Id<"files_nodes"> | null },
-) {
-	const { reader, area } = args;
-	if (area === null) return Result({ _yay: null });
-
-	const node = await files_saved_placement_db_get_node(ctx.db, area);
-	if (
-		!node ||
-		node.organizationId !== reader.membership.organizationId ||
-		node.workspaceId !== reader.membership.workspaceId ||
-		node.archiveOperationId !== null
-	)
-		return Result({ _nay: { message: "No such file or directory" } });
-	if (!(await reader.checker.can(node, "content.read"))) return Result({ _nay: { message: "Permission denied" } });
-	if (node.kind !== "folder") return Result({ _nay: { name: "not_a_folder", message: "Not a directory" } });
-	if (node.restrictedScopeNodeId === node._id) return Result({ _yay: null });
-
-	const outer = node.restrictedScopeNodeId
-		? await files_saved_placement_db_get_node(ctx.db, node.restrictedScopeNodeId)
-		: null;
-	const areaPath =
-		node.restrictedScopeNodeId === null
-			? "/"
-			: outer && (await reader.checker.can(outer, "content.read"))
-				? outer.path
-				: null;
-	return Result({ _nay: { name: "not_an_area", message: "Not a Trash area", data: { areaPath } } });
-}
-
-/**
  * Build the agent rows of a saved Trash list. Names and running jobs are read once per page.
  */
 async function db_get_items(
@@ -230,7 +194,11 @@ async function db_get_items(
 	);
 }
 
-async function db_get_folder(ctx: QueryCtx, reader: files_tree_db_Reader, folderId: Id<"files_nodes"> | null) {
+export async function files_trash_agent_db_get_folder(
+	ctx: QueryCtx,
+	reader: files_tree_db_Reader,
+	folderId: Id<"files_nodes"> | null,
+) {
 	const folder = folderId ? await files_tree_db_get_readable_node(ctx, { reader, nodeId: folderId }) : null;
 	if (folderId && folder?.kind !== "folder") return Result({ _nay: { message: "Permission denied" } });
 	if (folder?.archiveOperationId) return Result({ _nay: { message: "This folder is in Trash. Restore it first." } });
@@ -249,7 +217,7 @@ export const list_entries = internalQuery({
 		const reader = await files_trash_agent_db_get_reader(ctx, args);
 		if (reader._nay) return reader;
 		if (args.all && !reader._yay.isOwner) return Result({ _nay: { message: "Permission denied" } });
-		const folder = await db_get_folder(ctx, reader._yay, args.folderId);
+		const folder = await files_trash_agent_db_get_folder(ctx, reader._yay, args.folderId);
 		if (folder._nay) return folder;
 
 		const result = await files_tree_db_list_trash_entries(ctx, {
@@ -273,7 +241,7 @@ export const list_pending_deletes = internalQuery({
 	handler: async (ctx, args) => {
 		const reader = await files_trash_agent_db_get_reader(ctx, args);
 		if (reader._nay) return reader;
-		const folder = await db_get_folder(ctx, reader._yay, args.folderId);
+		const folder = await files_trash_agent_db_get_folder(ctx, reader._yay, args.folderId);
 		if (folder._nay) return folder;
 		const { membership, checker } = reader._yay;
 
