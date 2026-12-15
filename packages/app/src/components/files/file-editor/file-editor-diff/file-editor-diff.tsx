@@ -802,7 +802,7 @@ export type FileEditorDiff_Props = {
 	target: files_PendingTarget;
 	editable: boolean;
 	privateRequiredParents: NonNullable<FileEditor_Props["privateRequiredParents"]>;
-	editBlockReason?: "read_only" | "permission" | null;
+	editBlockReason?: "read_only" | "permission" | "in_trash" | null;
 	/**
 	 * The node's document shape, threaded from the node the ROUTE already resolved — never from
 	 * the nullable content fetch, which has no value in exactly the refused case.
@@ -3618,7 +3618,7 @@ type FileEditorDiffNonCollabInner_Props = {
 	isActive: boolean;
 	nodeId: app_convex_Id<"files_nodes">;
 	editable: boolean;
-	editBlockReason?: "read_only" | "permission" | null;
+	editBlockReason?: "read_only" | "permission" | "in_trash" | null;
 	/**
 	 * The Monaco language id derived from the node's content type (`files_monaco_language_id_of_content_type`).
 	 */
@@ -3654,17 +3654,19 @@ const FileEditorDiffNonCollabInner = memo(function FileEditorDiffNonCollabInner(
 
 	const { membershipId, userId } = AppTenantProvider.useContext();
 	const [recoveryDocumentId] = useState(() => crypto.randomUUID());
-	const retainUnsavedText = useFn((text: string, reason: "read_only" | "permission" | "closed" = "closed") => {
-		files_unsaved_text_capture({
-			userId,
-			membershipId,
-			target: { kind: "saved", id: nodeId },
-			documentId: recoveryDocumentId,
-			rootKind: initialData.rootKind,
-			text,
-			reason,
-		});
-	});
+	const retainUnsavedText = useFn(
+		(text: string, reason: "read_only" | "permission" | "in_trash" | "closed" = "closed") => {
+			files_unsaved_text_capture({
+				userId,
+				membershipId,
+				target: { kind: "saved", id: nodeId },
+				documentId: recoveryDocumentId,
+				rootKind: initialData.rootKind,
+				text,
+				reason,
+			});
+		},
+	);
 
 	const editorRef = useRef<monaco_editor.IStandaloneDiffEditor | null>(null);
 	const [mountedModifiedEditor, setMountedModifiedEditor] = useState<monaco_editor.IStandaloneCodeEditor | null>(null);
@@ -3924,11 +3926,13 @@ const FileEditorDiffNonCollabInner = memo(function FileEditorDiffNonCollabInner(
 				toast.error(replaced._nay.message);
 				if (
 					editorModelsRef.current &&
-					(replaced._nay.name === "read_only" || replaced._nay.message === "Permission denied")
+					(replaced._nay.name === "read_only" ||
+						replaced._nay.name === "in_trash" ||
+						replaced._nay.message === "Permission denied")
 				) {
 					retainUnsavedText(
 						editorModelsRef.current.modified.getValue(),
-						replaced._nay.name === "read_only" ? "read_only" : "permission",
+						replaced._nay.name === "read_only" || replaced._nay.name === "in_trash" ? replaced._nay.name : "permission",
 					);
 				}
 				// The view was replaced while the save waited (see below), so the refused text is off the
@@ -3936,8 +3940,8 @@ const FileEditorDiffNonCollabInner = memo(function FileEditorDiffNonCollabInner(
 				if (!editorModelsRef.current) {
 					retainUnsavedText(
 						localMarkdown,
-						replaced._nay.name === "read_only"
-							? "read_only"
+						replaced._nay.name === "read_only" || replaced._nay.name === "in_trash"
+							? replaced._nay.name
 							: replaced._nay.message === "Permission denied"
 								? "permission"
 								: "closed",
@@ -4181,7 +4185,7 @@ export type FileEditorDiffNonCollab_Props = {
 	isActive?: boolean;
 	nodeId: app_convex_Id<"files_nodes">;
 	editable: boolean;
-	editBlockReason?: "read_only" | "permission" | null;
+	editBlockReason?: "read_only" | "permission" | "in_trash" | null;
 	/**
 	 * The Monaco language id derived from the node's content type (`files_monaco_language_id_of_content_type`).
 	 */

@@ -743,7 +743,7 @@ describe("files_nodes.purge_nodes", () => {
 		).toMatchObject({
 			trash: { restrictedFolderDeleted: true },
 			canRestrict: false,
-			canAddPeople: shared,
+			canAddPeople: false,
 			callerCoverage: { base: null },
 		});
 	});

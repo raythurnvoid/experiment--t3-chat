@@ -63,6 +63,7 @@ import {
 	seed_non_collaborative_file,
 	seed_signed_in_file_with_markdown,
 	set_pending_test_read_only,
+	set_pending_test_read_only_in_trash,
 	set_pending_test_writable,
 	stage_and_seal_input_family_for_test,
 	upsert_file_pending_archive_for_test,
@@ -3955,7 +3956,7 @@ describe("pending delete accept", () => {
 
 		// The lock arrives after the proposal. Accept must still use node lineage rather than
 		// mistaking the archived `/pending-reused-docs` tree for this active one.
-		await set_pending_test_read_only({ asUser, membershipId: membership.membershipId, nodeId: archivedTree.childId });
+		await set_pending_test_read_only_in_trash({ t, nodeId: archivedTree.childId });
 		const applied = await test_apply_file_pending_move(asUser, {
 			membershipId: membership.membershipId,
 			target: { kind: "saved", id: activeTree.rootId },
@@ -4021,7 +4022,7 @@ describe("pending delete accept", () => {
 		if (archived._nay) {
 			throw new Error(archived._nay.message);
 		}
-		await set_pending_test_read_only({ asUser, membershipId: membership.membershipId, nodeId: tree.childId });
+		await set_pending_test_read_only_in_trash({ t, nodeId: tree.childId });
 		const childBefore = await t.run((ctx) => ctx.db.get("files_nodes", tree.childId));
 
 		const saved = await test_apply_file_pending_move(asUser, {
@@ -5912,7 +5913,7 @@ describe("save with structural rows", () => {
 		expect(files_pending_update_has_yjs_content(row)).toBe(true);
 	});
 
-	test("save onto an archived target publishes the content and settles the row", async () => {
+	test("save onto a target in Trash is refused and keeps the draft", async () => {
 		const t = test_convex();
 
 		const source = await t.run(async (ctx) =>
@@ -5972,14 +5973,10 @@ describe("save with structural rows", () => {
 				target: { kind: "saved", id: dest.nodeId },
 			})),
 		});
-		if (saved._nay) {
-			throw new Error(saved._nay.message);
-		}
-		expect(saved._yay.newSequence).not.toBeNull();
+		expect(saved._nay).toMatchObject({ name: "in_trash" });
 
 		await t.run(async (ctx) => {
-			// The save published the proposal onto the still-archived node and settled the row;
-			// unarchiving later shows the saved text.
+			// An item in Trash is read-only. The saved text stays, and the draft stays for Discard or copy.
 			const destNode = await ctx.db.get("files_nodes", dest.nodeId);
 			expect(destNode?.archiveOperationId).toBe("archive-op-save-target");
 			const sourceNode = await ctx.db.get("files_nodes", source.nodeId);
@@ -5990,7 +5987,7 @@ describe("save with structural rows", () => {
 				workspaceId: dest.workspaceId,
 				nodeId: dest.nodeId,
 			});
-			expect(committedMarkdown).toBe(replacementMarkdown);
+			expect(committedMarkdown).toBe(dest.baseMarkdown);
 			const row = await read_pending_update_row({
 				ctx,
 				organizationId: dest.organizationId,
@@ -5998,7 +5995,7 @@ describe("save with structural rows", () => {
 				userId: dest.userId,
 				nodeId: dest.nodeId,
 			});
-			expect(row).toBeNull();
+			expect(row).not.toBeNull();
 		});
 	});
 });
@@ -8975,7 +8972,7 @@ describe("pending update read-only checks", () => {
 			nodeIds: [seeded.occupantChildNodeId],
 		});
 		expect(archived._nay).toBeUndefined();
-		await set_pending_test_read_only({ asUser, membershipId: seeded.membershipId, nodeId: seeded.occupantChildNodeId });
+		await set_pending_test_read_only_in_trash({ t, nodeId: seeded.occupantChildNodeId });
 		const proposedOccupant = await upsert_file_pending_move_for_test({
 			t,
 			organizationId: seeded.organizationId,

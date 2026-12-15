@@ -278,7 +278,13 @@ export const get_file_node_for_membership = query({
 		const writable = await files_nodes_db_require_user_writable(ctx, { node: fileNode, userId: userAuth.id });
 		return files_tree_db_get_public_node_fields(
 			fileNode,
-			canWriteContent._nay ? "permission" : writable._nay ? "read_only" : null,
+			canWriteContent._nay
+				? "permission"
+				: !writable._nay
+					? null
+					: writable._nay.name === "in_trash"
+						? "in_trash"
+						: "read_only",
 		);
 	},
 });

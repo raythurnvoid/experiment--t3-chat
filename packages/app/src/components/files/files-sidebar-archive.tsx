@@ -110,9 +110,12 @@ const FilesSidebarArchiveRow = memo(function FilesSidebarArchiveRow(props: Files
 	);
 	const canDelete = !row.locked && (isRestrictedRoot ? ownShareState?.canManage === true : canManageFolder);
 	const restoreFolder = "restoreFolder" in row ? row.restoreFolder : undefined;
-	// Restore keeps the item's own flag. A read_only reason means its ACL already allowed writing. The
-	// server checks the parent folder.
-	const canRestore = !row.locked && (row.canWrite || row.writeBlockedReason === "read_only") && !restoreFolder;
+	// Restore keeps the item's own flag. A read_only or in_trash reason means its ACL already allows
+	// writing: every Trash item is read-only until it comes back. The server checks the parent folder.
+	const canRestore =
+		!row.locked &&
+		(row.canWrite || row.writeBlockedReason === "read_only" || row.writeBlockedReason === "in_trash") &&
+		!restoreFolder;
 
 	const archivedAt = files_archive_operation_id_time(row.archiveOperationId);
 	const details = [

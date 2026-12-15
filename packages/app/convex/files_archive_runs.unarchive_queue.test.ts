@@ -16,6 +16,7 @@ import {
 	archive,
 	restore,
 	lock,
+	lock_archived,
 	read_node,
 	add_metadata_docs,
 	queue_empty_folders_first,
@@ -301,7 +302,7 @@ describe("unarchive_nodes", () => {
 			const tree = await seed_tree(f, { name: "ro-archived", folderCount: 1, filesPerFolder: 2 });
 			expect(await archive(f, [tree.fileIds[0]!])).toEqual({ _yay: null });
 			await archive_to_end(f, tree.folderIds[0]!);
-			await lock({ f, nodeId: tree.folderIds[0]!, locked: true });
+			await lock_archived(f, tree.folderIds[0]!);
 
 			expect((await restore(f, [tree.fileIds[0]!]))._nay?.name).toBe("parent_in_trash");
 			expect((await read_node(f, tree.fileIds[0]!)).archiveOperationId).not.toBeNull();

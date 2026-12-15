@@ -670,7 +670,7 @@ async function db_check_restore_folder(
 	});
 	if (!writable._nay) return null;
 	// Trash has no live child list to protect. Scope and access checks still apply.
-	if (writable._nay.name === "read_only" && folder.archiveOperationId !== null) return null;
+	if (writable._nay.name === "in_trash") return null;
 	const receipt = args.restoredParent;
 	if (
 		writable._nay.name === "read_only" &&

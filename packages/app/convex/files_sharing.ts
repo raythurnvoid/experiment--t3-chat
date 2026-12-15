@@ -611,8 +611,8 @@ export const get_node_share_state = query({
 			/** "Everyone in this workspace can view" on this node. Only a restricted root can have it. */
 			workspaceView: v.boolean(),
 			/**
-			 * Whether the caller may add people here. Any live item can get added people. An open item in
-			 * Trash cannot get its first one.
+			 * Whether the caller may add people here. Any live item can get added people. An item in Trash
+			 * is read-only: it cannot get new people until it is restored.
 			 */
 			canAddPeople: v.boolean(),
 			/**
@@ -1127,7 +1127,7 @@ export const get_node_share_state = query({
 				serviceGrantableLevels,
 				access,
 				workspaceView,
-				canAddPeople: canManage && (!inTrash || access !== "inherits"),
+				canAddPeople: canManage && !inTrash,
 				trash,
 				entries: listedEntries,
 				callerUserId: userAuth.id,
@@ -1160,7 +1160,7 @@ export const get_node_share_state = query({
 			serviceGrantableLevels,
 			access,
 			workspaceView,
-			canAddPeople: canManage && (!inTrash || access !== "inherits"),
+			canAddPeople: canManage && !inTrash,
 			trash,
 			entries: listedEntries,
 			callerUserId: userAuth.id,
@@ -1212,6 +1212,29 @@ export const set_node_share_grant = mutation({
 			return authorized;
 		}
 		const { membership, node, organization, defaultWorkspaceId } = authorized._yay;
+		// An item in Trash is read-only, so it can only lose access: lowering a level stays allowed, and
+		// `remove_node_share_grant` removes people. A new person or a higher level waits for a Restore.
+		if (node.archiveOperationId !== null) {
+			const entries = group_grants_into_entries(
+				await db_list_scope_grants(ctx, {
+					organizationId: membership.organizationId,
+					workspaceId: membership.workspaceId,
+					scopeNodeId: node._id,
+				}),
+			);
+			const existingEntry = entries.find(
+				(entry) => share_principal_key(entry.principal) === share_principal_key(args.principal),
+			);
+			if (
+				!existingEntry ||
+				access_control_FILE_SHARE_LEVEL_KEYS.indexOf(args.level) >
+					access_control_FILE_SHARE_LEVEL_KEYS.indexOf(existingEntry.level)
+			) {
+				return Result({
+					_nay: { name: "in_trash", message: "This item is in Trash. Restore it before you give more access." },
+				});
+			}
+		}
 		if (args.principal.kind === "service_account") {
 			const resource = { kind: "file" as const, nodeId: node._id };
 			const allowed = await access_control_db_authorize_service_account_grant(ctx, {
@@ -1235,17 +1258,6 @@ export const set_node_share_grant = mutation({
 		if (args.level === "manage" && node.restrictedScopeNodeId !== node._id) {
 			return Result({ _nay: { message: access_control_ADDED_PEOPLE_LEVEL_MESSAGE } });
 		}
-		// A first person on an open Trash item would make it an extended root. An item in Trash follows
-		// the access of its folder, so it gets no new scope of its own. A Trash item that is already a root
-		// keeps a live list.
-		if (
-			node.archiveOperationId !== null &&
-			node.restrictedScopeNodeId !== node._id &&
-			node.parentExtendedScopeNodeId === undefined
-		) {
-			return Result({ _nay: { message: "This item is in Trash. Restore it before you change who can open it." } });
-		}
-
 		// The owner is not in the list and cannot be put in it: they already pass every check, so a row
 		// for them would be a switch that changes nothing and a Remove button that lies.
 		if (args.principal.kind === "user" && args.principal.userId === organization.ownerUserId) {
@@ -1750,6 +1762,12 @@ export const set_node_workspace_view = mutation({
 				_nay: {
 					message: "You can no longer turn on workspace view for one file. Share it with people or roles instead.",
 				},
+			});
+		}
+		// An item in Trash is read-only: workspace view can be turned off, not on.
+		if (args.enabled && node.archiveOperationId !== null) {
+			return Result({
+				_nay: { name: "in_trash", message: "This item is in Trash. Restore it before you give more access." },
 			});
 		}
 

@@ -149,8 +149,8 @@ type FileEditorSidebarPendingRow = {
 	/** Private files and folders are shown as Added until publication. */
 	isAddedFile: boolean;
 	/**
-	 * True when the file node is archived. Accept still applies the content — the file stays
-	 * archived — so the row must say so instead of looking like a normal change.
+	 * True when the file node is in Trash. Accept is refused until the file is restored, so the row
+	 * must say so instead of looking like a normal change. Discard still works.
 	 */
 	isArchived: boolean;
 	/**
@@ -1203,7 +1203,7 @@ const FileEditorSidebarPendingItem = memo(function FileEditorSidebarPendingItem(
 	// Copy and replacement rows also show Replaced: accepting them installs a whole-file replacement
 	// (content and type). A content-plus-move row compounds: the edits stay Modified (or Added) and
 	// the move adds Moved. Plain edits show Modified. Old proposals point the owner to Review.
-	// An archived target still accepts — the file stays archived — so the row says so.
+	// A target in Trash refuses Accept until it is restored, so the row says so.
 	const caption =
 		(kind === "delete"
 			? deletedCaption

@@ -287,7 +287,7 @@ type FileEditorPlainTextInner_Props = {
 	target: files_PendingTarget;
 	editable: boolean;
 	privateRequiredParents: NonNullable<FileEditor_Props["privateRequiredParents"]>;
-	editBlockReason?: "read_only" | "permission" | null;
+	editBlockReason?: "read_only" | "permission" | "in_trash" | null;
 	/** The node's document shape, resolved by the snapshot fetch; Save/Sync dispatch on it. */
 	rootKind: files_YjsRootKind;
 	/**
@@ -331,17 +331,19 @@ const FileEditorPlainTextInner = memo(function FileEditorPlainTextInner(props: F
 	const { watchReviewRun } = AppActivitiesProvider.useContext();
 	const nodeId = target.kind === "saved" ? target.id : null;
 	const [recoveryDocumentId] = useState(() => crypto.randomUUID());
-	const retainUnsavedText = useFn((text: string, reason: "read_only" | "permission" | "closed" = "closed") => {
-		files_unsaved_text_capture({
-			userId,
-			membershipId,
-			target,
-			documentId: recoveryDocumentId,
-			rootKind,
-			text,
-			reason,
-		});
-	});
+	const retainUnsavedText = useFn(
+		(text: string, reason: "read_only" | "permission" | "in_trash" | "closed" = "closed") => {
+			files_unsaved_text_capture({
+				userId,
+				membershipId,
+				target,
+				documentId: recoveryDocumentId,
+				rootKind,
+				text,
+				reason,
+			});
+		},
+	);
 
 	const pushYjsUpdateMutation = useMutation(api.files_nodes.yjs_push_update);
 
@@ -679,10 +681,16 @@ const FileEditorPlainTextInner = memo(function FileEditorPlainTextInner(props: F
 					requestId: saveRequestRef.current.requestId,
 				});
 				if (replaced._nay) {
-					if (replaced._nay.name === "read_only" || replaced._nay.message === "Permission denied") {
+					if (
+						replaced._nay.name === "read_only" ||
+						replaced._nay.name === "in_trash" ||
+						replaced._nay.message === "Permission denied"
+					) {
 						retainUnsavedText(
 							modelRef.current?.getValue() ?? localMarkdown,
-							replaced._nay.name === "read_only" ? "read_only" : "permission",
+							replaced._nay.name === "read_only" || replaced._nay.name === "in_trash"
+								? replaced._nay.name
+								: "permission",
 						);
 					}
 					if (replaced._nay.name === "save_expired") saveRequestRef.current = null;
@@ -753,10 +761,14 @@ const FileEditorPlainTextInner = memo(function FileEditorPlainTextInner(props: F
 				});
 
 				if (result._nay) {
-					if (result._nay.name === "read_only" || result._nay.message === "Permission denied") {
+					if (
+						result._nay.name === "read_only" ||
+						result._nay.name === "in_trash" ||
+						result._nay.message === "Permission denied"
+					) {
 						retainUnsavedText(
 							modelRef.current?.getValue() ?? localMarkdown,
-							result._nay.name === "read_only" ? "read_only" : "permission",
+							result._nay.name === "read_only" || result._nay.name === "in_trash" ? result._nay.name : "permission",
 						);
 					}
 					toast.error(result._nay.message ?? "Failed to save");
@@ -1053,7 +1065,7 @@ export type FileEditorPlainText_Props = {
 	target: files_PendingTarget;
 	editable: boolean;
 	privateRequiredParents: NonNullable<FileEditor_Props["privateRequiredParents"]>;
-	editBlockReason?: "read_only" | "permission" | null;
+	editBlockReason?: "read_only" | "permission" | "in_trash" | null;
 	/**
 	 * The Monaco language id derived from the node's content type (`files_monaco_language_id_of_content_type`).
 	 */

@@ -81,7 +81,7 @@ export type files_VisibleTreeNode = Omit<
 	createdBy: app_convex_Id<"users">;
 	updatedBy: app_convex_Id<"users">;
 	canWrite: boolean;
-	writeBlockedReason: "permission" | "read_only" | null;
+	writeBlockedReason: "permission" | "read_only" | "in_trash" | null;
 	// Local flag only. A parent flag never marks a child.
 	readOnly: boolean;
 };
@@ -224,6 +224,9 @@ export function files_get_read_only_row_labels(args: {
 	writeBlockedReason: files_VisibleTreeNode["writeBlockedReason"];
 	readOnly: boolean;
 }) {
+	if (args.writeBlockedReason === "in_trash") {
+		return { description: "In Trash", tooltip: "This item is in Trash. Restore it to edit." };
+	}
 	if (args.readOnly) {
 		return { description: "Read-only", tooltip: "This item is Read-only." };
 	}

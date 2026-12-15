@@ -49,11 +49,13 @@ const FilesUnsavedTextItem = memo(function FilesUnsavedTextItem(props: { capture
 			<p>
 				{capture.reason === "read_only"
 					? "This file became Read-only. This is the text kept from your editor."
-					: capture.reason === "permission"
-						? "You can no longer edit this file. This is the text kept from your editor."
-						: capture.reason === "changed"
-							? "This file changed while you were editing. This is the text kept from your editor."
-							: "This editor closed with unsaved text."}
+					: capture.reason === "in_trash"
+						? "This file moved to Trash. This is the text kept from your editor."
+						: capture.reason === "permission"
+							? "You can no longer edit this file. This is the text kept from your editor."
+							: capture.reason === "changed"
+								? "This file changed while you were editing. This is the text kept from your editor."
+								: "This editor closed with unsaved text."}
 			</p>
 			<textarea aria-label={`Unsaved text for ${label}`} readOnly value={capture.text} />
 			<div className={"FilesUnsavedText-actions" satisfies FilesUnsavedText_ClassNames}>

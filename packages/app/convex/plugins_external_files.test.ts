@@ -1473,12 +1473,18 @@ describe("archive", () => {
 				await t.run((ctx) =>
 					ctx.db.patch("plugins_file_consents", fixture.consentId, { open: false, state: "ended", appliedLevel: null }),
 				);
+			} else if (condition === "file policy") {
+				// The file is in Trash now, and the app refuses to lock an item in Trash. So set the lock
+				// directly, like a file that was locked before it moved to Trash.
+				await t.run((ctx) =>
+					ctx.db.patch("files_nodes", file.nodeId, { readOnly: true, readOnlyDecisionId: crypto.randomUUID() }),
+				);
 			} else {
 				expect(
 					(
 						await owner.mutation(api.files_nodes.read_only_set, {
 							membershipId: fixture.membershipId,
-							nodeId: condition === "file policy" ? file.nodeId : root.folderNodeId,
+							nodeId: root.folderNodeId,
 							readOnly: true,
 						})
 					)._nay,
@@ -1522,7 +1528,7 @@ describe("archive", () => {
 	);
 
 	test("keeps a protected archived file unchanged and refuses a folder archive", async () => {
-		const { t, fixture, owner, token, credentials, root } = await setup();
+		const { t, token, credentials, root } = await setup();
 		install_object_uploads();
 		const folderPath = `${ROOT}/team`;
 		const ensured = await t.mutation(internal.plugins_external_files.ensure_writer, {
@@ -1582,16 +1588,12 @@ describe("archive", () => {
 				}),
 			});
 			expect(archived.status, await archived.clone().text()).toBe(200);
+			// The app refuses to lock an item in Trash, so set the lock directly, like a file that was
+			// locked before it moved to Trash.
 			if (name === "protected")
-				expect(
-					(
-						await owner.mutation(api.files_nodes.read_only_set, {
-							membershipId: fixture.membershipId,
-							nodeId: file.nodeId,
-							readOnly: true,
-						})
-					)._nay,
-				).toBeUndefined();
+				await t.run((ctx) =>
+					ctx.db.patch("files_nodes", file.nodeId, { readOnly: true, readOnlyDecisionId: crypto.randomUUID() }),
+				);
 		}
 
 		const before = await t.run(async (ctx) => await ctx.db.query("files_nodes").collect());

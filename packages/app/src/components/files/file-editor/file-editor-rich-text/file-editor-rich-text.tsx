@@ -1114,13 +1114,15 @@ function FileEditorRichTextInner(props: FileEditorRichTextInner_Props) {
 	const pushRefusedMessage =
 		filesYjs.pushRefusedReason === "read_only"
 			? "This file became Read-only. Open Unsaved text in Files to copy or download your draft."
-			: filesYjs.pushRefusedReason === "permission"
-				? "You can no longer edit this file. Open Unsaved text in Files to copy or download your draft."
-				: filesYjs.pushRefusedReason === "moving"
-					? "This file is being moved. Your changes will save when the Move ends. Keep this tab open until then."
-					: filesYjs.pushRefusedReason === "other"
-						? "Your latest changes were not saved. The server refused the update. New edits will retry it. If this message stays, copy your changes and reload."
-						: null;
+			: filesYjs.pushRefusedReason === "in_trash"
+				? "This file is in Trash. Restore it to edit. Open Unsaved text in Files to copy or download your draft."
+				: filesYjs.pushRefusedReason === "permission"
+					? "You can no longer edit this file. Open Unsaved text in Files to copy or download your draft."
+					: filesYjs.pushRefusedReason === "moving"
+						? "This file is being moved. Your changes will save when the Move ends. Keep this tab open until then."
+						: filesYjs.pushRefusedReason === "other"
+							? "Your latest changes were not saved. The server refused the update. New edits will retry it. If this message stays, copy your changes and reload."
+							: null;
 
 	return (
 		<>
@@ -1630,7 +1632,7 @@ type FileEditorRichTextNonCollabInner_Props = {
 	pendingUpdate: app_convex_Doc<"files_pending_updates"> | null;
 	editable: boolean;
 	privateRequiredParents: NonNullable<FileEditor_Props["privateRequiredParents"]>;
-	editBlockReason?: "read_only" | "permission" | null;
+	editBlockReason?: "read_only" | "permission" | "in_trash" | null;
 	/**
 	 * The stored bytes the loader read; the mount-time baseline is re-serialized from them.
 	 */
@@ -1667,17 +1669,19 @@ const FileEditorRichTextNonCollabInner = memo(function FileEditorRichTextNonColl
 	const { watchReviewRun } = AppActivitiesProvider.useContext();
 	const nodeId = target.kind === "saved" ? target.id : null;
 	const [recoveryDocumentId] = useState(() => crypto.randomUUID());
-	const retainUnsavedText = useFn((text: string, reason: "read_only" | "permission" | "closed" = "closed") => {
-		files_unsaved_text_capture({
-			userId,
-			membershipId,
-			target,
-			documentId: recoveryDocumentId,
-			rootKind: "rich_text",
-			text,
-			reason,
-		});
-	});
+	const retainUnsavedText = useFn(
+		(text: string, reason: "read_only" | "permission" | "in_trash" | "closed" = "closed") => {
+			files_unsaved_text_capture({
+				userId,
+				membershipId,
+				target,
+				documentId: recoveryDocumentId,
+				rootKind: "rich_text",
+				text,
+				reason,
+			});
+		},
+	);
 
 	const [editor, setEditor] = useState<Editor | null>(null);
 
@@ -1856,10 +1860,14 @@ const FileEditorRichTextNonCollabInner = memo(function FileEditorRichTextNonColl
 				requestId: saveRequestRef.current.requestId,
 			});
 			if (replaced._nay) {
-				if (replaced._nay.name === "read_only" || replaced._nay.message === "Permission denied") {
+				if (
+					replaced._nay.name === "read_only" ||
+					replaced._nay.name === "in_trash" ||
+					replaced._nay.message === "Permission denied"
+				) {
 					retainUnsavedText(
 						editor.isDestroyed ? textToSave : serialize_editor_markdown(editor),
-						replaced._nay.name === "read_only" ? "read_only" : "permission",
+						replaced._nay.name === "read_only" || replaced._nay.name === "in_trash" ? replaced._nay.name : "permission",
 					);
 				}
 				if (replaced._nay.name === "save_expired") saveRequestRef.current = null;
@@ -2250,7 +2258,7 @@ export type FileEditorRichTextNonCollab_Props = {
 	target: files_PendingTarget;
 	editable: boolean;
 	privateRequiredParents: NonNullable<FileEditor_Props["privateRequiredParents"]>;
-	editBlockReason?: "read_only" | "permission" | null;
+	editBlockReason?: "read_only" | "permission" | "in_trash" | null;
 	presenceStore: files_PresenceStore;
 	commentsPortalHost: HTMLElement | null;
 	toolbarPortalHost: HTMLElement;

@@ -87,6 +87,11 @@ export async function files_nodes_db_require_writable(
 	if (node?.purgeRunId) {
 		return Result({ _nay: { name: "deleting", message: "This item is being deleted." } });
 	}
+	// An item in Trash is read-only for everyone, also with force. A create inside a folder in Trash is
+	// refused too. Restore and Delete permanently do not ask this check for the items they change.
+	if (node && node.archiveOperationId !== null) {
+		return Result({ _nay: { name: "in_trash", message: `"${node.name}" is in Trash. Restore it first.` } });
+	}
 	if (node?.readOnly && !args.writeContext.force) {
 		return Result({ _nay: { name: "read_only", message: "This item is read-only." } });
 	}

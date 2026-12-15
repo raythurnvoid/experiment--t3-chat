@@ -1502,11 +1502,18 @@ export const FilesShareModal = memo(function FilesShareModal(props: FilesShareMo
 	// folder above, or one that the whole workspace can view too. Elsewhere it is offered only while it is
 	// already on, so it can be turned off. A file never turns it on.
 	const workspaceInAbove = !trash?.restrictedFolderDeleted && (baseScope === null || baseScope.workspaceView === true);
-	// Trash keeps its restriction. An existing workspace-view grant can still change.
+	// Trash keeps its restriction. An item in Trash is read-only, so workspace view can be turned off
+	// there, not on.
 	const generalOptions = [
 		{ value: "base" as const, label: baseLabel, disabled: Boolean(trash) },
 		...((!isFile && workspaceInAbove) || generalValue === "view"
-			? [{ value: "view" as const, label: "Everyone in this workspace can view", disabled: restrictBlocked }]
+			? [
+					{
+						value: "view" as const,
+						label: "Everyone in this workspace can view",
+						disabled: restrictBlocked || (Boolean(trash) && generalValue !== "view"),
+					},
+				]
 			: []),
 		...(isFile && generalValue === "base"
 			? []
@@ -1742,12 +1749,23 @@ export const FilesShareModal = memo(function FilesShareModal(props: FilesShareMo
 											hint={entryHint(entry)}
 											level={entry.level}
 											editable={
-												canEditList &&
+												(canEditList || Boolean(trash && shareState.canManage)) &&
 												(entry.principal.kind !== "service_account" || shareState.canShareWithServiceAccounts)
 											}
 											levels={shareLevels}
 											grantableLevels={
-												entry.principal.kind === "service_account" ? shareState.serviceGrantableLevels : undefined
+												// An item in Trash can only lose access: offer the current level and lower ones.
+												trash
+													? access_control_FILE_SHARE_LEVEL_KEYS
+															.slice(0, access_control_FILE_SHARE_LEVEL_KEYS.indexOf(entry.level) + 1)
+															.filter(
+																(levelKey) =>
+																	entry.principal.kind !== "service_account" ||
+																	shareState.serviceGrantableLevels.includes(levelKey),
+															)
+													: entry.principal.kind === "service_account"
+														? shareState.serviceGrantableLevels
+														: undefined
 											}
 											pending={pendingKey === PrincipalPicker.value(entry.principal)}
 											busy={busy}

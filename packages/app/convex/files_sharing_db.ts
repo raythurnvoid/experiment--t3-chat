@@ -277,6 +277,12 @@ export async function files_sharing_db_set_node_public(
 		return Result({ _yay: { public: args.enabled } });
 	}
 	if (args.enabled) {
+		// An item in Trash is read-only: it can stop being public, not start.
+		if (node.archiveOperationId !== null) {
+			return Result({
+				_nay: { name: "in_trash", message: "This item is in Trash. Restore it before you give more access." },
+			});
+		}
 		// The Move decides the area the file lands in, and a file keeps its flag only in its own area.
 		if (
 			node.moveCohortId ||

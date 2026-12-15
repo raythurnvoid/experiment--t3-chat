@@ -30,7 +30,7 @@ type FilesConvexIncrementalUpdates = NonNullable<
 	app_convex_FunctionReturnType<typeof app_convex_api.files_yjs_load.yjs_get_incremental_updates>
 >;
 
-export type files_yjs_EditBlockReason = "read_only" | "permission";
+export type files_yjs_EditBlockReason = "read_only" | "permission" | "in_trash";
 export type files_yjs_PushRefusalReason = files_yjs_EditBlockReason | "moving" | "other";
 
 type FilesConvexYjsStream_Args = {
@@ -256,9 +256,16 @@ class FilesConvexYjsStream {
 								console.warn("[FilesConvexYjsStream] yjs_push_update failed", result._nay);
 
 								// Access refusals are final. Keep text before dropping the queued edits.
-								// Do not replay them after access returns.
-								if (result._nay.name === "read_only" || result._nay.message === "Permission denied") {
-									const reason = result._nay.name === "read_only" ? "read_only" : "permission";
+								// Do not replay them after access returns, or after a Restore from Trash.
+								if (
+									result._nay.name === "read_only" ||
+									result._nay.name === "in_trash" ||
+									result._nay.message === "Permission denied"
+								) {
+									const reason =
+										result._nay.name === "read_only" || result._nay.name === "in_trash"
+											? result._nay.name
+											: "permission";
 									this.onBeforeDrop(reason);
 									this.dropPendingUpdates();
 									this.onPushRefusedChange(reason, true);

@@ -7879,8 +7879,8 @@ async function files_pending_updates_db_save_yjs(args: {
 
 	// The target file can be removed after the proposal, e.g. from the Files UI. Fail before
 	// any writes, or the save would bill and publish onto a dead file. The doc stays intact.
-	// An archived target still saves: the archive only hides the node, its content stays
-	// writable, and unarchiving later shows the saved text.
+	// A target in Trash is refused later by the lock check. The draft stays, so the user can save
+	// it after a Restore.
 	const targetNode = await ctx.db.get("files_nodes", args.nodeId);
 	if (
 		!targetNode ||
@@ -8390,8 +8390,8 @@ async function files_pending_updates_db_save_asset(args: {
 	}
 
 	// The target file can be removed or switched to collaboration after the proposal.
-	// Fail before any write, or the save would bill and publish onto it. An archived
-	// target still saves: the archive only hides the node.
+	// Fail before any write, or the save would bill and publish onto it. A target in
+	// Trash is refused later by the lock check.
 	const targetNode = await ctx.db.get("files_nodes", args.nodeId);
 	if (
 		!targetNode ||

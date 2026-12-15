@@ -1258,6 +1258,14 @@ rule that made this a user-only blocker no longer applies.
   organization" forever. Do not stop that server. Against the self-hosted backend you may run ours on
   5174 and add `http://localhost:5174` to the local `ALLOWED_ORIGINS` (`convex env set --env-file
   .env.self-hosted.local`). Save the old value first and set it back when the check ends.
+- On 5174 the local R2 bucket still allows only 5173, so a collaborative file shows "Can't load this
+  document right now" and the logs show `blocked by CORS policy` for `r2.cloudflarestorage.com`.
+  For a local check, add a context route that fetches the R2 request and adds
+  `access-control-allow-origin: http://localhost:5174` (answer `OPTIONS` with 204), then reload.
+  Remove the route with `context().unroute(...)` when the check ends. Seen 2026-12-15.
+- Do not `import("/@id/yjs")` in an app page to build a test update. It loads a second Yjs copy
+  ("Yjs was already imported"), and the open editor then stops saving until a reload. Reload the tab
+  before any edit you want to trust. Seen 2026-12-15.
 - Check both ports and process command lines. Reuse a running server. Do not stop it or start a
   second copy on another port. When no server is running, use
   `vp env exec pnpm --dir packages/app run dev`. Follow `AGENTS.md` for the Convex dev target too.

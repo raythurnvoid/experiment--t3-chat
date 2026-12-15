@@ -569,7 +569,9 @@ const FilesPropertiesModalCollaboration = memo(function FilesPropertiesModalColl
 		canWrite === false
 			? node?.writeBlockedReason === "read_only"
 				? "Turn off Read-only to change this."
-				: "You need Can edit permission to change this."
+				: node?.writeBlockedReason === "in_trash"
+					? "Restore this item from Trash to change this."
+					: "You need Can edit permission to change this."
 			: null;
 	const canToggle = canWrite === true;
 
@@ -871,7 +873,9 @@ const FilesPropertiesModalMetadata = memo(function FilesPropertiesModalMetadata(
 		canWrite === false
 			? node?.writeBlockedReason === "read_only"
 				? "This item is read-only, so its metadata cannot be changed."
-				: "You don't have permission to change this item's metadata."
+				: node?.writeBlockedReason === "in_trash"
+					? "This item is in Trash. Restore it to change its metadata."
+					: "You don't have permission to change this item's metadata."
 			: null;
 
 	// Keep construction-only Monaco options stable because @monaco-editor/react deep-clones option updates.

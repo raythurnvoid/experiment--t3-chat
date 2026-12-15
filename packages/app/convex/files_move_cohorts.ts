@@ -1504,7 +1504,17 @@ async function db_headers(ctx: MutationCtx, cohort: Doc<"files_move_cohorts">, a
 		if (!run?.rename || old?.parentId !== parentId) {
 			const privateSource =
 				item?.target.kind === "private" ? (await ctx.db.get("files_pending_nodes", item.target.id))! : undefined;
-			const access = await db_authorize_node(ctx, cohort, recordActor, parent, privateSource);
+			// A parent that this Move deletes takes the item to Trash with it. The item lands before that
+			// delete, so check the parent as it was before. Any other parent in Trash is read-only.
+			const parentDeletedHere =
+				parent?.archiveOperationId === files_archive_operation_id_new(cohort.operationTime, cohort._id);
+			const access = await db_authorize_node(
+				ctx,
+				cohort,
+				recordActor,
+				parent && parentDeletedHere ? { ...parent, archiveOperationId: null } : parent,
+				privateSource,
+			);
 			// The review or the Activity shows this text on the moved or deleted item, so do not say "This item".
 			// Leave the path out. The text is saved and shown later without a new access check.
 			if (access._nay?.name === "read_only")
@@ -1819,7 +1829,16 @@ async function db_authorize_record(
 			after?.parentId && after.parentId !== "root"
 				? await files_saved_placement_db_get_node(ctx.db, after.parentId, { cohortId: cohort._id, view: "after" })
 				: null;
-		return await db_authorize_node(ctx, cohort, recordActor, parent, privateNode);
+		// A parent that this cohort deletes is checked as it was before, like the selected record above.
+		const parentDeletedHere =
+			parent?.archiveOperationId === files_archive_operation_id_new(cohort.operationTime, cohort._id);
+		return await db_authorize_node(
+			ctx,
+			cohort,
+			recordActor,
+			parent && parentDeletedHere ? { ...parent, archiveOperationId: null } : parent,
+			privateNode,
+		);
 	}
 	if (!node) return Result({ _nay: { name: "needs_review", message: "A moved file is no longer available." } });
 	const access = await db_authorize_node(ctx, cohort, recordActor, node);

@@ -607,42 +607,31 @@ describe("saved file media validation clocks", () => {
 		await expect_clock({ f, before, changed: true });
 	});
 
-	test.each([false, true])(
-		"advances the workspace clock for each real local write-policy change (archived: %s)",
-		async (archived) => {
-			const f = await fixture();
-			const nodeId = await folder({ f, path: "policy" });
-			const child = await folder({ f, path: "child", parentId: nodeId });
-			if (archived) {
-				expect(
-					await f.asUser.mutation(api.files_nodes.archive_nodes, {
-						membershipId: f.db.membershipId,
-						nodeIds: [nodeId],
-					}),
-				).toMatchObject({ _yay: { isDone: false } });
-				await test_finish_archive_jobs(f.t);
-			}
-			for (const readOnly of [true, false]) {
-				const before = await snapshot(f);
-				expect(
-					await f.asUser.mutation(api.files_nodes.read_only_set, {
-						membershipId: f.db.membershipId,
-						nodeId,
-						readOnly,
-					}),
-				).toEqual({ _yay: null });
-				expect(await f.t.run((ctx) => ctx.db.get("files_nodes", nodeId))).toEqual({
-					...before.nodes.find((node) => node._id === nodeId)!,
+	// An item in Trash cannot change its Read-only flag, so only a live folder is checked here.
+	test("advances the workspace clock for each real local write-policy change", async () => {
+		const f = await fixture();
+		const nodeId = await folder({ f, path: "policy" });
+		const child = await folder({ f, path: "child", parentId: nodeId });
+		for (const readOnly of [true, false]) {
+			const before = await snapshot(f);
+			expect(
+				await f.asUser.mutation(api.files_nodes.read_only_set, {
+					membershipId: f.db.membershipId,
+					nodeId,
 					readOnly,
-					readOnlyDecisionId: readOnly ? expect.any(String) : null,
-				});
-				expect(await f.t.run((ctx) => ctx.db.get("files_nodes", child))).toEqual(
-					before.nodes.find((node) => node._id === child),
-				);
-				await expect_clock({ f, before, changed: true });
-			}
-		},
-	);
+				}),
+			).toEqual({ _yay: null });
+			expect(await f.t.run((ctx) => ctx.db.get("files_nodes", nodeId))).toEqual({
+				...before.nodes.find((node) => node._id === nodeId)!,
+				readOnly,
+				readOnlyDecisionId: readOnly ? expect.any(String) : null,
+			});
+			expect(await f.t.run((ctx) => ctx.db.get("files_nodes", child))).toEqual(
+				before.nodes.find((node) => node._id === child),
+			);
+			await expect_clock({ f, before, changed: true });
+		}
+	});
 
 	test("advances the workspace clock when bulk policy changes at least one descendant", async () => {
 		const f = await fixture();

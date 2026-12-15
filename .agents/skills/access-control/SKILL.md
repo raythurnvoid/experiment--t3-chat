@@ -1577,7 +1577,7 @@ inside it. Everybody who had access before keeps it: added people only add acces
 - A Move keeps an item's added people: an extended root moved into a restricted folder still gives
   its people that item. Items inside it take the chain of their new place.
 - `get_node_share_state` returns `access` (`restricted_root`, `extended_root` or `inherits`),
-  `canAddPeople`, `entries` (the grants on this node only), and `inheritedFrom`: the restricted root
+  `canAddPeople` (false for an item in Trash, see "Trash and Restore" in the `files-read-only` skill), `entries` (the grants on this node only), and `inheritedFrom`: the restricted root
   (`null` means everyone in the workspace) and the extended roots above, nearest first. Inherited
   names are sent only to a caller who manages the node or reads the whole area (its restricted root,
   or the workspace when it is open). A person who gets in only through added people must not learn

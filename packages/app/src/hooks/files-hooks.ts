@@ -73,7 +73,7 @@ export function useFilesYjs(props: useFilesYjs_Props) {
 					documentId: `${yjsLastSequenceId}:${doc.guid}`,
 					rootKind,
 					text: text._yay,
-					reason: reason === "read_only" ? "read_only" : reason === "permission" ? "permission" : "closed",
+					reason: reason === "read_only" || reason === "permission" || reason === "in_trash" ? reason : "closed",
 				});
 			},
 		});

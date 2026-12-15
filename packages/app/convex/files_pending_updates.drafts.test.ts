@@ -667,7 +667,7 @@ describe("archived-parent draft recovery", () => {
 		expect(await f.t.run((ctx) => ctx.db.get("files_nodes", f.parentId))).toEqual(parentBefore);
 	});
 
-	test("keeps recovery owner-only and denies revoked ancestor access or membership", async () => {
+	test("keeps recovery owner-only and denies revoked ancestor access", async () => {
 		const f = await fixture();
 		const { membershipId, target } = f;
 		expect(
@@ -676,7 +676,8 @@ describe("archived-parent draft recovery", () => {
 				target,
 			}),
 		).toBeNull();
-		// Restrict while active through the normal sharing door, then archive again.
+		// Restrict while active through the normal sharing door and add the person back, then archive
+		// again. An item in Trash can only lose access, so the person is added while it is live.
 		expect(
 			(
 				await f.asOwner.mutation(api.files_nodes.unarchive_nodes, {
@@ -693,11 +694,33 @@ describe("archived-parent draft recovery", () => {
 				})
 			)._nay,
 		).toBeUndefined();
+		const grant = {
+			membershipId: f.owner.membershipId,
+			nodeId: f.parentId,
+			principal: { kind: "user" as const, userId: f.userId },
+		};
+		expect(await f.asOwner.mutation(api.files_sharing.set_node_share_grant, { ...grant, level: "write" })).toEqual({
+			_yay: null,
+		});
 		expect(
 			(
 				await f.asOwner.mutation(api.files_nodes.archive_nodes, {
 					membershipId: f.owner.membershipId,
 					nodeIds: [f.parentId],
+				})
+			)._nay,
+		).toBeUndefined();
+		expect(
+			await f.asUser.query(api.files_pending_target.get_file_pending_target, { membershipId, target }),
+		).toMatchObject({ recovery: { savedParentId: f.parentId }, canAccept: false });
+
+		// Removing the person from the folder in Trash is allowed and revokes the access.
+		expect(
+			(
+				await f.asOwner.mutation(api.files_sharing.remove_node_share_grant, {
+					membershipId: f.owner.membershipId,
+					nodeId: f.parentId,
+					principal: grant.principal,
 				})
 			)._nay,
 		).toBeUndefined();
@@ -718,26 +741,11 @@ describe("archived-parent draft recovery", () => {
 		// The row's own view is null above, so the Pending tab shows it as restricted.
 		expect(rows.page).toMatchObject([{ target }]);
 		expect(JSON.stringify(rows)).not.toContain("retained");
-		// The folder is in Trash, so it cannot be unrestricted. Its people list still gives access back.
+
+		// Adding the person back waits for a Restore.
 		expect(
-			await f.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-				membershipId: f.owner.membershipId,
-				nodeId: f.parentId,
-				principal: { kind: "user", userId: f.userId },
-				level: "write",
-			}),
-		).toEqual({ _yay: null });
-		expect(
-			await f.asUser.query(api.files_pending_target.get_file_pending_target, { membershipId, target }),
-		).toMatchObject({ recovery: { savedParentId: f.parentId }, canAccept: false });
-		expect(
-			(
-				await f.asUser.mutation(api.organizations.remove_user_from_organization, {
-					organizationId: f.organizationId,
-					userIdToRemove: f.userId,
-				})
-			)._nay,
-		).toBeUndefined();
+			(await f.asOwner.mutation(api.files_sharing.set_node_share_grant, { ...grant, level: "write" }))._nay,
+		).toMatchObject({ name: "in_trash" });
 		expect(await f.asUser.query(api.files_pending_target.get_file_pending_target, { membershipId, target })).toBeNull();
 	});
 });
@@ -2601,7 +2609,7 @@ describe("upsert_file_pending_update", () => {
 		expect(secondPendingRow.expiresAt).toBeGreaterThan(firstPendingRow.updatedAt + files_DRAFT_IDLE_EXPIRY_MS);
 	});
 
-	test("upsert_file_pending_update keeps a new proposal on an archived file", async () => {
+	test("upsert_file_pending_update refuses a new proposal on a file in Trash", async () => {
 		const t = test_convex();
 
 		const seeded = await t.run(async (ctx) =>
@@ -2618,8 +2626,8 @@ describe("upsert_file_pending_update", () => {
 			name: "Test User",
 		});
 
-		// The file is archived between the tool's read and its upsert. The archive only hides
-		// the node: a proposal on it still saves, so the upsert is kept.
+		// The file moves to Trash between the tool's read and its upsert. An item in Trash is read-only,
+		// so the proposal is refused and no row is written.
 		const archived = await asUser.mutation(api.files_nodes.archive_nodes, {
 			membershipId: seeded.membershipId,
 			nodeIds: [seeded.nodeId],
@@ -2634,9 +2642,7 @@ describe("upsert_file_pending_update", () => {
 			nodeId: seeded.nodeId,
 			unstagedMarkdown: `${seeded.baseMarkdown}\n\nAfter archive`,
 		});
-		if (upserted._nay) {
-			throw new Error(upserted._nay.message);
-		}
+		expect(upserted._nay).toMatchObject({ name: "in_trash" });
 
 		const rowAfter = await t.run((ctx) =>
 			read_pending_update_row({
@@ -2647,10 +2653,10 @@ describe("upsert_file_pending_update", () => {
 				nodeId: seeded.nodeId,
 			}),
 		);
-		expect(rowAfter).not.toBeNull();
+		expect(rowAfter).toBeNull();
 	});
 
-	test("upsert_file_pending_update keeps an existing row editable on an archived file", async () => {
+	test("upsert_file_pending_update refuses to change an existing row of a file in Trash", async () => {
 		const t = test_convex();
 
 		const seeded = await t.run(async (ctx) =>
@@ -2699,8 +2705,7 @@ describe("upsert_file_pending_update", () => {
 		});
 		expect(archived).not.toHaveProperty("_nay");
 
-		// The surviving row stays editable on the archived file.
-		const editedMarkdown = normalize_pending_update_markdown(`${seeded.baseMarkdown}\n\nAfter archive`);
+		// The row stays, but it cannot change while the file is in Trash. Discard still removes it.
 		const edited = await upsert_file_pending_update_internal_for_test({
 			t,
 			organizationId: seeded.organizationId,
@@ -2708,12 +2713,10 @@ describe("upsert_file_pending_update", () => {
 			userId: seeded.userId,
 			nodeId: seeded.nodeId,
 			stagedMarkdown: seeded.baseMarkdown,
-			unstagedMarkdown: editedMarkdown,
+			unstagedMarkdown: `${seeded.baseMarkdown}\n\nAfter archive`,
 		});
-		if (edited._nay) {
-			throw new Error(edited._nay.message);
-		}
-		const editedRow = await t.run((ctx) =>
+		expect(edited._nay).toMatchObject({ name: "in_trash" });
+		const rowAfter = await t.run((ctx) =>
 			read_pending_update_row({
 				ctx,
 				organizationId: seeded.organizationId,
@@ -2722,35 +2725,7 @@ describe("upsert_file_pending_update", () => {
 				nodeId: seeded.nodeId,
 			}),
 		);
-		expect(editedRow?._id).toBe(firstRow._id);
-		const editedRowMarkdownState = await t.run(async (ctx) =>
-			read_pending_row_markdown_state({ ctx, pendingUpdate: editedRow! }),
-		);
-		expect(editedRowMarkdownState.unstagedMarkdown).toBe(editedMarkdown);
-
-		// The panel's content-discard revert (upsert back to base) still clears the row.
-		const reverted = await upsert_file_pending_update_internal_for_test({
-			t,
-			organizationId: seeded.organizationId,
-			workspaceId: seeded.workspaceId,
-			userId: seeded.userId,
-			nodeId: seeded.nodeId,
-			stagedMarkdown: seeded.baseMarkdown,
-			unstagedMarkdown: seeded.baseMarkdown,
-		});
-		if (reverted._nay) {
-			throw new Error(reverted._nay.message);
-		}
-		const rowAfterRevert = await t.run((ctx) =>
-			read_pending_update_row({
-				ctx,
-				organizationId: seeded.organizationId,
-				workspaceId: seeded.workspaceId,
-				userId: seeded.userId,
-				nodeId: seeded.nodeId,
-			}),
-		);
-		expect(rowAfterRevert).toBeNull();
+		expect(rowAfter).toEqual(firstRow);
 	});
 
 	test("the upsert action returns a message-only nay when the markdown projection fails", async () => {

@@ -3753,7 +3753,9 @@ const FileNodeViewToolbarCreateNodeActions = memo(function FileNodeViewToolbarCr
 		canWrite === false
 			? folderNode?.writeBlockedReason === "read_only"
 				? "A file policy blocks creating files here."
-				: "You don't have permission to create files here."
+				: folderNode?.writeBlockedReason === "in_trash"
+					? "This folder is in Trash. Restore it to create files here."
+					: "You don't have permission to create files here."
 			: null;
 
 	const createNodeModalRef = useRef<FileNodeViewFolderCreateNodeModal_Ref | null>(null);
@@ -6784,7 +6786,9 @@ export const FileNodeView = memo(function FileNodeView(props: FileNodeView_Props
 						? resolvedNode.kind === "folder"
 							? "Folder is read-only. Items keep their own protection."
 							: "This file is read-only."
-						: `You don't have permission to edit this ${resolvedNode.kind}.`
+						: resolvedNode.writeBlockedReason === "in_trash"
+							? "This file is in Trash. Restore it to edit."
+							: `You don't have permission to edit this ${resolvedNode.kind}.`
 					: null
 			: null;
 

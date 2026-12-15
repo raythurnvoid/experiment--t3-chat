@@ -11,7 +11,7 @@ export type files_UnsavedText = {
 	documentId: string;
 	rootKind: files_YjsRootKind;
 	text: string;
-	reason: "read_only" | "permission" | "changed" | "closed";
+	reason: "read_only" | "permission" | "in_trash" | "changed" | "closed";
 	capturedAt: number;
 };
 

@@ -2769,7 +2769,7 @@ describe("FileEditorSidebarPending", () => {
 		expect(container.querySelector("details")).toBeTruthy();
 	});
 
-	test("row on an archived file says Archived and still accepts onto it", async () => {
+	test("row on a file in Trash says In Trash and leaves the Accept refusal to the review job", async () => {
 		useQueryMock.mockReturnValue([
 			makePendingUpdate({
 				id: "pu_a",

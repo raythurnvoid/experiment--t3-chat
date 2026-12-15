@@ -1747,7 +1747,7 @@ async function seed_reused_read_only_path_tree(t: ReturnType<typeof test_convex>
 		throw new Error(archived._nay.message);
 	}
 	await test_finish_archive_jobs(t);
-	await set_read_only_or_throw({ asUser, membershipId: db.membershipId, nodeId: archivedChild._yay.nodeId });
+	await lock_in_trash(t, archivedChild._yay.nodeId);
 
 	const activeRoot = await asUser.mutation(api.files_nodes.create_folder_node, {
 		membershipId: db.membershipId,
@@ -1889,39 +1889,6 @@ describe("files_nodes.read_only_set", () => {
 
 		expect(await read_lock_node(t, outerId)).toMatchObject({ readOnly: true });
 		expect(await read_lock_node(t, innerId)).toMatchObject({ readOnly: false });
-	});
-
-	test("locks an archived explicit root", async () => {
-		const t = test_convex();
-		const db = await t.run(async (ctx) => test_mocks_fill_db_with.membership(ctx));
-		const asUser = t.withIdentity({
-			issuer: "https://clerk.test",
-			external_id: db.userId,
-			name: "Read Only Test User",
-		});
-
-		const cold = await asUser.mutation(api.files_nodes.create_folder_node, {
-			membershipId: db.membershipId,
-			parentId: files_ROOT_ID,
-			path: "cold",
-		});
-		if (cold._nay) {
-			throw new Error(cold._nay.message);
-		}
-		const archived = await asUser.mutation(api.files_nodes.archive_nodes, {
-			membershipId: db.membershipId,
-			nodeIds: [cold._yay.nodeId],
-		});
-		expect(archived._nay).toBeUndefined();
-
-		const locked = await asUser.mutation(api.files_nodes.read_only_set, {
-			readOnly: true,
-			membershipId: db.membershipId,
-			nodeId: cold._yay.nodeId,
-		});
-		expect(locked._nay).toBeUndefined();
-
-		expect(await read_lock_node(t, cold._yay.nodeId)).toMatchObject({ readOnly: true });
 	});
 
 	test("locking a new active folder ignores a restricted archived tree with the same path", async () => {
@@ -2066,7 +2033,7 @@ describe("files_nodes.read_only_set", () => {
 		expect(await read_lock_node(t, siblingId)).toMatchObject({ readOnly: false });
 	});
 
-	test("locks and unlocks an archived root", async () => {
+	test("refuses to lock or unlock an item in Trash", async () => {
 		const t = test_convex();
 		const db = await t.run(async (ctx) => test_mocks_fill_db_with.membership(ctx));
 		const asUser = t.withIdentity({
@@ -2088,20 +2055,15 @@ describe("files_nodes.read_only_set", () => {
 			nodeIds: [cold._yay.nodeId],
 		});
 		expect(archived._nay).toBeUndefined();
+		await test_finish_archive_jobs(t);
 
+		// An item in Trash is read-only until it comes back, so its own flag cannot change either.
 		const locked = await asUser.mutation(api.files_nodes.read_only_set, {
 			readOnly: true,
 			membershipId: db.membershipId,
 			nodeId: cold._yay.nodeId,
 		});
-		expect(locked._nay).toBeUndefined();
-		const unlocked = await asUser.mutation(api.files_nodes.read_only_set, {
-			readOnly: false,
-			membershipId: db.membershipId,
-			nodeId: cold._yay.nodeId,
-		});
-		expect(unlocked._nay).toBeUndefined();
-
+		expect(locked._nay).toMatchObject({ name: "in_trash", message: '"cold" is in Trash. Restore it first.' });
 		expect(await read_lock_node(t, cold._yay.nodeId)).toMatchObject({ readOnly: false });
 	});
 });
@@ -2302,6 +2264,16 @@ async function set_read_only_or_throw(args: {
 	}
 }
 
+/**
+ * Lock a node that is in Trash. The public mutation refuses items in Trash, so write the flag
+ * directly. A forced delete of a locked item leaves the same state.
+ */
+async function lock_in_trash(t: ReturnType<typeof test_convex>, nodeId: Id<"files_nodes">) {
+	await t.run((ctx) =>
+		ctx.db.patch("files_nodes", nodeId, { readOnly: true, readOnlyDecisionId: crypto.randomUUID() }),
+	);
+}
+
 /** Unlock a node through the public mutation. Fail the test when the mutation refuses. */
 async function set_writable_or_throw(args: {
 	asUser: ReturnType<ReturnType<typeof test_convex>["withIdentity"]>;
@@ -2489,7 +2461,8 @@ describe("archived parent create doors", () => {
 			parentId: frozenId,
 			path: "probe.md",
 		});
-		expect(refused._nay?.message).toBe("Not found");
+		// The write access check runs first and names the folder in Trash.
+		expect(refused._nay?.message).toBe('"frozen" is in Trash. Restore it first.');
 		expect(await read_active_child({ t, db, parentId: frozenId, name: "probe.md" })).toBeNull();
 		// The preflight refuses before the action creates asset docs, so nothing needs cleanup.
 		expect(await t.run((ctx) => ctx.db.query("files_r2_assets").collect())).toEqual([]);
@@ -2731,7 +2704,7 @@ describe("files_nodes.rename_node read-only gates", () => {
 	test("a writable folder can be renamed while an archived descendant stays locked", async () => {
 		const t = test_convex();
 		const { db, asUser, outerId, frozenId } = await seed_read_only_lock_tree(t);
-		await set_read_only_or_throw({ asUser, membershipId: db.membershipId, nodeId: frozenId });
+		await lock_in_trash(t, frozenId);
 
 		const renamed = await test_rename_node(t, asUser, {
 			membershipId: db.membershipId,
@@ -2869,7 +2842,7 @@ describe("files_nodes.move_nodes read-only gates", () => {
 			nodeIds: [deepId],
 		});
 		expect(archived._nay).toBeUndefined();
-		await set_read_only_or_throw({ asUser, membershipId: db.membershipId, nodeId: deepId });
+		await lock_in_trash(t, deepId);
 
 		const moved = await test_move_nodes(t, asUser, {
 			membershipId: db.membershipId,
@@ -3005,8 +2978,8 @@ describe("files_nodes.archive_nodes read-only gates", () => {
 			nodeIds: [c1Id, c2Id, c3Id],
 		});
 		expect(archivedChildren._nay).toBeUndefined();
-		await set_read_only_or_throw({ asUser: asOwner, membershipId: db.membershipId, nodeId: c2Id });
-		await set_read_only_or_throw({ asUser: asOwner, membershipId: db.membershipId, nodeId: c3Id });
+		await lock_in_trash(t, c2Id);
+		await lock_in_trash(t, c3Id);
 
 		// Restrict c1 and c3 so a plain member cannot read them. The member has no grant on these
 		// scopes, so both children are hidden to them.
@@ -3124,8 +3097,8 @@ describe("files_nodes.unarchive_nodes read-only gates", () => {
 		const innerArchivedOperationId = (await read_lock_node(t, innerId))?.archiveOperationId;
 		expect(innerArchivedOperationId).toBeDefined();
 
-		await set_read_only_or_throw({ asUser, membershipId: db.membershipId, nodeId: deepId });
-		await set_read_only_or_throw({ asUser, membershipId: db.membershipId, nodeId: innerId });
+		await lock_in_trash(t, deepId);
+		await lock_in_trash(t, innerId);
 		const innerDecision = (await read_lock_node(t, innerId))?.readOnlyDecisionId;
 		const deepDecision = (await read_lock_node(t, deepId))?.readOnlyDecisionId;
 		const restored = await asUser.mutation(api.files_nodes.unarchive_nodes, {
@@ -5074,9 +5047,9 @@ describe("files_nodes_create.create_file_node read-only barrier", () => {
 		expect(await read_deletion_jobs(t)).toEqual([]);
 	});
 
-	test("lock cycles on an archived folder do not stale creates that reuse its path", async () => {
+	test("a lock on a folder in Trash does not block creates that reuse its path", async () => {
 		const t = test_convex();
-		const { db, asUser, outerId, frozenId } = await seed_read_only_lock_tree(t);
+		const { db, outerId, frozenId } = await seed_read_only_lock_tree(t);
 
 		// /outer/frozen is archived, so the create walks past it and would recreate the folder.
 		const preflight = await t.query(internal.files_nodes_create_preflight.get_create_file_node_write_preflight, {
@@ -5091,9 +5064,8 @@ describe("files_nodes_create.create_file_node read-only barrier", () => {
 		}
 
 		const assets = await seed_unpublished_asset_pair(t, db);
-		// A lock on an archived copy does not affect the new active path after it is removed.
-		await set_read_only_or_throw({ asUser, membershipId: db.membershipId, nodeId: frozenId });
-		await set_writable_or_throw({ asUser, membershipId: db.membershipId, nodeId: frozenId });
+		// A lock on the folder in Trash does not affect the new live path.
+		await lock_in_trash(t, frozenId);
 
 		const created = await t.mutation(internal.files_nodes_create.create_file_node, {
 			userId: db.userId,

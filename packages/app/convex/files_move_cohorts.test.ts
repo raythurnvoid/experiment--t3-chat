@@ -1034,7 +1034,7 @@ describe("Move cohort and folder-wide jobs", () => {
 				nodeId: child,
 				readOnly: true,
 			}),
-		).toEqual({ _yay: null });
+		).toEqual({ _nay: { name: "in_trash", message: '"child" is in Trash. Restore it first.' } });
 		const during = await w.asUser.query(api.files_tree.list_trash_entries, {
 			membershipId: w.db.membershipId,
 			folderId: null,

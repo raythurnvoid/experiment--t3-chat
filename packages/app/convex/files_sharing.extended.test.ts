@@ -822,11 +822,13 @@ test("restricting a folder above keeps the added people of an item inside it", a
 	expect(await can(f, member(f), ownerFileId)).toBe(false);
 });
 
-test("an item in Trash refuses restrict, unrestrict and a first added person, and keeps a live people list", async () => {
+test("an item in Trash refuses restrict, unrestrict and more access, and allows less access", async () => {
 	const f = await fixture();
-	const { restrictedId, folderId } = await seed_restricted(f);
+	const { restrictedId, folderId, fileId } = await seed_restricted(f);
 	const openId = await seed_folder(f, "/open");
 	const serviceAccountId = await create_account(f);
+	// Add the person while the folder is live. In Trash the list can only shrink.
+	expect(await share_with(f, restrictedId, "write")).toEqual({ _yay: null });
 	const share_state = (nodeId: Id<"files_nodes">) =>
 		f.asOwner.query(api.files_sharing.get_node_share_state, { membershipId: f.db.membershipId, nodeId });
 	expect(await share_state(openId)).toMatchObject({ canRestrict: true, canAddPeople: true, trash: null });
@@ -840,18 +842,19 @@ test("an item in Trash refuses restrict, unrestrict and a first added person, an
 	}
 	await f.t.finishAllScheduledFunctions(vi.runAllTimers);
 	const refusal = { _nay: { message: "This item is in Trash. Restore it before you change who can open it." } };
-	expect(await share_state(openId), "the Trash dialog must disable restrict and first added people").toMatchObject({
+	const moreAccess = {
+		_nay: { name: "in_trash", message: "This item is in Trash. Restore it before you give more access." },
+	};
+	expect(await share_state(openId), "the Trash dialog must disable restrict and added people").toMatchObject({
 		canRestrict: false,
 		canAddPeople: false,
 		trash: { restrictedFolderDeleted: false },
 	});
-	expect(await share_state(restrictedId), "a restricted Trash folder must keep its people list editable").toMatchObject(
-		{
-			canRestrict: false,
-			canAddPeople: true,
-			trash: { restrictedFolderDeleted: false },
-		},
-	);
+	expect(await share_state(restrictedId), "a restricted Trash folder must not add people").toMatchObject({
+		canRestrict: false,
+		canAddPeople: false,
+		trash: { restrictedFolderDeleted: false },
+	});
 	const call = async (restricted: boolean, nodeId: Id<"files_nodes">) => {
 		await reset_rate_limits(f.t, [f.db.userId]);
 		const args = { membershipId: f.db.membershipId, nodeId };
@@ -862,15 +865,43 @@ test("an item in Trash refuses restrict, unrestrict and a first added person, an
 
 	expect(await call(true, openId), "a restrict of an open Trash item").toEqual(refusal);
 	expect(await call(false, restrictedId), "an unrestrict of a Trash folder").toEqual(refusal);
-	expect(await share_with(f, openId, "read"), "a first added person on an open Trash item").toEqual(refusal);
+	expect(await share_with(f, openId, "read"), "a first added person on an open Trash item").toEqual(moreAccess);
 	expect(
 		await share_with_account(f, folderId, serviceAccountId, "read"),
 		"a first service account on an open Trash item",
-	).toEqual(refusal);
+	).toEqual(moreAccess);
 	expect(await get_node(f, openId)).toMatchObject({ restrictedScopeNodeId: null, extendedScopeNodeId: null });
 
-	// The list of a restricted Trash folder changes no access fields, so it stays live.
-	expect(await share_with(f, restrictedId, "read")).toEqual({ _yay: null });
+	// A restricted Trash folder can lower and remove a person, not raise one or add workspace view.
+	expect(await share_with(f, restrictedId, "read"), "a lower level").toEqual({ _yay: null });
+	expect(await share_with(f, restrictedId, "write"), "a higher level").toEqual(moreAccess);
+	await reset_rate_limits(f.t, [f.db.userId]);
+	expect(
+		await f.asOwner.mutation(api.files_sharing.set_node_workspace_view, {
+			membershipId: f.db.membershipId,
+			nodeId: restrictedId,
+			enabled: true,
+		}),
+		"workspace view on",
+	).toEqual(moreAccess);
+	await reset_rate_limits(f.t, [f.db.userId]);
+	expect(
+		await f.asOwner.mutation(api.files_sharing.set_node_public, {
+			membershipId: f.db.membershipId,
+			nodeId: fileId,
+			enabled: true,
+		}),
+		"a public file in Trash",
+	).toEqual(moreAccess);
+	await reset_rate_limits(f.t, [f.db.userId]);
+	expect(
+		await f.asOwner.mutation(api.files_share_links.set_node_share_link, {
+			membershipId: f.db.membershipId,
+			nodeId: fileId,
+			enabled: true,
+		}),
+		"a share link in Trash, refused by the older public link check",
+	).toEqual({ _nay: { message: "This file is in Trash" } });
 	await unshare(f, restrictedId, { kind: "user", userId: f.memberId });
 });
 

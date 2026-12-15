@@ -74,7 +74,7 @@ export const files_node_public_doc_fields = {
 	_id: doc(app_convex_schema, "files_nodes").fields._id,
 	_creationTime: doc(app_convex_schema, "files_nodes").fields._creationTime,
 	canWrite: v.boolean(),
-	writeBlockedReason: v.union(v.null(), v.literal("permission"), v.literal("read_only")),
+	writeBlockedReason: v.union(v.null(), v.literal("permission"), v.literal("read_only"), v.literal("in_trash")),
 };
 
 /**
@@ -104,7 +104,7 @@ export const files_tree_locked_row_fields = {
  */
 export function files_tree_db_get_public_node_fields(
 	fileNode: Doc<"files_nodes">,
-	writeBlockedReason: "permission" | "read_only" | null,
+	writeBlockedReason: "permission" | "read_only" | "in_trash" | null,
 ) {
 	const {
 		readOnlyDecisionId: _readOnlyDecisionId,
@@ -295,7 +295,13 @@ export async function files_tree_db_get_rows(
 				userId: args.userAuth.id,
 			});
 
-			const writeBlockedReason = !(await canWriteContent) ? "permission" : !policyWritable._nay ? null : "read_only";
+			const writeBlockedReason = !(await canWriteContent)
+				? "permission"
+				: !policyWritable._nay
+					? null
+					: policyWritable._nay.name === "in_trash"
+						? "in_trash"
+						: "read_only";
 
 			return {
 				...files_tree_db_get_public_node_fields(fileNode, writeBlockedReason),

@@ -196,6 +196,16 @@ An agent can only ask for the human-approved delete exception, with `rm --ignore
 
 ## Trash and Restore
 
+An item in Trash is read-only for everyone (decided 2026-12-15, release 5). Content saves, draft
+saves and new drafts, creates inside a folder in Trash, and Read-only flag changes are refused with
+`in_trash`: `"<name>" is in Trash. Restore it first.` Force does not skip this check. The check
+lives in `files_nodes_db_require_writable` (`server/files-write-policy.ts`), so every write door
+that asks it refuses the same way. Restore and Delete permanently are the only changes, and they do
+not ask this check for the items they change. A Move cohort that sends a parent to Trash checks
+that parent as it was before, because its items land before the delete. Discarding a draft still
+works, and an open editor keeps the unsaved text in Unsaved text in Files. Dropbox and Google Drive
+work the same way: a file in Trash opens only as a preview.
+
 Within a delete, an item under a folder's tree path is a real child or descendant.
 Two separate entries never share a path in that delete. A delete stamps live trees.
 Skip, a late path failure and a stopped Restore give each branch left on its own a
@@ -349,13 +359,15 @@ items, a restrict did not lock them, and nothing updated the Messages totals.
   (`files_trash_entries.parentId`), and an item in Trash keeps its parent. A restrict or unrestrict
   changes only who can open the rows of that folder's Trash.
 - A restrict or an unrestrict of an item in Trash is refused: `This item is in Trash. Restore it
-  before you change who can open it.` This also covers turning on "Everyone in this workspace can
-  view" for an open Trash item, because that restricts it. A first added person or service account
-  on an open Trash item is refused with the same text, because a Trash item follows its folder and
-  gets no scope of its own. More people on a Trash item that already has some, and every removal,
-  stay allowed: the people list is live. The share dialog keeps refused actions disabled
-  and explains that the person must restore the item first. A new plugin choice of an item in Trash
-  is refused too. Existing choices keep working in Trash while applied consent allows them.
+  before you change who can open it.` A Trash item follows its folder and gets no scope of its own.
+- Sharing on an item in Trash can only shrink (decided 2026-12-15, user question 1, default answer).
+  A new person or service account, a higher level, workspace view on and public on
+  are refused with `in_trash`: `This item is in Trash. Restore it before you give more access.` A
+  share link on keeps its older refusal, `This file is in Trash`.
+  A lower level, a removal, workspace view off, public off and share link off stay allowed, so an
+  owner can still close a leak without a Restore. The share dialog shows only the allowed choices.
+  A new plugin choice of an item in Trash is refused too. Existing choices keep working in Trash
+  while applied consent allows them.
 - Removing the last person, service account or plugin choice from a Trash root leaves its saved
   access pointers unchanged. The empty root grants no access. Empty live roots still retire.
 

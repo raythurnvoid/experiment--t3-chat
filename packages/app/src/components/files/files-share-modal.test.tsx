@@ -474,36 +474,19 @@ describe("FilesShareModal", () => {
 		expect(mutationMock).not.toHaveBeenCalled();
 	});
 
-	test("Trash blocks unrestrict but still lets a manager change its existing grants", async () => {
-		mockShareState({ ...SHARE, canRestrict: false, trash: { restrictedFolderDeleted: false } });
+	test("Trash blocks unrestrict and turning on workspace view", async () => {
+		mockShareState({ ...SHARE, canRestrict: false, canAddPeople: false, trash: { restrictedFolderDeleted: false } });
 		renderModal();
 		await waitForDialogFocus();
 		fireEvent.click(screen.getByRole("combobox", { name: "Who can open this" }));
 		const option = await screen.findByRole("option", { name: "Everyone in this workspace" });
 		expect(option.getAttribute("aria-disabled"), "Trash must disable unrestrict").toBe("true");
 		fireEvent.click(option);
-		expect(mutationMock).not.toHaveBeenCalled();
 
-		fireEvent.click(screen.getByRole("option", { name: "Everyone in this workspace can view" }));
-		await waitFor(() =>
-			expect(mutationMock).toHaveBeenCalledWith("set_workspace_view", {
-				membershipId: "membership_1",
-				nodeId: "node_1",
-				enabled: true,
-			}),
-		);
-		await openPicker();
-		fireEvent.click(await screen.findByRole("option", { name: /Ada/ }));
-		fireEvent.click(screen.getByRole("button", { name: "Add" }));
-		await waitFor(() =>
-			expect(mutationMock).toHaveBeenCalledWith("set_grant", {
-				membershipId: "membership_1",
-				nodeId: "node_1",
-				principal: { kind: "user", userId: "user_1" },
-				level: "read",
-			}),
-		);
-		expect(mutationMock).toHaveBeenCalledTimes(2);
+		const viewOption = screen.getByRole("option", { name: "Everyone in this workspace can view" });
+		expect(viewOption.getAttribute("aria-disabled"), "Trash must not give more access").toBe("true");
+		fireEvent.click(viewOption);
+		expect(mutationMock).not.toHaveBeenCalled();
 	});
 
 	test("Trash keeps the first Add controls visible and disabled for a manager", () => {

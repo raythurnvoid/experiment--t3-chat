@@ -190,6 +190,10 @@ export async function files_nodes_db_require_read_only_management(
 	) {
 		return Result({ _nay: { message: "Permission denied" } });
 	}
+	// An item in Trash is read-only, so its Read-only flag cannot change either.
+	if (node && node.archiveOperationId !== null) {
+		return Result({ _nay: { name: "in_trash", message: `"${node.name}" is in Trash. Restore it first.` } });
+	}
 
 	return Result({ _yay: null });
 }

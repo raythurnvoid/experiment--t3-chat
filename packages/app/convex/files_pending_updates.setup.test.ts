@@ -1016,6 +1016,21 @@ export async function set_pending_test_read_only(args: {
 	}
 }
 
+/**
+ * Lock a node that is in Trash. The public mutation refuses items in Trash, so write the flag
+ * directly. A forced delete of a locked item leaves the same state.
+ */
+export async function set_pending_test_read_only_in_trash(args: {
+	t: ReturnType<typeof test_convex>;
+	nodeId: Id<"files_nodes">;
+}) {
+	const { t, nodeId } = args;
+
+	await t.run((ctx) =>
+		ctx.db.patch("files_nodes", nodeId, { readOnly: true, readOnlyDecisionId: crypto.randomUUID() }),
+	);
+}
+
 export async function set_pending_test_writable(args: {
 	asUser: TestConvexIdentity;
 	membershipId: Id<"organizations_workspaces_users">;
