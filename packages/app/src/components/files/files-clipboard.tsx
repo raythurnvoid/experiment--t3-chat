@@ -963,6 +963,7 @@ const FilesTransferRunModal = memo(function FilesTransferRunModal(props: {
 	);
 	const [isSaving, setIsSaving] = useState(false);
 	const retryRequestRef = useRef<string | null>(null);
+	const hideButtonRef = useRef<HTMLButtonElement>(null);
 	const [errorMessage, setErrorMessage] = useState<string | null>(null);
 	const [previousRevision, setPreviousRevision] = useState(run?.revision);
 	const conflictChoiceName = `FilesTransferRunModal-${useId()}-choice`;
@@ -1089,7 +1090,14 @@ const FilesTransferRunModal = memo(function FilesTransferRunModal(props: {
 				applyToRemaining,
 			})
 			.then((result) => {
-				if (result._nay) setErrorMessage(result._nay.message);
+				if (result._nay) {
+					setErrorMessage(result._nay.message);
+					return;
+				}
+
+				// Continue disappears once the run goes on. Move focus to Hide, which always stays, so keyboard
+				// focus does not fall to the page body.
+				hideButtonRef.current?.focus();
 			})
 			.catch((error) => {
 				console.error("[FilesTransferRunModal.handleContinue] Failed to resolve conflicts", { error });
@@ -1334,7 +1342,7 @@ const FilesTransferRunModal = memo(function FilesTransferRunModal(props: {
 					) : null}
 				</MyModalScrollableArea>
 				<MyModalFooter>
-					<MyButton variant="ghost" onClick={onClose}>
+					<MyButton ref={hideButtonRef} variant="ghost" onClick={onClose}>
 						{isTerminal ? "Close" : "Hide"}
 					</MyButton>
 					{run && !isTerminal ? (

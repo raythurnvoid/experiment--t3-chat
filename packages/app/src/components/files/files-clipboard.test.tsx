@@ -1723,6 +1723,29 @@ describe("FilesTransferRunModal", () => {
 		await waitFor(() => expect(screen.getByRole("button", { name: "Continue" }).matches(":disabled")).toBe(false));
 	});
 
+	test("moves focus to Hide when Continue saves and goes away", async () => {
+		const run = make_run({ status: "awaiting_input" });
+		queryState.run = run;
+		queryState.itemPages.first!.page = [make_item()];
+		queryState.runs = [run];
+		mutationMock.mockResolvedValue({ _yay: null });
+		render(<TestClipboard />);
+		fireEvent.click(screen.getByRole("button", { name: "Review operation" }));
+		const conflict = await screen.findByRole("group", { name: "/report.md" });
+		fireEvent.click(within(conflict).getByRole("radio", { name: "Skip" }));
+		const continueButton = screen.getByRole("button", { name: "Continue" });
+		continueButton.focus();
+		fireEvent.click(continueButton);
+		await waitFor(() => expect(mutationMock).toHaveBeenCalled());
+		push_run({ ...make_run({ status: "running" }), revision: run.revision + 1 });
+		await waitFor(() => expect(screen.queryByRole("button", { name: "Continue" })).toBeNull());
+		await waitFor(() =>
+			expect(document.activeElement, "focus stays on a dialog control").toBe(
+				screen.getByRole("button", { name: "Hide" }),
+			),
+		);
+	});
+
 	test("shows full paths for same-name sources and keeps their choices separate", async () => {
 		queryState.run = make_run({ status: "awaiting_input" });
 		queryState.itemPages.first!.page = ["a", "b"].map((folder) =>
