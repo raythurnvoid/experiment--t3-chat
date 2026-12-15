@@ -1211,10 +1211,8 @@ export const files_pending_update_header_validator = v.object({
 			 * review item. Missing means an ordinary delete.
 			 */
 			ignoreReadOnly: v.optional(v.literal(true)),
-			// The saved parent. Fill old drafts before making this required.
-			parentId: v.optional(v.union(v.id("files_nodes"), v.literal("root"))),
-			// Old drafts only, until `migrations:run_remove_trash_areas` has run on both deployments.
-			area: v.optional(v.union(v.id("files_nodes"), v.null())),
+			// The saved parent. The draft lists in the Trash of this folder.
+			parentId: v.union(v.id("files_nodes"), v.literal("root")),
 			/**
 			 * When the delete was asked for. `trash ls` lists the newest first.
 			 */
@@ -6895,8 +6893,6 @@ const app_convex_schema = defineSchema({
 		source: v.union(
 			v.object({ kind: v.literal("node"), nodeId: v.id("files_nodes"), archiveOperationId: v.string() }),
 			v.object({ kind: v.literal("folder"), folderId: v.union(v.id("files_nodes"), v.null()) }),
-			// Old finished requests only, until `migrations:run_remove_trash_areas` has run on both deployments.
-			v.object({ kind: v.literal("area"), area: v.union(v.id("files_nodes"), v.null()) }),
 		),
 		originalPath: v.string(),
 		status: v.union(v.literal("waiting"), v.literal("queued"), v.literal("running"), v.literal("finished")),
@@ -7160,9 +7156,7 @@ const app_convex_schema = defineSchema({
 		 */
 		emptyArchive: v.optional(
 			v.object({
-				// Old finished jobs only, until `migrations:run_remove_trash_areas` has run on both deployments.
-				area: v.optional(v.union(v.null(), v.id("files_nodes"))),
-				parentId: v.optional(v.union(v.id("files_nodes"), v.literal("root"))),
+				parentId: v.union(v.id("files_nodes"), v.literal("root")),
 				cutoff: v.string(),
 				cursor: v.string(),
 				foundCount: v.number(),
@@ -7376,15 +7370,11 @@ const app_convex_schema = defineSchema({
 		workspaceId: files_committed_index_fields.workspaceId,
 		nodeId: v.id("files_nodes"),
 		archiveOperationId: v.string(),
-		// Old entries only, until `migrations:run_remove_trash_areas` has run on both deployments.
-		area: v.optional(v.union(v.id("files_nodes"), v.null())),
 		/**
 		 * The item's parent folder ("root" at the workspace root). It never changes while the item is in
-		 * Trash: a Move walks live children only. Release 5 lists a folder's Trash by it.
-		 *
-		 * Optional only until `migrations:run_fill_trash_entry_parent` has run on both deployments.
+		 * Trash: a Move walks live children only. A folder's Trash lists by it.
 		 */
-		parentId: v.optional(v.union(v.id("files_nodes"), v.literal("root"))),
+		parentId: v.union(v.id("files_nodes"), v.literal("root")),
 		/**
 		 * The delete id with each char mapped to `127 - code`, so ascending order is newest delete first.
 		 */
@@ -8003,8 +7993,6 @@ const app_convex_schema = defineSchema({
 		requestedLevel: v.union(v.literal("read"), v.literal("write")),
 		// Readers use this level while a new choice is pending. Null grants no access.
 		appliedLevel: v.union(v.literal("read"), v.literal("write"), v.null()),
-		// Old consents only, until `migrations:run_remove_trash_areas` has run on both deployments.
-		areaEligible: v.optional(v.boolean()),
 		// Closed consent stays as history and never reopens. State also shows pending work.
 		open: v.boolean(),
 		revision: v.number(),

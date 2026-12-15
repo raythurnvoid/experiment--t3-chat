@@ -1,6 +1,6 @@
 // The public API `files/restore` tests. The route starts the same restore job as Restore in the app.
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { api, internal } from "./_generated/api.js";
+import { api } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
 import { files_archive_runs_db_delete_run_batch, files_archive_runs_db_request_stop } from "./files_archive_runs.ts";
 import { restore_items } from "./public_api_files_organize.ts";
@@ -980,22 +980,6 @@ describe("files/restore", () => {
 			expect(detached.archiveOperationId, "the detached branch has its own delete id").not.toBe(topOperationId);
 			expect(nodeById.get(tree.fileIds[1]!)!.archiveOperationId).toBe(detached.archiveOperationId);
 			expect(detached.treePath).toBe("/top-2/d1/");
-			if (other === "equal") {
-				// Reproduce the old ending step. It changed both paths but kept the old id.
-				await test_run_with_flush(f.t, async (ctx) => {
-					for (const id of [restrictedId, tree.fileIds[1]!])
-						await ctx.db.patch("files_nodes", id, { archiveOperationId: topOperationId });
-				});
-				expect((await read_node(f, otherChild!)).treePath).toBe(detached.treePath);
-				await f.t.mutation(internal.migrations.split_trash_branch, {
-					nodeId: restrictedId,
-					archiveOperationId: topOperationId!,
-				});
-				await f.t.finishAllScheduledFunctions(vi.runAllTimers);
-				const fresh = (await read_node(f, restrictedId)).archiveOperationId;
-				expect(fresh).not.toBe(topOperationId);
-				expect((await read_node(f, tree.fileIds[1]!)).archiveOperationId).toBe(fresh);
-			}
 			const sibling = await restore(f, [other === "equal" ? otherChild! : otherTop]);
 			if (sibling._yay) {
 				const run = (await f.t.run((ctx) => ctx.db.get("files_archive_runs", sibling._yay!.runId)))!;
