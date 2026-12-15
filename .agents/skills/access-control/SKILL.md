@@ -231,37 +231,34 @@ without waiting for the scope job to write each item. Removal still takes effect
 once. People and service accounts keep the chain and its per-file timing. Ordinary
 shares and open plugin consents still keep the same extended root alive.
 
-A selected folder matches by path, for live items and for items in Trash
-(`pair_choice_allows` in `access_control.ts`). Live paths are unique: creates and Restores
-keep them unique while a Trash or Move job is halfway (see "Trash and Restore" in the
-`files-read-only` skill). A selected folder in Trash gives no live item access, so a new
-item created at its old path stays locked while it is live. Once that item goes to Trash, the
-selection reaches it like any Trash item at that path.
+A selected folder matches live items by path (`pair_choice_allows` in `access_control.ts`).
+Live paths are unique: creates and Restores keep them unique while a Trash or Move job is
+halfway (see "Trash and Restore" in the `files-read-only` skill). A selected folder in Trash
+gives no live item access, so a new item created at its old path stays locked.
 
-An item in Trash keeps its path, and a selected folder reaches it when the folder's
-`treePath` starts the item's `treePath`, in the same restricted area. The item must be inside
-the folder: another item with the folder's own path, such as an older folder of the same name
-in Trash, is not reached. Otherwise a selected top folder would let a plugin restore that
-other folder at the workspace root, where the plugin has no Edit. The folder can be
-live or in Trash. Trash can hold several items with the same path from different deletes,
-and a selection reaches all of them, like Dropbox matches deleted files by path. Matching by
-path reads only the pair's few choices, so a check costs the same for a deep tree as for a flat
-one, and a running Restore locks nothing. A Trash item keeps its delete-time path, so a
-selection reaches it while that path is inside the selected folder's current path. A Move of
-the folder does not change the path of its Trash items, so the selection stops reaching them.
-Their area and added people still follow the folder (see
-[Trash and Restore](../files-read-only/SKILL.md#trash-and-restore)). A Restore that is still running gives an item of its
-own delete its new path when it reaches it. Until then the item keeps the access of its old
-path ("One simple rule beats an exact patch" in `CLAUDE.md`). One exception:
-a Restore checks an item inside a folder it already brought back against that folder, when
-both have the same scopes. Keep both may have renamed the folder, so the item's old path
-would match nothing (`db_check_writable_nodes` in `files_archive_runs.ts`).
+An item in Trash follows its live folder by id, not its path (`pair_trash_allows`):
 
-Design principle (decided 2026-11-10): plugin access to Trash follows paths, and Restore is
-an ordinary file operation. Do not track the "real" folders of a Trash item for access
-(climbing deletes by id, storing each delete's top, or locking items while a Restore runs).
-That design cost about 2 database queries per delete above each item, so 100 deep items
-passed the 4,096-query transaction limit, and it made Restore a special case.
+1. A choice of the item itself gives its own level.
+2. Otherwise the item takes the pair's answer for its live parent, or for the workspace root at
+   the top. That answer can come from a choice of the parent or of any folder above it.
+3. A parent in Trash gives nothing. An item whose restricted area differs from its parent's (a
+   restricted folder, or an item a scope job has not reached yet) needs its own choice.
+
+So a rename or a Move of the chosen folder keeps its Trash items with it. An older folder in
+Trash with the same name, and its items, stay locked: a top folder choice cannot restore that
+other folder at the workspace root, where the plugin has no Edit. The check reads the item's
+parent and the pair's few choices, so it costs the same for a deep tree as for a flat one.
+
+A Restore also checks the items it carries. An item inside a folder it already brought back is
+checked against that folder when both have the same restricted area. Keep both may have renamed
+the folder. While a selected folder is skipped and stays in Trash, its items take the answer of
+the selected folder (`top` in `db_check_writable_nodes`, `files_archive_runs.ts`).
+
+Design principle (decided 2026-12-15, replaces the path rule of 2026-11-10): plugin access to
+Trash follows the live parent by id, like people's access. Read one parent per item, never a
+chain of deletes. The old path rule let a new folder at the old path reach the Trash items of a
+moved folder. The id rule does not, and it still costs a fixed number of reads per item.
+Restore stays an ordinary file operation: do not lock items while a Restore runs.
 
 The selections load once per checker, up to 100 roots. A loop over many items must share
 one checker (`access_control_create_file_checker`), not call
@@ -1557,12 +1554,12 @@ inside it. Everybody who had access before keeps it: added people only add acces
   ([Trash and Restore](../files-read-only/SKILL.md#trash-and-restore)). Its path can differ from its
   folder's path, so the chain trusts its first root without the path check. Until a scope job reaches
   it, its pointers can be old. So the chain compares live areas
-  (`access_control_db_resolve_live_restricted_scope`) instead of raw pointers. A plugin pair's choice
-  of a restricted folder compares Trash areas the same way.
+  (`access_control_db_resolve_live_restricted_scope`) instead of raw pointers. A plugin pair follows
+  the Trash item's live parent instead (see "Personal plugin file grants").
 - Known limit: a list whose rows sit under many separate deep chains of shared folders pays a
   few reads per root for each row. 100 rows under 100 separate 64-root chains cost about 13,000
   queries, over the 4,096 limit. Plugin pairs avoid this for live items with their bounded
-  selections (see "Personal plugin file grants"), and match their Trash items by path too.
+  selections (see "Personal plugin file grants"), and check a Trash item through its live parent.
   People and service accounts have no per-subject grant limit, so they still walk the chain.
   Not fixed yet.
 - Deep chains cost index reads per level. See "Known limit: access check cost per level" below.

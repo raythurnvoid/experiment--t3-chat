@@ -479,7 +479,7 @@ test("full folder Trash pages read the published Move before physical cleanup", 
 		expect_under_convex_limits(transaction_cost(before, await ctx.meta.getTransactionMetrics()));
 		return result;
 	});
-	const check_pages = async (locked: boolean) => {
+	const check_pages = async () => {
 		for (const credential of [p.token, p.runToken]) {
 			const items = [];
 			const sizes: number[] = [];
@@ -499,11 +499,11 @@ test("full folder Trash pages read the published Move before physical cleanup", 
 			expect(
 				items.map((item) => item.path),
 				"Only open rows show their paths",
-			).toEqual(children.map((_, i) => (locked ? null : `/before/folder/item-${String(i).padStart(3, "0")}`)));
-			expect(items.every((item) => item.locked === locked)).toBe(true);
+			).toEqual(children.map((_, i) => `/before/folder/item-${String(i).padStart(3, "0")}`));
+			expect(items.every((item) => !item.locked)).toBe(true);
 		}
 	};
-	await check_pages(false);
+	await check_pages();
 	let checked = false;
 	const moved = await test_move_nodes(f.t, f.asOwner, {
 		membershipId: f.db.membershipId,
@@ -516,9 +516,9 @@ test("full folder Trash pages read the published Move before physical cleanup", 
 				saved: await files_saved_placement_db_get_node(ctx.db, root),
 			}));
 			if (placement.physical?.path !== "/before/folder" || placement.saved?.path !== "/after/folder") return;
-			// A Move does not take Trash items along. The page still finds them under the moved folder.
-			// The plugin still checks the old path until the Trash access rule changes.
-			await check_pages(true);
+			// A Move does not take Trash items along. The page still finds them under the moved folder, and
+			// they still follow the chosen folder by id.
+			await check_pages();
 			checked = true;
 		},
 	});
@@ -1343,6 +1343,8 @@ describe("files/restore for a plugin run", () => {
 		const early = await file(f, parent, "/chosen/parent/early.md");
 		const good = await file(f, chosen, "/chosen/good.md");
 		for (const id of [early, parent, good]) await to_trash(f, [id]);
+		// An item whose folder is in Trash follows no folder choice. Only its own choice opens it.
+		await select(f, p.pairId, early, true, "write");
 		const body = { paths: ["/chosen/parent/early.md", "/chosen/good.md"], requestId: "parent" };
 		const first = await post(f, p.runToken, "restore", body);
 		const jobId = first.body.jobIds![0]!;

@@ -487,25 +487,35 @@ async function db_check_writable_nodes(
 		ctx: MutationCtx;
 		nodes: readonly Doc<"files_nodes">[];
 		/**
-		 * The active folder a Restore brings `nodes` back into. A Keep both may have renamed it, so the
-		 * Trash path of an item inside it is out of date, and a plugin's choices match by path. An item
-		 * with the folder's scopes gets the folder's access when it lands, so check the folder for it.
+		 * The active folder a Restore brings `nodes` back into. An item with the folder's scopes gets the
+		 * folder's access when it lands, so check the folder for it. A plugin's checker may still hold the
+		 * folder as it was in Trash before this step landed it, and then it would refuse the item.
 		 */
 		landing?: Doc<"files_nodes">;
+		/**
+		 * The selected item in Trash that a Restore brings `nodes` back with. A plugin gets nothing on an
+		 * item whose folder is in Trash (`pair_trash_allows` in `access_control.ts`). So for a plugin an item
+		 * inside it, in the same restricted scope, takes the selected item's answer. An item in another
+		 * restricted scope needs its own exact choice.
+		 */
+		top?: Doc<"files_nodes">;
 	},
 ) {
-	const { ctx, nodes, landing } = args;
+	const { ctx, nodes, landing, top } = args;
 
 	const membership = args.membership;
 	if (!membership) return MEMBERSHIP_LOST;
 
 	for (const node of nodes) {
+		// A plugin's choices do not use "Add people" roots, so only the restricted scope must match for it.
 		const accessNode =
 			landing &&
 			landing.restrictedScopeNodeId === node.restrictedScopeNodeId &&
-			landing.extendedScopeNodeId === node.extendedScopeNodeId
+			(args.fileChecker || landing.extendedScopeNodeId === node.extendedScopeNodeId)
 				? landing
-				: node;
+				: args.fileChecker && top && top.restrictedScopeNodeId === node.restrictedScopeNodeId
+					? top
+					: node;
 		// Added people change access inside a scope, so the key is the pair. A plugin pair has access per
 		// chosen item, so it keeps no answer per scope. Its checker keeps the answers per item.
 		const scopeKey = args.fileChecker ? null : `${node.restrictedScopeNodeId ?? ""}:${node.extendedScopeNodeId ?? ""}`;
@@ -1865,7 +1875,7 @@ async function db_check_restore(ctx: MutationCtx, args: StepArgs): Promise<StepO
 		}
 		args.budget.checkNodes -= page.length;
 
-		const refusal = await db_check_writable_nodes({ ctx, ...args, nodes: page });
+		const refusal = await db_check_writable_nodes({ ctx, ...args, nodes: page, top: rootNode });
 		if (refusal) return refusal;
 
 		const topId = root.nodeId;
@@ -2382,6 +2392,12 @@ async function db_apply_restore(ctx: MutationCtx, args: StepArgs): Promise<StepO
 
 		// Read the folder again. The top item above may have just landed it.
 		const folder = (await ctx.db.get("files_nodes", node._id))!;
+		// A skipped folder stays in Trash. For a plugin its children take the answer of the selected item.
+		// The queue walks one selected item at a time, so it is the last one queued.
+		const top =
+			args.fileChecker && folder.archiveOperationId !== null
+				? ((await ctx.db.get("files_nodes", run.restoreRoots[run.applyRootIndex - 1]!.nodeId)) ?? undefined)
+				: undefined;
 		// Read only this delete's children. Trash items of other deletes stay in Trash.
 		const next = await files_subtree_ops_db_next_children(ctx, {
 			row,
@@ -2409,6 +2425,7 @@ async function db_apply_restore(ctx: MutationCtx, args: StepArgs): Promise<StepO
 					...args,
 					nodes: [child],
 					landing: folder.archiveOperationId === null ? folder : undefined,
+					top,
 				})) ??
 				(folder.archiveOperationId === null
 					? await db_check_restore_folder({

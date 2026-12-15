@@ -318,7 +318,7 @@ test("a selected folder stops at the next restricted boundary", async () => {
 	expect(await levels(f, pairId, inner.fileId), "a separate restricted-root selection reaches its child").toEqual(read);
 });
 
-test("a chosen folder keeps its Trash items but gives a new item at its old path nothing", async () => {
+test("a Trash item follows its live folder by id, not its path", async () => {
 	const f = await fixture();
 	const pairId = await pair(f);
 	const chosen = await folder(f, "/docs");
@@ -328,15 +328,55 @@ test("a chosen folder keeps its Trash items but gives a new item at its old path
 
 	await archive(f, goneId);
 	expect(await levels(f, pairId, goneId), "a file moved to Trash inside the chosen folder").toEqual(write);
-	await archive(f, chosen.folderId);
-	expect(await levels(f, pairId, chosen.fileId), "a file of the chosen folder in Trash").toEqual(write);
-	expect(
-		await levels(f, pairId, goneId),
-		"a file deleted earlier inside the chosen folder, after the folder moved to Trash too",
-	).toEqual(write);
+	await reset_rate_limits(f.t, [f.db.userId]);
+	const renamed = await test_rename_node(f.t, f.asOwner, {
+		membershipId: f.db.membershipId,
+		nodeId: chosen.folderId,
+		path: "papers",
+	});
+	expect(renamed._nay).toBeUndefined();
+	await f.t.finishAllScheduledFunctions(vi.runAllTimers);
+	expect(await levels(f, pairId, goneId), "the Trash file stays in the renamed folder").toEqual(write);
 
-	const freshId = await test_create_saved_text_file(f.t, { membershipId: f.db.membershipId, path: "/docs/secret.md" });
-	expect(await levels(f, pairId, freshId), "a new item at a chosen folder's Trash path stays denied").toEqual(denied);
+	// An old folder with the same name is not the chosen one, and neither are the items in it.
+	const older = await folder(f, "/notes");
+	await archive(f, older.folderId);
+	const fresh = await folder(f, "/notes");
+	await consent(f, pairId, fresh.folderId, "write");
+	expect(await levels(f, pairId, older.fileId), "an item of an older folder with the chosen path").toEqual(denied);
+	expect(await levels(f, pairId, older.folderId), "the older folder with the chosen path").toEqual(denied);
+
+	// A chosen folder in Trash opens only itself. The plugin restores it first.
+	await archive(f, chosen.folderId);
+	expect(await levels(f, pairId, chosen.folderId), "the chosen folder in Trash").toEqual(write);
+	expect(await levels(f, pairId, chosen.fileId), "a file of the chosen folder in Trash").toEqual(denied);
+	expect(await levels(f, pairId, goneId), "a file deleted earlier inside the chosen folder").toEqual(denied);
+	const newId = await test_create_saved_text_file(f.t, { membershipId: f.db.membershipId, path: "/papers/secret.md" });
+	expect(await levels(f, pairId, newId), "a new item at a chosen folder's Trash path stays denied").toEqual(denied);
+});
+
+test("a Trash item takes its folder's answer, but a restricted folder in Trash needs its own choice", async () => {
+	const f = await fixture();
+	const pairId = await pair(f);
+	await consent(f, pairId, null, "write");
+	const topId = await test_create_saved_text_file(f.t, { membershipId: f.db.membershipId, path: "/top.md" });
+	const open = await folder(f, "/open");
+	const privateFolder = await folder(f, "/private");
+	const inner = await folder(f, "/private/inner");
+	await restrict(f, privateFolder.folderId, true);
+	await consent(f, pairId, privateFolder.folderId, "read");
+	await restrict(f, inner.folderId, true);
+	for (const nodeId of [topId, open.fileId, privateFolder.fileId, inner.folderId]) await archive(f, nodeId);
+
+	expect(await levels(f, pairId, topId), "an item at the root takes the workspace choice").toEqual(write);
+	expect(await levels(f, pairId, open.fileId), "an item in an open folder takes the workspace choice").toEqual(write);
+	expect(await levels(f, pairId, privateFolder.fileId), "an item in a chosen restricted folder").toEqual(read);
+	expect(await levels(f, pairId, inner.folderId), "a restricted folder in Trash, without its own choice").toEqual(
+		denied,
+	);
+	expect(await levels(f, pairId, inner.fileId), "an item whose folder is in Trash").toEqual(denied);
+	await consent(f, pairId, inner.folderId, "write");
+	expect(await levels(f, pairId, inner.folderId), "its own choice opens the restricted folder in Trash").toEqual(write);
 });
 
 test("a chosen restricted folder keeps its Trash items after it moved", async () => {
@@ -349,7 +389,7 @@ test("a chosen restricted folder keeps its Trash items after it moved", async ()
 	await consent(f, pairId, chosen.folderId, "write");
 	await archive(f, goneId);
 
-	// The Move does not take the Trash file along. It keeps its delete-time path and its area.
+	// The Move does not take the Trash file along. It keeps its delete-time path and its folder.
 	await reset_rate_limits(f.t, [f.db.userId]);
 	const moved = await test_move_nodes(f.t, f.asOwner, {
 		membershipId: f.db.membershipId,
@@ -363,7 +403,7 @@ test("a chosen restricted folder keeps its Trash items after it moved", async ()
 		restrictedScopeNodeId: chosen.folderId,
 	});
 
-	expect(await levels(f, pairId, goneId), "the Trash file keeps the choice of its area").toEqual(write);
+	expect(await levels(f, pairId, goneId), "the Trash file follows its moved folder").toEqual(write);
 });
 
 test("a chosen folder keeps its Trash items after the restricted folder above it is opened", async () => {
@@ -388,7 +428,7 @@ test("a chosen folder keeps its Trash items after the restricted folder above it
 		restrictedScopeNodeId: null,
 	});
 
-	expect(await levels(f, pairId, goneId), "the Trash file keeps the choice in the new area").toEqual(write);
+	expect(await levels(f, pairId, goneId), "the Trash file follows its folder into the open part").toEqual(write);
 });
 
 test("a separately selected child survives ended parent consent", async () => {
@@ -779,92 +819,98 @@ test("100 checks on separate deep chains of shared folders fit one transaction",
 	expect(result.cost.databaseQueries, "100 plugin checks fit the 4,096-query transaction limit").toBeLessThan(4096);
 }, 120_000);
 
-test("100 checks on deep Trash items under a chosen live folder fit one transaction", async () => {
-	const f = await fixture();
-	const pairId = await pair(f);
-	const chosen = await folder(f, "/c");
-	await consent(f, pairId, chosen.folderId, "read");
-	const archiveOperationId = files_archive_operation_id_new(Date.now());
-	const base = {
-		...test_mocks.files.base(),
-		organizationId: f.db.organizationId,
-		workspaceId: f.db.workspaceId,
-		createdBy: f.db.userId,
-		updatedBy: f.db.userId,
-		kind: "folder" as const,
-		restrictedScopeNodeId: null,
-		archiveOperationId,
-	};
-	// One delete of /c/d. It is its own "Add people" root, like every folder below it.
-	const topId = await f.t.run(async (ctx) => {
-		const nodeId = await ctx.db.insert("files_nodes", {
-			...base,
-			parentId: chosen.folderId,
-			name: "d",
-			sortName: "d",
-			path: "/c/d",
-			treePath: "/c/d/",
-			pathDepth: 2,
-			parentExtendedScopeNodeId: chosen.folderId,
-			extendedScopeNodeId: null,
-		});
-		await ctx.db.patch("files_nodes", nodeId, { extendedScopeNodeId: nodeId });
-		return nodeId;
-	});
-	const leaves: Array<Id<"files_nodes">> = [];
-	for (let branch = 0; branch < 100; branch++) {
-		leaves.push(
-			await f.t.run(async (ctx) => {
-				let parentId = topId;
-				let path = "/c/d";
-				// 61 levels. Every folder in it is an "Add people" root, so a check that walked the chain
-				// would read about 64 roots per item. With /c, /c/d and the leaf that makes 64 nested folders.
-				for (let depth = 0; depth < 61; depth++) {
-					const name = depth === 0 ? `b${branch}` : "x";
-					path += `/${name}`;
-					const nodeId: Id<"files_nodes"> = await ctx.db.insert("files_nodes", {
-						...base,
-						parentId,
-						name,
-						sortName: name,
-						path,
-						treePath: `${path}/`,
-						pathDepth: depth + 3,
-						parentExtendedScopeNodeId: parentId,
-						extendedScopeNodeId: null,
-					});
-					await ctx.db.patch("files_nodes", nodeId, { extendedScopeNodeId: nodeId });
-					parentId = nodeId;
-				}
-				return await ctx.db.insert("files_nodes", {
-					...base,
-					parentId,
-					name: "leaf",
-					sortName: "leaf",
-					path: `${path}/leaf`,
-					treePath: `${path}/leaf/`,
-					pathDepth: 64,
-					extendedScopeNodeId: parentId,
-				});
-			}),
-		);
-	}
-
-	const result = await f.t.run(async (ctx) => {
-		const before = await ctx.meta.getTransactionMetrics();
-		const checker = access_control_create_file_checker(ctx, {
+test("100 checks on deep Trash items cost the same at depth 4 and 64", async () => {
+	const run = async (levels: number) => {
+		const f = await fixture();
+		const pairId = await pair(f);
+		const chosen = await folder(f, "/c");
+		await consent(f, pairId, chosen.folderId, "read");
+		const archiveOperationId = files_archive_operation_id_new(Date.now());
+		const base = {
+			...test_mocks.files.base(),
 			organizationId: f.db.organizationId,
 			workspaceId: f.db.workspaceId,
-			subject: { kind: "plugin_pair", pairId },
+			createdBy: f.db.userId,
+			updatedBy: f.db.userId,
+			kind: "folder" as const,
+			restrictedScopeNodeId: null,
+			archiveOperationId,
+		};
+		// One delete of /c/d. It is its own "Add people" root, like every folder below it.
+		const topId = await f.t.run(async (ctx) => {
+			const nodeId = await ctx.db.insert("files_nodes", {
+				...base,
+				parentId: chosen.folderId,
+				name: "d",
+				sortName: "d",
+				path: "/c/d",
+				treePath: "/c/d/",
+				pathDepth: 2,
+				parentExtendedScopeNodeId: chosen.folderId,
+				extendedScopeNodeId: null,
+			});
+			await ctx.db.patch("files_nodes", nodeId, { extendedScopeNodeId: nodeId });
+			return nodeId;
 		});
-		const allowed: boolean[] = [];
-		for (const leafId of leaves) {
-			allowed.push(await checker.can((await files_saved_placement_db_get_node(ctx.db, leafId))!, "content.read"));
+		const leaves: Array<Id<"files_nodes">> = [];
+		for (let branch = 0; branch < 100; branch++) {
+			leaves.push(
+				await f.t.run(async (ctx) => {
+					let parentId = topId;
+					let path = "/c/d";
+					// With 61 levels, /c, /c/d and the leaf make 64 nested folders.
+					for (let depth = 0; depth < levels; depth++) {
+						const name = depth === 0 ? `b${branch}` : "x";
+						path += `/${name}`;
+						const nodeId: Id<"files_nodes"> = await ctx.db.insert("files_nodes", {
+							...base,
+							parentId,
+							name,
+							sortName: name,
+							path,
+							treePath: `${path}/`,
+							pathDepth: depth + 3,
+							parentExtendedScopeNodeId: parentId,
+							extendedScopeNodeId: null,
+						});
+						await ctx.db.patch("files_nodes", nodeId, { extendedScopeNodeId: nodeId });
+						parentId = nodeId;
+					}
+					return await ctx.db.insert("files_nodes", {
+						...base,
+						parentId,
+						name: `leaf${branch}`,
+						sortName: `leaf${branch}`,
+						path: `${path}/leaf${branch}`,
+						treePath: `${path}/leaf${branch}/`,
+						pathDepth: levels + 3,
+						extendedScopeNodeId: parentId,
+					});
+				}),
+			);
 		}
-		return { allowed, cost: transaction_cost(before, await ctx.meta.getTransactionMetrics()) };
-	});
-	expect(result.allowed.filter(Boolean).length, "the chosen live folder reaches every Trash item").toBe(100);
-	expect(result.cost.databaseQueries, "100 Trash checks fit the 4,096-query transaction limit").toBeLessThan(4096);
+
+		return await f.t.run(async (ctx) => {
+			const before = await ctx.meta.getTransactionMetrics();
+			const checker = access_control_create_file_checker(ctx, {
+				organizationId: f.db.organizationId,
+				workspaceId: f.db.workspaceId,
+				subject: { kind: "plugin_pair", pairId },
+			});
+			let allowed = 0;
+			for (const leafId of leaves) {
+				if (await checker.can((await files_saved_placement_db_get_node(ctx.db, leafId))!, "content.read")) allowed++;
+			}
+			return { allowed, cost: transaction_cost(before, await ctx.meta.getTransactionMetrics()) };
+		});
+	};
+
+	// Give each leaf its own folder in both runs, so neither run shares a cached folder read.
+	const shallow = await run(1);
+	const deep = await run(61);
+	expect(shallow.allowed, "a Trash item whose folder is in Trash follows no folder choice").toBe(0);
+	expect(deep.allowed, "the same at depth 64").toBe(0);
+	expect(deep.cost.databaseQueries, "a deep item costs the same as a shallow one").toBe(shallow.cost.databaseQueries);
 }, 120_000);
 
 test("a plugin delete loads the pair's choices once, not once per item", async () => {

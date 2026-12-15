@@ -361,9 +361,10 @@ items, a restrict did not lock them, and nothing updated the Messages totals.
 
 Accepted as designed (reviewed 2026-11-10):
 
-- A plugin's folder choice matches Trash items by their delete-time path. After a Move of the chosen
-  folder, a new folder at the old path reaches those Trash items, and the moved folder does not.
-  Path-limited API keys work the same way.
+- A plugin's folder choice reaches a Trash item through the item's live parent, by id (changed
+  2026-12-15). After a Move of the chosen folder, its Trash items move with it. A new folder at the
+  old path reaches nothing. Path-limited API keys and grants never reach Trash: the Trash list and
+  restore routes accept only user API keys and plugins.
 - Only the first "Add people" root of a Trash item skips the path check. Later roots follow the live
   chain: if that root moves under another shared folder in the same area, the people of that folder
   reach the Trash item too.

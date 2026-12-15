@@ -1340,23 +1340,11 @@ export function access_control_create_file_checker(
 	 * scope job to write each item. Access only grows to what the person chose. Ending a choice closes
 	 * its consent doc, so removal still takes effect at once.
 	 *
-	 * Match by path. Live paths are unique: a new folder is refused, and a Restore waits, while live items
-	 * still sit under its path (`files_nodes_db_find_live_under_path`). So a live chosen folder whose path
-	 * starts a live item's path is really above it. A chosen folder in Trash gives no live item anything:
-	 * a new item with the same path is not inside it.
-	 *
-	 * An item in Trash is matched by its path too, like Dropbox matches deleted files. Trash can hold
-	 * several items with the same path, from different deletes, and a choice reaches all of them. A Trash
-	 * item keeps its delete-time path, so a choice reaches it while that path is inside the chosen folder's
-	 * current path. A Move of the folder does not change the path of its Trash items, so a choice stops
-	 * reaching them. A Restore that is still running gives an item of its own delete its new path when it
-	 * reaches it. Until then the item keeps the access of its old path. A Restore checks an item inside a
-	 * folder it already brought back against that folder, because Keep both may have renamed it
-	 * (`db_check_writable_nodes` in `files_archive_runs.ts`).
-	 *
-	 * A chosen folder reaches only the items inside its path. Another item with the folder's own path,
-	 * such as an older folder of the same name in Trash, is not inside it. Without this rule a choice on
-	 * a top folder would let a plugin restore that other folder at the workspace root, where it has no Edit.
+	 * Match by path, for live items only (`pair_trash_allows` answers for an item in Trash). Live paths are
+	 * unique: a new folder is refused, and a Restore waits, while live items still sit under its path
+	 * (`files_nodes_db_find_live_under_path`). So a live chosen folder whose path starts a live item's path
+	 * is really above it. A chosen folder in Trash gives no live item anything: a new item with the same
+	 * path is not inside it.
 	 *
 	 * While Trash stamps a big folder, its children that are not stamped yet are still live. If the
 	 * chosen folder itself goes to Trash, those children get no access through it. A chosen folder
@@ -1378,17 +1366,11 @@ export function access_control_create_file_checker(
 				root &&
 				root.organizationId === tenant.organizationId &&
 				root.workspaceId === tenant.workspaceId &&
-				// A chosen folder in Trash reaches only items in Trash, never a new live item at its old path.
-				(root.archiveOperationId === null || full.archiveOperationId !== null) &&
+				root.archiveOperationId === null &&
 				// A file's `treePath` has no trailing `/`, so only a folder can be above the node.
 				(root._id === node._id ||
 					(root.kind === "folder" && full.treePath !== root.treePath && full.treePath.startsWith(root.treePath))) &&
-				// A Trash item's area pointer can be old until a scope job reaches it. So compare live areas,
-				// like the "Add people" chain does.
-				(full.archiveOperationId === null
-					? root.restrictedScopeNodeId === node.restrictedScopeNodeId
-					: (await live_scope(tenant, root.restrictedScopeNodeId)) ===
-						(await live_scope(tenant, node.restrictedScopeNodeId))) &&
+				root.restrictedScopeNodeId === full.restrictedScopeNodeId &&
 				(consent.appliedLevel === "write" || (permission === "content.read" && consent.appliedLevel === "read"))
 			) {
 				return true;
@@ -1468,11 +1450,7 @@ export function access_control_create_file_checker(
 				const full = node.treePath === undefined ? await get_node(node._id) : node;
 				if (
 					scope?.kind === "folder" &&
-					// A Trash item keeps its delete-time path after the restricted folder moved, so trust its pointer.
-					(full?.treePath?.startsWith(scope.treePath) ||
-						((node.archiveOperationId !== undefined
-							? node.archiveOperationId
-							: (await get_node(node._id))?.archiveOperationId) ?? null) !== null) &&
+					full?.treePath?.startsWith(scope.treePath) &&
 					(await pair_root_allows(principal.pairId, scopeNodeId, permission))
 				) {
 					return true;
@@ -1526,6 +1504,47 @@ export function access_control_create_file_checker(
 		return base || (node !== null && (await chain_allows(tenant, principal, node, permission)));
 	};
 
+	/**
+	 * A plugin's access to an item in Trash. A deleted item has no live path a choice could match, so it
+	 * follows its folder by id. Paths would be wrong here: a folder of the same name made later is not the
+	 * item's folder, and a Move of its folder keeps the item inside.
+	 *
+	 * 1. An exact choice of the item itself gives its applied level.
+	 * 2. Else the item gets the plugin's answer for its live folder (the workspace root at the top).
+	 *    A folder in Trash gives nothing. So a plugin restores a deleted folder first, through an exact
+	 *    choice or through the live folder above it.
+	 * 3. An item that is its own restricted folder, or sits in another restricted scope than its folder
+	 *    (a scope job has not reached it yet), needs step 1. It never takes its folder's answer.
+	 *
+	 * A Restore checks the items it brings back inside a folder against that folder once it is live
+	 * (`db_check_writable_nodes` in `files_archive_runs.ts`). Cost: one folder read, shared by every item
+	 * of the same folder in one checker.
+	 */
+	const pair_trash_allows = async (
+		tenant: NonNullable<Awaited<ReturnType<typeof load_tenant>>>,
+		pairId: Id<"plugins_file_pairs">,
+		node: Doc<"files_nodes">,
+		permission: access_control_Permission,
+	) => {
+		if (await pair_root_allows(pairId, node._id, permission)) return true;
+
+		const principal = { kind: "plugin_pair", pairId } as const;
+		if (node.parentId === files_ROOT_ID) {
+			return node.restrictedScopeNodeId === null && (await scope_allows(tenant, principal, null, null, permission));
+		}
+		const parent = await get_node(node.parentId);
+		if (!parent || parent.archiveOperationId !== null || parent.restrictedScopeNodeId !== node.restrictedScopeNodeId) {
+			return false;
+		}
+		return await scope_allows(
+			tenant,
+			principal,
+			parent,
+			await live_scope(tenant, parent.restrictedScopeNodeId),
+			permission,
+		);
+	};
+
 	/** `node: null` is the workspace root, for a create there. */
 	const can = async (node: FileNodeRef | null, permission: access_control_Permission) => {
 		const tenant = await load_tenant();
@@ -1553,6 +1572,7 @@ export function access_control_create_file_checker(
 			if (!saved || saved.organizationId !== tenant.organizationId || saved.workspaceId !== tenant.workspaceId) {
 				return false;
 			}
+			if (saved.archiveOperationId !== null) return await pair_trash_allows(tenant, subject.pairId, saved, permission);
 			return await scope_allows(
 				tenant,
 				subject,
