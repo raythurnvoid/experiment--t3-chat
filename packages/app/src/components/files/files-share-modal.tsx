@@ -1502,26 +1502,21 @@ export const FilesShareModal = memo(function FilesShareModal(props: FilesShareMo
 	// folder above, or one that the whole workspace can view too. Elsewhere it is offered only while it is
 	// already on, so it can be turned off. A file never turns it on.
 	const workspaceInAbove = !trash?.restrictedFolderDeleted && (baseScope === null || baseScope.workspaceView === true);
-	// Trash keeps its restriction. An item in Trash is read-only, so workspace view can be turned off
-	// there, not on.
+	// Trash keeps its restriction.
 	const generalOptions = [
 		{ value: "base" as const, label: baseLabel, disabled: Boolean(trash) },
 		...((!isFile && workspaceInAbove) || generalValue === "view"
-			? [
-					{
-						value: "view" as const,
-						label: "Everyone in this workspace can view",
-						disabled: restrictBlocked || (Boolean(trash) && generalValue !== "view"),
-					},
-				]
+			? [{ value: "view" as const, label: "Everyone in this workspace can view", disabled: restrictBlocked }]
 			: []),
 		...(isFile && generalValue === "base"
 			? []
 			: [{ value: "people" as const, label: "Only people added", disabled: restrictBlocked }]),
 	];
 	// A file shows its access as text when it has nothing it can change to. A folder keeps its select.
+	// An item in Trash is read-only, and that includes its sharing, so it shows text too.
 	const generalEditable =
 		Boolean(shareState?.canManage) &&
+		!trash &&
 		(!isFile || generalOptions.some((option) => option.value !== generalValue && !option.disabled));
 
 	// A change that costs something asks first and says what. The box shows in the section whose
@@ -1681,7 +1676,7 @@ export const FilesShareModal = memo(function FilesShareModal(props: FilesShareMo
 
 								{trash && shareState.canManage && !canEditList ? (
 									<p className={"FilesShareModal-section-text" satisfies FilesShareModal_ClassNames}>
-										Restore this item before adding people.
+										This item is in Trash. Restore it before you change who has access.
 									</p>
 								) : null}
 
@@ -1749,23 +1744,12 @@ export const FilesShareModal = memo(function FilesShareModal(props: FilesShareMo
 											hint={entryHint(entry)}
 											level={entry.level}
 											editable={
-												(canEditList || Boolean(trash && shareState.canManage)) &&
+												canEditList &&
 												(entry.principal.kind !== "service_account" || shareState.canShareWithServiceAccounts)
 											}
 											levels={shareLevels}
 											grantableLevels={
-												// An item in Trash can only lose access: offer the current level and lower ones.
-												trash
-													? access_control_FILE_SHARE_LEVEL_KEYS
-															.slice(0, access_control_FILE_SHARE_LEVEL_KEYS.indexOf(entry.level) + 1)
-															.filter(
-																(levelKey) =>
-																	entry.principal.kind !== "service_account" ||
-																	shareState.serviceGrantableLevels.includes(levelKey),
-															)
-													: entry.principal.kind === "service_account"
-														? shareState.serviceGrantableLevels
-														: undefined
+												entry.principal.kind === "service_account" ? shareState.serviceGrantableLevels : undefined
 											}
 											pending={pendingKey === PrincipalPicker.value(entry.principal)}
 											busy={busy}
@@ -1817,8 +1801,9 @@ export const FilesShareModal = memo(function FilesShareModal(props: FilesShareMo
 							</FilesShareModalGeneral>
 
 							{/* A link opens one file, never a folder, and only a manager may turn it on or off. An
-							    image or video also shows its public flag to anybody who may edit it. */}
-							{shareState.nodeKind === "file" && (shareState.canManage || shareState.public?.canChange) ? (
+							    image or video also shows its public flag to anybody who may edit it. A file in Trash
+							    has no link (moving it there deleted the link), and its sharing is read-only. */}
+							{shareState.nodeKind === "file" && !trash && (shareState.canManage || shareState.public?.canChange) ? (
 								<FilesShareModalLink
 									link={
 										!shareState.canManage

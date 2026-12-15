@@ -634,6 +634,10 @@ export async function access_control_db_set_service_account_grant(
 		if (!node || node.organizationId !== args.organizationId || node.workspaceId !== args.workspaceId) {
 			return Result({ _nay: { message: "File is unavailable" } });
 		}
+		// An item in Trash is read-only, and that includes its sharing. See `files_sharing.set_node_share_grant`.
+		if (node.archiveOperationId !== null) {
+			return Result({ _nay: { name: "in_trash", message: `"${node.name}" is in Trash. Restore it first.` } });
+		}
 		if (args.level === "manage" && node.restrictedScopeNodeId !== node._id) {
 			return Result({ _nay: { message: access_control_ADDED_PEOPLE_LEVEL_MESSAGE } });
 		}
@@ -643,12 +647,6 @@ export async function access_control_db_set_service_account_grant(
 			node.restrictedScopeNodeId !== node._id &&
 			node.parentExtendedScopeNodeId === undefined
 		) {
-			// An item in Trash follows the access of its folder, so it gets no new scope of its own.
-			if (node.archiveOperationId !== null) {
-				return Result({
-					_nay: { message: "This item is in Trash. Restore it before you change who can open it." },
-				});
-			}
 			extendNode = node;
 		}
 		resourceId = node._id;

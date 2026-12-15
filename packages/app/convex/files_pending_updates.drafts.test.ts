@@ -714,16 +714,27 @@ describe("archived-parent draft recovery", () => {
 			await f.asUser.query(api.files_pending_target.get_file_pending_target, { membershipId, target }),
 		).toMatchObject({ recovery: { savedParentId: f.parentId }, canAccept: false });
 
-		// Removing the person from the folder in Trash is allowed and revokes the access.
-		expect(
-			(
-				await f.asOwner.mutation(api.files_sharing.remove_node_share_grant, {
+		// Sharing in Trash cannot change, so restore the folder, remove the person and archive it again.
+		for (const step of [
+			() =>
+				f.asOwner.mutation(api.files_nodes.unarchive_nodes, {
+					membershipId: f.owner.membershipId,
+					nodeIds: [f.parentId],
+				}),
+			() =>
+				f.asOwner.mutation(api.files_sharing.remove_node_share_grant, {
 					membershipId: f.owner.membershipId,
 					nodeId: f.parentId,
 					principal: grant.principal,
-				})
-			)._nay,
-		).toBeUndefined();
+				}),
+			() =>
+				f.asOwner.mutation(api.files_nodes.archive_nodes, {
+					membershipId: f.owner.membershipId,
+					nodeIds: [f.parentId],
+				}),
+		]) {
+			expect((await step())._nay).toBeUndefined();
+		}
 		expect(await f.asUser.query(api.files_pending_target.get_file_pending_target, { membershipId, target })).toBeNull();
 		expect(
 			await f.asUser.query(api.files_pending_updates.get_file_pending_update_state_page, {

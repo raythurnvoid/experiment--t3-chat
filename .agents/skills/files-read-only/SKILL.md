@@ -358,18 +358,16 @@ items, a restrict did not lock them, and nothing updated the Messages totals.
 - A scope job never moves a Trash entry. An entry lists in the Trash of its parent folder by id
   (`files_trash_entries.parentId`), and an item in Trash keeps its parent. A restrict or unrestrict
   changes only who can open the rows of that folder's Trash.
-- A restrict or an unrestrict of an item in Trash is refused: `This item is in Trash. Restore it
-  before you change who can open it.` A Trash item follows its folder and gets no scope of its own.
-- Sharing on an item in Trash can only shrink (decided 2026-12-15, user question 1, default answer).
-  A new person or service account, a higher level, workspace view on and public on
-  are refused with `in_trash`: `This item is in Trash. Restore it before you give more access.` A
-  share link on keeps its older refusal, `This file is in Trash`.
-  A lower level, a removal, workspace view off, public off and share link off stay allowed, so an
-  owner can still close a leak without a Restore. The share dialog shows only the allowed choices.
+- Sharing on an item in Trash is read-only, like Google Drive (decided 2026-12-15, user question 1).
+  Every sharing change is refused with `in_trash`: `"<name>" is in Trash. Restore it first.` This
+  covers restrict and unrestrict, a new person, role or service account, a level change, a removal
+  (also on the service accounts page), workspace view on and off, public on and off, and the share
+  link on and off. A Trash item follows its folder and gets no scope of its own. Moving a file to
+  Trash already deleted its share link. The share dialog shows the sharing as text, with no controls.
   A new plugin choice of an item in Trash is refused too. Existing choices keep working in Trash
   while applied consent allows them.
-- Removing the last person, service account or plugin choice from a Trash root leaves its saved
-  access pointers unchanged. The empty root grants no access. Empty live roots still retire.
+- Removing the last plugin choice from a Trash root leaves its saved access pointers unchanged. The
+  empty root grants no access. Empty live roots still retire.
 
 Accepted as designed (reviewed 2026-11-10):
 

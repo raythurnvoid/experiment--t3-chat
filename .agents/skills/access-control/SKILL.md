@@ -1289,7 +1289,7 @@ The model:
   Added people on a plain file are still allowed. Decided 2026-12-13 (sharing release 1). Release 3
   retires them in place: see "Retire old restricted files" below.
 - A node is restricted exactly when `restrictedScopeNodeId === _id`. Everything under it points at
-  the same id. `restrict_node` and `unrestrict_node` refuse an item in Trash (see
+  the same id. `restrict_node` and `unrestrict_node` refuse an item in Trash, like every sharing change (see
   [Trash and Restore](../files-read-only/SKILL.md#trash-and-restore)). They set the node's own scope
   now, then start a scope job with `files_subtree_ops_db_start_rebuild` (kind `scope`). Plugins never
   restrict a node: a folder a plugin creates gets its parent's access. The job walks all children by
@@ -1326,8 +1326,8 @@ The model:
 - The share dialog names a deleted restricted folder instead of saying the item is open to the
   workspace. That missing folder gives no base access through workspace roles. The owner still
   gets in, and existing added people may still get in through the item's saved extended chain.
-  Trash keeps Restrict, Unrestrict and a first Add disabled, with a Restore-first explanation.
-  Existing people lists stay editable.
+  Trash shows the sharing as read-only, with a Restore-first explanation: every sharing change on an
+  item in Trash is refused.
 - Grants are always written on a **scope root**: a restricted root, or an extended root (see "Add
   people" below). A grant on any other item makes that item an extended root first.
 - Three levels — `read`, `write`, `manage` — each a superset of the last, saved as one grant doc per
@@ -1534,7 +1534,7 @@ inside it. Everybody who had access before keeps it: added people only add acces
 - Writers: `set_node_share_grant` (people and roles) and `access_control_db_set_service_account_grant`
   (accounts) make the item an extended root, then start a scope job (`files_subtree_ops_db_start_rebuild`,
   kind `scope`) for the items inside. Both check every refusal before any write, so a refused share
-  leaves no extended root. Both refuse to make an item in Trash an extended root (see
+  leaves no extended root. Both refuse every change on an item in Trash (see
   [Trash and Restore](../files-read-only/SKILL.md#trash-and-restore)). `remove_node_share_grant` makes the item plain again when its last grant
   goes, and starts the job. The account writer is used inside `access_control.ts`, a light module, so
   it extends through `ctx.runMutation(internal.files_subtree_ops.extend_node)` (same transaction).
@@ -1833,7 +1833,8 @@ content). The share page is `/share/<token>`; the auth skill describes its publi
   means the node is gone, in another tenant, or no longer its own restricted root, and On refuses
   with "Wait until the access change of a folder above finishes". A null scope is always fine.
 - Off needs only the manage permission. It skips On's file checks, so a manager can turn a link off
-  while a job runs or after the file is in Trash. A missing link is a success.
+  while a job runs. A missing link is a success. Both refuse a file in Trash with `in_trash`, like
+  every sharing change; moving the file to Trash already deleted its link.
 - Agents, bash tools, API keys, and `/api/v1` never reach this mutation.
 - `get_node_share_state` returns `link: { token, createdBy, createdAt } | null`. Only a caller with
   `content.permissions.manage` on the stored scope gets the link. Every other reader gets

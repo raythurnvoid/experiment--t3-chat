@@ -260,41 +260,6 @@ test("removing the last added person un-extends the folder after the job", async
 	expect((await get_node(f, fileId)).extendedScopeNodeId).toBe(null);
 });
 
-test.each(["user", "service_account"] as const)("removing the last %s grant keeps Trash frozen", async (kind) => {
-	const f = await fixture();
-	const { folderId, fileId } = await seed_restricted(f);
-	const principal =
-		kind === "user"
-			? ({ kind, userId: f.memberId } as const)
-			: ({ kind, serviceAccountId: await create_account(f) } as const);
-	const shared =
-		principal.kind === "user"
-			? await share_with(f, folderId, "read")
-			: await share_with_account(f, folderId, principal.serviceAccountId, "read");
-	expect(shared._nay).toBeUndefined();
-	await f.t.finishAllScheduledFunctions(vi.runAllTimers);
-	await reset_rate_limits(f.t, [f.db.userId]);
-	const archived = await f.asOwner.mutation(api.files_nodes.archive_nodes, {
-		membershipId: f.db.membershipId,
-		nodeIds: [String(folderId)],
-	});
-	expect(archived._nay).toBeUndefined();
-	await f.t.finishAllScheduledFunctions(vi.runAllTimers);
-	const subject = principal.kind === "user" ? member(f) : principal;
-	expect(await can(f, subject, fileId)).toBe(true);
-	const before = [await get_node(f, folderId), await get_node(f, fileId)];
-
-	await unshare(f, folderId, principal);
-	await f.t.finishAllScheduledFunctions(vi.runAllTimers);
-
-	expect(await can(f, subject, folderId), "the removed grant must give no folder access").toBe(false);
-	expect(await can(f, subject, fileId), "the removed grant must give no child access").toBe(false);
-	expect(
-		[await get_node(f, folderId), await get_node(f, fileId)],
-		"removing the last grant must keep every frozen Trash field",
-	).toEqual(before);
-});
-
 test("restricting an extended folder keeps its people and apps", async () => {
 	const f = await fixture();
 	const folderId = await seed_folder(f, "/open");
@@ -822,13 +787,14 @@ test("restricting a folder above keeps the added people of an item inside it", a
 	expect(await can(f, member(f), ownerFileId)).toBe(false);
 });
 
-test("an item in Trash refuses restrict, unrestrict and more access, and allows less access", async () => {
+test("an item in Trash refuses every sharing change", async () => {
 	const f = await fixture();
 	const { restrictedId, folderId, fileId } = await seed_restricted(f);
 	const openId = await seed_folder(f, "/open");
 	const serviceAccountId = await create_account(f);
-	// Add the person while the folder is live. In Trash the list can only shrink.
+	// Add the person and the account while the folder is live. In Trash the list cannot change.
 	expect(await share_with(f, restrictedId, "write")).toEqual({ _yay: null });
+	expect(await share_with_account(f, restrictedId, serviceAccountId, "read")).toEqual({ _yay: null });
 	const share_state = (nodeId: Id<"files_nodes">) =>
 		f.asOwner.query(api.files_sharing.get_node_share_state, { membershipId: f.db.membershipId, nodeId });
 	expect(await share_state(openId)).toMatchObject({ canRestrict: true, canAddPeople: true, trash: null });
@@ -841,10 +807,9 @@ test("an item in Trash refuses restrict, unrestrict and more access, and allows 
 		expect(archived._nay).toBeUndefined();
 	}
 	await f.t.finishAllScheduledFunctions(vi.runAllTimers);
-	const refusal = { _nay: { message: "This item is in Trash. Restore it before you change who can open it." } };
-	const moreAccess = {
-		_nay: { name: "in_trash", message: "This item is in Trash. Restore it before you give more access." },
-	};
+	const in_trash = (name: string) => ({
+		_nay: { name: "in_trash", message: `"${name}" is in Trash. Restore it first.` },
+	});
 	expect(await share_state(openId), "the Trash dialog must disable restrict and added people").toMatchObject({
 		canRestrict: false,
 		canAddPeople: false,
@@ -855,54 +820,72 @@ test("an item in Trash refuses restrict, unrestrict and more access, and allows 
 		canAddPeople: false,
 		trash: { restrictedFolderDeleted: false },
 	});
-	const call = async (restricted: boolean, nodeId: Id<"files_nodes">) => {
+	const grantsBefore = await f.t.run((ctx) => ctx.db.query("access_control_permission_grants").collect());
+
+	const args = (nodeId: Id<"files_nodes">) => ({ membershipId: f.db.membershipId, nodeId });
+	const changes = [
+		["restrict", "open", () => f.asOwner.mutation(api.files_sharing.restrict_node, args(openId))],
+		["unrestrict", "r", () => f.asOwner.mutation(api.files_sharing.unrestrict_node, args(restrictedId))],
+		["a new person", "open", () => share_with(f, openId, "read")],
+		["a new account", "d", () => share_with_account(f, folderId, serviceAccountId, "read")],
+		["a lower level", "r", () => share_with(f, restrictedId, "read")],
+		["a higher level", "r", () => share_with(f, restrictedId, "manage")],
+		[
+			"a removed person",
+			"r",
+			() =>
+				f.asOwner.mutation(api.files_sharing.remove_node_share_grant, {
+					...args(restrictedId),
+					principal: { kind: "user", userId: f.memberId },
+				}),
+		],
+		[
+			"a removed account on the accounts page",
+			"r",
+			() =>
+				f.asOwner.mutation(api.access_control.remove_service_account_grant, {
+					membershipId: f.db.membershipId,
+					serviceAccountId,
+					resource: { kind: "file", nodeId: restrictedId },
+				}),
+		],
+		[
+			"workspace view on",
+			"r",
+			() => f.asOwner.mutation(api.files_sharing.set_node_workspace_view, { ...args(restrictedId), enabled: true }),
+		],
+		[
+			"workspace view off",
+			"r",
+			() => f.asOwner.mutation(api.files_sharing.set_node_workspace_view, { ...args(restrictedId), enabled: false }),
+		],
+		[
+			"public on",
+			"x.md",
+			() => f.asOwner.mutation(api.files_sharing.set_node_public, { ...args(fileId), enabled: true }),
+		],
+		[
+			"public off",
+			"x.md",
+			() => f.asOwner.mutation(api.files_sharing.set_node_public, { ...args(fileId), enabled: false }),
+		],
+		[
+			"share link on",
+			"x.md",
+			() => f.asOwner.mutation(api.files_share_links.set_node_share_link, { ...args(fileId), enabled: true }),
+		],
+		[
+			"share link off",
+			"x.md",
+			() => f.asOwner.mutation(api.files_share_links.set_node_share_link, { ...args(fileId), enabled: false }),
+		],
+	] as const;
+	for (const [label, name, change] of changes) {
 		await reset_rate_limits(f.t, [f.db.userId]);
-		const args = { membershipId: f.db.membershipId, nodeId };
-		return restricted
-			? await f.asOwner.mutation(api.files_sharing.restrict_node, args)
-			: await f.asOwner.mutation(api.files_sharing.unrestrict_node, args);
-	};
-
-	expect(await call(true, openId), "a restrict of an open Trash item").toEqual(refusal);
-	expect(await call(false, restrictedId), "an unrestrict of a Trash folder").toEqual(refusal);
-	expect(await share_with(f, openId, "read"), "a first added person on an open Trash item").toEqual(moreAccess);
-	expect(
-		await share_with_account(f, folderId, serviceAccountId, "read"),
-		"a first service account on an open Trash item",
-	).toEqual(moreAccess);
+		expect(await change(), label).toEqual(in_trash(name));
+	}
+	expect(await f.t.run((ctx) => ctx.db.query("access_control_permission_grants").collect())).toEqual(grantsBefore);
 	expect(await get_node(f, openId)).toMatchObject({ restrictedScopeNodeId: null, extendedScopeNodeId: null });
-
-	// A restricted Trash folder can lower and remove a person, not raise one or add workspace view.
-	expect(await share_with(f, restrictedId, "read"), "a lower level").toEqual({ _yay: null });
-	expect(await share_with(f, restrictedId, "write"), "a higher level").toEqual(moreAccess);
-	await reset_rate_limits(f.t, [f.db.userId]);
-	expect(
-		await f.asOwner.mutation(api.files_sharing.set_node_workspace_view, {
-			membershipId: f.db.membershipId,
-			nodeId: restrictedId,
-			enabled: true,
-		}),
-		"workspace view on",
-	).toEqual(moreAccess);
-	await reset_rate_limits(f.t, [f.db.userId]);
-	expect(
-		await f.asOwner.mutation(api.files_sharing.set_node_public, {
-			membershipId: f.db.membershipId,
-			nodeId: fileId,
-			enabled: true,
-		}),
-		"a public file in Trash",
-	).toEqual(moreAccess);
-	await reset_rate_limits(f.t, [f.db.userId]);
-	expect(
-		await f.asOwner.mutation(api.files_share_links.set_node_share_link, {
-			membershipId: f.db.membershipId,
-			nodeId: fileId,
-			enabled: true,
-		}),
-		"a share link in Trash, refused by the older public link check",
-	).toEqual({ _nay: { message: "This file is in Trash" } });
-	await unshare(f, restrictedId, { kind: "user", userId: f.memberId });
 });
 
 test("an added person still reads a Trash item after its folder moved", async () => {
@@ -1375,7 +1358,7 @@ test("a file cannot start its own restriction or workspace view, and the refusal
 	expect(state?.canRestrict).toBe(false);
 });
 
-test("a file in Trash: Restrict names Trash, View names the file rule, and an old file can still turn View off", async () => {
+test("a file in Trash names Trash before the file rule, also for an old private file", async () => {
 	const f = await fixture();
 	await seed_folder(f, "/v");
 	const fileId = await file_at(f, "/v/x.md");
@@ -1387,15 +1370,11 @@ test("a file in Trash: Restrict names Trash, View names the file rule, and an ol
 	await archive_file(f, "/v/old.md");
 	await f.t.finishAllScheduledFunctions(vi.runAllTimers);
 
-	// Restrict checks Trash before the file rule. View checks the file rule right after "already so",
-	// before it looks at the folder, like the release 1 plan says.
-	expect((await restrict_as_owner(f, fileId))._nay?.message).toBe(
-		"This item is in Trash. Restore it before you change who can open it.",
-	);
-	expect((await set_workspace_view(f, fileId, true))._nay?.message).toBe(FILE_VIEW_REFUSAL);
-
-	expect(await set_workspace_view(f, oldId, false)).toEqual({ _yay: null });
-	expect(await workspace_grants(f, oldId)).toEqual([]);
+	// Both check Trash first, so an old private file in Trash keeps its workspace view too.
+	expect((await restrict_as_owner(f, fileId))._nay?.message).toBe('"x.md" is in Trash. Restore it first.');
+	expect((await set_workspace_view(f, fileId, true))._nay?.message).toBe('"x.md" is in Trash. Restore it first.');
+	expect((await set_workspace_view(f, oldId, false))._nay?.message).toBe('"old.md" is in Trash. Restore it first.');
+	expect(await workspace_grants(f, oldId)).toHaveLength(1);
 	expect((await get_node(f, oldId)).restrictedScopeNodeId).toBe(oldId);
 });
 

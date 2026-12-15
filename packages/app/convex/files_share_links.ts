@@ -548,7 +548,7 @@ async function db_list_media_nodes(ctx: MutationCtx, token: string) {
  * whose scope node changes ends at once (`files_nodes_db_set_restricted_scope`).
  *
  * Off only removes access, so it skips the checks On runs on the file. A manager can turn a link off
- * while a job runs or after the file is archived. On waits only while a Move holds the file itself.
+ * while a job runs. On waits only while a Move holds the file itself.
  */
 export const set_node_share_link = mutation({
 	args: {
@@ -596,6 +596,11 @@ export const set_node_share_link = mutation({
 			return authorized;
 		}
 		const { organization, defaultWorkspaceId } = authorized._yay;
+		// An item in Trash is read-only, and that includes its sharing, like Google Drive. Moving a file to
+		// Trash already deleted its link, so Off has nothing to remove there.
+		if (node.archiveOperationId !== null) {
+			return Result({ _nay: { name: "in_trash", message: `"${node.name}" is in Trash. Restore it first.` } });
+		}
 
 		const link = await ctx.db
 			.query("files_share_links")

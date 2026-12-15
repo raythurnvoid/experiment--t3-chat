@@ -452,41 +452,32 @@ describe("FilesShareModal", () => {
 		);
 	});
 
-	test("Trash says to restore before restricting and keeps those choices disabled", async () => {
+	test("Trash shows sharing as read-only and says to restore first", () => {
 		mockShareState({
-			...OPEN_SHARE,
+			...SHARE,
 			canRestrict: false,
 			canAddPeople: false,
 			trash: { restrictedFolderDeleted: false },
+			entries: [
+				{
+					principal: { kind: "user", userId: "user_1" },
+					level: "write",
+					serviceAccountName: null,
+					servicePluginName: null,
+					coverage: { base: null, folder: null, role: null, workspace: null },
+				},
+			],
 		});
 		renderModal();
 
 		expect
 			.soft(generalSection().textContent, "Trash must explain why restriction is blocked")
 			.toContain("Restore this item before changing its restriction.");
-		await waitForDialogFocus();
-		fireEvent.click(screen.getByRole("combobox", { name: "Who can open this" }));
-		for (const name of ["Only people added", "Everyone in this workspace can view"]) {
-			const option = await screen.findByRole("option", { name });
-			expect(option.getAttribute("aria-disabled")).toBe("true");
-			fireEvent.click(option);
-		}
-		expect(mutationMock).not.toHaveBeenCalled();
-	});
-
-	test("Trash blocks unrestrict and turning on workspace view", async () => {
-		mockShareState({ ...SHARE, canRestrict: false, canAddPeople: false, trash: { restrictedFolderDeleted: false } });
-		renderModal();
-		await waitForDialogFocus();
-		fireEvent.click(screen.getByRole("combobox", { name: "Who can open this" }));
-		const option = await screen.findByRole("option", { name: "Everyone in this workspace" });
-		expect(option.getAttribute("aria-disabled"), "Trash must disable unrestrict").toBe("true");
-		fireEvent.click(option);
-
-		const viewOption = screen.getByRole("option", { name: "Everyone in this workspace can view" });
-		expect(viewOption.getAttribute("aria-disabled"), "Trash must not give more access").toBe("true");
-		fireEvent.click(viewOption);
-		expect(mutationMock).not.toHaveBeenCalled();
+		expect(
+			screen.queryByRole("combobox", { name: "Who can open this" }),
+			"Trash must not offer General access",
+		).toBeNull();
+		expect(screen.queryByRole("combobox", { name: "Access level for Ada" }), "Trash must not offer a level").toBeNull();
 	});
 
 	test("Trash keeps the first Add controls visible and disabled for a manager", () => {
@@ -504,7 +495,7 @@ describe("FilesShareModal", () => {
 		expect(
 			screen.getByRole("combobox", { name: "Access level for the new person, role, or app" }).hasAttribute("disabled"),
 		).toBe(true);
-		expect(screen.getByText("Restore this item before adding people.")).toBeTruthy();
+		expect(screen.getByText("This item is in Trash. Restore it before you change who has access.")).toBeTruthy();
 		fireEvent.click(screen.getByRole("button", { name: "Add" }));
 		expect(mutationMock).not.toHaveBeenCalled();
 	});
@@ -527,47 +518,6 @@ describe("FilesShareModal", () => {
 		expect(
 			within(generalSection()).getByText("Workspace roles give no access. The organization owner can still open it."),
 		).toBeTruthy();
-		await waitForDialogFocus();
-		fireEvent.click(screen.getByRole("combobox", { name: "Who can open this" }));
-		expect(screen.queryByRole("option", { name: /Everyone in this workspace/ })).toBeNull();
-		const option = await screen.findByRole("option", { name: "Only people added" });
-		expect(option.getAttribute("aria-disabled")).toBe("true");
-		fireEvent.click(option);
-		expect(mutationMock).not.toHaveBeenCalled();
-	});
-
-	test("Trash keeps added people editable after its restricted folder is deleted", async () => {
-		mockShareState({
-			...OPEN_SHARE,
-			access: "extended_root",
-			canRestrict: false,
-			callerCoverage: { base: null, folder: null, role: null, workspace: null },
-			trash: { restrictedFolderDeleted: true },
-			entries: [
-				{
-					principal: { kind: "user", userId: "user_1" },
-					level: "write",
-					serviceAccountName: null,
-					servicePluginName: null,
-					coverage: { base: null, folder: null, role: null, workspace: null },
-				},
-			],
-		});
-		renderModal();
-
-		expect(screen.queryByText(/through workspace role/)).toBeNull();
-		expect(screen.queryByText(/Only the organization owner/)).toBeNull();
-		await waitForDialogFocus();
-		fireEvent.click(screen.getByRole("combobox", { name: "Access level for Ada" }));
-		fireEvent.click(await screen.findByRole("option", { name: "Can view" }));
-		await waitFor(() =>
-			expect(mutationMock).toHaveBeenCalledWith("set_grant", {
-				membershipId: "membership_1",
-				nodeId: "node_1",
-				principal: { kind: "user", userId: "user_1" },
-				level: "read",
-			}),
-		);
 	});
 
 	test("General access names the folder above and its people", async () => {

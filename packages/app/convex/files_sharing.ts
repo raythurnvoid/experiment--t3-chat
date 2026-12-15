@@ -1212,28 +1212,9 @@ export const set_node_share_grant = mutation({
 			return authorized;
 		}
 		const { membership, node, organization, defaultWorkspaceId } = authorized._yay;
-		// An item in Trash is read-only, so it can only lose access: lowering a level stays allowed, and
-		// `remove_node_share_grant` removes people. A new person or a higher level waits for a Restore.
+		// An item in Trash is read-only, and that includes its sharing, like Google Drive.
 		if (node.archiveOperationId !== null) {
-			const entries = group_grants_into_entries(
-				await db_list_scope_grants(ctx, {
-					organizationId: membership.organizationId,
-					workspaceId: membership.workspaceId,
-					scopeNodeId: node._id,
-				}),
-			);
-			const existingEntry = entries.find(
-				(entry) => share_principal_key(entry.principal) === share_principal_key(args.principal),
-			);
-			if (
-				!existingEntry ||
-				access_control_FILE_SHARE_LEVEL_KEYS.indexOf(args.level) >
-					access_control_FILE_SHARE_LEVEL_KEYS.indexOf(existingEntry.level)
-			) {
-				return Result({
-					_nay: { name: "in_trash", message: "This item is in Trash. Restore it before you give more access." },
-				});
-			}
+			return Result({ _nay: { name: "in_trash", message: `"${node.name}" is in Trash. Restore it first.` } });
 		}
 		if (args.principal.kind === "service_account") {
 			const resource = { kind: "file" as const, nodeId: node._id };
@@ -1433,6 +1414,10 @@ export const remove_node_share_grant = mutation({
 			return authorized;
 		}
 		const { membership, node, organization } = authorized._yay;
+		// An item in Trash is read-only, and that includes its sharing. See `set_node_share_grant`.
+		if (node.archiveOperationId !== null) {
+			return Result({ _nay: { name: "in_trash", message: `"${node.name}" is in Trash. Restore it first.` } });
+		}
 		if (args.principal.kind === "service_account") {
 			const resource = { kind: "file" as const, nodeId: node._id };
 			const allowed = await access_control_db_authorize_service_account_grant(ctx, {
@@ -1533,9 +1518,9 @@ async function db_restrict_node(
 ) {
 	const { userAuth, membership, node, organization, defaultWorkspaceId } = args;
 
-	// A Trash item follows the area of its folder, so its own restriction cannot change. Its people list can.
+	// An item in Trash is read-only, and that includes its sharing. See `set_node_share_grant`.
 	if (node.archiveOperationId !== null) {
-		return Result({ _nay: { message: "This item is in Trash. Restore it before you change who can open it." } });
+		return Result({ _nay: { name: "in_trash", message: `"${node.name}" is in Trash. Restore it first.` } });
 	}
 	// Only a folder can start its own access limit. A file with its own limit drops out of filtered
 	// folder lists, so new ones are refused. Old private files keep theirs until the owner recreates them.
@@ -1741,6 +1726,10 @@ export const set_node_workspace_view = mutation({
 			return authorized;
 		}
 		const { membership, node } = authorized._yay;
+		// An item in Trash is read-only, and that includes its sharing. See `set_node_share_grant`.
+		if (node.archiveOperationId !== null) {
+			return Result({ _nay: { name: "in_trash", message: `"${node.name}" is in Trash. Restore it first.` } });
+		}
 		const isRestrictedRoot = node.restrictedScopeNodeId === node._id;
 
 		const grantsBefore = isRestrictedRoot
@@ -1762,12 +1751,6 @@ export const set_node_workspace_view = mutation({
 				_nay: {
 					message: "You can no longer turn on workspace view for one file. Share it with people or roles instead.",
 				},
-			});
-		}
-		// An item in Trash is read-only: workspace view can be turned off, not on.
-		if (args.enabled && node.archiveOperationId !== null) {
-			return Result({
-				_nay: { name: "in_trash", message: "This item is in Trash. Restore it before you give more access." },
 			});
 		}
 
@@ -1857,9 +1840,9 @@ export async function files_sharing_db_unrestrict_node(
 		return authorized;
 	}
 	const { membership, node } = authorized._yay;
-	// A Trash item follows the area of its folder. See `db_restrict_node`.
+	// An item in Trash is read-only, and that includes its sharing. See `set_node_share_grant`.
 	if (node.archiveOperationId !== null) {
-		return Result({ _nay: { message: "This item is in Trash. Restore it before you change who can open it." } });
+		return Result({ _nay: { name: "in_trash", message: `"${node.name}" is in Trash. Restore it first.` } });
 	}
 	if (node.restrictedScopeNodeId !== node._id) {
 		return Result({ _nay: { message: "This is not restricted" } });

@@ -272,17 +272,15 @@ export async function files_sharing_db_set_node_public(
 			},
 		});
 	}
+	// An item in Trash is read-only, and that includes its sharing, like Google Drive.
+	if (node.archiveOperationId !== null) {
+		return Result({ _nay: { name: "in_trash", message: `"${node.name}" is in Trash. Restore it first.` } });
+	}
 	// Turning it on or off twice writes nothing.
 	if (Boolean(node.isPublic) === args.enabled) {
 		return Result({ _yay: { public: args.enabled } });
 	}
 	if (args.enabled) {
-		// An item in Trash is read-only: it can stop being public, not start.
-		if (node.archiveOperationId !== null) {
-			return Result({
-				_nay: { name: "in_trash", message: "This item is in Trash. Restore it before you give more access." },
-			});
-		}
 		// The Move decides the area the file lands in, and a file keeps its flag only in its own area.
 		if (
 			node.moveCohortId ||
