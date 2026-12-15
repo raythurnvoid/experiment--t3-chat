@@ -56,7 +56,7 @@ import { files_visible_resolve_db_create, type files_visible_resolve_Facts } fro
 import { files_pending_types_compute } from "./files-pending-types.ts";
 import { files_metadata_maps_db_delete } from "./files-metadata-maps.ts";
 import { files_content_heads_db_flush, files_content_heads_db_note_untagged_metadata } from "./files-content-heads.ts";
-import { files_trash_entries_db_sync, files_trash_entries_db_sync_draft_parents } from "./files-trash-entries.ts";
+import { files_trash_entries_db_sync } from "./files-trash-entries.ts";
 import {
 	files_metadata_catalog_add_write,
 	files_metadata_catalog_db_insert_deltas,
@@ -2902,10 +2902,6 @@ async function db_flush_saved_node(
 	// writes. An archive or restore writes the node itself too.
 	if (await files_share_rows_db_node_changed(ctx.db, nodeId, old, node))
 		await files_share_rows_db_sync_node(ctx.db, { ...scope, nodeId, node });
-
-	// A draft delete lists in the Trash of its saved parent, so it follows a Move.
-	if (old && node && old.parentId !== node.parentId)
-		await files_trash_entries_db_sync_draft_parents(ctx, { nodeId, node });
 
 	const changed =
 		!old ||

@@ -103,7 +103,9 @@ export async function files_trash_entries_db_sync(
 }
 
 /**
- * Keep draft deletes in their saved folder after a move.
+ * Keep draft deletes in their saved folder after a Move. Only Move cleanup calls this: a Move is the
+ * only write that changes the saved parent of a live item, and a draft delete exists only for a live
+ * item.
  *
  * The range has at most one doc per member with a draft on this node.
  */
