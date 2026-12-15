@@ -226,7 +226,9 @@ A save (materialization or a public API fill) moves the snapshot forward and the
 Keep unsaved text in memory before a late Read-only or permission refusal drops a queue, resets
 a document, or closes an editor. A save response and an access subscription both reach this path.
 Do not replay dropped updates when access returns. Capture plain text or Markdown from the live
-document before disposal, including text typed after a Save click.
+document before disposal, including text typed after a Save click. After the capture, the editor
+goes back to the saved text, so a later Save sends only new edits (see "Race Rules" in
+[Read-only files](../files-read-only/SKILL.md)).
 
 `src/lib/files-unsaved-text.ts` owns the tab's copies. Their identity includes user, membership,
 target, document, and exact text. Duplicate refusal/cleanup reports share one copy; distinct drafts

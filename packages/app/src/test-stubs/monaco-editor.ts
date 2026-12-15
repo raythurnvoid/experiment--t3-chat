@@ -15,6 +15,10 @@ export class Range {
 		public endLineNumber: number,
 		public endColumn: number,
 	) {}
+
+	static fromPositions(start: { lineNumber: number; column: number }, end: { lineNumber: number; column: number }) {
+		return new Range(start.lineNumber, start.column, end.lineNumber, end.column);
+	}
 }
 
 export const MarkerSeverity = {
@@ -49,12 +53,24 @@ export const editor = {
 			},
 			pushStackElement() {},
 			applyEdits(edits: Array<{ range: unknown; text: string }>) {
-				for (const edit of edits) {
-					if (edit.range !== FULL_MODEL_RANGE) {
-						throw new Error("The Monaco stub only applies edits that span the whole model");
-					}
+				// Turn a 1-based line and column back into a text offset.
+				const offsetAt = (lineNumber: number, column: number) => {
+					const lines = currentValue.split("\n");
+					let offset = column - 1;
+					for (let index = 0; index < lineNumber - 1; index++) offset += lines[index].length + 1;
+					return offset;
+				};
 
-					currentValue = edit.text;
+				for (const edit of edits) {
+					if (edit.range === FULL_MODEL_RANGE) {
+						currentValue = edit.text;
+					} else if (edit.range instanceof Range) {
+						const start = offsetAt(edit.range.startLineNumber, edit.range.startColumn);
+						const end = offsetAt(edit.range.endLineNumber, edit.range.endColumn);
+						currentValue = currentValue.slice(0, start) + edit.text + currentValue.slice(end);
+					} else {
+						throw new Error("The Monaco stub only applies edits with a stub Range or the whole model range");
+					}
 				}
 
 				return [];

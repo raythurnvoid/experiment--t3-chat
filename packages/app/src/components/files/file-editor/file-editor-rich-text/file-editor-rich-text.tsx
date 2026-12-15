@@ -1805,6 +1805,35 @@ const FileEditorRichTextNonCollabInner = memo(function FileEditorRichTextNonColl
 		setEditor(createdEditor);
 	};
 
+	/**
+	 * Keep a copy of the refused text, then put the editor back on the saved text.
+	 *
+	 * Save sends the whole editor text. Without the reset, the next Save after a Restore or a new
+	 * grant would send the refused text again together with the new edits. The collaborative
+	 * editor does the same: it loads a new Y.Doc when access changes.
+	 */
+	const dropRefusedText = (reason: "read_only" | "permission" | "in_trash" | "closed") => {
+		if (!editor || editor.isDestroyed) {
+			return;
+		}
+
+		const currentText = serialize_editor_markdown(editor);
+		if (currentText === baselineMarkdownRef.current) {
+			return;
+		}
+
+		retainUnsavedText(currentText, reason);
+		const replacedDoc = replace_editor_document(editor, baselineMarkdownRef.current);
+		if (replacedDoc._nay) {
+			console.error("[FileEditorRichTextNonCollab.dropRefusedText] Error while parsing the saved text", {
+				nay: replacedDoc._nay,
+			});
+			return;
+		}
+
+		recomputeDirtyState(editor);
+	};
+
 	const getCurrentText = useFn(() => (editor ? serialize_editor_markdown(editor) : initialText));
 
 	const handleClickSave = useFn(() => {
@@ -1865,10 +1894,13 @@ const FileEditorRichTextNonCollabInner = memo(function FileEditorRichTextNonColl
 					replaced._nay.name === "in_trash" ||
 					replaced._nay.message === "Permission denied"
 				) {
-					retainUnsavedText(
-						editor.isDestroyed ? textToSave : serialize_editor_markdown(editor),
-						replaced._nay.name === "read_only" || replaced._nay.name === "in_trash" ? replaced._nay.name : "permission",
-					);
+					const reason =
+						replaced._nay.name === "read_only" || replaced._nay.name === "in_trash" ? replaced._nay.name : "permission";
+					if (editor.isDestroyed) {
+						retainUnsavedText(textToSave, reason);
+					} else {
+						dropRefusedText(reason);
+					}
 				}
 				if (replaced._nay.name === "save_expired") saveRequestRef.current = null;
 				console.error("[FileEditorRichTextNonCollab.handleClickSave] Error while replacing the file content", {
@@ -2006,7 +2038,7 @@ const FileEditorRichTextNonCollabInner = memo(function FileEditorRichTextNonColl
 	};
 
 	/**
-	 * Keep a copy before this editor closes or loses write access.
+	 * Keep a copy before this editor closes.
 	 *
 	 * Serialize the live document instead of reading the debounced dirty state. That state is up
 	 * to 400 ms behind, so the last words typed would not count as a change.
@@ -2024,11 +2056,16 @@ const FileEditorRichTextNonCollabInner = memo(function FileEditorRichTextNonColl
 		retainUnsavedText(currentText, props.editBlockReason ?? "closed");
 	});
 
-	// Capture on unmount before the editor is disposed, and when write access is lost.
+	// Capture on unmount before the editor is disposed.
 	useEffect(() => warnIfUnsavedTextIsDropped, [warnIfUnsavedTextIsDropped]);
+
+	const handleWriteAccessLost = useFn(() => dropRefusedText(props.editBlockReason ?? "closed"));
+
+	// When write access is lost, capture and go back to the saved text. Wait for a Save in flight:
+	// if it lands, its text is the saved text and must stay in the editor.
 	useEffect(() => {
-		if (!editable) warnIfUnsavedTextIsDropped();
-	}, [editable, warnIfUnsavedTextIsDropped]);
+		if (!editable && !isSaving) handleWriteAccessLost();
+	}, [editable, isSaving, handleWriteAccessLost]);
 
 	// Same pattern as the comments composer: the editor instance is created once, so a later answer
 	// to "may this user write here" has to go through `setEditable`.

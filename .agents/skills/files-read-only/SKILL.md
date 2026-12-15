@@ -543,6 +543,14 @@ captures for distinct refused drafts and coalesce duplicate signals for one draf
 Review also captures changed panes before each preparation or history reset. A later reset must not
 replace an earlier recovery copy. These copies remain available after the editor closes.
 
+After the capture, the editor goes back to the saved text. This holds for a refused Save
+(`read_only`, `in_trash`, permission) and for lost write access. Save sends the editor text
+against the saved base, so without the reset the next Save after a Restore or a new grant would
+send the refused text again with the new edits. The plain text editor, the rich text and diff
+editors with collaboration off do this in `dropRefusedText`. The collaborative rich text editor
+loads a new Y.Doc when access changes. A Save in flight is waited for: if it lands, its text is
+the saved text and stays.
+
 Recovery lives in memory in the current tab, outside the editor. Files and the workspace access-denied
 or login screen offer Unsaved text for the current user's copies, even without current workspace membership.
 Each name read uses the copy's own membership. Offer Copy, Download, and Discard.

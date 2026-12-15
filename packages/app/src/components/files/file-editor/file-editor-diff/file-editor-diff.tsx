@@ -3821,6 +3821,23 @@ const FileEditorDiffNonCollabInner = memo(function FileEditorDiffNonCollabInner(
 		});
 	};
 
+	/**
+	 * Keep a copy of the refused text, then put the modified pane back on the committed pane.
+	 *
+	 * Save sends the whole modified pane. Without the reset, the next Save after a Restore or a new
+	 * grant would send the refused text again together with the new edits. The collaborative
+	 * editors do the same: they load a new Y.Doc when access changes.
+	 */
+	const dropRefusedText = (reason: "read_only" | "permission" | "in_trash" | "closed") => {
+		const editorModels = editorModelsRef.current;
+		if (!editorModels || editorModels.modified.getValue() === editorModels.original.getValue()) {
+			return;
+		}
+
+		retainUnsavedText(editorModels.modified.getValue(), reason);
+		pushChangeToModifiedEditor(editorModels.original.getValue());
+	};
+
 	const getCurrentText = useFn(() => {
 		return editorModelsRef.current?.modified.getValue() ?? initialData.text;
 	});
@@ -3925,13 +3942,11 @@ const FileEditorDiffNonCollabInner = memo(function FileEditorDiffNonCollabInner(
 				});
 				toast.error(replaced._nay.message);
 				if (
-					editorModelsRef.current &&
-					(replaced._nay.name === "read_only" ||
-						replaced._nay.name === "in_trash" ||
-						replaced._nay.message === "Permission denied")
+					replaced._nay.name === "read_only" ||
+					replaced._nay.name === "in_trash" ||
+					replaced._nay.message === "Permission denied"
 				) {
-					retainUnsavedText(
-						editorModelsRef.current.modified.getValue(),
+					dropRefusedText(
 						replaced._nay.name === "read_only" || replaced._nay.name === "in_trash" ? replaced._nay.name : "permission",
 					);
 				}
@@ -4082,7 +4097,7 @@ const FileEditorDiffNonCollabInner = memo(function FileEditorDiffNonCollabInner(
 	}, [mountedModifiedEditor]);
 
 	/**
-	 * Keep a copy before this editor closes or loses write access.
+	 * Keep a copy before this editor closes.
 	 *
 	 * The committed pane is the baseline, so the unsaved text is whatever the modified pane holds
 	 * on top of it. Read both models instead of the debounced dirty state, because that state is
@@ -4106,11 +4121,16 @@ const FileEditorDiffNonCollabInner = memo(function FileEditorDiffNonCollabInner(
 		retainUnsavedText(currentModified, props.editBlockReason ?? "closed");
 	});
 
-	// Capture on unmount before the models are disposed, and when write access is lost.
+	// Capture on unmount before the models are disposed.
 	useEffect(() => warnIfUnsavedTextIsDropped, [warnIfUnsavedTextIsDropped]);
+
+	const handleWriteAccessLost = useFn(() => dropRefusedText(props.editBlockReason ?? "closed"));
+
+	// When write access is lost, capture and go back to the committed text. Wait for a Save in
+	// flight: if it lands, its text becomes the committed pane.
 	useEffect(() => {
-		if (!editable) warnIfUnsavedTextIsDropped();
-	}, [editable, warnIfUnsavedTextIsDropped]);
+		if (!editable && !isSaving) handleWriteAccessLost();
+	}, [editable, isSaving, handleWriteAccessLost]);
 
 	useEffect(() => {
 		return () => {

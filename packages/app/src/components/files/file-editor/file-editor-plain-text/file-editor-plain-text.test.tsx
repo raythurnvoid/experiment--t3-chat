@@ -139,18 +139,26 @@ vi.mock("@monaco-editor/react", async () => {
 		Editor: function Editor(props: { language?: string; onMount?: (editor: never, monaco: never) => void }) {
 			const { language, onMount } = props;
 			useEffect(() => {
+				// Write edits into the current model like Monaco does, so tests see the text the
+				// component pushes into the editor.
+				let currentModel: { applyEdits: (edits: unknown) => void } | null = null;
 				const fakeEditor = {
 					updateOptions: () => {},
 					layout: () => {},
 					getModel: () => null,
-					setModel: () => {},
+					setModel: (model: typeof currentModel) => {
+						currentModel = model;
+					},
 					onDidChangeModelContent: (listener: () => void) => {
 						monacoHarness.changeListeners.push(listener);
 						return { dispose() {} };
 					},
 					onDidChangeCursorSelection: () => ({ dispose() {} }),
 					pushUndoStop: () => {},
-					executeEdits: () => true,
+					executeEdits: (_source: string, edits: unknown) => {
+						currentModel?.applyEdits(edits);
+						return true;
+					},
 				};
 				onMount?.(fakeEditor as never, {} as never);
 			}, []);
@@ -575,7 +583,7 @@ describe("FileEditorPlainText", () => {
 				sessionId: "session_1",
 				expectedYjsLastSequenceId: LAST_SEQUENCE_ID,
 			});
-			// The refused Save must not look like a no-op: the buffer keeps content that did not persist.
+			// The refused Save must not look like a no-op. The refused text moves to Unsaved text.
 			expect(toast.error).toHaveBeenCalledWith("Permission denied");
 		} finally {
 			vi.useRealTimers();
@@ -923,6 +931,46 @@ describe("FileEditorPlainText", () => {
 			expect(toast.error).toHaveBeenCalledWith("This file is read-only.");
 			expect(saveButton.hasAttribute("disabled")).toBe(false);
 			expect(model?.getValue()).toBe('{"answer": 42}\n');
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	test("after a Save refused in Trash, the next Save sends only new edits on the saved text", async () => {
+		vi.useFakeTimers();
+		try {
+			resolveQueryWithNonCollaborativeContent("{}\n");
+			convexActionMock
+				.mockResolvedValueOnce({ _nay: { name: "in_trash", message: '"a.json" is in Trash. Restore it first.' } })
+				.mockResolvedValue({ _yay: null });
+
+			renderPlainTextEditor({ nonCollaborative: true });
+			await act(async () => {});
+
+			const saveButton = screen.getByRole("button", { name: "Save" });
+			const model = monacoHarness.createdModels[0]!.model;
+			const typeAndWait = async (text: string) => {
+				act(() => {
+					model.setValue(model.getValue() + text);
+					for (const listener of monacoHarness.changeListeners) listener();
+				});
+				await act(async () => {
+					await vi.advanceTimersByTimeAsync(250);
+				});
+			};
+
+			await typeAndWait("refused");
+			fireEvent.click(saveButton);
+			await act(async () => {});
+			expect(files_unsaved_text_get_snapshot()).toEqual([
+				expect.objectContaining({ text: "{}\nrefused", reason: "in_trash" }),
+			]);
+
+			// The file was restored in another tab. The member types again and saves.
+			await typeAndWait("new");
+			fireEvent.click(saveButton);
+			await act(async () => {});
+			expect(convexActionMock.mock.calls.at(-1)?.[1]?.text, "the refused text is not sent again").toBe("{}\nnew");
 		} finally {
 			vi.useRealTimers();
 		}

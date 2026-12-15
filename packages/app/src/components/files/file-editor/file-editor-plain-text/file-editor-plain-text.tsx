@@ -521,6 +521,25 @@ const FileEditorPlainTextInner = memo(function FileEditorPlainTextInner(props: F
 		});
 	};
 
+	/**
+	 * Keep a copy of the refused text, then put the editor back on the saved text.
+	 *
+	 * Save sends the editor text against the saved baseline. Without the reset, the next Save after
+	 * a Restore or a new grant would send the refused text again together with the new edits. The
+	 * collaborative rich text editor does the same: it loads a new Y.Doc when access changes.
+	 */
+	const dropRefusedText = (reason: "read_only" | "permission" | "in_trash" | "closed") => {
+		const currentMarkdown = modelRef.current?.getValue();
+		if (currentMarkdown === undefined || currentMarkdown === baselineMarkdownRef.current) {
+			return;
+		}
+
+		retainUnsavedText(currentMarkdown, reason);
+		pushChangeToEditor(baselineMarkdownRef.current);
+		updateDirtyBaseline(baselineMarkdownRef.current);
+		updateThreadIds(baselineMarkdownRef.current);
+	};
+
 	const getCurrentText = useFn(() => {
 		return modelRef.current?.getValue() ?? initialData.text;
 	});
@@ -686,8 +705,7 @@ const FileEditorPlainTextInner = memo(function FileEditorPlainTextInner(props: F
 						replaced._nay.name === "in_trash" ||
 						replaced._nay.message === "Permission denied"
 					) {
-						retainUnsavedText(
-							modelRef.current?.getValue() ?? localMarkdown,
+						dropRefusedText(
 							replaced._nay.name === "read_only" || replaced._nay.name === "in_trash"
 								? replaced._nay.name
 								: "permission",
@@ -766,8 +784,7 @@ const FileEditorPlainTextInner = memo(function FileEditorPlainTextInner(props: F
 						result._nay.name === "in_trash" ||
 						result._nay.message === "Permission denied"
 					) {
-						retainUnsavedText(
-							modelRef.current?.getValue() ?? localMarkdown,
+						dropRefusedText(
 							result._nay.name === "read_only" || result._nay.name === "in_trash" ? result._nay.name : "permission",
 						);
 					}
@@ -983,7 +1000,7 @@ const FileEditorPlainTextInner = memo(function FileEditorPlainTextInner(props: F
 	}, [editable, mountedEditor, target.kind, isSaving]);
 
 	/**
-	 * Keep a copy before this editor closes or loses write access.
+	 * Keep a copy before this editor closes.
 	 *
 	 * Read the model because the debounced dirty
 	 * state is up to 250 ms behind and would miss the last words typed.
@@ -997,11 +1014,16 @@ const FileEditorPlainTextInner = memo(function FileEditorPlainTextInner(props: F
 		retainUnsavedText(currentMarkdown, props.editBlockReason ?? "closed");
 	});
 
-	// Capture on unmount before the model is disposed, and when write access is lost.
+	// Capture on unmount before the model is disposed.
 	useEffect(() => warnIfUnsavedTextIsDropped, [warnIfUnsavedTextIsDropped]);
+
+	const handleWriteAccessLost = useFn(() => dropRefusedText(props.editBlockReason ?? "closed"));
+
+	// When write access is lost, capture and go back to the saved text. Wait for a Save in flight:
+	// if it lands, its text is the saved text and must stay in the editor.
 	useEffect(() => {
-		if (!editable) warnIfUnsavedTextIsDropped();
-	}, [editable, warnIfUnsavedTextIsDropped]);
+		if (!editable && !isSaving) handleWriteAccessLost();
+	}, [editable, isSaving, handleWriteAccessLost]);
 
 	useEffect(() => {
 		return () => {
