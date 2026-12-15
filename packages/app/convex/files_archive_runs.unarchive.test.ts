@@ -100,21 +100,26 @@ describe("unarchive_nodes", () => {
 
 	test("a job reads the parent again before it writes a top item", async () => {
 		const f = await fixture();
-		// 151 items inside `/outer/d0`: more than one check step of 100, so the restore is still checking.
-		const tree = await seed_tree(f, { name: "outer", folderCount: 1, filesPerFolder: 150 });
-		const itemId = tree.folderIds[0]!;
-		await archive_to_end(f, itemId);
+		// The 100 files inside `/big/d0` take more than one apply step, so `/small/d0/f000.md` lands later.
+		const big = await seed_tree(f, { name: "big", folderCount: 1, filesPerFolder: 100 });
+		const small = await seed_tree(f, { name: "small", folderCount: 1, filesPerFolder: 1 });
+		const itemId = small.fileIds[0]!;
+		const archived = await archive(f, [big.folderIds[0]!, itemId]);
+		if (archived._yay) await run_to_end(f, archived._yay);
 		const original = (await read_node(f, itemId)).archiveOperationId;
-		const job = (await restore(f, [itemId]))._yay!;
-		expect((await read_activity(f, job.activityId)).status).toBe("running");
+		const job = (await restore(f, [big.folderIds[0]!, itemId]))._yay!;
+		for (let count = 0; count < 30 && (await read_node(f, big.folderIds[0]!)).archiveOperationId !== null; count++) {
+			await step(f, job.runId);
+		}
+		expect((await read_node(f, itemId)).archiveOperationId, "the second item is still waiting").toBe(original);
 
-		// The folder holds no active item, so its delete ends inside the request.
-		expect(await archive(f, [tree.topId])).toEqual({ _yay: null });
+		// The check is done. The item's folder holds no active item, so its delete ends inside the request.
+		expect(await archive(f, [small.folderIds[0]!])).toEqual({ _yay: null });
 		await run_to_end(f, job);
 		expect((await read_node(f, itemId)).archiveOperationId, "the item keeps its own delete id").toBe(original);
 		const run = await f.t.run((ctx) => ctx.db.get("files_archive_runs", job.runId));
 		expect(run?.refusedItems).toMatchObject([
-			{ nodeId: itemId, parentId: tree.topId, refusal: { name: "parent_in_trash" } },
+			{ nodeId: itemId, parentId: small.folderIds[0], refusal: { name: "parent_in_trash" } },
 		]);
 	}, 60_000);
 
