@@ -136,14 +136,20 @@ seeded `qa.perm.member` in a scratch Chrome (`clerk-test-accounts.md`). The same
   Read `list_my_file_grants` until the choice shows `state: "applied"`. On a small folder it took
   under 6 s.
 
-Steps, with empty folders only:
+Steps, with empty folders only (passed 2026-12-15 on the local self-hosted backend, as the owner):
 
-1. Make `/x/a/sub` and `/x/b/sub` (`files_nodes.create_folder_node`, `parentId: "root"`, path
-   `x/a/sub`). Choose `/x/a`.
-2. Move `a` and `b` to Trash in one `archive_nodes` call.
-3. As the plugin: `files/trash/list` with `{ folderNodeId: a }` answers 200 with `sub` unlocked. With
-   `b` or the live `/x` it answers 403.
-4. Make a new live `/x/a/new`. `files/list` with `{ path: "/x/a" }` answers 403: a choice in Trash
-   gives nothing to a new item at its old path.
-5. Choose the live `/x`. Now `b` and `/x` answer 200 with every row unlocked.
-6. Remove both choices (the lists answer 403 again) and move `/x` to Trash.
+1. Make `/p5l-<id>/a/sub` and `/p5l-<id>/a/s2`. Choose `/p5l-<id>/a` (read) and wait for `applied`.
+   `list_my_file_grants` also needs `paginationOpts`.
+2. Move `sub` to Trash. As the plugin: `files/trash/list` with `{ folderNodeId: a }` answers 200 with `sub`
+   unlocked. The root list `{}` answers 403 (the positive and negative control).
+3. Rename `a` (`files_nodes.rename_node` needs a `requestId`). The same list still answers 200 with `sub`
+   unlocked, and its row keeps the delete-time path. A Trash item follows its live folder by id, not its path.
+4. Remove the choice. The same list answers 403. Move the test folder to Trash.
+
+Not reachable here: a list of a deleted folder answers 409 `folder_in_trash`, so the rule "a Trash item
+whose folder is in Trash needs its own choice" is only covered by the unit tests. A frame token cannot
+restore (`files/restore` needs a plugin run).
+
+Get the frame token without an init script: register a `request` listener on `state.page` before you open
+the page, keep the `Authorization` header of the frame's first `/api/v1/` request in `state` (never print
+it), then remove the listener with `state.page.off`. Clear the token from `state` when you are done.
