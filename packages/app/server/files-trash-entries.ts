@@ -62,6 +62,7 @@ export async function files_trash_entries_db_insert(
 		nodeId: node._id,
 		archiveOperationId: node.archiveOperationId,
 		area,
+		parentId: node.parentId,
 		order: files_trash_entries_order(node.archiveOperationId),
 		// Nodes deleted before `archivedPath` existed keep their path in Trash.
 		archivedPath: node.archivedPath ?? node.path,

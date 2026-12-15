@@ -1,5 +1,6 @@
 import { Migrations } from "@convex-dev/migrations";
 import { components, internal } from "./_generated/api.js";
+import { should_never_happen } from "../shared/shared-utils.ts";
 import { internalMutation } from "./functions.ts";
 import app_convex_schema from "./schema.ts";
 
@@ -37,3 +38,18 @@ export const run_delete_area_catalog_rows = app_migrations.runner([
 	internal.migrations.delete_area_catalog_deltas,
 	internal.migrations.delete_area_catalog_rows,
 ]);
+
+// Release 5 lists a folder's Trash by the parent of each Trash entry. Copy it from the entry's node,
+// by id. An item in Trash keeps its parent, so the copy stays true. Remove this after it has run on both
+// deployments and the schema field is required.
+export const fill_trash_entry_parent = app_migrations.define({
+	table: "files_trash_entries",
+	migrateOne: async (ctx, entry) => {
+		const node = await ctx.db.get("files_nodes", entry.nodeId);
+		// Purge deletes the entry with its node, so an entry always has its node.
+		if (!node) throw should_never_happen("Trash entry has no node", { entryId: entry._id });
+		if (entry.parentId !== node.parentId) return { parentId: node.parentId };
+	},
+});
+
+export const run_fill_trash_entry_parent = app_migrations.runner([internal.migrations.fill_trash_entry_parent]);

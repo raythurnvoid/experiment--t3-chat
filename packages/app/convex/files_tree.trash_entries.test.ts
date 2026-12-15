@@ -262,6 +262,17 @@ describe("list_trash_entries", () => {
 			),
 			"a Move that keeps the folder's scope starts no scope job",
 		).toEqual([]);
+		expect(
+			(
+				await f.t.run((ctx) =>
+					ctx.db
+						.query("files_trash_entries")
+						.withIndex("by_node", (q) => q.eq("nodeId", earlyId))
+						.unique(),
+				)
+			)?.parentId,
+			"the Trash item keeps its parent by id after its folder moved",
+		).toBe(folderId);
 		await set_restricted(true);
 		expect(await read_node(f, earlyId), "the Trash item keeps its path and gets the folder's area").toEqual({
 			...early,

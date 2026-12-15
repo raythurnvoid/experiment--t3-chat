@@ -7397,6 +7397,13 @@ const app_convex_schema = defineSchema({
 		 */
 		area: v.union(v.id("files_nodes"), v.null()),
 		/**
+		 * The item's parent folder ("root" at the workspace root). It never changes while the item is in
+		 * Trash: a Move walks live children only. Release 5 lists a folder's Trash by it.
+		 *
+		 * Optional only until `migrations:run_fill_trash_entry_parent` has run on both deployments.
+		 */
+		parentId: v.optional(v.union(v.id("files_nodes"), v.literal("root"))),
+		/**
 		 * The delete id with each char mapped to `127 - code`, so ascending order is newest delete first.
 		 */
 		order: v.string(),
@@ -7406,7 +7413,9 @@ const app_convex_schema = defineSchema({
 		archivedPath: v.string(),
 	})
 		.index("by_node", ["nodeId"])
-		.index("by_org_ws_area_order_path", ["organizationId", "workspaceId", "area", "order", "archivedPath"]),
+		.index("by_org_ws_area_order_path", ["organizationId", "workspaceId", "area", "order", "archivedPath"])
+		.index("by_org_ws_parent_order_path", ["organizationId", "workspaceId", "parentId", "order", "archivedPath"])
+		.index("by_org_ws_order_path", ["organizationId", "workspaceId", "order", "archivedPath"]),
 
 	/**
 	 * A marker stays until all path records match the op. Trash waits while any marker exists.
