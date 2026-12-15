@@ -1667,6 +1667,7 @@ function add_discover_tree_path(run: Pick<RunFields, "discoverTreePaths">, treeP
 export async function files_archive_runs_db_select_restore(ctx: MutationCtx, nodes: Doc<"files_nodes">[]) {
 	const rootsByOperationId = new Map<string, RunFields["restoreRoots"]>();
 	const parentRefusals = [];
+	// Decide each folder before the items inside it, so the request order does not change any answer.
 	for (const node of [...new Map(nodes.map((item) => [item._id, item])).values()].sort(
 		(a, b) => a.pathDepth - b.pathDepth,
 	)) {
