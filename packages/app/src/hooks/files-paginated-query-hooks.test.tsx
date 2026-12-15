@@ -8,14 +8,14 @@ import {
 	type PaginationResult,
 } from "convex/server";
 import { ConvexError, convexToJson, type Infer, type Value } from "convex/values";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { app_convex_api, app_convex_Id } from "@/lib/app-convex-client.ts";
 import type { files_sort_Sort } from "../../shared/files-sort.ts";
 import type { files_DirectoryView, files_SavedStream } from "../../shared/files.ts";
 import { ConvexQueryCacheProvider } from "./convex-hooks.ts";
 import { useFilesPaginatedQuery } from "./files-paginated-query-hooks.ts";
-import { useFilesSortedChildren } from "./files-search-hooks.ts";
+import { useFilesSortedChildren, type useFilesSortedChildren_Wanted } from "./files-search-hooks.ts";
 
 type Row = { name: string };
 type Args = { folder: string; savedStream: files_SavedStream; searchGeneration: number; value?: Value };
@@ -270,14 +270,19 @@ describe("useFilesSortedChildren", () => {
 	test("clears the root on a refused sort change and restores both requested pages", () => {
 		const updated: files_sort_Sort = [{ field: "updated", direction: "desc" }];
 		const hook = renderHook(
-			(props: { sort: files_sort_Sort; sortRefused: boolean }) =>
-				useFilesSortedChildren({
+			(props: { sort: files_sort_Sort; sortRefused: boolean }) => {
+				// Keep the wanted counts outside the hook, like the folder view does.
+				const [wanted, setWanted] = useState<useFilesSortedChildren_Wanted>({ main: null, folders: null });
+				return useFilesSortedChildren({
 					membershipId: "member" as app_convex_Id<"organizations_workspaces_users">,
 					folderId: "root",
 					filter: null,
 					namePrefix: null,
+					wanted,
+					onWantedChange: (next) => setWanted((current) => ({ ...current, ...next })),
 					...props,
-				}),
+				});
+			},
 			{ wrapper: Wrapper, initialProps: { sort: updated, sortRefused: false } },
 		);
 		const files = Array.from({ length: 103 }, (_, i) => ({

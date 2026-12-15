@@ -1387,6 +1387,72 @@ describe("FileNodeView folder filter", () => {
 		expect(within(table).getAllByRole("link", { name: /^Open / })).toHaveLength(5);
 	});
 
+	test("keeps the expanded rows over two pages when the root README turns unreadable and readable", async () => {
+		const readme = {
+			...NODE,
+			_id: "readme_1",
+			parentId: "root",
+			name: "README.md",
+			contentType: "text/markdown",
+			textKind: "rich_text",
+		};
+		const savedTreeNodes = treeNodes!;
+		treeNodes = [...savedTreeNodes, readme];
+		const savedFolderSort = folderSort;
+		const pageRows = Array.from({ length: 150 }, (_, index) => {
+			const id = `root_file_${index}` as app_convex_Id<"files_nodes">;
+			const name = `root-${String(index).padStart(3, "0")}.html`;
+			return {
+				...rows[0]!,
+				name,
+				target: { kind: "saved" as const, id },
+				treeRow: { ...rows[0]!.treeRow!, _id: id, name },
+			};
+		});
+		// Serve one page of 100 rows per wanted page, like the real hook. The wanted counts come from the view.
+		let refused = false;
+		sortedChildrenMock.mockImplementation((props) => {
+			const count = props.wanted.main?.count ?? 100;
+			const shown = refused ? [] : pageRows.slice(0, count);
+			return {
+				rows: shown,
+				rowsSort: props.sort,
+				rowsFilter: props.filter,
+				rowsNamePrefix: props.namePrefix,
+				isShowingHeldRows: false,
+				isBusy: false,
+				isDone: refused || shown.length === pageRows.length,
+				fieldMode: false,
+				folders: null,
+				loadMore: () => props.onWantedChange({ main: { wantedScope: "root", count: count + 100 } }),
+			};
+		});
+		renderFileView({ nodeId: "root" });
+		const count = () =>
+			within(screen.getByRole("table", { name: "Folder contents" })).queryAllByRole("link", { name: /^Open / }).length;
+		await screen.findByRole("button", { name: "Show more" });
+		expect(count()).toBe(5);
+		fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+		expect(count()).toBe(100);
+		fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+		expect(count(), "the second page is loaded and shown").toBe(150);
+		const original = screen.getByRole("table", { name: "Folder contents" });
+
+		// The member loses root read: the README is gone too, and the folder view mounts again.
+		treeNodes = savedTreeNodes;
+		folderSort = { sort: [{ field: "name", direction: "asc" }], canSave: false, refused: true };
+		refused = true;
+		pushQueryChanges();
+		expect(count()).toBe(0);
+		expect(original.isConnected, "the folder view mounted again").toBe(false);
+
+		treeNodes = [...savedTreeNodes, readme];
+		folderSort = savedFolderSort;
+		refused = false;
+		pushQueryChanges();
+		expect(count(), "both pages stay expanded after read returns").toBe(150);
+	});
+
 	test("files and folders page and collapse separately while the other list waits", async () => {
 		const loadFolders = vi.fn();
 		const files = rows.slice(0, 6);

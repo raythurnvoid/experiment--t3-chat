@@ -700,13 +700,15 @@ and `find` also keep raw name order.
 - The table first shows 5 rows. Show more shows the rest of the loaded rows; when every loaded row
   is shown and the folder is not done, it asks for 100 more. Show less goes back to 5. The table's
   README comes from `files_tree.get_folder_readme`, not from the loaded rows.
-- Known limit (accepted 2026-12-14): a folder view with a README mounts again when the README turns
-  unreadable or readable, for example when a member loses and regains root read. Then the table comes
-  back as its five-row preview. Its rows are right and complete; one more Show more shows them again.
-  Why: `FileEditorPresenceSupplier` wraps the content and is keyed by the editor target (the README),
-  and in Monaco view modes the table is drawn inside the README editor (`topViewZoneSlot`). A sort
-  change alone does not reset the preview. The planned fix lifts the two "show all" flags and the
-  hook's wanted counts above the supplier, keyed by membership and folder.
+- `FileNodeView` keeps the table's Show more state: the two "show all" flags (rows, and folders in
+  field mode) and the wanted row counts of `useFilesSortedChildren`, keyed by membership and folder.
+  The folder view can mount again while the folder stays open, because `FileEditorPresenceSupplier`
+  wraps the content and is keyed by the editor target (the README). For example, a member loses and
+  regains root read. The table then comes back with the same rows expanded. Opening another folder
+  starts again from the preview. A new filter or sort collapses the table and starts from one page.
+- The wanted counts change only on Show more. Page loads are the same for the same count, so a
+  refill or a new mount loads the same rows again. Keep them out of render-time updates: the state
+  lives in a parent, and a child must not set a parent's state while it renders.
 - Row actions look up the saved row in one merged list: the tree rows from `FilesTreeProvider.useFolders` plus the table rows' `treeRow`. So a row on a page the tree has not loaded still works.
 - Every table row is a saved row: row actions use the real saved document and its current
   permission data. Private folders (the draft folder view) use tagged children and owner review

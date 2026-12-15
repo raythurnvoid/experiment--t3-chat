@@ -475,6 +475,25 @@ type useFilesSortedChildren_Props = {
 	 * same update that changes the sort, before the new list requests answer.
 	 */
 	sortRefused: boolean;
+	/**
+	 * How many rows each list asks for. The caller keeps it, so Show more survives when the folder view
+	 * mounts again. Null in a list means one page.
+	 */
+	wanted: useFilesSortedChildren_Wanted;
+	onWantedChange: (wanted: Partial<useFilesSortedChildren_Wanted>) => void;
+};
+
+type FilesSortedChildrenWanted = {
+	/**
+	 * The list's request scope. A count of another scope does not count.
+	 */
+	wantedScope: string;
+	count: number;
+};
+
+export type useFilesSortedChildren_Wanted = {
+	main: FilesSortedChildrenWanted | null;
+	folders: FilesSortedChildrenWanted | null;
 };
 
 type FilesSortedChildrenSegment_Props = {
@@ -559,6 +578,9 @@ function useFilesSortedChildrenSegment(props: FilesSortedChildrenSegment_Props) 
  * While a page or a new sort loads, `rows` keeps the last settled rows and `isBusy` is true. A
  * refusal clears the rows at once and keeps the wanted count, so the rows come back after access
  * returns.
+ *
+ * The wanted count changes only on Show more. Page loads are the same for the same count, so a
+ * refill or a new mount with that count loads the same rows again.
  */
 function useFilesSortedChildrenList(props: {
 	/**
@@ -578,11 +600,12 @@ function useFilesSortedChildrenList(props: {
 	namePrefix: string | null;
 	segments: FilesSortedChildrenStream[][];
 	refused: boolean;
+	wanted: FilesSortedChildrenWanted | null;
+	onWantedChange: (wanted: FilesSortedChildrenWanted) => void;
 }) {
-	const { listScope, wantedScope, sort, filter, namePrefix, segments, refused } = props;
+	const { listScope, wantedScope, sort, filter, namePrefix, segments, refused, wanted, onWantedChange } = props;
 
-	const [wanted, setWanted] = useState({ wantedScope, count: FILES_SORTED_CHILDREN_PAGE_SIZE });
-	const wantedCount = wanted.wantedScope === wantedScope ? wanted.count : FILES_SORTED_CHILDREN_PAGE_SIZE;
+	const wantedCount = wanted?.wantedScope === wantedScope ? wanted.count : FILES_SORTED_CHILDREN_PAGE_SIZE;
 
 	// Every active stream of the list must report the same view, null included, and a stream with no
 	// reply yet is not settled. A list holds either Move view reads (names, dates, sizes) or the two
@@ -637,9 +660,6 @@ function useFilesSortedChildrenList(props: {
 	// Show the first rows at startup. A refreshed view keeps the old rows until it refills.
 	const isSettled =
 		!refused && streamsSettled && (shownHeldRows === null || isDone || mergedRows.length >= wantedCount);
-	if (isSettled && (wanted.wantedScope !== wantedScope || mergedRows.length > wantedCount)) {
-		setWanted({ wantedScope, count: Math.max(wantedCount, mergedRows.length) });
-	}
 	if (isSettled && heldRows?.key !== heldKey) {
 		setHeldRows({ listScope, key: heldKey, sort, filter, namePrefix, rows: mergedRows });
 	}
@@ -647,7 +667,7 @@ function useFilesSortedChildrenList(props: {
 	// Show more asks for one more page of rows. The effect above loads them. A click during a refill
 	// must not shrink a wanted count that is still loading.
 	const loadMore = useFn(() => {
-		setWanted({ wantedScope, count: Math.max(wantedCount, mergedRows.length) + FILES_SORTED_CHILDREN_PAGE_SIZE });
+		onWantedChange({ wantedScope, count: Math.max(wantedCount, mergedRows.length) + FILES_SORTED_CHILDREN_PAGE_SIZE });
 	});
 
 	if (refused) {
@@ -706,7 +726,7 @@ function useFilesSortedChildrenList(props: {
  * list or the folder's sort says so first.
  */
 export function useFilesSortedChildren(props: useFilesSortedChildren_Props) {
-	const { membershipId, folderId, sort, filter, namePrefix, sortRefused } = props;
+	const { membershipId, folderId, sort, filter, namePrefix, sortRefused, wanted, onWantedChange } = props;
 	const field = sort?.[0]?.field ?? null;
 	const fieldMode = files_table_metadata_field({ sort: sort?.[0] ?? null, filter }) !== null;
 	// No folder has a file.extension. A file.size sort keeps folders in the value segment, by name. A
@@ -798,6 +818,8 @@ export function useFilesSortedChildren(props: useFilesSortedChildren_Props) {
 					...(hasFileMissing ? [fileMissing] : []),
 				],
 		refused,
+		wanted: wanted.main,
+		onWantedChange: (main) => onWantedChange({ main }),
 	});
 	const folders = useFilesSortedChildrenList({
 		listScope: JSON.stringify([membershipId, folderId, "folders"]),
@@ -807,6 +829,8 @@ export function useFilesSortedChildren(props: useFilesSortedChildren_Props) {
 		namePrefix: null,
 		segments: fieldMode ? [folderValue] : [],
 		refused,
+		wanted: wanted.folders,
+		onWantedChange: (folders) => onWantedChange({ folders }),
 	});
 
 	return {

@@ -10,7 +10,12 @@ import {
 } from "../../shared/files-sort.ts";
 import type { files_table_Filter } from "../../shared/files-table.ts";
 import type { files_DirectoryView, files_IndexDirectoryView } from "../../shared/files.ts";
-import { useFilesSearchSaved, useFilesSortedChildren } from "./files-search-hooks.ts";
+import {
+	useFilesSearchSaved,
+	useFilesSortedChildren,
+	type useFilesSortedChildren_Wanted,
+} from "./files-search-hooks.ts";
+import { useState } from "react";
 
 type SortedPage = FunctionReturnType<typeof app_convex_api.files_tree.list_tree_children_sorted>;
 type SortedRow = SortedPage["page"][number];
@@ -301,6 +306,17 @@ afterEach(() => {
 	cleanup();
 });
 
+/**
+ * Keep the wanted counts the way the folder view does: outside the hook.
+ */
+function useTestWanted() {
+	const [wanted, setWanted] = useState<useFilesSortedChildren_Wanted>({ main: null, folders: null });
+	return {
+		wanted,
+		onWantedChange: (next: Partial<useFilesSortedChildren_Wanted>) => setWanted((current) => ({ ...current, ...next })),
+	};
+}
+
 describe("useFilesSortedChildren", () => {
 	const render_sorted = (sort: files_sort_Sort | null) =>
 		renderHook(
@@ -312,6 +328,7 @@ describe("useFilesSortedChildren", () => {
 					filter: null,
 					namePrefix: null,
 					sortRefused: false,
+					...useTestWanted(),
 				}),
 			{ initialProps: { sort } },
 		);
@@ -327,7 +344,7 @@ describe("useFilesSortedChildren", () => {
 				sort: files_sort_Sort;
 				filter: files_table_Filter | null;
 				namePrefix: string | null;
-			}) => useFilesSortedChildren({ ...props, sortRefused: false }),
+			}) => useFilesSortedChildren({ ...props, sortRefused: false, ...useTestWanted() }),
 			{
 				initialProps: {
 					membershipId: MEMBERSHIP_ID,
@@ -482,6 +499,7 @@ describe("useFilesSortedChildren", () => {
 				filter: null,
 				namePrefix: null,
 				sortRefused: false,
+				...useTestWanted(),
 			});
 			if (children.rows) shown.push(children.rows.map((row) => row.name));
 			return children;
@@ -524,6 +542,7 @@ describe("useFilesSortedChildren", () => {
 				filter: null,
 				namePrefix: null,
 				sortRefused: false,
+				...useTestWanted(),
 			});
 			if (children.rows) shown.push(children.rows.map((row) => row.name));
 			return children;
@@ -867,6 +886,7 @@ describe("useFilesSortedChildren", () => {
 					filter: null,
 					namePrefix: null,
 					sortRefused: false,
+					...useTestWanted(),
 				}),
 			);
 			sorted.loadingKeys.add(folder);

@@ -97,7 +97,11 @@ import {
 	useFilesMetadataFolderKeys,
 } from "@/hooks/files-metadata-catalog-hooks.ts";
 import { useDebounce, useFn } from "@/hooks/utils-hooks.ts";
-import { useFilesSortedChildren, files_merge_sorted_streams } from "@/hooks/files-search-hooks.ts";
+import {
+	useFilesSortedChildren,
+	files_merge_sorted_streams,
+	type useFilesSortedChildren_Wanted,
+} from "@/hooks/files-search-hooks.ts";
 import { useFilesSavedView } from "@/hooks/files-saved-view-hooks.ts";
 import { useFilesPaginatedQuery } from "@/hooks/files-paginated-query-hooks.ts";
 import { useFilesPendingUpdates } from "@/hooks/files-pending-list-hooks.ts";
@@ -179,7 +183,7 @@ import {
 	Users,
 } from "lucide-react";
 import React, { createContext, memo, use, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { ReactNode, RefObject } from "react";
+import type { Dispatch, ReactNode, RefObject, SetStateAction } from "react";
 import { createPortal } from "react-dom";
 import { z } from "zod";
 import { toast } from "sonner";
@@ -2975,6 +2979,24 @@ function useFolderColumnValues(args: {
 	return { values: progress.results, queryCount: Object.keys(queries).length, onRetry: handleRetry };
 }
 
+/**
+ * The table's Show more state. `FileNodeView` keeps it above the presence supplier, so it survives when
+ * the folder view mounts again, for example when the folder README turns unreadable and readable. A
+ * view of another membership or folder does not count.
+ */
+type FileNodeViewFolder_TableView = {
+	scope: string;
+	showAllItems: boolean;
+	showAllFolders: boolean;
+	wanted: useFilesSortedChildren_Wanted;
+};
+
+function get_folder_table_view(tableView: FileNodeViewFolder_TableView | null, scope: string) {
+	return tableView?.scope === scope
+		? tableView
+		: { scope, showAllItems: false, showAllFolders: false, wanted: { main: null, folders: null } };
+}
+
 type FileNodeViewFolder_Props = {
 	folderItemId: app_convex_Doc<"files_nodes">["parentId"];
 	fileNodesList: FileNodeViewContent_Props["fileNodesList"];
@@ -3003,6 +3025,8 @@ type FileNodeViewFolder_Props = {
 	 * Null shows the default columns.
 	 */
 	columnsParam: string | null;
+	tableView: FileNodeViewFolder_TableView | null;
+	setTableView: Dispatch<SetStateAction<FileNodeViewFolder_TableView | null>>;
 	onQueryChange: FileNodeViewFolderFilterBar_Props["onChange"];
 	onColumnsParamChange: (columnsParam: string | null) => void;
 	onEditorModeChange: (mode: FileEditor_Mode, options?: { replace?: boolean }) => void;
@@ -3027,6 +3051,8 @@ const FileNodeViewFolder = memo(function FileNodeViewFolder(props: FileNodeViewF
 		committedQuery,
 		viewQuery,
 		columnsParam,
+		tableView,
+		setTableView,
 		onQueryChange,
 		onColumnsParamChange,
 		onEditorModeChange,
@@ -3045,6 +3071,16 @@ const FileNodeViewFolder = memo(function FileNodeViewFolder(props: FileNodeViewF
 		folderId: folderItemId,
 	});
 	const folderScope = JSON.stringify([membershipId, folderItemId]);
+	const currentTableView = get_folder_table_view(tableView, folderScope);
+	// Use an updater: one click can change the flags and the wanted counts in two calls.
+	const updateTableView = (
+		update: (view: FileNodeViewFolder_TableView) => Partial<Omit<FileNodeViewFolder_TableView, "scope">>,
+	) => {
+		setTableView((current) => {
+			const view = get_folder_table_view(current, folderScope);
+			return { ...view, ...update(view) };
+		});
+	};
 	const columns = get_folder_columns(columnsParam?.split(",") ?? files_table_DEFAULT_COLUMNS);
 	const [columnsOpen, setColumnsOpen] = useState({ scope: folderScope, open: false });
 	const [activeTargets, setActiveTargets] = useState({ scope: folderScope, keys: [] as string[] });
@@ -3075,6 +3111,8 @@ const FileNodeViewFolder = memo(function FileNodeViewFolder(props: FileNodeViewF
 		filter,
 		namePrefix,
 		sortRefused: folderSort?.refused === true,
+		wanted: currentTableView.wanted,
+		onWantedChange: (wanted) => updateTableView((view) => ({ wanted: { ...view.wanted, ...wanted } })),
 	});
 	const sortedFolders = sortedChildren.folders;
 	const isFolderFailed = folderSort === null;
@@ -3143,8 +3181,7 @@ const FileNodeViewFolder = memo(function FileNodeViewFolder(props: FileNodeViewF
 		return shareState != null && !(shareState instanceof Error) && shareState.canManage;
 	});
 
-	const [showAllItems, setShowAllItems] = useState(false);
-	const [showAllFolders, setShowAllFolders] = useState(false);
+	const { showAllItems, showAllFolders } = currentTableView;
 	const [isCreatingReadme, setIsCreatingReadme] = useState(false);
 
 	// The hook already sorts folders first, in the folder's sort. Pages that load later add rows at the end.
@@ -3192,7 +3229,7 @@ const FileNodeViewFolder = memo(function FileNodeViewFolder(props: FileNodeViewF
 
 	const handleShowMoreClick = useFn(() => {
 		if (isShowingHeldRows) return;
-		setShowAllItems(true);
+		updateTableView(() => ({ showAllItems: true }));
 		// Every loaded row is already on screen, so ask the server for the next page.
 		if (hiddenChildItemsCount === 0) {
 			sortedChildren.loadMore();
@@ -3207,8 +3244,7 @@ const FileNodeViewFolder = memo(function FileNodeViewFolder(props: FileNodeViewF
 	const handleQueryChange = useFn<FileNodeViewFolderFilterBar_Props["onChange"]>((change) => {
 		// A new filter or sort starts the table again from the first rows.
 		if (change.committedQuery !== undefined) {
-			setShowAllItems(false);
-			setShowAllFolders(false);
+			updateTableView(() => ({ showAllItems: false, showAllFolders: false }));
 		}
 		onQueryChange(change);
 	});
@@ -3257,18 +3293,18 @@ const FileNodeViewFolder = memo(function FileNodeViewFolder(props: FileNodeViewF
 	});
 
 	const handleShowLessClick = useFn(() => {
-		setShowAllItems(false);
+		updateTableView(() => ({ showAllItems: false }));
 	});
 	const handleShowMoreFoldersClick = useFn(() => {
 		if (!sortedFolders || sortedFolders.isShowingHeldRows) return;
-		setShowAllFolders(true);
+		updateTableView(() => ({ showAllFolders: true }));
 		// Every loaded folder is already on screen, so ask the server for the next page.
 		if (hiddenFolderItemsCount === 0) {
 			sortedFolders.loadMore();
 		}
 	});
 	const handleShowLessFoldersClick = useFn(() => {
-		setShowAllFolders(false);
+		updateTableView(() => ({ showAllFolders: false }));
 	});
 
 	const handleCreateReadmeClick = useFn(() => {
@@ -3362,12 +3398,6 @@ const FileNodeViewFolder = memo(function FileNodeViewFolder(props: FileNodeViewF
 			move(movedFileNodeIds, args.targetParentId);
 		},
 	);
-
-	// Collapse the folder table again when navigating into a different folder.
-	useEffect(() => {
-		setShowAllItems(false);
-		setShowAllFolders(false);
-	}, [folderScope]);
 
 	const folderBrowserContent = (
 		<FileNodeViewFolderBody topSafeArea={topSafeArea}>
@@ -6033,6 +6063,8 @@ type FileNodeViewContent_Props = {
 	onTableQueryChange: FileNodeViewFolder_Props["onQueryChange"];
 	columnsParam: FileNodeViewFolder_Props["columnsParam"];
 	onColumnsParamChange: FileNodeViewFolder_Props["onColumnsParamChange"];
+	tableView: FileNodeViewFolder_Props["tableView"];
+	setTableView: FileNodeViewFolder_Props["setTableView"];
 };
 
 const FileNodeViewContent = memo(function FileNodeViewContent(props: FileNodeViewContent_Props) {
@@ -6065,6 +6097,8 @@ const FileNodeViewContent = memo(function FileNodeViewContent(props: FileNodeVie
 		onTableQueryChange,
 		columnsParam,
 		onColumnsParamChange,
+		tableView,
+		setTableView,
 	} = props;
 
 	if (selectedNodeId === files_ROOT_ID) {
@@ -6097,6 +6131,8 @@ const FileNodeViewContent = memo(function FileNodeViewContent(props: FileNodeVie
 					committedQuery={committedQuery}
 					viewQuery={viewQuery}
 					columnsParam={columnsParam}
+					tableView={tableView}
+					setTableView={setTableView}
 					onQueryChange={onTableQueryChange}
 					onColumnsParamChange={onColumnsParamChange}
 					onEditorModeChange={onEditorModeChange}
@@ -6142,6 +6178,8 @@ const FileNodeViewContent = memo(function FileNodeViewContent(props: FileNodeVie
 						committedQuery={committedQuery}
 						viewQuery={viewQuery}
 						columnsParam={columnsParam}
+						tableView={tableView}
+						setTableView={setTableView}
 						onQueryChange={onTableQueryChange}
 						onColumnsParamChange={onColumnsParamChange}
 						onEditorModeChange={onEditorModeChange}
@@ -6308,6 +6346,9 @@ export const FileNodeView = memo(function FileNodeView(props: FileNodeView_Props
 	const [commentsPortalHost, setCommentsPortalHost] = useState<HTMLElement | null>(null);
 	const [toolbarPortalHost, setToolbarPortalHost] = useState<HTMLElement | null>(null);
 	const [viewSelectPortalHost, setViewSelectPortalHost] = useState<HTMLElement | null>(null);
+	// Keep the folder table's Show more state here. The content below mounts again when the presence
+	// supplier around it changes, for example when the folder README turns unreadable and readable.
+	const [folderTableView, setFolderTableView] = useState<FileNodeViewFolder_TableView | null>(null);
 
 	const [lastOpenTarget, setLastOpenTarget] = useAppLocalStorageStateValue(
 		`app_state::files_last_open_target::scope::${membershipId}`,
@@ -7099,6 +7140,8 @@ export const FileNodeView = memo(function FileNodeView(props: FileNodeView_Props
 					onTableQueryChange={handleTableQueryChange}
 					columnsParam={searchParams.columns ?? null}
 					onColumnsParamChange={handleTableColumnsChange}
+					tableView={folderTableView}
+					setTableView={setFolderTableView}
 				/>
 			</>
 		) : searchNodeId ? (
