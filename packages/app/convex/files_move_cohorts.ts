@@ -1629,9 +1629,14 @@ async function db_headers(ctx: MutationCtx, cohort: Doc<"files_move_cohorts">, a
 					replacement = input.conflictTarget ?? undefined;
 					version = input.conflictVersion?.kind === "pending" ? null : input.conflictVersion;
 				}
+				const isReviewedOccupant = replacement?.kind === "saved" && replacement.id === occupant._id;
+				// Another write took the name after the Paste or Rename planned it, and nobody reviewed that item.
+				// A transfer asks about it as a new name conflict, so give it its own name. A review keeps
+				// `destination_changed`, because its readers expect that name.
+				if (!isReviewedOccupant && item?.origin.kind === "transfer")
+					return Result({ _nay: { name: "name_taken", message: "An item with this name is already there." } });
 				if (
-					replacement?.kind !== "saved" ||
-					replacement.id !== occupant._id ||
+					!isReviewedOccupant ||
 					!files_transfer_source_versions_equal(await files_nodes_db_get_content_version(ctx, occupant), version)
 				)
 					return Result({

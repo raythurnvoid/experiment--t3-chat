@@ -1803,6 +1803,22 @@ describe("FilesTransferRunModal", () => {
 		expect(within(conflict).getByRole("radio", { name: "Skip" })).toBeTruthy();
 	});
 
+	test("shows a Rename's taken-name text once, instead of the general text", async () => {
+		const message = 'An item named "renamed" is already in "/". Choose another name.';
+		queryState.run = make_run({ status: "awaiting_input", isRename: true });
+		queryState.itemPages.first!.page = [
+			make_item({ conflictKind: "destination_changed", conflict: null, errorMessage: message }),
+		];
+		queryState.runs = [queryState.run];
+		render(<TestClipboard />);
+		fireEvent.click(screen.getByRole("button", { name: "Review operation" }));
+		const conflict = await screen.findByRole("group", { name: "/report.md" });
+		expect(within(conflict).getAllByText(message)).toHaveLength(1);
+		expect(within(conflict).queryByText(/The destination changed/)).toBeNull();
+		expect(within(conflict).queryByRole("radio", { name: "Keep both" })).toBeNull();
+		expect(within(conflict).getByRole("radio", { name: "Skip" })).toBeTruthy();
+	});
+
 	test("offers Keep both when another item in the same paste claims the name", async () => {
 		queryState.run = make_run({ status: "awaiting_input", revision: 4 });
 		// Two sources claim the same new name and nothing occupies it yet, so the second item is a

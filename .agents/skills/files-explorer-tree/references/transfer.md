@@ -169,15 +169,19 @@ with private proposals. `files_pending_updates.ts` and
   `Destination changed`. An **unavailable item** is one whose source moved, was moved to Trash, or is
   no longer readable, or whose destination folder or reviewed destination changed
   (`conflictKind: "destination_changed"`). The dialog says which side changed.
-  Known limit: the name check above runs just before a Move item starts its cohort. If the name is
-  taken after that, while the cohort runs, the cohort refuses with `destination_changed` ("The
-  destination is occupied"), and the item still offers only Skip. A Rename never runs that name
-  check, so every late clash of a Rename takes this path.
   The public door returns `conflictKind` next to `conflict` for exactly this reason: `conflict` is
   the destination document and is null in the same-paste case, so it cannot be used to tell the two
   apart. Offer Keep both and Skip for every name conflict. Offer Replace only when a destination
   document exists, because only Replace acts on one, and only for a file or a Move folder. Offer only
   Skip for an unavailable item.
+- A Move checks the name twice: just before the item starts its cohort, and again when the cohort
+  places the item. If the cohort finds an item nobody reviewed at the name, it refuses with
+  `name_taken`. Only a transfer gets this name. A review keeps `destination_changed`, because its
+  readers expect that name. `settle_cohort` turns `name_taken` into the same name conflict as above,
+  with the item now at that name as the destination document.
+- A Rename never offers Keep both or Replace, like Finder. When its name is taken, it offers only
+  Skip and says `An item named "<name>" is already in "<folder>". Choose another name.` The dialog
+  shows that text instead of the general one.
 - Skip creates nothing for that item. Skipping a folder also skips its descendants.
 - Source or destination moves, renames, deletion, or lost access pause or refuse the affected work.
   Do not silently use a new path. Recheck membership, ACL, write policy, and workspace purge state.

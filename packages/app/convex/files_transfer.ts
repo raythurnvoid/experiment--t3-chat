@@ -3788,6 +3788,51 @@ export const settle_cohort = internalMutation({
 		const activity = await files_transfer_status_db_require_activity(ctx, run._id);
 		if (!activities_is_active(activity.status)) return null;
 		if (cohort.publishedAt === null && activity.status !== "stopping" && item.state === "pending") {
+			// Another write took the name while the cohort ran. A Move asks about the item that has the name now,
+			// with Replace, Keep both and Skip, like a name conflict found before the cohort. A Rename offers only
+			// Skip, like Finder, and says how to fix it. An API job stops with "Destination changed" either way.
+			if (cohort.errorCode === "name_taken") {
+				const scope = { ...run, ...run.destinationScope };
+				const parentId =
+					run.targetParent.kind === "root"
+						? files_ROOT_ID
+						: run.targetParent.kind === "saved"
+							? run.targetParent.id
+							: null;
+				const occupant =
+					!run.rename && parentId
+						? await files_saved_placement_db_get_slot(ctx.db, {
+								organizationId: scope.organizationId,
+								workspaceId: scope.workspaceId,
+								parentId,
+								name: item.targetName,
+							})
+						: null;
+				const entry = occupant
+					? await files_transfer_status_db_get_entry({
+							ctx,
+							run: scope,
+							target: { kind: "saved", id: occupant._id },
+							reader: await files_visible_db_create_reader(ctx, scope),
+						})
+					: null;
+				if (entry) {
+					await ctx.db.patch("files_transfer_items", item._id, {
+						conflictTarget:
+							entry.kind === "saved" ? { kind: "saved", id: entry.node._id } : { kind: "private", id: entry.node._id },
+						conflictVersion: await files_transfer_db_get_entry_version(ctx, entry),
+					});
+					await db_pause_item({ ctx, item, kind: "name_conflict" });
+					return null;
+				}
+
+				if (run.rename)
+					await ctx.db.patch("files_transfer_items", item._id, {
+						errorMessage: `An item named "${item.targetName}" is already in "${run.targetPath}". Choose another name.`,
+					});
+				await db_pause_item({ ctx, item, kind: "destination_changed" });
+				return null;
+			}
 			if (
 				cohort.errorCode === "needs_review" ||
 				cohort.errorCode === "source_changed" ||
