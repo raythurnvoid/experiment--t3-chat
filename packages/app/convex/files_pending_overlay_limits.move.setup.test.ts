@@ -162,9 +162,16 @@ export const measure_paged_move = async (args: { owners: number; keys: number; l
 	// Advance only the clock: setup should not run expiry jobs between fixture writes.
 	const refill_sharing = () => vi.setSystemTime(Date.now() + 3_000);
 	refill_sharing();
+	// Only folders can be restricted. Restrict the heavy file's folder, so its Move leaves a restricted area.
+	// A file without its own restriction takes only view or edit grants, so its 50 grants are edit grants.
 	expect(
-		await asOwner.mutation(api.files_sharing.restrict_node, { membershipId: db.membershipId, nodeId: heavyId }),
+		await asOwner.mutation(api.files_sharing.restrict_node, {
+			membershipId: db.membershipId,
+			nodeId: seeded.project._id,
+		}),
 	).toEqual({ _yay: null });
+	// A new scope ends public links, so let the restrict job reach every item before the links are seeded.
+	await t.finishAllScheduledFunctions(vi.runAllTimers);
 	for (const userId of seeded.users.slice(0, 50)) {
 		refill_sharing();
 		expect(
@@ -172,7 +179,7 @@ export const measure_paged_move = async (args: { owners: number; keys: number; l
 				membershipId: db.membershipId,
 				nodeId: heavyId,
 				principal: { kind: "user", userId },
-				level: "manage",
+				level: "write",
 			}),
 		).toEqual({ _yay: null });
 	}
@@ -183,7 +190,7 @@ export const measure_paged_move = async (args: { owners: number; keys: number; l
 				membershipId: db.membershipId,
 				nodeId: heavyId,
 				principal: { kind: "user", userId: seeded.users[50]! },
-				level: "manage",
+				level: "write",
 			})
 		)._nay?.message,
 	).toContain("at most 50");
@@ -211,7 +218,7 @@ export const measure_paged_move = async (args: { owners: number; keys: number; l
 				workspaceId: db.workspaceId,
 				nodeId: node._id,
 				token: index.toString(16).padStart(64, "0"),
-				restrictedScopeNodeId: node.restrictedScopeNodeId,
+				restrictedScopeNodeId: (await ctx.db.get("files_nodes", node._id))!.restrictedScopeNodeId,
 				createdBy: db.userId,
 				createdAt: Date.now(),
 			});
@@ -439,7 +446,10 @@ export const measure_paged_move = async (args: { owners: number; keys: number; l
 				.map((row) =>
 					Object.fromEntries(
 						Object.entries(row).filter(
-							([key]) => !["_id", "_creationTime", "moveView", "path", "treePath", "parentId"].includes(key),
+							([key]) =>
+								!["_id", "_creationTime", "moveView", "path", "treePath", "parentId", "restrictedScopeNodeId"].includes(
+									key,
+								),
 						),
 					),
 				)
@@ -448,6 +458,9 @@ export const measure_paged_move = async (args: { owners: number; keys: number; l
 		expect(metadata_fields(metadata), "Dense Move keeps the metadata captured after Restrict").toEqual(
 			metadata_fields(metadataBeforeMove),
 		);
+		// The file leaves the restricted project folder, so its metadata leaves that scope too.
+		expect(metadataBeforeMove.every((row) => row.restrictedScopeNodeId === seeded.project._id)).toBe(true);
+		expect(metadata.every((row) => row.restrictedScopeNodeId === null)).toBe(true);
 		expect(metadata.every((row) => row.moveView === undefined && row.treePath === "/target/heavy.md")).toBe(true);
 		expect(metadata.filter((row) => row.docKind === "field").every((row) => row.parentId === seeded.target._id)).toBe(
 			true,

@@ -175,7 +175,8 @@ describe("cohort Accept transaction budgets", () => {
 					...(await ctx.db.query("files_text_chunks").collect()),
 				].filter((row) => "pendingUpdateId" in row && row.pendingUpdateId === proposal._id),
 			);
-		expect((await pendingDocs()).length).toBeGreaterThan(1000);
+		// Pending text is stored in exact pages of 16,000 characters, so a full-size edit makes about 57 pages.
+		expect((await pendingDocs()).length).toBeGreaterThan(50);
 		const { peaks, record } = budget_recorder();
 		measure_cohort(record);
 		const started = await asOwner.mutation(api.files_pending_update_runs.start, {
