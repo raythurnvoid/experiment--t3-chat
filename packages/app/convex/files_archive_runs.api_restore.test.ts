@@ -750,8 +750,43 @@ describe("files/restore", () => {
 			await step(f, runId);
 		}
 		await lock({ f, nodeId: tree.topId, locked: false });
-		const run = await step(f, runId);
-		return { f, key, tree, child, deleteId, job: { activityId, runId }, left: run!.restoreLeft! };
+		await step(f, runId);
+		return { f, key, tree, child, deleteId, job: { activityId, runId } };
+	}
+
+	const LEFT_MESSAGE =
+		"The job stopped before this item came back, so it stayed in the Trash. Restore it to bring it back with the items inside it.";
+
+	/**
+	 * Read every page of a job's history. Return the paths it names as left in Trash by the stop.
+	 */
+	async function read_left_paths(f: Fixture, credential: string, jobId: Id<"activities">) {
+		const paths = [];
+		let cursor = null;
+		for (let count = 0; count < 10; count++) {
+			const page = await post(f, "/api/v1/files/jobs/get", credential, { jobId, ...(cursor && { cursor }) });
+			const refused = page.body.refused as Array<{ path: string | null; message: string }>;
+			paths.push(...refused.flatMap((item) => (item.message === LEFT_MESSAGE ? [item.path] : [])));
+			cursor = page.body.refusedCursor as string | null;
+			if (cursor === null) return paths.sort();
+		}
+		throw new Error("jobs/get did not end");
+	}
+
+	/**
+	 * Each item that is in Trash on its own in a live folder, outside the delete ids in `skip`.
+	 */
+	async function read_detached(f: Fixture, skip: Array<string | null>) {
+		return await f.t.run(async (ctx) => {
+			const nodes = await ctx.db.query("files_nodes").collect();
+			const nodeById = new Map(nodes.map((node) => [node._id, node]));
+			return nodes.filter(
+				(node) =>
+					!skip.includes(node.archiveOperationId) &&
+					node.parentId !== "root" &&
+					nodeById.get(node.parentId)!.archiveOperationId === null,
+			);
+		});
 	}
 
 	test("a second restore waits for repair under the Keep both name", async () => {
@@ -770,18 +805,68 @@ describe("files/restore", () => {
 		expect((await read_node(f, tree.fileIds[9]!)).archiveOperationId, "the file comes back with d9").toBeNull();
 	});
 
-	test("jobs/get ignores an unrelated delete at the Keep both path after recovery", async () => {
-		const { f, key, job, child, deleteId, left } = await stop_keep_both();
+	test("jobs/get names every branch a stopped restore left, and no item of an unrelated folder", async () => {
+		const { f, key, job, child, deleteId } = await stop_keep_both();
 		expect((await run_to_end(f, job)).activity.status).toBe("failed");
-		const get = () => post(f, "/api/v1/files/jobs/get", key.credential, { jobId: job.activityId });
-		expect((await get()).body.refused).toEqual([
-			expect.objectContaining({ path: (await read_node(f, left.nodeId)).path }),
-		]);
-		const recovered = await restore(f, [left.nodeId]);
+		// The child of `/old` keeps the old delete id. It is in Trash on its own, but this job never had it.
+		const detached = await read_detached(f, [null, deleteId]);
+		expect(detached.length, "the stop leaves many branches, each with its own delete id").toBeGreaterThan(10);
+		expect(new Set(detached.map((node) => node.archiveOperationId)).size).toBe(detached.length);
+		expect(
+			await read_left_paths(f, key.credential, job.activityId),
+			"job history names each branch once, and not the child of /old",
+		).toEqual(detached.map((node) => node.path).sort());
+
+		const recovered = await restore(f, [detached[0]!._id]);
 		if (recovered._yay) await run_to_end(f, recovered._yay);
-		expect((await read_node(f, left.nodeId)).archiveOperationId).toBeNull();
+		expect((await read_node(f, detached[0]!._id)).archiveOperationId).toBeNull();
 		expect(await read_node(f, child)).toMatchObject({ path: "/top-2/d1", archiveOperationId: deleteId });
-		expect((await get()).body.refused, "the old job must not offer the child of /old").toEqual([]);
+	});
+
+	test("jobs/get names the branches of a later selected item when the first one was refused", async () => {
+		const f = await fixture();
+		const key = await create_owner_key(f);
+		const parentId = await folder(f, "/p");
+		const firstId = await folder(f, "/p/a");
+		// A selected folder sorts after the items above it, so put both at the same depth.
+		const topId = await folder(f, "/q/top");
+		for (let index = 0; index < 50; index++) await folder(f, `/q/top/d${index}`);
+		await run_to_end(f, (await archive(f, [firstId, topId]))._yay!);
+		const deleteId = (await read_node(f, topId)).archiveOperationId;
+
+		const response = await post(f, "/api/v1/files/restore", key.credential, {
+			nodes: [firstId, topId].map((nodeId) => ({ nodeId, archiveOperationId: deleteId })),
+			requestId: "first-refused",
+		});
+		const activityId = (response.body.jobIds as Array<Id<"activities">>)[0]!;
+		const runId = (await read_activity(f, activityId)).source.id as Id<"files_archive_runs">;
+		expect((await f.t.run((ctx) => ctx.db.get("files_archive_runs", runId)))!.restoreRoots[0]!.nodeId).toBe(firstId);
+		// The folder of the first item goes to Trash after the request checked it, so the job refuses it.
+		await test_run_with_flush(f.t, async (ctx) => {
+			await ctx.db.patch("files_nodes", parentId, {
+				archiveOperationId: files_archive_operation_id_new(Date.now()),
+				archivedPath: "/p",
+			});
+			await files_trash_entries_db_insert(ctx, (await ctx.db.get("files_nodes", parentId))!);
+		});
+		for (let count = 0; (await read_node(f, topId)).archiveOperationId !== null; count++) {
+			if (count === 5) throw new Error("The folder did not come back");
+			await step(f, runId);
+		}
+		// Lock the live folder before the last children come back, so the job stops.
+		await lock({ f, nodeId: topId, locked: true });
+		for (let count = 0; (await read_activity(f, activityId)).status !== "stopping"; count++) {
+			if (count === 5) throw new Error("The restore did not stop");
+			await step(f, runId);
+		}
+		await lock({ f, nodeId: topId, locked: false });
+		expect((await run_to_end(f, { runId, activityId })).activity.status).toBe("failed");
+
+		const run = (await f.t.run((ctx) => ctx.db.get("files_archive_runs", runId)))!;
+		expect(run.refusedItems.map((item) => item.refusal.name)).toEqual(["parent_in_trash"]);
+		const detached = await read_detached(f, [null, deleteId]);
+		expect(detached.length, "the stop leaves branches of the second item").toBeGreaterThan(10);
+		expect(await read_left_paths(f, key.credential, activityId)).toEqual(detached.map((node) => node.path).sort());
 	});
 
 	const repairs = [
@@ -830,6 +915,7 @@ describe("files/restore", () => {
 			await folder(f, "/top");
 
 			let job: { runId: Id<"files_archive_runs">; activityId: Id<"activities"> };
+			let credential = null;
 			if (mode === "app") {
 				job = (
 					await member.asUser.mutation(api.files_nodes.unarchive_nodes, {
@@ -848,6 +934,7 @@ describe("files/restore", () => {
 					}),
 				);
 				const key = await create_key({ asUser: member.asUser, membershipId: member.membershipId });
+				credential = key.credential;
 				const response = await post(f, "/api/v1/files/restore", key.credential, {
 					paths: ["/top"],
 					requestId: "repair",
@@ -976,6 +1063,20 @@ describe("files/restore", () => {
 				atStop.mediaRevision,
 			);
 			await expect_consistent(f);
+			if (credential) {
+				const branches = atEnd.nodes.filter(
+					(node) =>
+						node.archiveOperationId !== null &&
+						!isOlderDelete(node) &&
+						node._id !== otherChild &&
+						parent_of(node)?.archiveOperationId === null,
+				);
+				// The member cannot open `d1` any more, so its row has no path.
+				expect(
+					await read_left_paths(f, credential, job.activityId),
+					"job history names each branch once, also the two at overlapping paths",
+				).toEqual(branches.map((node) => (node._id === restrictedId ? null : node.path)).sort());
+			}
 			const detached = nodeById.get(restrictedId)!;
 			expect(detached.archiveOperationId, "the detached branch has its own delete id").not.toBe(topOperationId);
 			expect(nodeById.get(tree.fileIds[1]!)!.archiveOperationId).toBe(detached.archiveOperationId);

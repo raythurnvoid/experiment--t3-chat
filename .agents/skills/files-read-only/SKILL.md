@@ -389,9 +389,11 @@ Items of other deletes keep their delete-time path. The scope job that a landing
 them the folder's area.
 The ending keeps the Restore counts and gives each detached branch a new delete id. Each branch needs
 its own id: after a Keep both rename, one branch can sit at a path inside another branch, and a shared
-id would make a Restore of the outer one skip the inner one. Known limit: the job remembers only the
-first branch (`restoreLeft`), and job history names only that one and only for the first selected
-item. The other branches show in their folder's Trash list. It keeps
+id would make a Restore of the outer one skip the inner one. For an API key's or a plugin's job, the
+ending also writes one `restore_left` row in `files_archive_run_items` per branch, with its node id
+and Trash path, so job history names every branch of every selected item. A big folder can leave many
+branches, so job history reads them a page at a time, like the clash outcomes. The row stays after
+the branch comes back, like a skipped item. It keeps
 its op until this ends, so queued jobs still wait. A refusal inside a page first saves that page,
 so folders the page already changed keep their queue rows. The same rule holds for app, key and
 plugin jobs. Known limit: workspace deletion (`files_archive_runs_db_delete_run_batch`) ends the job
@@ -408,12 +410,12 @@ Worker descendants use `by_organization_workspace_archiveOperation_treePath`: ex
 workspace, `moveCohortId: undefined`, and operation id, with `treePath > root.treePath` and
 `< path_tree_prefix_upper_bound(root.treePath)`. Convex pagination cursors keep each item when
 several items inside the folder have the same path, including across pages.
-The worker waits until the Move job fixes stored paths. Job history saves the first detached branch by id and delete id. It also checks each
-selected id's current saved path. It checks that bounded range in `files_nodes` and the same range
-in the published Move view (`files_saved_places` index `by_view_archive_tree`), with exact cohort,
-visible view, and operation id. Successful jobs need no recovery lookup. A stopped job
-names one item still inside the current selection, subject to current read access. Other selected
-roots may need separate restores. Reusing an old path never adds an item to that job.
+The worker waits until the Move job fixes stored paths. For a stopped job, job history also checks
+each selected id that was not refused: the item itself while it keeps the job's delete id, or else
+one child of it that does (by parent and delete id in `files_nodes`, then in the published Move view
+with `files_saved_places` index `by_view_parent_archive_name`). A restore selects at most 100 items,
+so this costs a few reads per item. Successful jobs need no recovery lookup. Each named item is
+subject to current read access. Reusing an old path never adds an item to that job.
 
 Restore preserves an item's own flag and decision ID. A Read-only live parent normally blocks
 landing. The narrow exception is a parent restored by this same run with the exact recorded

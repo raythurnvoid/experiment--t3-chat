@@ -2294,21 +2294,18 @@ async function db_wait_for_path(args: StepArgs & { ctx: MutationCtx; path: strin
 }
 
 /**
- * Repair records a detached branch by id. For children still in the original delete, use the
- * selected folder's id too. Keep both can reuse the path of another folder in that delete.
+ * A selected item a stopped Restore left in its original delete: the item itself, or a child still in
+ * that delete, by the selected folder's id. Keep both can reuse the path of another folder in that
+ * delete. Each branch the repair detached has its own `restore_left` row instead.
  */
 export async function files_archive_runs_db_find_saved_restore_left_node(
 	ctx: QueryCtx,
 	args: {
-		run: Pick<RunFields, "organizationId" | "workspaceId" | "archiveOperationId" | "restoreLeft" | "restoreRoots">;
+		run: Pick<RunFields, "organizationId" | "workspaceId" | "archiveOperationId">;
 		root: RunFields["restoreRoots"][number];
 	},
 ) {
 	const { run } = args;
-	if (run.restoreLeft && args.root === run.restoreRoots[0]) {
-		const left = await files_saved_placement_db_get_node(ctx.db, run.restoreLeft.nodeId);
-		if (left?.archiveOperationId === run.restoreLeft.archiveOperationId) return left;
-	}
 	const root = await files_saved_placement_db_get_node(ctx.db, args.root.nodeId);
 	if (!root) return null;
 	if (root.archiveOperationId === run.archiveOperationId) return root;
@@ -2527,6 +2524,30 @@ async function db_end_restore(
 		await files_trash_entries_db_insert(ctx, node);
 	};
 
+	// Nobody watches an API or plugin job, so list each branch it leaves in Trash on its own in job history.
+	// One row per branch, after every row the apply wrote. A big folder can leave many branches, so
+	// `files/jobs/get` reads them a page at a time, like the clash outcomes.
+	let nextLeftOrder: number | null = null;
+	const insert_left_item = async (node: Doc<"files_nodes">) => {
+		if (run.credentialId === undefined && run.plugin === undefined) return;
+		if (nextLeftOrder === null) {
+			const last = await ctx.db
+				.query("files_archive_run_items")
+				.withIndex("by_run_order", (q) => q.eq("runId", args.runId))
+				.order("desc")
+				.first();
+			nextLeftOrder = last ? last.order + 1 : 0;
+		}
+		await ctx.db.insert("files_archive_run_items", {
+			runId: args.runId,
+			order: nextLeftOrder,
+			kind: "restore_left",
+			nodeId: node._id,
+			path: node.path,
+		});
+		nextLeftOrder += 1;
+	};
+
 	// Each done row is a folder whose items may still have its old path and scope. A row that is not
 	// done is a top item the apply did not reach. It stays in Trash as it is, so drop its row. When the
 	// queue is empty, never pull more top items like the apply does.
@@ -2573,8 +2594,9 @@ async function db_end_restore(
 			args.writeState.isWritten = true;
 			if (child.kind === "folder") folderIds.push(child._id);
 			if (folder.archiveOperationId === null) {
-				run.restoreLeft ??= { nodeId: child._id, archiveOperationId };
-				await insert_entry_if_alone((await ctx.db.get("files_nodes", child._id))!);
+				const branch = (await ctx.db.get("files_nodes", child._id))!;
+				await insert_entry_if_alone(branch);
+				await insert_left_item(branch);
 			}
 		}
 		await files_subtree_ops_db_save_page(ctx, {
@@ -4057,7 +4079,7 @@ export const list_outcomes = query({
 			.paginate(args.paginationOpts);
 		const page = await Promise.all(
 			result.page.map(async (item) => {
-				if (item.kind === "restore" || item.kind === "plugin_restore")
+				if (item.kind === "restore" || item.kind === "plugin_restore" || item.kind === "restore_left")
 					throw should_never_happen("Forced archive has a restore outcome", { itemId: item._id });
 				const node = await ctx.db.get("files_nodes", item.nodeId);
 				const readable =

@@ -7031,11 +7031,6 @@ const app_convex_schema = defineSchema({
 		 */
 		restoreRoots: v.array(v.object({ nodeId: v.id("files_nodes"), treePath: v.string() })),
 		/**
-		 * Restore: the first branch a stopped job left in Trash on its own, with its new delete id, so job
-		 * history can still name it. Missing when the job left no such branch.
-		 */
-		restoreLeft: v.optional(v.object({ nodeId: v.id("files_nodes"), archiveOperationId: v.string() })),
-		/**
 		 * Restore finds each selected root before checking overlaps. `check` walks everything before
 		 * `apply` changes the nodes. A fast archive starts in `apply`, because its request proved with
 		 * index reads that the check would pass. `fast_check` retries that proof after op paths catch up.
@@ -7230,6 +7225,7 @@ const app_convex_schema = defineSchema({
 	 * One item that a restore started by an API key or a plugin renamed with Keep both, or skipped because
 	 * an item with its name was there. Nobody saw the clash, so `files/jobs/get` lists these a page at a
 	 * time. A restore started in the app writes none, because it asks the person at each clash.
+	 * `restore_left` rows say the same for each branch a stopped restore left in Trash.
 	 */
 	files_archive_run_items: defineTable(
 		v.union(
@@ -7258,6 +7254,18 @@ const app_convex_schema = defineSchema({
 				kind: v.literal("force_archive"),
 				nodeId: v.id("files_nodes"),
 				reason: v.union(v.literal("permission"), v.literal("changed"), v.literal("not_empty")),
+			}),
+			/**
+			 * One branch that a stopped restore by an API key or a plugin left in Trash on its own, with its
+			 * own new delete id (`db_end_restore`). `path` is its Trash path. The row stays after the
+			 * branch comes back, like a skipped item.
+			 */
+			v.object({
+				runId: v.id("files_archive_runs"),
+				order: v.number(),
+				kind: v.literal("restore_left"),
+				nodeId: v.id("files_nodes"),
+				path: v.string(),
 			}),
 			/**
 			 * One item that Delete permanently kept, and why.

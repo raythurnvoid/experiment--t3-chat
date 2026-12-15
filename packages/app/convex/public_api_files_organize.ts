@@ -2724,8 +2724,10 @@ export const get_job = internalQuery({
 		const nodes = (
 			await Promise.all(run.refusedItems.map((refusedItem) => ctx.db.get("files_nodes", refusedItem.nodeId)))
 		).flatMap((node) => (node && node.workspaceId === run.workspaceId ? [node] : []));
-		// Only a stopped job needs a recovery item. Read each selected id at its current saved path.
-		let leftNode = null;
+		// Only a stopped job needs a recovery item. Read each selected id at its current saved path. A
+		// restore keeps at most 100 selected items. The branches the repair detached come as `restore_left`
+		// rows below.
+		const leftNodes = [];
 		if (
 			run.kind === "restore" &&
 			!args.cursor &&
@@ -2734,11 +2736,11 @@ export const get_job = internalQuery({
 		) {
 			for (const root of run.restoreRoots) {
 				if (run.refusedItems.some((item) => item.nodeId === root.nodeId)) continue;
-				leftNode = await files_archive_runs_db_find_saved_restore_left_node(ctx, { run, root });
-				if (leftNode) break;
+				const leftNode = await files_archive_runs_db_find_saved_restore_left_node(ctx, { run, root });
+				if (leftNode) leftNodes.push(leftNode);
 			}
 		}
-		if (leftNode) nodes.push(leftNode);
+		nodes.push(...leftNodes);
 		// Name an item only while the key may still read it, like the app's job card.
 		const writeContext = await public_api_credentials_db_get_write_context(ctx, {
 			credentialId: args.credentialId,
@@ -2761,6 +2763,7 @@ export const get_job = internalQuery({
 			.take(JOB_REFUSED_PAGE_SIZE);
 
 		const forcedRefused = [];
+		const leftRefused = [];
 		// One checker for the whole page, so its items share the checker's reads.
 		const checker = access_control_create_file_checker(ctx, {
 			organizationId: run.organizationId,
@@ -2768,6 +2771,16 @@ export const get_job = internalQuery({
 			subject: writeContext.subject,
 		});
 		for (const item of items) {
+			if (item.kind === "restore_left") {
+				const node = await files_saved_placement_db_get_node(ctx.db, item.nodeId);
+				leftRefused.push({
+					path: node && (await checker.can(node, "content.read")) ? item.path : null,
+					message:
+						"The job stopped before this item came back, so it stayed in the Trash. Restore it to bring it back with the items inside it.",
+					errorCode: "conflict" as const,
+				});
+				continue;
+			}
 			if (item.kind !== "force_archive") continue;
 			const node = await files_saved_placement_db_get_node(ctx.db, item.nodeId);
 			const readable = node && (await checker.can(node, "content.read"));
@@ -2817,17 +2830,20 @@ export const get_job = internalQuery({
 								})),
 							)),
 						]),
-				...(leftNode && pathByNodeId.has(leftNode._id)
-					? [
-							{
-								path: pathByNodeId.get(leftNode._id)!,
-								message:
-									"This item is still in the Trash. Restore it to bring it back with the items inside it that were moved to Trash with it.",
-								errorCode: "conflict" as const,
-							},
-						]
-					: []),
+				...leftNodes.flatMap((leftNode) =>
+					pathByNodeId.has(leftNode._id)
+						? [
+								{
+									path: pathByNodeId.get(leftNode._id)!,
+									message:
+										"This item is still in the Trash. Restore it to bring it back with the items inside it that were moved to Trash with it.",
+									errorCode: "conflict" as const,
+								},
+							]
+						: [],
+				),
 				...forcedRefused,
+				...leftRefused,
 				...items.flatMap((item) =>
 					item.kind === "restore" && item.newPath === null
 						? [
@@ -2901,19 +2917,22 @@ async function db_get_plugin_restore_job(
 	const is_readable = async (node: Doc<"files_nodes"> | null) =>
 		node !== null && node.workspaceId === run.workspaceId && (await checker.can(node, "content.read"));
 
-	// Only a stopped job needs a recovery item. Read each selected id at its current saved path.
-	let leftNode = null;
+	// Only a stopped job needs a recovery item. Read each selected id at its current saved path. A
+	// restore keeps at most 100 selected items. The branches the repair detached come as `restore_left`
+	// rows below.
+	const leftNodes = [];
 	if (isFirstPage && activity.status !== "succeeded" && !activities_is_active(activity.status)) {
 		for (const root of run.restoreRoots) {
 			if (run.refusedItems.some((item) => item.nodeId === root.nodeId)) continue;
-			leftNode = await files_archive_runs_db_find_saved_restore_left_node(ctx, { run, root });
-			if (leftNode) break;
+			const leftNode = await files_archive_runs_db_find_saved_restore_left_node(ctx, { run, root });
+			if (leftNode) leftNodes.push(leftNode);
 		}
 	}
 
-	// A plugin's job writes `plugin_restore` rows only, a page at a time by order. Keep every row of the
-	// page, also one the pair cannot read, so a page never needs more reads to fill up. Sort each row into
-	// skipped or renamed before hiding its paths, so a hidden Keep both still counts as a rename.
+	// A plugin's job writes `plugin_restore` and `restore_left` rows only, a page at a time by order. Keep
+	// every row of the page, also one the pair cannot read, so a page never needs more reads to fill up.
+	// Sort each row into skipped or renamed before hiding its paths, so a hidden Keep both still counts as
+	// a rename.
 	const outcomes = ctx.db.query("files_archive_run_items").withIndex("by_run_order", (q) => q.eq("runId", run._id));
 	const page = args.paginate
 		? await outcomes.paginate({ cursor: args.cursor, numItems: JOB_REFUSED_PAGE_SIZE })
@@ -2926,9 +2945,16 @@ async function db_get_plugin_restore_job(
 	const skipped = [];
 	const renamed = [];
 	for (const item of page.page) {
-		if (item.kind !== "plugin_restore") continue;
+		if (item.kind !== "plugin_restore" && item.kind !== "restore_left") continue;
 		const isReadable = await is_readable(await files_saved_placement_db_get_node(ctx.db, item.nodeId));
-		if (item.newPath === null) {
+		if (item.kind === "restore_left") {
+			skipped.push({
+				path: isReadable ? item.path : null,
+				message:
+					"The job stopped before this item came back, so it stayed in the Trash. Restore it to bring it back with the items inside it.",
+				errorCode: "conflict" as const,
+			});
+		} else if (item.newPath === null) {
 			skipped.push({
 				path: isReadable ? item.path : null,
 				message: "An item with this name is already there, so this item stays in the Trash.",
@@ -2976,16 +3002,14 @@ async function db_get_plugin_restore_job(
 						})),
 					)
 				: []),
-			...(leftNode
-				? [
-						{
-							path: (await is_readable(leftNode)) ? leftNode.path : null,
-							message:
-								"This item is still in the Trash. Restore it to bring it back with the items inside it that were moved to Trash with it.",
-							errorCode: "conflict" as const,
-						},
-					]
-				: []),
+			...(await Promise.all(
+				leftNodes.map(async (leftNode) => ({
+					path: (await is_readable(leftNode)) ? leftNode.path : null,
+					message:
+						"This item is still in the Trash. Restore it to bring it back with the items inside it that were moved to Trash with it.",
+					errorCode: "conflict" as const,
+				})),
+			)),
 			...skipped,
 		],
 		renamed,

@@ -1718,24 +1718,28 @@ describe("files/restore for a plugin run", () => {
 					capabilitiesAcceptedAt: installation.capabilitiesAcceptedAt + 1,
 				});
 			});
-			expect((await run_to_end(f, await job_of(f, jobId))).activity.status, "the upgrade stops the job").toBe("failed");
+			const ended = (await run_to_end(f, await job_of(f, jobId))).activity;
+			expect(ended.status, "the upgrade stops the job").toBe("failed");
 
 			const upgraded = await second_run(f, p);
-			expect(await post(f, upgraded.runToken, "jobs/get", { jobId }), "the new version reads the old job").toEqual({
+			const read = await post(f, upgraded.runToken, "jobs/get", { jobId });
+			expect(read, "the new version reads the old job").toEqual({
 				status: 200,
 				body: expect.objectContaining({
 					status: "failed",
 					// The Activity's own message names the plugin. A plugin gets the fixed message of the code.
 					errorMessage: files_archive_runs_PLUGIN_RESTORE_MESSAGES.stopped,
-					refused: [
-						{
-							path: expect.stringMatching(/^\/big\//u),
-							message: expect.stringContaining("still in the Trash"),
-							errorCode: "conflict",
-						},
-					],
 				}),
 			});
+			// Each file the job did not reach is a branch of its own in Trash, and job history names each one.
+			const left = ended.progress!.total! - ended.progress!.completed;
+			expect(read.body.refused).toEqual(
+				Array.from({ length: left }, () => ({
+					path: expect.stringMatching(/^\/big\/f\d+\.md$/u),
+					message: expect.stringContaining("stayed in the Trash"),
+					errorCode: "conflict",
+				})),
+			);
 		});
 
 		test("outcomes page 100 at a time, with locked rows kept and sealed cursors", async () => {
