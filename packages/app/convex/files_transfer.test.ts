@@ -3610,6 +3610,92 @@ describe("move", () => {
 		expect((await get_node(fixture, "/two"))?._id).toBe(folders.get("/two"));
 	});
 
+	test.each(["replace", "keep_both", "skip"] as const)(
+		"asks about a name taken after planning as a name conflict and applies %s",
+		async (choice) => {
+			const fixture = await create_folder_fixture([]);
+			const { t, db, asUser, folders } = fixture;
+			// The first root moves first. The second root keeps only its planned name until then, so another
+			// write can still take that name.
+			const firstId = await test_create_saved_text_file(t, { membershipId: db.membershipId, path: "/first.md" });
+			const sourceId = await test_create_saved_text_file(t, { membershipId: db.membershipId, path: "/notes.md" });
+			await t.finishAllScheduledFunctions(vi.runAllTimers, 5_000);
+			const started = await start_transfer(asUser, {
+				membershipId: db.membershipId,
+				requestId: `late-clash-${choice}`,
+				kind: "move",
+				sourceIds: [firstId, sourceId],
+				targetParentId: folders.get("/target")!,
+			});
+			if (started._nay) throw new Error(started._nay.message);
+			const runId = started._yay.runId;
+			await finish_discovery(fixture, runId);
+			const planned = await t.run((ctx) =>
+				ctx.db
+					.query("files_transfer_items")
+					.withIndex("by_run_source", (q) => q.eq("runId", runId).eq("source.kind", "saved").eq("source.id", sourceId))
+					.unique(),
+			);
+			// Guard the fixture: the clash must come after planning.
+			expect(planned?.plannedPath).toBe("/target/notes.md");
+			const occupant = await asUser.mutation(api.files_nodes.create_upload_node, {
+				membershipId: db.membershipId,
+				parentId: folders.get("/target")!,
+				filename: "notes.md",
+				contentType: "application/octet-stream",
+				size: 8,
+			});
+			if (occupant._nay) throw new Error(occupant._nay.message);
+
+			const waiting = await finish_move(fixture, runId);
+			expect(waiting).toMatchObject({
+				activity: { status: "awaiting_input" },
+				conflicts: [{ kind: "name_conflict" }],
+			});
+			const item = (await asUser.query(api.files_transfer_status.list_items, {
+				membershipId: db.membershipId,
+				runId,
+				paginationOpts: { cursor: null, numItems: 50 },
+			}))!.page.find((entry) => entry.itemId === planned!._id)!;
+			expect(item.conflict).toMatchObject({
+				target: { kind: "saved", id: occupant._yay.nodeId },
+				path: "/target/notes.md",
+			});
+			expect(
+				(
+					await asUser.mutation(api.files_transfer.resolve_conflicts, {
+						membershipId: db.membershipId,
+						runId,
+						revision: waiting!.revision,
+						choices: [
+							choice === "replace"
+								? {
+										itemId: item.itemId,
+										choice,
+										reviewedTarget: item.conflict!.target!,
+										reviewedVersion: item.conflict!.version,
+									}
+								: { itemId: item.itemId, choice },
+						],
+						applyToRemaining: { file: null, folder: null },
+					})
+				)._nay,
+			).toBeUndefined();
+			expect((await finish_move(fixture, runId))?.activity.status).toBe("succeeded");
+
+			const kept = await get_node(fixture, "/target/notes.md");
+			if (choice === "replace") {
+				expect(kept?._id).toBe(sourceId);
+			} else if (choice === "keep_both") {
+				expect(kept?._id).toBe(occupant._yay.nodeId);
+				expect((await get_node(fixture, "/target/notes-copy-1.md"))?._id).toBe(sourceId);
+			} else {
+				expect(kept?._id).toBe(occupant._yay.nodeId);
+				expect((await get_node(fixture, "/notes.md"))?._id).toBe(sourceId);
+			}
+		},
+	);
+
 	test("a member moves a renamed folder with a restricted child they cannot open, and the child stays closed", async () => {
 		const fixture = await create_folder_fixture(["/a", "/a/shared", "/other"]);
 		const { t, db, asUser, folders } = fixture;

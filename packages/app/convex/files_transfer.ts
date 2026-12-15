@@ -1063,6 +1063,9 @@ async function db_resolve_name(
 			return Result({ _yay: { name, path, existing: null } });
 		}
 
+		// Someone took the planned name after planning. Nobody reviewed this item, so ask about it like a name
+		// conflict found while planning, with Replace, Keep both and Skip. Do this even when an earlier answer
+		// says Replace. An API or agent job cannot ask, so it stops here.
 		if (
 			args.item.plannedPath !== null &&
 			occupied &&
@@ -1070,7 +1073,14 @@ async function db_resolve_name(
 			effective !== "keep_both" &&
 			effective !== "skip"
 		) {
-			await db_pause_item({ ctx, item: args.item, kind: "destination_changed" });
+			await ctx.db.patch("files_transfer_items", args.item._id, {
+				conflictTarget:
+					occupant.kind === "saved"
+						? { kind: "saved", id: occupant.node._id }
+						: { kind: "private", id: occupant.node._id },
+				conflictVersion: await files_transfer_db_get_entry_version(ctx, occupant),
+			});
+			await db_pause_item({ ctx, item: args.item, kind: "name_conflict" });
 			return Result({ _yay: null });
 		}
 

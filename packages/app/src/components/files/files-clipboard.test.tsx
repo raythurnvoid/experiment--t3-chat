@@ -1766,6 +1766,20 @@ describe("FilesTransferRunModal", () => {
 		expect(mutationMock).not.toHaveBeenCalled();
 	});
 
+	test("says the destination changed, not the item, and offers only Skip", async () => {
+		queryState.run = make_run({ status: "awaiting_input" });
+		queryState.itemPages.first!.page = [make_item({ conflictKind: "destination_changed", conflict: null })];
+		queryState.runs = [queryState.run];
+		render(<TestClipboard />);
+		fireEvent.click(screen.getByRole("button", { name: "Review operation" }));
+		const conflict = await screen.findByRole("group", { name: "/report.md" });
+		expect(
+			within(conflict).getByText("The destination changed or is no longer available. Skip it or stop."),
+		).toBeTruthy();
+		expect(within(conflict).queryByRole("radio", { name: "Keep both" })).toBeNull();
+		expect(within(conflict).getByRole("radio", { name: "Skip" })).toBeTruthy();
+	});
+
 	test("offers Keep both when another item in the same paste claims the name", async () => {
 		queryState.run = make_run({ status: "awaiting_input", revision: 4 });
 		// Two sources claim the same new name and nothing occupies it yet, so the second item is a

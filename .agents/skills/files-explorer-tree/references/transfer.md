@@ -162,8 +162,17 @@ with private proposals. `files_pending_updates.ts` and
 - A blocked item has two different shapes, and the review UI must keep them apart. A **name
   conflict** is stored with `conflictKind: "name_conflict"`. It can have a destination document,
   when something already occupies the name, or none at all, when another source in the same paste
-  claimed a free name first. An **unavailable item** is one whose source moved, was moved to Trash, or is
-  no longer readable.
+  claimed a free name first. A name that another tab or an API write takes after planning is a name
+  conflict too, with that item as its destination document, like Explorer and Finder, which check
+  names when they reach each item. It asks even when the run already has Replace for remaining
+  conflicts, because nobody reviewed that item. An API or agent job cannot ask, so it stops with
+  `Destination changed`. An **unavailable item** is one whose source moved, was moved to Trash, or is
+  no longer readable, or whose destination folder or reviewed destination changed
+  (`conflictKind: "destination_changed"`). The dialog says which side changed.
+  Known limit: the name check above runs just before a Move item starts its cohort. If the name is
+  taken after that, while the cohort runs, the cohort refuses with `destination_changed` ("The
+  destination is occupied"), and the item still offers only Skip. A Rename never runs that name
+  check, so every late clash of a Rename takes this path.
   The public door returns `conflictKind` next to `conflict` for exactly this reason: `conflict` is
   the destination document and is null in the same-paste case, so it cannot be used to tell the two
   apart. Offer Keep both and Skip for every name conflict. Offer Replace only when a destination

@@ -1188,7 +1188,9 @@ const FilesTransferRunModal = memo(function FilesTransferRunModal(props: {
 											<>
 												<p>
 													{!canChoose
-														? "This item changed location or is no longer available. Skip it or stop."
+														? item.conflictKind === "destination_changed"
+															? "The destination changed or is no longer available. Skip it or stop."
+															: "This item changed location or is no longer available. Skip it or stop."
 														: item.conflict
 															? "An item with this name is already there. Keep both adds a number to the name."
 															: "Another item in this paste has the same name. Keep both adds a number to the name."}
