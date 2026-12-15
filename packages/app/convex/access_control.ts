@@ -1298,14 +1298,10 @@ export function access_control_create_file_checker(
 		);
 
 	// As a Move shows it, so a moved item does not keep the added people of its old place.
-	// Keep only live copies. A Restore brings items back while one checker is in use, so a copy read
-	// in Trash would still say "in Trash" after the item came back.
-	const get_node = async (nodeId: Id<"files_nodes">) => {
-		const key = `node:${nodeId}`;
-		const node = await once(key, () => files_saved_placement_db_get_node(ctx.db, nodeId));
-		if (node && node.archiveOperationId !== null) cache.delete(key);
-		return node;
-	};
+	// Keep copies in Trash too: a chosen folder in Trash is read once, not once per check. A Restore
+	// calls `forget` for each item it brings back, so its copy read in Trash does not stay.
+	const get_node = (nodeId: Id<"files_nodes">) =>
+		once(`node:${nodeId}`, () => files_saved_placement_db_get_node(ctx.db, nodeId));
 
 	const pair_root_allows = async (
 		pairId: Id<"plugins_file_pairs">,
@@ -1363,7 +1359,6 @@ export function access_control_create_file_checker(
 		}
 
 		for (const consent of await load_pair_choices(pairId)) {
-			// Read the root here, not with the choices: `get_node` reads a root in Trash again each time.
 			const root = consent.rootNodeId === null ? null : await get_node(consent.rootNodeId);
 			if (
 				root &&
@@ -1591,7 +1586,15 @@ export function access_control_create_file_checker(
 		return await scope_allows(tenant, { kind: "user", userId: subject.userId }, node, scopeNodeId, permission);
 	};
 
-	return { can };
+	/**
+	 * Drop the saved copy of a node this checker read, after a write brought it out of Trash in the
+	 * same mutation. The next check reads it again.
+	 */
+	const forget = (nodeId: Id<"files_nodes">) => {
+		cache.delete(`node:${nodeId}`);
+	};
+
+	return { can, forget };
 }
 
 /**

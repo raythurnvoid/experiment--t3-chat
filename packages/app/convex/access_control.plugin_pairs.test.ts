@@ -1010,3 +1010,33 @@ test("a plugin delete loads the pair's choices once, not once per item", async (
 	// One load reads at most 100 roots and their consent range. A load per item would cost thousands.
 	expect(costs[1]! - costs[0]!, "100 choices add one load, not one load per item").toBeLessThan(400);
 }, 120_000);
+
+test("a chosen folder in Trash is read once per checker, not once per check", async () => {
+	const f = await fixture();
+	const pairId = await pair(f);
+	const chosen = await folder(f, "/chosen");
+	await consent(f, pairId, chosen.folderId, "write");
+	await archive(f, chosen.folderId);
+	const fileIds = [];
+	for (let index = 0; index < 5; index++) {
+		fileIds.push(
+			await test_create_saved_text_file(f.t, { membershipId: f.db.membershipId, path: `/other/f${index}.md` }),
+		);
+	}
+
+	const reads = await f.t.run(async (ctx) => {
+		const checker = access_control_create_file_checker(ctx, {
+			organizationId: f.db.organizationId,
+			workspaceId: f.db.workspaceId,
+			subject: { kind: "plugin_pair", pairId },
+		});
+		const nodes = await Promise.all(fileIds.map(async (fileId) => (await ctx.db.get("files_nodes", fileId))!));
+		const get = vi.spyOn(ctx.db, "get");
+		for (const node of nodes) {
+			// Each check reaches the folder choices, and the chosen folder in Trash gives nothing.
+			expect(await checker.can(node, "content.read")).toBe(false);
+		}
+		return get.mock.calls.filter((call) => call[1] === chosen.folderId).length;
+	});
+	expect(reads, "5 checks read the chosen folder in Trash once").toBe(1);
+});

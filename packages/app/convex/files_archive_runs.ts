@@ -488,8 +488,7 @@ async function db_check_writable_nodes(
 		nodes: readonly Doc<"files_nodes">[];
 		/**
 		 * The active folder a Restore brings `nodes` back into. An item with the folder's scopes gets the
-		 * folder's access when it lands, so check the folder for it. A plugin's checker may still hold the
-		 * folder as it was in Trash before this step landed it, and then it would refuse the item.
+		 * folder's access when it lands, so check the folder for it.
 		 */
 		landing?: Doc<"files_nodes">;
 		/**
@@ -2237,6 +2236,9 @@ async function db_land_node(
 		updatedBy: args.userAuth.id,
 		now: args.now,
 	});
+	// The plugin's checker may hold this item as it was in Trash. Its items checked later in this step
+	// need it live.
+	args.fileChecker?.forget(node._id);
 	if (node.kind === "folder") {
 		args.restoredParents.set(node._id, {
 			nodeId: node._id,
