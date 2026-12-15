@@ -92,7 +92,7 @@ Use this file as a quick testing map for `/files`. Keep it short and selector-or
 - The folder toolbar's `Create files and folders` group opens a New folder dialog. Use its
   `Name` textbox and `Create folder` button. The sidebar's New folder action uses inline Rename.
 - Folder explorer rows: `.FileNodeViewFolderExplorer-row`.
-- The folder table row menu has Cut, Copy, Paste and Move to Trash, but no Rename. Open the item, use its breadcrumb menu's `Reveal in sidebar`, then focus `[role="treeitem"][data-file-id="<id>"]` and press `F2`. The textbox is named `Rename <current name>`. Escape cancels; Enter saves.
+- The folder table row menu has Cut, Copy, Paste, Open Trash and Move to Trash, but no Rename. On 2026-12-15, Cut on one folder row and Paste on a sibling folder row did nothing: no Transfer, no toast, no log, and Paste stayed enabled. Move with the sidebar rows or `files_transfer.accept_input` until this is fixed. Open the item, use its breadcrumb menu's `Reveal in sidebar`, then focus `[role="treeitem"][data-file-id="<id>"]` and press `F2`. The textbox is named `Rename <current name>`. Escape cancels; Enter saves.
 - Folder table drop target state: `.FileNodeViewFolderExplorer-row-drop-target`.
 - Folder table dragging state: `.FileNodeViewFolderExplorer-row-dragging`.
 - Folder table sort state: `getByRole("table", { name: "Folder contents" })` carries
@@ -348,6 +348,7 @@ replaces a Read-only file" row in the qa-data catalog. Verified 2026-11-01.
 - Pending row controls inherit disabled state from their fieldsets. Use `locator.isDisabled()` or `element.matches(":disabled")`; `button.disabled` only reads the button's own attribute. Check focus after a focused action becomes pending, then check menu and arrow access again after it finishes.
 - To restore an item, open its parent folder's Trash. Use the row menu and choose `Restore`. A folder's menu item includes a note about the items inside it. Match it with `getByRole("menuitem", { name: /^Restore\b/ })`.
 - Rename the live parent. The folder Trash header should show the new path. The owner can check the old path under `All deleted items`.
+- A folder's Trash in the UI lists saved items only. To see draft deletes, run `trash ls <folder>` in the agent's bash. On the local self-hosted backend you can run bash without an AI chat: create an empty thread with `ai_chat.thread_create`, read `membershipLifetime` from `internal.ai_chat_workspaces.capture`, then call `internal.bash.run` with `convex run --env-file .env.self-hosted.local` (`wakeAgent`, `output` and `run` set to `null`). `rm <path>` makes a draft delete, and `trash restore --id <nodeId>:pending` undoes it. Pass the JSON args with `execFileSync`, not through a shell. Used 2026-12-15.
 - To check access, move a test file to Trash. Restrict its live parent to the owner. Check that the other account loses access to the folder's Trash and the file's direct link. The owner should still see the file under the same folder id. Remove the restriction and restore the file.
 - For sharing after a restricted folder is deleted, reuse the kept `shared` Trash fixture in the
   `qa-data` catalog. Its own Can view share lets `qa.perm.member` open the direct Files link in a
