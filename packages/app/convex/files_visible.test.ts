@@ -1426,7 +1426,6 @@ async function seed_deep_chains(
 						rootNodeId: nodeId,
 						requestedLevel: "read",
 						appliedLevel: "read",
-						areaEligible: false,
 						open: true,
 						revision: 1,
 						state: "applied",

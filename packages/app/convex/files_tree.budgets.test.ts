@@ -111,7 +111,6 @@ describe("tree page read budgets", () => {
 				rootNodeId: addedId,
 				requestedLevel: "read",
 				appliedLevel: "read",
-				areaEligible: false,
 				open: true,
 				revision: 1,
 				state: "applied",

@@ -130,7 +130,6 @@ async function fixture() {
 			rootNodeId: null,
 			requestedLevel: "write",
 			appliedLevel: "write",
-			areaEligible: true,
 			open: true,
 			revision: 1,
 			state: "applied",
@@ -292,7 +291,6 @@ describe("plugin file media validation clocks", () => {
 				open: false,
 				appliedLevel: null,
 				state: "ended",
-				areaEligible: false,
 			}),
 		);
 		const saved = await test_run_with_flush(f.t, async (ctx) => {
@@ -334,7 +332,6 @@ describe("plugin file media validation clocks", () => {
 				rootNodeId: saved.nodeId,
 				requestedLevel: "read",
 				appliedLevel: "read",
-				areaEligible: false,
 				open: true,
 				revision: 1,
 				state: "applied",

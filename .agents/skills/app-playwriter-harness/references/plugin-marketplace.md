@@ -99,14 +99,12 @@ Whole workspace history label and makes dependent Files and Trash reads refuse.
 After an installation switches to personal access, open a fresh plugin frame. Its old token must
 refuse new Files work with 403 because it lost its Files scopes. Revoking the session gives 401.
 Check these as separate cases. Keep captured tokens only in Playwriter memory and remove capture listeners.
-Use `path` for ordinary `files/list`, and `folderNodeId` for `files/trash/list` folder mode.
-A folder selected while already in Trash uses folder mode. To check a positive area list, select an
-active restricted folder. Area eligibility follows the background worker; see the
-[Trash areas spec](../../public-api/SKILL.md#trash-areas).
+Use `path` for ordinary `files/list`, and `folderNodeId` for the Trash of one folder in
+`files/trash/list`. A folder in Trash answers 409 `folder_in_trash`.
 
 After removing test consent, use the same token again: reads that depended on that consent refuse,
-while `files/trash/areas` still returns 200. Expect no areas only when no other eligible consent
-remains. That control proves the refusal came from lost access. Revoke only the test sessions
+while a read through another kept consent still answers 200. That control proves the refusal came
+from lost access. Revoke only the test sessions
 afterward, check 401, clear captured tokens, and leave the QA tab open.
 
 Verified on 2026-11-05 with Gallery in `chitchat-qa/xfer-qa-0914`.

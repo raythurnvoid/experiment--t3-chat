@@ -173,7 +173,7 @@ Each doc records consent for a saved item or the whole workspace. Its applied le
 
 `plugins_file_pairs` binds one person, installation and exact membership lifetime.
 `plugins_file_consents` stores each target, requested View/Edit level,
-applied level, open/ended state and Trash-area eligibility. A new selection starts
+applied level and open/ended state. A new selection starts
 pending with no applied access. A fresh selection after removal gets a new doc.
 One pair can have at most 100 open selections (`plugins_file_grants_MAX_OPEN_CONSENTS`,
 checked in `grant_file_access_as_me`). Changing the level of an open selection is not a new
@@ -301,8 +301,8 @@ owner rights, billing rights, public fallback, or private plugin-data scope righ
     as the account at every step. The job reads the account from the
     key it stores (`public_api_credentials_db_get_write_context`), because a key never changes its
     account. Activity, billing, and the one-transfer-at-a-time slot still belong to the person.
-    The key also lists the Trash (`files/trash/list`, `files/trash/areas`) as the account: its
-    Trash areas come from the account's own share rows and its role's share rows.
+    The key also lists the Trash (`files/trash/list`) as the account: it lists the Trash of a
+    folder the account can open.
 - `access_control_db_has_permission` accepts either the existing user/public input or an exclusive
   `serviceAccountId`. The account branch runs before the human owner shortcut. It requires an
   active same-tenant account and its own content grant.

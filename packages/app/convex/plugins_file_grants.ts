@@ -188,16 +188,12 @@ export const advance = internalMutation({
 			readAllowed
 				? {
 						appliedLevel: consent.requestedLevel === "write" && job.writeAllowed ? "write" : "read",
-						areaEligible:
-							consent.rootNodeId === null ||
-							(root?.kind === "folder" && root.isRestrictedScopeRoot && root.archiveOperationId === null),
 						state: "applied",
 						endedReason: null,
 						updatedAt: Date.now(),
 					}
 				: {
 						appliedLevel: null,
-						areaEligible: false,
 						open: false,
 						state: "ended",
 						endedReason: "You no longer have access to this item. Grant access again to use it.",

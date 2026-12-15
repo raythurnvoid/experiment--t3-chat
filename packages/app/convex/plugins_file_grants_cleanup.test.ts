@@ -43,7 +43,6 @@ async function seed(
 				rootNodeId: args.withWorkspace && i % 2 === 0 ? null : (args.rootNodeId ?? f.nodeId),
 				requestedLevel: "read",
 				appliedLevel: i === 0 ? "read" : null,
-				areaEligible: false,
 				open: i === 0,
 				revision: 1,
 				state: i === 0 ? "applied" : "ended",

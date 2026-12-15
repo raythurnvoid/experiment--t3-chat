@@ -1223,13 +1223,8 @@ Trash or Recycle Bin model. Do not promise automatic deletion after a time limit
   archive helper of the plugin and service routes (`public_api_file_archives_db_archive`) writes one
   for each stamped item whose folder it kept. The write flush and Move cleanup only keep an entry
   true for its own node: delete it when the node leaves Trash or is deleted, and follow the node's
-  delete id. They keep its area: a Restore Skip leaves the item where it was in Trash. So a parent
-  change never needs a repair of its children. A new entry gets the live area of its item's pointer.
-  The only other writers follow an access change. A scope job moves the entry of each Trash item it
-  gives a new area, because a Trash item follows the access of its folder. The scope job of an
-  unrestrict, and Delete permanently of a restricted folder, also move the entries left in that
-  folder's area to the area the folder is in now (see
-  [Trash and Restore](../files-read-only/SKILL.md#trash-and-restore)). A restore or forced
+  delete id. An entry keeps its `parentId`: an item in Trash never changes its parent, so a parent
+  change never needs a repair of its children, and an access change moves no entry. A restore or forced
   delete that ends early (Stop, timeout, a step that keeps failing, a lost membership, user
   deletion) first runs steps that give entries to the items it left in Trash (`run.ending`, Activity
   "stopping"), then ends the way it was ended. A restore first finishes the path repair it still owes

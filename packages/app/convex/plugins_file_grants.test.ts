@@ -138,7 +138,6 @@ async function fixture() {
 				rootNodeId,
 				requestedLevel,
 				appliedLevel: "write",
-				areaEligible: true,
 				open: true,
 				revision: 1,
 				state: "applied",
@@ -177,7 +176,6 @@ async function fixture() {
 				rootNodeId: null,
 				requestedLevel: "write",
 				appliedLevel: null,
-				areaEligible: false,
 				open: true,
 				revision: 1,
 				state: "pending",
@@ -225,12 +223,10 @@ describe("plugin file grant worker", () => {
 		for (let i = 0; i < 3; i++) await f.step();
 		expect(await f.consent(selected.consentId), "workspace consent stays empty before apply").toMatchObject({
 			appliedLevel: null,
-			areaEligible: false,
 		});
 		await f.step();
 		expect(await f.consent(selected.consentId), "workspace consent applies without a saved root").toMatchObject({
 			appliedLevel: "write",
-			areaEligible: true,
 			state: "applied",
 		});
 		await f.drain();
@@ -243,7 +239,6 @@ describe("plugin file grant worker", () => {
 		expect(await f.consent(selected.consentId), "lost human Write lowers workspace consent to View").toMatchObject({
 			requestedLevel: "write",
 			appliedLevel: "read",
-			areaEligible: true,
 			open: true,
 		});
 		const grant = (permission: "content.read" | "content.write") =>
@@ -281,7 +276,6 @@ describe("plugin file grant worker", () => {
 		expect(await f.consent(selected.consentId), "lost human Read ends workspace consent and its area").toMatchObject({
 			open: false,
 			appliedLevel: null,
-			areaEligible: false,
 			state: "ended",
 		});
 		await grant("content.read");
@@ -305,7 +299,6 @@ describe("plugin file grant worker", () => {
 		).toMatchObject({
 			rootNodeId: selected.rootNodeId,
 			appliedLevel: null,
-			areaEligible: false,
 			open: false,
 		});
 	});
@@ -329,7 +322,6 @@ describe("plugin file grant worker", () => {
 		).toMatchObject({
 			open: false,
 			appliedLevel: null,
-			areaEligible: false,
 		});
 	});
 
@@ -338,9 +330,7 @@ describe("plugin file grant worker", () => {
 		const selected = await f.add();
 		const { _id, _creationTime, ...fields } = (await f.consent(selected.consentId))!;
 		await f.t.run((ctx) => ctx.db.delete("plugins_file_consents", selected.consentId));
-		await f.write((ctx) =>
-			ctx.db.insert("plugins_file_consents", { ...fields, appliedLevel: null, areaEligible: false, state: "pending" }),
-		);
+		await f.write((ctx) => ctx.db.insert("plugins_file_consents", { ...fields, appliedLevel: null, state: "pending" }));
 		expect(await f.job(), "new consent schedules its first applied grant").not.toBeNull();
 		await f.drain();
 		const consent = await f.t.run((ctx) =>
@@ -369,7 +359,6 @@ describe("plugin file grant worker", () => {
 		expect(await f.consent(selected.consentId), "the applied grant and area remain together").toMatchObject({
 			requestedLevel: "write",
 			appliedLevel: "read",
-			areaEligible: true,
 			open: true,
 		});
 		await f.drain();
@@ -409,7 +398,6 @@ describe("plugin file grant worker", () => {
 		await f.drain();
 		expect(await f.consent(selected.consentId), "lost read closes the exact selection").toMatchObject({
 			appliedLevel: null,
-			areaEligible: false,
 			open: false,
 			state: "ended",
 		});
@@ -452,7 +440,6 @@ describe("plugin file grant worker", () => {
 				open: false,
 				state: "ended",
 				appliedLevel: null,
-				areaEligible: false,
 				endedReason: "Removed",
 			}),
 		);
@@ -468,7 +455,6 @@ describe("plugin file grant worker", () => {
 			open: false,
 			state: "ended",
 			appliedLevel: null,
-			areaEligible: false,
 			endedReason: "Removed",
 		});
 	});
@@ -671,7 +657,6 @@ describe("plugin file grant worker", () => {
 			await ctx.db.patch("plugins_file_consents", selected.consentId, {
 				rootNodeId: parent.id,
 				appliedLevel: null,
-				areaEligible: false,
 			});
 		});
 		await f.queue();

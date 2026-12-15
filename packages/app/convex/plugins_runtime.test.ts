@@ -523,7 +523,6 @@ describe("personal file credential pins", () => {
 				rootNodeId: uploaded._yay.nodeId,
 				requestedLevel: "read",
 				appliedLevel: "read",
-				areaEligible: false,
 				open: true,
 				revision: 1,
 				state: "applied",

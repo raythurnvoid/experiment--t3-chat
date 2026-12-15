@@ -1346,9 +1346,9 @@ account cannot come back, so each run makes a new one.
    on one restricted folder. Move one file inside it and one file outside it to Trash.
 2. Make the key in the UI: pick the account in the Identity combobox (`api-keys.md`). Run every
    check in the one PowerShell call that moves the key from the clipboard into `T3_API_KEY`.
-3. Expect: `trash/areas` lists only that folder; `trash/list` of the open area and of other
-   restricted areas is 403; area and folder mode list the inside file; restore of the outside
-   file is refused with `Permission denied` and `path: null`; restore of the inside file works.
+3. Expect: `trash/list` of the root is 403; `trash/list` with that folder's `folderNodeId` lists
+   the inside file; restore of the outside file is refused with `Permission denied` and
+   `path: null`; restore of the inside file works.
 4. Revoke the key and the account, move the fixture to Trash, and add a catalog line.
 
 ### Non-Collaborative File Fixture

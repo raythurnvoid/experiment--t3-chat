@@ -1713,9 +1713,7 @@ async function db_purge_organization_workspace_content_batch(
 	// The flush deleted the Trash entries with their nodes above. This pass deletes the rest.
 	const trashEntries = await ctx.db
 		.query("files_trash_entries")
-		.withIndex("by_org_ws_area_order_path", (q) =>
-			q.eq("organizationId", organizationId).eq("workspaceId", workspaceId),
-		)
+		.withIndex("by_org_ws_order_path", (q) => q.eq("organizationId", organizationId).eq("workspaceId", workspaceId))
 		.take(batchSize);
 	if (trashEntries.length > 0) {
 		await Promise.all(trashEntries.map((doc) => ctx.db.delete("files_trash_entries", doc._id)));

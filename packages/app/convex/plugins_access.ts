@@ -710,7 +710,6 @@ export const grant_file_access_as_me = mutation({
 				rootNodeId: args.rootNodeId,
 				requestedLevel: args.level,
 				appliedLevel: null,
-				areaEligible: false,
 				open: true,
 				revision: 1,
 				state: "pending",
@@ -770,7 +769,6 @@ export const revoke_file_access_as_me = mutation({
 		await ctx.db.patch("plugins_file_consents", consent._id, {
 			open: false,
 			appliedLevel: null,
-			areaEligible: false,
 			revision: consent.revision + 1,
 			state: "ended",
 			endedReason: "You removed this permission.",

@@ -127,7 +127,6 @@ describe("personal plugin file grants", () => {
 			appliedLevel: null,
 			open: true,
 			state: "pending",
-			areaEligible: false,
 		});
 		const refused = await f.asGrantOnly.mutation(api.plugins_access.grant_file_access_as_me, {
 			...args,
@@ -226,14 +225,13 @@ describe("personal plugin file grants", () => {
 			rootNodeId: null,
 			requestedLevel: "write",
 			appliedLevel: null,
-			areaEligible: false,
 			state: "pending",
 		});
 		await f.t.finishAllScheduledFunctions(vi.runAllTimers);
 		expect(
 			await f.t.run((ctx) => ctx.db.get("plugins_file_consents", first._yay.consentId)),
 			"the worker applies workspace Edit and its Trash area",
-		).toMatchObject({ appliedLevel: "write", areaEligible: true, state: "applied" });
+		).toMatchObject({ appliedLevel: "write", state: "applied" });
 		expect(await f.asOwner.mutation(api.plugins_access.grant_file_access_as_me, { ...args, level: "read" })).toEqual(
 			first,
 		);
@@ -581,7 +579,6 @@ describe("personal plugin file grants", () => {
 			ctx.db.patch("plugins_file_consents", first._yay.consentId, {
 				appliedLevel: "write",
 				state: "applied",
-				areaEligible: true,
 			}),
 		);
 		expect(await f.asOwner.mutation(api.plugins_access.grant_file_access_as_me, { ...args, level: "read" })).toEqual(
@@ -595,7 +592,6 @@ describe("personal plugin file grants", () => {
 			appliedLevel: "write",
 			state: "pending",
 			revision: 2,
-			areaEligible: true,
 		});
 		expect(
 			await f.asOwner.mutation(api.plugins_access.revoke_file_access_as_me, {
@@ -610,7 +606,6 @@ describe("personal plugin file grants", () => {
 		expect(await f.t.run((ctx) => ctx.db.get("plugins_file_consents", first._yay.consentId))).toMatchObject({
 			open: false,
 			appliedLevel: null,
-			areaEligible: false,
 			state: "ended",
 		});
 	});
@@ -702,7 +697,6 @@ describe("personal plugin file grants", () => {
 			open: false,
 			appliedLevel: null,
 			state: "ended",
-			areaEligible: false,
 		});
 	});
 
@@ -779,7 +773,6 @@ describe("personal plugin file grants", () => {
 						rootNodeId,
 						requestedLevel: "read",
 						appliedLevel: null,
-						areaEligible: false,
 						open: i % 2 === 0,
 						revision: 1,
 						state: i % 2 === 0 ? "pending" : "ended",
@@ -795,7 +788,6 @@ describe("personal plugin file grants", () => {
 					rootNodeId: i === 21 ? f.nodes.openId : rootNodeId,
 					requestedLevel: "read",
 					appliedLevel: "read",
-					areaEligible: true,
 					open: true,
 					revision: 1,
 					state: "applied",

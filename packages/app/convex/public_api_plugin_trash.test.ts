@@ -159,7 +159,8 @@ async function select(
 	f: Fixture,
 	pairId: Id<"plugins_file_pairs">,
 	rootNodeId: Id<"files_nodes"> | null,
-	areaEligible = false,
+	// A restricted folder needs no "Add people" root for the plugin.
+	restricted = false,
 	level: "read" | "write" = "read",
 ) {
 	const consentId = await f.t.run((ctx) =>
@@ -170,7 +171,6 @@ async function select(
 			rootNodeId,
 			requestedLevel: level,
 			appliedLevel: level,
-			areaEligible,
 			open: true,
 			revision: 1,
 			state: "applied",
@@ -179,7 +179,7 @@ async function select(
 			updatedAt: Date.now(),
 		}),
 	);
-	if (rootNodeId !== null && !areaEligible) {
+	if (rootNodeId !== null && !restricted) {
 		await f.t.mutation(internal.files_subtree_ops.extend_node, {
 			organizationId: f.db.organizationId,
 			workspaceId: f.db.workspaceId,
@@ -422,7 +422,6 @@ test.each(["token", "runToken"] as const)(
 			ctx.db.patch("plugins_file_consents", workspaceConsent, {
 				open: false,
 				appliedLevel: null,
-				areaEligible: false,
 				state: "ended",
 			}),
 		);

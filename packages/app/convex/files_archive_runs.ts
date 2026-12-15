@@ -43,7 +43,6 @@ import {
 	access_control_db_authorize_membership,
 	access_control_db_can_act_on_file_node,
 	access_control_db_filter_readable_file_nodes,
-	access_control_db_resolve_trash_entry_area,
 } from "./access_control.ts";
 import {
 	activities_db_delete,
@@ -1004,8 +1003,7 @@ async function db_apply_forced_archive(ctx: MutationCtx, args: StepArgs): Promis
 						.eq("archiveOperationId", args.run.archiveOperationId),
 				)
 				.paginate({ cursor: frame.promoteCursor, numItems: PAGE_SIZE });
-			for (const child of stamped.page)
-				await files_trash_entries_db_insert(ctx, child, await access_control_db_resolve_trash_entry_area(ctx, child));
+			for (const child of stamped.page) await files_trash_entries_db_insert(ctx, child);
 			args.budget.nodes -= stamped.page.length;
 			if (!stamped.isDone) {
 				await ctx.db.patch("files_subtree_op_nodes", row._id, {
@@ -2505,8 +2503,7 @@ async function db_end_restore(
 			}
 			if (parent?.archiveOperationId === node.archiveOperationId) return;
 		}
-		// The item may still point at a folder that was opened since its delete.
-		await files_trash_entries_db_insert(ctx, node, await access_control_db_resolve_trash_entry_area(ctx, node));
+		await files_trash_entries_db_insert(ctx, node);
 	};
 
 	// Each done row is a folder whose items may still have its old path and scope. A row that is not

@@ -1331,7 +1331,6 @@ describe("plugin subject", () => {
 					rootNodeId: resource.kind === "workspace" ? null : resource.nodeId,
 					requestedLevel: level === "manage" ? "write" : level,
 					appliedLevel: level === "manage" ? "write" : level,
-					areaEligible: true,
 					open: true,
 					revision: 1,
 					state: "applied",

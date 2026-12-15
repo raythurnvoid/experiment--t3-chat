@@ -10,7 +10,6 @@
 
 import type { Doc, Id } from "./_generated/dataModel.js";
 import type { MutationCtx } from "./_generated/server.js";
-import { access_control_db_resolve_trash_entry_area } from "./access_control.ts";
 import { activities_db_start } from "./activities_db.ts";
 import { files_media_validation_db_advance_version } from "./files_media_validation.ts";
 import { files_path_depth } from "./files_nodes_create_db.ts";
@@ -30,10 +29,6 @@ import {
 } from "./files_subtree_ops_db.ts";
 import { organizations_membership_lifetimes_db_ensure } from "./organizations_membership_lifetimes.ts";
 import { files_pending_overlay_db_follow_saved_scope } from "../server/files-pending-overlay.ts";
-import {
-	files_trash_entries_db_set_area,
-	files_trash_entries_db_set_node_area,
-} from "../server/files-trash-entries.ts";
 import { path_join } from "../server/server-utils.ts";
 import { files_derive_tree_path_for_file_node } from "../shared/files.ts";
 
@@ -117,46 +112,9 @@ export async function files_nodes_db_rebuild_node(
 }
 
 /**
- * Move the Trash entries of each root that stopped being restricted to the area the root is in now.
- * Returns false when the budget ended first. The next step goes on.
- *
- * The walk already moved the entries of the Trash items it reached. This moves the rest: Trash items
- * whose folder a Move took out of the root, when the Move's own scope job has not reached them yet.
- * They still point at the root, and access follows that pointer through the root to its live area
- * (`access_control_db_resolve_live_restricted_scope`).
- * Run it after the walk: then no live item inside still points at the root, so a later delete gets the
- * new area itself.
- */
-async function db_set_trash_entries_area(
-	ctx: MutationCtx,
-	args: { op: Doc<"files_subtree_ops">; budget: { nodes: number } },
-) {
-	const { op, budget } = args;
-
-	for (const nodeId of op.rootNodeIds) {
-		const root = await ctx.db.get("files_nodes", nodeId);
-		// Only a root that stopped being restricted has entries to move. A root that was never restricted,
-		// or is restricted again, keeps them: it is an area.
-		if (!root || root.isRestrictedScopeRoot || root.parentScopeNodeId === undefined) continue;
-
-		const moved = await files_trash_entries_db_set_area(ctx, {
-			organizationId: op.organizationId,
-			workspaceId: op.workspaceId,
-			from: root._id,
-			to: await access_control_db_resolve_trash_entry_area(ctx, root),
-			limit: budget.nodes,
-		});
-		budget.nodes -= moved;
-		if (budget.nodes <= 0) return false;
-	}
-	return true;
-}
-
-/**
  * Rewrite the path and scope of each child in the op's queue from its parent. The request already
  * changed the roots. When the queue is empty, a pass ended. Walk again from the roots, until a pass
- * writes nothing. A scope op then moves the Trash entries of an opened folder that the walk did not
- * reach (`db_set_trash_entries_area`).
+ * writes nothing.
  *
  * An item in Trash follows its folder, like in Dropbox and Google Drive. So the walk reads Trash
  * children too, and goes into folders in Trash. A person who cannot open a folder then cannot open
@@ -181,7 +139,6 @@ export async function files_subtree_ops_db_rebuild_walk(args: {
 		// wrote nothing ends the walk.
 		if (!row) {
 			if (!passWrote) {
-				if (op.kind === "scope" && !(await db_set_trash_entries_area(ctx, { op, budget }))) break;
 				isDone = true;
 				break;
 			}
@@ -223,15 +180,6 @@ export async function files_subtree_ops_db_rebuild_walk(args: {
 				budget.nodes -= 1;
 				passWrote = true;
 				isWritten = true;
-
-				// A Trash item lists in the Trash of its area. Read it again, so its entry gets the new area.
-				if (isInTrash) {
-					const writtenChild = (await ctx.db.get("files_nodes", child._id))!;
-					await files_trash_entries_db_set_node_area(ctx, {
-						nodeId: child._id,
-						area: await access_control_db_resolve_trash_entry_area(ctx, writtenChild),
-					});
-				}
 			}
 			// A scope change stops at a restricted folder: the scopes inside it depend only on that folder.
 			// The rebuild above still gives the folder its new parent scope.

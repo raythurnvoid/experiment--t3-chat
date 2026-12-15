@@ -324,14 +324,18 @@ describe("browser file outputs", () => {
 			path: browserFile.path,
 			textContent: "existing file",
 		});
-		await t.run((ctx) =>
+		await t.run(async (ctx) =>
 			ctx.db.insert("files_pending_updates", {
 				organizationId: scope.organizationId,
 				workspaceId: scope.workspaceId,
 				userId: scope.userId,
 				target: { kind: "saved", id: nodeId },
 				revision: 1,
-				pendingArchive: { fromPath: browserFile.path, area: null, at: Date.now() },
+				pendingArchive: {
+					fromPath: browserFile.path,
+					parentId: (await ctx.db.get("files_nodes", nodeId))!.parentId,
+					at: Date.now(),
+				},
 				size: 0,
 				updatedAt: Date.now(),
 				expiresAt: Date.now() + 4 * 60 * 60 * 1000,

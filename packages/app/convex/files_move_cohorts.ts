@@ -42,7 +42,6 @@ import {
 	files_saved_placement_db_get_slot,
 	files_saved_placement_db_get_publish_receipt,
 } from "../server/files-saved-placement.ts";
-import { access_control_db_resolve_trash_entry_area } from "./access_control.ts";
 import {
 	activities_db_get_by_source_id,
 	activities_db_require_by_source_id,
@@ -82,7 +81,7 @@ import { files_view_marks_db_range, files_view_marks_is_table } from "../server/
 import {
 	files_trash_entries_db_insert,
 	files_trash_entries_db_sync,
-	files_trash_entries_db_sync_draft_areas,
+	files_trash_entries_db_sync_draft_parents,
 } from "../server/files-trash-entries.ts";
 import { files_share_links_db_delete } from "./files_share_links_db.ts";
 import {
@@ -2349,7 +2348,7 @@ async function db_cleanup_nodes(ctx: MutationCtx, cohort: Doc<"files_move_cohort
 	// These raw writes skip the overlay flush, so keep the node's Trash entry true here.
 	await files_trash_entries_db_sync(ctx, { nodeId: record.nodeId, node: finalNode });
 	// Keep draft deletes with the saved parent after a Move.
-	await files_trash_entries_db_sync_draft_areas(ctx, { nodeId: record.nodeId, node: finalNode });
+	await files_trash_entries_db_sync_draft_parents(ctx, { nodeId: record.nodeId, node: finalNode });
 	// A Move that moved the item to Trash (a replaced item, an applied draft delete) decides that it is
 	// in Trash on its own when its parent is not in the same delete.
 	if (finish && finalNode && finalNode.archiveOperationId !== null) {
@@ -2360,11 +2359,7 @@ async function db_cleanup_nodes(ctx: MutationCtx, cohort: Doc<"files_move_cohort
 			before?.archiveOperationId !== finalNode.archiveOperationId &&
 			parent?.archiveOperationId !== finalNode.archiveOperationId
 		)
-			await files_trash_entries_db_insert(
-				ctx,
-				finalNode,
-				await access_control_db_resolve_trash_entry_area(ctx, finalNode),
-			);
+			await files_trash_entries_db_insert(ctx, finalNode);
 	}
 	const item = record.itemId ? await ctx.db.get("files_move_cohort_items", record.itemId) : null;
 	const ownsContent = item?.nodeRecordId === record._id && item.contentId !== null;

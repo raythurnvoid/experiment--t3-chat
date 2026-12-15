@@ -1213,7 +1213,8 @@ export const files_pending_update_header_validator = v.object({
 			ignoreReadOnly: v.optional(v.literal(true)),
 			// The saved parent. Fill old drafts before making this required.
 			parentId: v.optional(v.union(v.id("files_nodes"), v.literal("root"))),
-			area: v.union(v.id("files_nodes"), v.null()),
+			// Old drafts only, until `migrations:run_remove_trash_areas` has run on both deployments.
+			area: v.optional(v.union(v.id("files_nodes"), v.null())),
 			/**
 			 * When the delete was asked for. `trash ls` lists the newest first.
 			 */
@@ -3284,17 +3285,6 @@ const app_convex_schema = defineSchema({
 			"nodeCreationTime",
 			"nodeId",
 		])
-		// The Move view of `files_nodes.by_org_ws_archive_restricted_kind_tree`.
-		.index("by_view_archive_restricted_kind_tree", [
-			"cohortId",
-			"view",
-			"archiveOperationId",
-			"isRestrictedScopeRoot",
-			"kind",
-			"treePath",
-			"nodeCreationTime",
-			"nodeId",
-		])
 		// The Move view of `files_nodes.by_org_ws_parentScope_archive_treePath`.
 		.index("by_view_parentScope_archive_tree", [
 			"cohortId",
@@ -4004,13 +3994,6 @@ const app_convex_schema = defineSchema({
 			"workspaceId",
 			"userId",
 			"pendingArchive.parentId",
-			"pendingArchive.at",
-		])
-		.index("by_org_ws_user_pendingArchive_area_at", [
-			"organizationId",
-			"workspaceId",
-			"userId",
-			"pendingArchive.area",
 			"pendingArchive.at",
 		])
 		.index("by_copiedFrom_target", ["copiedFrom.target.kind", "copiedFrom.target.id"])
@@ -5636,16 +5619,6 @@ const app_convex_schema = defineSchema({
 			"isRestrictedScopeRoot",
 			"treePath",
 		])
-		// The owner's Trash areas: the restricted folders by path, without the restricted files.
-		.index("by_org_ws_archive_restricted_kind_tree", [
-			"organizationId",
-			"workspaceId",
-			"moveCohortId",
-			"archiveOperationId",
-			"isRestrictedScopeRoot",
-			"kind",
-			"treePath",
-		])
 		.index("by_organization_workspace_asset", ["organizationId", "workspaceId", "assetId"])
 		.index("by_organization_workspace_publishedFromPrivateNode", [
 			"organizationId",
@@ -6922,7 +6895,7 @@ const app_convex_schema = defineSchema({
 		source: v.union(
 			v.object({ kind: v.literal("node"), nodeId: v.id("files_nodes"), archiveOperationId: v.string() }),
 			v.object({ kind: v.literal("folder"), folderId: v.union(v.id("files_nodes"), v.null()) }),
-			// Only finished requests can still have this shape until the history migration.
+			// Old finished requests only, until `migrations:run_remove_trash_areas` has run on both deployments.
 			v.object({ kind: v.literal("area"), area: v.union(v.id("files_nodes"), v.null()) }),
 		),
 		originalPath: v.string(),
@@ -7187,7 +7160,7 @@ const app_convex_schema = defineSchema({
 		 */
 		emptyArchive: v.optional(
 			v.object({
-				// Old finished jobs keep area until the history migration.
+				// Old finished jobs only, until `migrations:run_remove_trash_areas` has run on both deployments.
 				area: v.optional(v.union(v.null(), v.id("files_nodes"))),
 				parentId: v.optional(v.union(v.id("files_nodes"), v.literal("root"))),
 				cutoff: v.string(),
@@ -7396,21 +7369,15 @@ const app_convex_schema = defineSchema({
 	 *
 	 * The step that decides it inserts the doc (`files_trash_entries_db_insert` in
 	 * `server/files-trash-entries.ts`). The overlay flush and Move cleanup delete it when its node
-	 * leaves Trash or is deleted, and keep the delete id in step with the node. The scope job of an
-	 * unrestrict, and Delete permanently of a restricted folder, move `area` from that folder to the
-	 * area it is in now (`files_trash_entries_db_set_area`).
+	 * leaves Trash or is deleted, and keep the delete id in step with the node.
 	 */
 	files_trash_entries: defineTable({
 		organizationId: files_committed_index_fields.organizationId,
 		workspaceId: files_committed_index_fields.workspaceId,
 		nodeId: v.id("files_nodes"),
 		archiveOperationId: v.string(),
-		/**
-		 * The area the item lists in: the parent's area for a restricted folder, else the item's own. If
-		 * that area was opened (unrestrict) or deleted for good, the area it is in now. Null for the open
-		 * part of the workspace.
-		 */
-		area: v.union(v.id("files_nodes"), v.null()),
+		// Old entries only, until `migrations:run_remove_trash_areas` has run on both deployments.
+		area: v.optional(v.union(v.id("files_nodes"), v.null())),
 		/**
 		 * The item's parent folder ("root" at the workspace root). It never changes while the item is in
 		 * Trash: a Move walks live children only. Release 5 lists a folder's Trash by it.
@@ -7428,7 +7395,6 @@ const app_convex_schema = defineSchema({
 		archivedPath: v.string(),
 	})
 		.index("by_node", ["nodeId"])
-		.index("by_org_ws_area_order_path", ["organizationId", "workspaceId", "area", "order", "archivedPath"])
 		.index("by_org_ws_parent_order_path", ["organizationId", "workspaceId", "parentId", "order", "archivedPath"])
 		.index("by_org_ws_order_path", ["organizationId", "workspaceId", "order", "archivedPath"]),
 
@@ -8037,8 +8003,8 @@ const app_convex_schema = defineSchema({
 		requestedLevel: v.union(v.literal("read"), v.literal("write")),
 		// Readers use this level while a new choice is pending. Null grants no access.
 		appliedLevel: v.union(v.literal("read"), v.literal("write"), v.null()),
-		// Applied read access to the workspace or an active restricted folder, for Trash areas.
-		areaEligible: v.boolean(),
+		// Old consents only, until `migrations:run_remove_trash_areas` has run on both deployments.
+		areaEligible: v.optional(v.boolean()),
 		// Closed consent stays as history and never reopens. State also shows pending work.
 		open: v.boolean(),
 		revision: v.number(),
@@ -8053,8 +8019,7 @@ const app_convex_schema = defineSchema({
 		.index("by_pair", ["pairId"])
 		.index("by_rootNode_open", ["rootNodeId", "open"])
 		.index("by_organization_workspace_open", ["organizationId", "workspaceId", "open"])
-		.index("by_organization_open_workspace", ["organizationId", "open", "workspaceId"])
-		.index("by_pair_areaEligible", ["pairId", "areaEligible"]),
+		.index("by_organization_open_workspace", ["organizationId", "open", "workspaceId"]),
 
 	plugins_file_authority_versions: defineTable({
 		organizationId: v.id("organizations"),

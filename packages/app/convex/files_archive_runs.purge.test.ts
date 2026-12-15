@@ -32,7 +32,7 @@ import {
 } from "./setup.test.ts";
 import { files_archive_operation_id_new } from "../shared/files.ts";
 import { files_sort_text_key } from "../shared/files-sort.ts";
-import { files_trash_entries_area_pointer, files_trash_entries_db_insert } from "../server/files-trash-entries.ts";
+import { files_trash_entries_db_insert } from "../server/files-trash-entries.ts";
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
@@ -522,7 +522,7 @@ describe("files_nodes.purge_nodes", () => {
 					archiveOperationId: fields.archiveOperationId,
 				});
 				const node = (await ctx.db.get("files_nodes", nodeId))!;
-				await files_trash_entries_db_insert(ctx, node, files_trash_entries_area_pointer(node));
+				await files_trash_entries_db_insert(ctx, node);
 			});
 		// More Trash entries than one page, each under its own older operation.
 		for (let index = 0; index < 55; index++) {
@@ -567,7 +567,7 @@ describe("files_nodes.purge_nodes", () => {
 				archiveOperationId: files_archive_operation_id_new(Date.now() - 10_000),
 			});
 			const inner = (await ctx.db.get("files_nodes", innerId))!;
-			await files_trash_entries_db_insert(ctx, inner, files_trash_entries_area_pointer(inner));
+			await files_trash_entries_db_insert(ctx, inner);
 		});
 		// An archive job that still stamps the items inside its folder.
 		const tree = await seed_tree(f, { name: "stamping", folderCount: 1, filesPerFolder: 60 });
@@ -704,7 +704,7 @@ describe("files_nodes.purge_nodes", () => {
 			await test_finish_saved_scope_jobs(f.t);
 		}
 		expect(await archive(f, [itemId])).toEqual({ _yay: null });
-		// The live folder leaves `/r`, and its scope job gives the Trash item the open area too. Put the
+		// The live folder leaves `/r`, and its scope job gives the Trash item the open scope too. Put the
 		// item back as it is before that job reaches it: it still points at `/r`. Then `/r` is empty and
 		// goes for good.
 		expect(
@@ -714,14 +714,7 @@ describe("files_nodes.purge_nodes", () => {
 				targetParentId: outsideId,
 			}),
 		).toEqual({ _yay: null });
-		await f.t.run(async (ctx) => {
-			await ctx.db.patch("files_nodes", itemId, { restrictedScopeNodeId: restrictedId });
-			const entry = await ctx.db
-				.query("files_trash_entries")
-				.withIndex("by_node", (q) => q.eq("nodeId", itemId))
-				.unique();
-			await ctx.db.patch("files_trash_entries", entry!._id, { area: restrictedId });
-		});
+		await f.t.run((ctx) => ctx.db.patch("files_nodes", itemId, { restrictedScopeNodeId: restrictedId }));
 		expect(await archive(f, [restrictedId])).toEqual({ _yay: null });
 		const started = await purge(f, [restrictedId]);
 		if (started.runId) expect((await step_to_end(f, await purge_job(f, started.runId))).status).toBe("succeeded");

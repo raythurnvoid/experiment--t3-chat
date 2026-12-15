@@ -159,7 +159,6 @@ async function insert_choice(f: Fixture, rootNodeId: Id<"files_nodes">) {
 			rootNodeId,
 			requestedLevel: "read",
 			appliedLevel: null,
-			areaEligible: false,
 			open: true,
 			revision: 1,
 			state: "pending",

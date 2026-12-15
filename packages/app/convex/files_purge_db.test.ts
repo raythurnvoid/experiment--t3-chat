@@ -111,7 +111,6 @@ describe("files_purge_db_drain_node_batch", () => {
 					rootNodeId: fileId,
 					requestedLevel: "read",
 					appliedLevel: i === 0 ? "read" : null,
-					areaEligible: false,
 					open: i === 0,
 					revision: 1,
 					state: i === 0 ? "applied" : "ended",

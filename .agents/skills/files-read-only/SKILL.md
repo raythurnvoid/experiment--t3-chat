@@ -345,17 +345,9 @@ items, a restrict did not lock them, and nothing updated the Messages totals.
   before the Restore lands them. Those items are then written twice. The result is the same. A folder
   can still have an old scope when no scope job reached it yet, so this is
   rare.
-- The scope job moves the Trash entry of each Trash item it writes to the item's new live area
-  (`files_trash_entries_db_set_node_area`). So a restrict moves the folder's entries into the
-  folder's Trash list, and an unrestrict moves them to the area above.
-- An unrestrict of folder R, or Delete permanently of R, also moves the entries that still list in
-  area R to the area R is in now, as paged work (`files_trash_entries_db_set_area`). The unrestrict
-  does it at the end of its scope job (`db_set_trash_entries_area` in
-  `files_subtree_ops_rebuild.ts`), the purge before it deletes R
-  (`files_purge_db_drain_node_batch`). This covers a Trash item that still points at R but is not
-  inside R by parent id. Access follows that pointer through an opened R to its live area, and stays
-  closed when R is gone. A new Trash entry gets the live area of its item's pointer
-  (`access_control_db_resolve_trash_entry_area`). A later write of the node does not move it back.
+- A scope job never moves a Trash entry. An entry lists in the Trash of its parent folder by id
+  (`files_trash_entries.parentId`), and an item in Trash keeps its parent. A restrict or unrestrict
+  changes only who can open the rows of that folder's Trash.
 - A restrict or an unrestrict of an item in Trash is refused: `This item is in Trash. Restore it
   before you change who can open it.` This also covers turning on "Everyone in this workspace can
   view" for an open Trash item, because that restricts it. A first added person or service account

@@ -453,7 +453,7 @@ describe("status", () => {
 			response.end(
 				JSON.stringify(
 					request.route === "/.well-known/agent-skills/index.json"
-						? { skills: [{ name: "press-api", version: "1.10.0" }] }
+						? { skills: [{ name: "press-api", version: "1.11.0" }] }
 						: verified,
 				),
 			);
@@ -461,8 +461,8 @@ describe("status", () => {
 		try {
 			const result = await run_cli(api.origin, ["status"]);
 			expect(result.code, result.stderr).toBe(0);
-			expect(JSON.parse(result.stdout.toString("utf8"))).toMatchObject({ ...verified, servedVersion: "1.10.0" });
-			expect(result.stderr).toContain("serves 1.10.0");
+			expect(JSON.parse(result.stdout.toString("utf8"))).toMatchObject({ ...verified, servedVersion: "1.11.0" });
+			expect(result.stderr).toContain("serves 1.11.0");
 			expect(result.stderr).toContain("Update the skill");
 			expect(api.requests).toEqual([
 				{ route: "/api/v1/auth/verify", body: {} },

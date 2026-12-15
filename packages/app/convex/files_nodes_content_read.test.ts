@@ -178,7 +178,7 @@ describe("get_file_read_source", () => {
 		await t.run((ctx) =>
 			ctx.db.patch("files_pending_updates", pendingUpdateId, {
 				revision: 3,
-				pendingArchive: { fromPath: "/renamed", area: null, at: Date.now() },
+				pendingArchive: { fromPath: "/renamed", parentId: "root", at: Date.now() },
 			}),
 		);
 		expect((await t.query(internal.files_nodes_content.get_file_read_source, movedArgs))._nay).toBeDefined();

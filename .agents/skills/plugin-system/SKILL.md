@@ -245,12 +245,11 @@ a plugin may do for one person. It never chooses who can read the files it creat
 Use ordinary Files sharing for that. Keep plugin-specific reader lists and hidden
 output-folder rules out of the platform, so lists, links, Move and Trash agree.
 
-Plugin runs and frames with `workspace.files.read` may list Trash through
-`files/trash/list` and `files/trash/areas`. Applied folder consent is enough,
-including a selected folder that later went to Trash. Consent on a live folder covers the Trash items under
-it at once (rules in the `access-control` skill). Areas page eligible consents in consent order.
-Applied workspace View or Edit adds the open area (`areaNodeId: null`, path `/`)
-in that same page. File-only consent adds no parent access or area.
+Plugin runs and frames with `workspace.files.read` may list the Trash of a live folder through
+`files/trash/list` with `folderNodeId`. Applied folder consent is enough. Consent on a live folder
+covers the Trash items under it at once (rules in the `access-control` skill). Applied workspace
+View or Edit also lists the root Trash. File-only consent adds no parent access. A plugin never
+gets `all`.
 Guests and scheduled runs are refused. `changedBy` is visible to every caller.
 Backend runs with `workspace.files.restore` restore from Trash; see "Plugin Restore" below.
 

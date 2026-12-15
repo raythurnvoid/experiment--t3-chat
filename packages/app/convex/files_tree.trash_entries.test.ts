@@ -16,7 +16,7 @@ import {
 	seed_tree,
 } from "./files_archive_runs.setup.test.ts";
 import * as trashEntries from "../server/files-trash-entries.ts";
-import { files_trash_entries_area_pointer, files_trash_entries_db_insert } from "../server/files-trash-entries.ts";
+import { files_trash_entries_db_insert } from "../server/files-trash-entries.ts";
 import { files_archive_operation_id_new } from "../shared/files.ts";
 
 beforeEach(() => {
@@ -35,7 +35,7 @@ afterEach(() => {
 async function insert_entries(ctx: MutationCtx, nodeIds: Array<Id<"files_nodes">>) {
 	for (const nodeId of nodeIds) {
 		const node = (await ctx.db.get("files_nodes", nodeId))!;
-		await files_trash_entries_db_insert(ctx, node, files_trash_entries_area_pointer(node));
+		await files_trash_entries_db_insert(ctx, node);
 	}
 }
 
@@ -325,7 +325,7 @@ describe("list_trash_entries", () => {
 		).not.toContain(child._id);
 	});
 
-	test("a scope job gives Trash items the area of their folder and keeps their path", async () => {
+	test("a scope job gives Trash items the scope of their folder and keeps their path", async () => {
 		const f = await fixture();
 		const member = await add_member(f);
 		const tree = await seed_tree(f, { name: "a", folderCount: 1, filesPerFolder: 2 });
@@ -379,13 +379,13 @@ describe("list_trash_entries", () => {
 			"the Trash item keeps its parent by id after its folder moved",
 		).toBe(folderId);
 		await set_restricted(true);
-		expect(await read_node(f, earlyId), "the Trash item keeps its path and gets the folder's area").toEqual({
+		expect(await read_node(f, earlyId), "the Trash item keeps its path and gets the folder's scope").toEqual({
 			...early,
 			restrictedScopeNodeId: folderId,
 		});
 		expect(await member_rows(folderId), "the member cannot open the restricted folder").toEqual([]);
 
-		// Delete the other file while the folder is restricted. It lists in the folder's area.
+		// Delete the other file while the folder is restricted. It lists in the folder's Trash.
 		expect(await archive(f, [lateId])).toEqual({ _yay: null });
 		const late = await read_node(f, lateId);
 		expect(late).toMatchObject({ path: "/b/d0/f001.md", restrictedScopeNodeId: folderId });
@@ -393,14 +393,14 @@ describe("list_trash_entries", () => {
 
 		await set_restricted(false);
 		expect(await read_node(f, earlyId), "the Trash item is as it was at delete time").toEqual(early);
-		expect(await read_node(f, lateId), "the Trash item keeps its path and gets the area above").toEqual({
+		expect(await read_node(f, lateId), "the Trash item keeps its path and gets the scope above").toEqual({
 			...late,
 			restrictedScopeNodeId: early.restrictedScopeNodeId,
 		});
 		const afterUnrestrict = [`${earlyId}:open`, `${lateId}:open`].toSorted();
 		expect(await member_rows(folderId), "the member can open the same folder again").toEqual(afterUnrestrict);
 
-		// A later write of the Trash item, like a purge mark, keeps its entry where the unrestrict moved it.
+		// A later write of the Trash item, like a purge mark, keeps its entry in the folder's Trash.
 		await test_run_with_flush(f.t, (ctx) => ctx.db.patch("files_nodes", lateId, { updatedAt: late.updatedAt + 1 }));
 		expect(await member_rows(folderId), "a later write does not move the entry back").toEqual(afterUnrestrict);
 	});

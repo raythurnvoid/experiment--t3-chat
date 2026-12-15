@@ -38,7 +38,6 @@ import { access_control_changes_db_record } from "./access_control_changes.ts";
 import { files_media_validation_db_advance_version } from "./files_media_validation.ts";
 import { files_share_links_db_delete_for_node } from "./files_share_links_db.ts";
 import { files_saved_placement_db_get_node } from "../server/files-saved-placement.ts";
-import { files_trash_entries_area_pointer } from "../server/files-trash-entries.ts";
 import { plugins_file_grants_db_validate_pair } from "../server/plugins-file-grants.ts";
 import {
 	organizations_membership_lifetimes_db_get,
@@ -1042,28 +1041,6 @@ export async function access_control_db_resolve_live_restricted_scope(
 
 	// Too many hops. Stay closed.
 	return args.restrictedScopeNodeId;
-}
-
-/**
- * The live area a Trash entry of `node` lists in. The node's own pointer can be dead after an
- * unrestrict, and a dead area lists in no Trash view.
- *
- * The resolved folder can also be deleted for good already, for example when an outer restricted
- * folder was purged before this one. Then list the entry in the open area. Only the entry moves: the
- * item keeps its pointer, so listing it here adds no workspace-role access.
- */
-export async function access_control_db_resolve_trash_entry_area(
-	ctx: QueryCtx | MutationCtx,
-	node: Doc<"files_nodes">,
-) {
-	const area = await access_control_db_resolve_live_restricted_scope(ctx, {
-		organizationId: node.organizationId,
-		workspaceId: node.workspaceId,
-		restrictedScopeNodeId: files_trash_entries_area_pointer(node),
-	});
-	if (area !== null && (await ctx.db.get("files_nodes", area)) === null) return null;
-
-	return area;
 }
 
 /**

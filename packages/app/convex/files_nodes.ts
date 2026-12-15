@@ -150,7 +150,6 @@ import {
 	access_control_db_authorize_file_write,
 	access_control_db_can_act_on_file_node,
 	access_control_db_filter_readable_file_nodes,
-	access_control_db_resolve_trash_entry_area,
 	access_control_subject_validator,
 	type access_control_Subject,
 } from "./access_control.ts";
@@ -3243,7 +3242,7 @@ export async function files_nodes_db_archive_node(
 	await files_updated_by_db_sync_node(ctx, { nodeId: args.node._id });
 	if (args.trashEntry) {
 		const node = (await ctx.db.get("files_nodes", args.node._id))!;
-		await files_trash_entries_db_insert(ctx, node, await access_control_db_resolve_trash_entry_area(ctx, node));
+		await files_trash_entries_db_insert(ctx, node);
 	} else await files_trash_entries_db_delete(ctx, args.node._id);
 }
 

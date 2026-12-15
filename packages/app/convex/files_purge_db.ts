@@ -5,7 +5,6 @@ import { Workpool } from "@convex-dev/workpool";
 import { components, internal } from "./_generated/api.js";
 import type { Doc, Id } from "./_generated/dataModel.js";
 import type { MutationCtx } from "./_generated/server.js";
-import { access_control_db_resolve_trash_entry_area } from "./access_control.ts";
 import { channels_notifications_db_delete_source } from "../server/channels-notifications.ts";
 import { channels_LIMITS } from "../shared/channels.ts";
 import { files_media_validation_db_advance_version } from "./files_media_validation.ts";
@@ -21,7 +20,6 @@ import {
 	files_move_reservations_db_check_node_write,
 	files_move_reservations_db_note_source,
 } from "../server/files-move-reservations.ts";
-import { files_trash_entries_db_set_area } from "../server/files-trash-entries.ts";
 
 /**
  * How many docs of one family one drain call deletes.
@@ -214,20 +212,6 @@ export async function files_purge_db_drain_node_batch(
 		.take(DRAIN_BATCH_SIZE);
 	for (const consent of pluginConsents) await ctx.db.delete("plugins_file_consents", consent._id);
 	if (pluginConsents.length > 0) return { kind: "more" as const };
-
-	// Items of older deletes can still list in this restricted folder's area, after their live folder
-	// moved out of it. Move their entries to the area the folder lists in, so they still list there.
-	// They keep their pointer at this folder, so they stay closed (`access_control_db_resolve_live_restricted_scope`).
-	if (node.kind === "folder") {
-		const moved = await files_trash_entries_db_set_area(ctx, {
-			organizationId,
-			workspaceId,
-			from: nodeId,
-			to: await access_control_db_resolve_trash_entry_area(ctx, node),
-			limit: DRAIN_BATCH_SIZE,
-		});
-		if (moved > 0) return { kind: "more" as const };
-	}
 
 	// Drafts on the node, of every user. Discard releases their replacement files and Yjs states.
 	// Temporary, capture and retired Yjs states stay with their owners, which expire or clean them

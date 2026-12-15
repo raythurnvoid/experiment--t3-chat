@@ -105,7 +105,6 @@ async function seed_file_consent(
 		rootNodeId,
 		requestedLevel: level,
 		appliedLevel: level,
-		areaEligible: rootNodeId === null,
 		open: true,
 		revision: 1,
 		state: "applied",

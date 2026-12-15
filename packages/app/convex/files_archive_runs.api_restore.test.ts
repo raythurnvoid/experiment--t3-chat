@@ -15,7 +15,7 @@ import {
 import { files_archive_operation_id_new, files_is_ancestor_field } from "../shared/files.ts";
 import { files_sort_text_key } from "../shared/files-sort.ts";
 import { crypto_sha256_hex } from "../server/crypto-utils.ts";
-import { files_trash_entries_area_pointer, files_trash_entries_db_insert } from "../server/files-trash-entries.ts";
+import { files_trash_entries_db_insert } from "../server/files-trash-entries.ts";
 import { test_run_with_flush } from "./setup.test.ts";
 import {
 	fixture,
@@ -1244,7 +1244,7 @@ describe("files/trash/list", () => {
 		await f.t.run(async (ctx) => {
 			for (const nodeId of nodeIds) {
 				const node = (await ctx.db.get("files_nodes", nodeId))!;
-				await files_trash_entries_db_insert(ctx, node, files_trash_entries_area_pointer(node));
+				await files_trash_entries_db_insert(ctx, node);
 			}
 		});
 	}
@@ -1263,7 +1263,7 @@ describe("files/trash/list", () => {
 				parentScopeNodeId: null,
 			});
 			const team = (await ctx.db.get("files_nodes", teamId))!;
-			await files_trash_entries_db_insert(ctx, team, files_trash_entries_area_pointer(team));
+			await files_trash_entries_db_insert(ctx, team);
 			await ctx.db.insert("files_nodes", {
 				...test_mocks.files.base(),
 				organizationId: f.db.organizationId,

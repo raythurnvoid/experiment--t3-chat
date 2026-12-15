@@ -1020,9 +1020,7 @@ describe("paged folder moves and scope jobs", () => {
 			before.nodes.map((node) => ({ ...node, restrictedScopeNodeId: otherId })),
 		);
 		expect(after.metadataDocs).toEqual(before.metadataDocs.map((doc) => ({ ...doc, restrictedScopeNodeId: otherId })));
-		expect(after.entries, "the Trash entries list in the folder's new area").toEqual(
-			before.entries.map((entry) => ({ ...entry, area: otherId })),
-		);
+		expect(after.entries, "the Trash entries stay in the folder's Trash").toEqual(before.entries);
 		expect(after.chunks).toEqual(before.chunks);
 		expect(
 			trashIds.filter((id) => collected.has(id)),
