@@ -5,12 +5,7 @@ import { files_pending_overlay_db_schedule_saved_scope } from "../server/files-p
 import { files_archive_operation_id_new } from "../shared/files.ts";
 import { should_never_happen } from "../shared/shared-utils.ts";
 import type { Doc } from "./_generated/dataModel.js";
-import { internalQuery, type MutationCtx } from "./_generated/server.js";
-import { channels_member_notifications } from "./channels.ts";
-import { channels_db_upgrade_receipt } from "./channels_notifications.ts";
-import { channels_inbox_db_has_unread_replies } from "./channels_inbox.ts";
-import { channels_notifications_db_apply } from "../server/channels-notifications.ts";
-import { crypto_sha256_hex } from "../server/crypto-utils.ts";
+import type { MutationCtx } from "./_generated/server.js";
 import { internalMutation } from "./functions.ts";
 import app_convex_schema from "./schema.ts";
 
@@ -24,125 +19,6 @@ const app_migrations = new Migrations(components.migrations, {
  * Run from packages/app: `vp env exec pnpm exec convex run migrations:run_<migration_name>`.
  */
 export const run = app_migrations.runner();
-
-export const fill_channel_members = app_migrations.define({
-	table: "channels_members",
-	batchSize: 50,
-	migrateOne: async (ctx, member) => {
-		if (member.muted !== undefined && member.deliveryAfterChannelSequence !== undefined && member.notify !== "none")
-			return;
-		const channel = await ctx.db.get("channels", member.channelId);
-		const activity = await ctx.db
-			.query("channels_activity")
-			.withIndex("by_channel", (q) => q.eq("channelId", member.channelId))
-			.unique();
-		// The old code never queued delivery. Keep every job queued since the deploy eligible.
-		const pending = await ctx.db
-			.query("channels_delivery_jobs")
-			.withIndex("by_channel", (q) => q.eq("channelId", member.channelId))
-			.first();
-		return {
-			...channels_member_notifications(member, channel),
-			deliveryAfterChannelSequence:
-				member.deliveryAfterChannelSequence ?? (pending ? 0 : (activity?.lastChannelSequence ?? 0)),
-		};
-	},
-});
-
-export const fill_channel_followers = app_migrations.define({
-	table: "channels_thread_followers",
-	batchSize: 10,
-	migrateOne: async (ctx, follower) => {
-		if (follower.optedOut !== undefined && follower.deliveryAfterReplySequence !== undefined) return;
-		// Old read-only rows and explicit unfollows look the same. Never turn either back on.
-		const fields = {
-			optedOut: follower.optedOut ?? !follower.following,
-			deliveryAfterReplySequence: follower.deliveryAfterReplySequence ?? 0,
-		};
-		await ctx.db.patch("channels_thread_followers", follower._id, fields);
-		// Deleted replies used to count as unread. Recheck against the live replies.
-		if (
-			follower.countedUnread &&
-			!follower.pendingRootMention &&
-			!(await channels_inbox_db_has_unread_replies(ctx, follower.rootMessageId, { ...follower, ...fields }))
-		)
-			await channels_notifications_db_apply(ctx, follower, false);
-	},
-});
-
-export const fill_channel_inbox = app_migrations.define({
-	table: "channels_inbox",
-	batchSize: 50,
-	migrateOne: async (ctx, item) => {
-		if (item.reasons !== undefined && item.postSequence !== undefined) return;
-		await channels_db_upgrade_receipt(ctx, item.messageId, item.workspaceMembershipId);
-	},
-});
-
-export const run_fill_messages = app_migrations.runner([
-	internal.migrations.fill_channel_members,
-	internal.migrations.fill_channel_followers,
-	internal.migrations.fill_channel_inbox,
-]);
-
-// Operator audit. Walk each table to the end and compare the preserved fields before and after.
-export const audit_messages = internalQuery({
-	args: {
-		table: v.union(v.literal("channels_members"), v.literal("channels_thread_followers"), v.literal("channels_inbox")),
-		cursor: v.union(v.string(), v.null()),
-	},
-	handler: async (ctx, { table, cursor }) => {
-		const page = await ctx.db.query(table).paginate({ numItems: 500, cursor });
-		const missing = {
-			muted: 0,
-			deliveryAfterChannelSequence: 0,
-			notifyNone: 0,
-			optedOut: 0,
-			deliveryAfterReplySequence: 0,
-			reasons: 0,
-			postSequence: 0,
-		};
-		const preserved = page.page.map((row) => {
-			if ("notify" in row) {
-				if (row.muted === undefined) missing.muted++;
-				if (row.deliveryAfterChannelSequence === undefined) missing.deliveryAfterChannelSequence++;
-				if (row.notify === "none") missing.notifyNone++;
-				const { muted: _muted, deliveryAfterChannelSequence: _after, notify: _level, ...rest } = row;
-				return rest;
-			}
-			if ("following" in row) {
-				if (row.optedOut === undefined) missing.optedOut++;
-				if (row.deliveryAfterReplySequence === undefined) missing.deliveryAfterReplySequence++;
-				const {
-					optedOut: _off,
-					deliveryAfterReplySequence: _after,
-					countGeneration: _generation,
-					countSummaryId: _summary,
-					countedUnread: _unread,
-					...rest
-				} = row;
-				return rest;
-			}
-			if (row.reasons === undefined) missing.reasons++;
-			if (row.postSequence === undefined) missing.postSequence++;
-			const {
-				reasons: _reasons,
-				postSequence: _post,
-				mainSequence: _main,
-				kind: _kind,
-				retired: _retired,
-				...rest
-			} = row;
-			return rest;
-		});
-		return {
-			checked: page.page.length,
-			missing,
-			hash: await crypto_sha256_hex(JSON.stringify(preserved)),
-			cursor: page.isDone ? null : page.continueCursor,
-		};
-	},
-});
 
 // Release 2 made the metadata catalog owner-only, so nothing reads the `area_*` families any more.
 // Delete their rows and the deltas that still wait for the compactor. Run both after the deploy that
