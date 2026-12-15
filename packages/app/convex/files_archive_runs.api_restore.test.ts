@@ -669,12 +669,14 @@ describe("files/restore", () => {
 		const restoredId = await insert_root_file(f, { name: "a.md", archiveOperationId });
 		const leftId = await insert_root_file(f, { name: "clash.md", archiveOperationId });
 		await insert_root_file(f, { name: "clash.md", archiveOperationId: null });
+		// The job never reaches `z.md`. Job history names it too, not only the first item left.
+		const unreachedId = await insert_root_file(f, { name: "z.md", archiveOperationId });
 		const takenIds: Array<Id<"files_nodes">> = [];
 		for (let counter = 2; counter <= 100; counter++) {
 			takenIds.push(await insert_root_file(f, { name: `clash-${counter}.md`, archiveOperationId: null }));
 		}
 
-		const body = { paths: ["/a.md", "/clash.md"], requestId: "partway" };
+		const body = { paths: ["/a.md", "/clash.md", "/z.md"], requestId: "partway" };
 		const response = await post(f, "/api/v1/files/restore", ownerKey.credential, body);
 		expect(response).toMatchObject({
 			status: 200,
@@ -695,7 +697,7 @@ describe("files/restore", () => {
 		await run_to_end(f, { runId: activity.source.id as Id<"files_archive_runs">, activityId: jobId });
 		expect(
 			await f.t.run(async (ctx) => (await ctx.db.query("files_trash_entries").collect()).map((entry) => entry.nodeId)),
-		).toEqual([leftId]);
+		).toEqual([leftId, unreachedId]);
 		expect(await post(f, "/api/v1/files/jobs/get", ownerKey.credential, { jobId })).toMatchObject({
 			status: 200,
 			body: {
@@ -703,11 +705,12 @@ describe("files/restore", () => {
 				refused: [
 					{ path: "/a.md", message: expect.stringMatching(/^Stopped partway: /u) },
 					{ path: "/clash.md", message: expect.stringMatching(/^Stopped partway: /u) },
-					{
-						path: "/clash.md",
+					{ path: "/z.md", message: expect.stringMatching(/^Stopped partway: /u) },
+					...["/clash.md", "/z.md"].map((path) => ({
+						path,
 						message:
 							"This item is still in the Trash. Restore it to bring it back with the items inside it that were moved to Trash with it.",
-					},
+					})),
 				],
 			},
 		});
