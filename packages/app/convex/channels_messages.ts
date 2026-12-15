@@ -288,7 +288,7 @@ async function follow(
 		.unique();
 	if (existing) {
 		// Only the notification menu can override an explicit opt-out. Posting still advances the read.
-		const optedOut = existing.optedOut && !args.explicit;
+		const optedOut = (existing.optedOut ?? !existing.following) && !args.explicit;
 		await ctx.db.patch("channels_thread_followers", existing._id, {
 			optedOut,
 			following: !optedOut,
@@ -351,7 +351,7 @@ async function notify(
 		: (thread?.anchor?.confirmedAt ?? message._creationTime);
 	const recipients = new Map<
 		Id<"organizations_workspaces_users">,
-		{ userId: Id<"users">; reasons: Doc<"channels_inbox">["reasons"] }
+		{ userId: Id<"users">; reasons: Doc<"channels_inbox">["kind"][] }
 	>();
 	for (const [index, userId] of message.mentionUserIds.entries())
 		recipients.set(message.mentionWorkspaceMembershipIds[index]!, { userId, reasons: ["mention"] });

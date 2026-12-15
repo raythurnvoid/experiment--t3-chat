@@ -94,6 +94,37 @@ export async function channels_messages_db_reconcile_inbox(ctx: MutationCtx, ite
 }
 
 type ReceiptKind = Doc<"channels_inbox">["kind"];
+const priority: ReceiptKind[] = ["mention", "reply", "direct", "threadReply", "post"];
+
+// Old sends could write one mention and one reply for the same person.
+export async function channels_db_upgrade_receipt(
+	ctx: MutationCtx,
+	messageId: Id<"channels_messages">,
+	workspaceMembershipId: Id<"organizations_workspaces_users">,
+) {
+	const [first, second] = await ctx.db
+		.query("channels_inbox")
+		.withIndex("by_message_membership", (q) =>
+			q.eq("messageId", messageId).eq("workspaceMembershipId", workspaceMembershipId),
+		)
+		.take(2);
+	if (!first || (!second && first.reasons !== undefined && first.postSequence !== undefined)) return first;
+	const rows = second ? [first, second] : [first];
+	const keep = first.retired && second ? second : first;
+	const reasons = priority.filter((reason) =>
+		rows.some((row) => !row.retired && (row.reasons ?? [row.kind]).includes(reason)),
+	);
+	const fields = {
+		reasons,
+		kind: reasons[0] ?? keep.kind,
+		retired: !reasons.length,
+		mainSequence: keep.threadSequence === 0 ? null : keep.mainSequence,
+		postSequence: keep.postSequence ?? null,
+	};
+	await ctx.db.patch("channels_inbox", keep._id, fields);
+	if (second) await channels_notifications_db_delete_source(ctx, keep === first ? second : first);
+	return { ...keep, ...fields };
+}
 
 export async function channels_notifications_db_receipt(
 	ctx: MutationCtx,
@@ -108,19 +139,12 @@ export async function channels_notifications_db_receipt(
 	},
 ) {
 	const { message, channel, workspaceMembershipId, userId } = args;
-	// by_message_membership merges broadcasts and retries into one Activity item.
-	const existing = await ctx.db
-		.query("channels_inbox")
-		.withIndex("by_message_membership", (q) =>
-			q.eq("messageId", message._id).eq("workspaceMembershipId", workspaceMembershipId),
-		)
-		.unique();
+	const existing = await channels_db_upgrade_receipt(ctx, message._id, workspaceMembershipId);
 	if (args.removeMention && existing?.kind !== "mention") return;
-	const priority: ReceiptKind[] = ["mention", "reply", "direct", "threadReply", "post"];
 	const reasons = priority.filter(
 		(reason) =>
 			!(args.removeMention && reason === "mention") &&
-			(args.reasons.includes(reason) || (!existing?.retired && existing?.reasons.includes(reason))),
+			(args.reasons.includes(reason) || (!existing?.retired && existing?.reasons?.includes(reason))),
 	);
 	const kind = reasons[0];
 	if (!kind) {
@@ -221,6 +245,21 @@ export const drain_delivery_job = internalMutation({
 		if (!channel || !message || (job.phase !== "retire" && message.deletedAt !== null)) {
 			await ctx.db.delete("channels_delivery_jobs", job._id);
 			return null;
+		}
+		// Old members have no muted key. Move them into the delivery index before starting a page.
+		if (job.phase === "members" && job.cursor === null) {
+			const old = await ctx.db
+				.query("channels_members")
+				.withIndex("by_channel_notify_muted_after", (q) =>
+					q.eq("channelId", job.channelId).eq("notify", "all").eq("muted", undefined),
+				)
+				.take(BATCH_SIZE);
+			for (const member of old)
+				await ctx.db.patch("channels_members", member._id, { muted: false, deliveryAfterChannelSequence: 0 });
+			if (old.length === BATCH_SIZE) {
+				await channels_notifications_db_enqueue_delivery(ctx, message, job.phase, job.publishedAt);
+				return null;
+			}
 		}
 		const options = { cursor: job.cursor, numItems: args._test_batchSize ?? BATCH_SIZE };
 		let page: { isDone: boolean; continueCursor: string };

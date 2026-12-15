@@ -26,6 +26,14 @@ import {
 // Make Convex reuse the loaded module between calls. No mutable module state is allowed here.
 export const experimental_reuseContext = true;
 
+export function channels_member_notifications(member: Doc<"channels_members">, channel: Doc<"channels"> | null) {
+	const pair = channel?.kind === "direct" && channel.participantUserIds.length === 2;
+	return {
+		notify: pair || member.notify === "all" ? ("all" as const) : ("mentions" as const),
+		muted: member.muted ?? member.notify === "none",
+	};
+}
+
 /**
  * All channel doors use this check, including file comments and agent reads.
  * A member's access belongs to one workspace membership, so a re-invite starts fresh.
@@ -710,8 +718,7 @@ export const get_channel_state = query({
 						_id: access._yay.member._id,
 						userId: access._yay.member.userId,
 						level: access._yay.member.level,
-						notify: access._yay.member.notify,
-						muted: access._yay.member.muted,
+						...channels_member_notifications(access._yay.member, channel),
 						starred: access._yay.member.starred,
 						hidden: access._yay.member.hidden,
 						visibilityRevision: access._yay.member.visibilityRevision,
@@ -776,8 +783,7 @@ export const list_my_channels = query({
 		const { membership } = context._yay;
 		// by_m_muted_hidden_archived_activity includes muted stars exactly once.
 		// by_m_star_hidden_archived_muted_starredAt orders stars by star time.
-		// by_m_star_hidden_archived_muted_section_name sorts named channels.
-		// by_m_star_hidden_archived_muted_section_activity orders files and DMs by activity.
+		// Put section before muted so the range includes both missing and false during the fill.
 		const members =
 			args.section === "muted"
 				? ctx.db
@@ -799,31 +805,31 @@ export const list_my_channels = query({
 									.eq("starred", true)
 									.eq("hidden", false)
 									.eq("sidebarArchived", false)
-									.eq("muted", false),
+									.lt("muted", true),
 							)
 							.order("desc")
 					: args.section === "channels"
 						? ctx.db
 								.query("channels_members")
-								.withIndex("by_m_star_hidden_archived_muted_section_name", (q) =>
+								.withIndex("by_m_star_hidden_archived_section_muted_name", (q) =>
 									q
 										.eq("workspaceMembershipId", membership._id)
 										.eq("starred", false)
 										.eq("hidden", false)
 										.eq("sidebarArchived", false)
-										.eq("muted", false)
-										.eq("section", "channels"),
+										.eq("section", "channels")
+										.lt("muted", true),
 								)
 						: ctx.db
 								.query("channels_members")
-								.withIndex("by_m_star_hidden_archived_muted_section_activity", (q) =>
+								.withIndex("by_m_star_hidden_archived_section_muted_activity", (q) =>
 									q
 										.eq("workspaceMembershipId", membership._id)
 										.eq("starred", false)
 										.eq("hidden", false)
 										.eq("sidebarArchived", false)
-										.eq("muted", false)
-										.eq("section", args.section === "direct" ? "direct" : "files"),
+										.eq("section", args.section === "direct" ? "direct" : "files")
+										.lt("muted", true),
 								)
 								.order("desc");
 		const page = await members.paginate({
@@ -1315,11 +1321,12 @@ async function set_notifications(
 		access: { member },
 	} = context._yay;
 	if (!member) return Result({ _nay: { message: "Join the channel first" } });
-	const notify = "notify" in args ? args.notify : member.notify;
-	const muted = "muted" in args ? args.muted : member.muted;
+	const current = channels_member_notifications(member, channel);
+	const notify = "notify" in args ? args.notify : current.notify;
+	const muted = "muted" in args ? args.muted : current.muted;
 	if (channel.kind === "direct" && channel.participantUserIds.length === 2 && notify !== "all")
 		return Result({ _nay: { message: "Direct messages always notify you" } });
-	if (member.notify === notify && member.muted === muted) return Result({ _yay: null });
+	if (current.notify === notify && current.muted === muted) return Result({ _yay: null });
 	// by_channel pins delivery to the current head so queued posts cannot replay a muted interval.
 	const activity = await ctx.db
 		.query("channels_activity")

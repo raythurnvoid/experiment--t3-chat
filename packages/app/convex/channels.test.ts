@@ -1025,6 +1025,27 @@ describe("send_message", () => {
 		).toBeNull();
 	});
 
+	test("a comment on a file in Trash is refused", async () => {
+		const f = await fixture();
+		const fileNodeId = await test_run_with_flush(f.t, (ctx) =>
+			ctx.db.insert("files_nodes", {
+				...test_mocks.files.base(),
+				kind: "file",
+				organizationId: f.organizationId,
+				workspaceId: f.workspaceId,
+				createdBy: f.owner.userId,
+				updatedBy: f.owner.userId,
+			}),
+		);
+		const target = { kind: "file_comment" as const, fileNodeId, anchorExcerpt: null };
+		const root = await send(f, f.member, target);
+		if (root._nay) throw new Error(root._nay.message);
+		await f.t.run((ctx) => ctx.db.patch("files_nodes", fileNodeId, { archiveOperationId: fileNodeId }));
+		const comment = await send(f, f.member, target);
+		const reply = await send(f, f.other, { kind: "thread", rootMessageId: root._yay.rootMessageId });
+		expect([!!comment._nay, !!reply._nay], "Trash must refuse both comments and replies").toEqual([true, true]);
+	});
+
 	test("a file comment follows only its thread", async () => {
 		const f = await fixture();
 		const fileNodeId = await test_run_with_flush(f.t, (ctx) =>

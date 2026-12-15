@@ -139,7 +139,7 @@ export async function channels_inbox_db_has_unread_replies(
 ) {
 	const cursor = Math.max(
 		follower?.readReplySequence ?? 0,
-		follower?.following ? follower.deliveryAfterReplySequence : 0,
+		follower?.following ? (follower.deliveryAfterReplySequence ?? 0) : 0,
 	);
 	// by_threadRoot_listed_threadSequence skips deleted replies without walking gaps.
 	return !!(await ctx.db
@@ -157,7 +157,7 @@ export async function inbox_unread(ctx: QueryCtx, item: Doc<"channels_inbox">) {
 			q.eq("workspaceMembershipId", item.workspaceMembershipId).eq("channelId", item.channelId),
 		)
 		.unique();
-	if (item.postSequence !== null) return item.postSequence > (read?.readSequence ?? 0);
+	if (item.postSequence != null) return item.postSequence > (read?.readSequence ?? 0);
 	const thread = item.threadRootId ? await get_thread(ctx, item.threadRootId) : null;
 	const follower = thread
 		? await ctx.db

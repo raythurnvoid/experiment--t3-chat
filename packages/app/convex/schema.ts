@@ -9697,9 +9697,9 @@ const app_convex_schema = defineSchema({
 		channelKind: v.union(v.literal("public"), v.literal("private"), v.literal("direct"), v.literal("file")),
 		level: v.union(v.literal("member"), v.literal("manager")),
 		addedBy: v.union(v.id("users"), v.null()),
-		notify: v.union(v.literal("all"), v.literal("mentions")),
-		muted: v.boolean(),
-		deliveryAfterChannelSequence: v.number(),
+		notify: v.union(v.literal("all"), v.literal("mentions"), v.literal("none")),
+		muted: v.optional(v.boolean()),
+		deliveryAfterChannelSequence: v.optional(v.number()),
 		starred: v.boolean(),
 		section: v.union(v.literal("channels"), v.literal("direct"), v.literal("files")),
 		hidden: v.boolean(),
@@ -9735,22 +9735,22 @@ const app_convex_schema = defineSchema({
 			"muted",
 			"starredAt",
 		])
-		.index("by_m_star_hidden_archived_muted_section_name", [
+		.index("by_m_star_hidden_archived_section_muted_name", [
 			"workspaceMembershipId",
 			"starred",
 			"hidden",
 			"sidebarArchived",
-			"muted",
 			"section",
+			"muted",
 			"sidebarName",
 		])
-		.index("by_m_star_hidden_archived_muted_section_activity", [
+		.index("by_m_star_hidden_archived_section_muted_activity", [
 			"workspaceMembershipId",
 			"starred",
 			"hidden",
 			"sidebarArchived",
-			"muted",
 			"section",
+			"muted",
 			"sidebarActivityAt",
 		])
 		.index("by_m_kind_archived_name", ["workspaceMembershipId", "channelKind", "sidebarArchived", "sidebarName"])
@@ -9870,8 +9870,8 @@ const app_convex_schema = defineSchema({
 		userId: v.id("users"),
 		readReplySequence: v.number(),
 		following: v.boolean(),
-		optedOut: v.boolean(),
-		deliveryAfterReplySequence: v.number(),
+		optedOut: v.optional(v.boolean()),
+		deliveryAfterReplySequence: v.optional(v.number()),
 		/** Clear this only when the post is opened or its root mention is removed. */
 		pendingRootMention: v.boolean(),
 		threadLastActivityAt: v.number(),
@@ -9930,8 +9930,8 @@ const app_convex_schema = defineSchema({
 		channelId: v.id("channels"),
 		messageId: v.id("channels_messages"),
 		kind: channels_inbox_kind_validator,
-		reasons: v.array(channels_inbox_kind_validator),
-		postSequence: v.union(v.number(), v.null()),
+		reasons: v.optional(v.array(channels_inbox_kind_validator)),
+		postSequence: v.optional(v.union(v.number(), v.null())),
 		mainSequence: v.union(v.number(), v.null()),
 		threadRootId: v.union(v.id("channels_messages"), v.null()),
 		threadSequence: v.union(v.number(), v.null()),
