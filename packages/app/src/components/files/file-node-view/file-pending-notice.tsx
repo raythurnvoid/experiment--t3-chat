@@ -1,8 +1,11 @@
 import "./file-pending-notice.css";
 
-import { memo } from "react";
-import { MyLink } from "@/components/my-link.tsx";
-import { app_convex_api } from "@/lib/app-convex-client.ts";
+import { memo, useState } from "react";
+import { useConvex } from "convex/react";
+import { toast } from "sonner";
+import { MyButton } from "@/components/my-button.tsx";
+import { AppActivitiesProvider } from "@/lib/app-activities-context.tsx";
+import { app_convex_api, type app_convex_Id } from "@/lib/app-convex-client.ts";
 import { AppTenantProvider } from "@/lib/app-tenant-context.tsx";
 import { format_datetime } from "@/lib/date.ts";
 import type { FunctionReturnType } from "convex/server";
@@ -10,6 +13,49 @@ import type { FunctionReturnType } from "convex/server";
 type FilePendingNotice_PendingView = NonNullable<
 	FunctionReturnType<typeof app_convex_api.files_pending_target.get_file_pending_target>
 >;
+
+type FileRestoreFolder_ClassNames = "FileRestoreFolder";
+type FileRestoreFolder_Props = { folderId: app_convex_Id<"files_nodes"> };
+
+export const FileRestoreFolder = memo(function FileRestoreFolder(props: FileRestoreFolder_Props) {
+	const { folderId } = props;
+	const { membershipId } = AppTenantProvider.useContext();
+	const { openArchiveRun } = AppActivitiesProvider.useContext();
+	const convex = useConvex();
+	const [busy, setBusy] = useState(false);
+
+	const handleRestore = () => {
+		setBusy(true);
+		convex
+			.mutation(app_convex_api.files_nodes.unarchive_nodes, { membershipId, nodeIds: [folderId] })
+			.then((result) => {
+				if (result._nay) {
+					toast.error(result._nay.message);
+					return;
+				}
+				if (result._yay) {
+					const { runId } = result._yay;
+					toast.info("Restoring in the background. See Activity.", {
+						action: { label: "View", onClick: () => openArchiveRun(runId) },
+					});
+				}
+			})
+			.catch((error) => {
+				console.error("[FileRestoreFolder.handleRestore] Failed to restore folder", { error, folderId });
+				toast.error("Failed to restore. Try again.");
+			})
+			.finally(() => setBusy(false));
+	};
+
+	return (
+		<div className={"FileRestoreFolder" satisfies FileRestoreFolder_ClassNames}>
+			<p role="status">This folder is in Trash. Restore it first.</p>
+			<MyButton variant="outline" disabled={busy} onClick={handleRestore}>
+				Restore folder
+			</MyButton>
+		</div>
+	);
+});
 
 type FilePendingNotice_ClassNames = "FilePendingNotice";
 
@@ -54,17 +100,8 @@ export const FilePendingNotice = memo(function FilePendingNotice(props: FilePend
 			)}
 			{recovery && (
 				<>
-					<p>
-						This draft's folder is in Trash. You can copy or download your draft. Restore the folder before saving here.
-					</p>
-					<p>Unsaved draft expires {format_datetime(recovery.expiresAt)}.</p>
-					<MyLink
-						to="/w/$organizationName/$workspaceName/files"
-						params={{ organizationName, workspaceName }}
-						search={{ nodeId: recovery.savedParentId }}
-					>
-						Open folder in Trash
-					</MyLink>
+					<FileRestoreFolder folderId={recovery.savedParentId} />
+					<p>You can copy or download your draft. Unsaved draft expires {format_datetime(recovery.expiresAt)}.</p>
 				</>
 			)}
 		</div>

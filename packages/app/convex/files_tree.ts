@@ -36,6 +36,7 @@ import app_convex_schema, {
 	files_index_directory_view_validator,
 	files_index_stream_validator,
 } from "./schema.ts";
+import { files_trash_entries_db_range } from "../server/files-trash-entries.ts";
 import { files_saved_placement_db_get_node } from "../server/files-saved-placement.ts";
 import { files_saved_stream_db_create, files_saved_stream_db_create_directory } from "../server/files-saved-stream.ts";
 import {
@@ -355,7 +356,7 @@ export const get_folder_readme = query({
 		// Use the same folder gate as `list_tree_children`: a folder the caller cannot open has no README.
 		if (
 			args.folderId !== files_ROOT_ID &&
-			!(await files_tree_db_get_readable_node(ctx, { reader, nodeId: args.folderId }))
+			(await files_tree_db_get_readable_node(ctx, { reader, nodeId: args.folderId }))?.archiveOperationId !== null
 		) {
 			return null;
 		}
@@ -450,7 +451,7 @@ export const has_drafts_in_folder = query({
 		// Use the same folder gate as `list_tree_children`: a folder the caller cannot open shows no hint.
 		if (
 			args.folderId !== files_ROOT_ID &&
-			!(await files_tree_db_get_readable_node(ctx, { reader, nodeId: args.folderId }))
+			(await files_tree_db_get_readable_node(ctx, { reader, nodeId: args.folderId }))?.archiveOperationId !== null
 		) {
 			return false;
 		}
@@ -699,7 +700,7 @@ async function db_page_children_by_field(
  * "Everyone in this workspace can view". A role they do not have has no key, and a member without
  * workspace read (a guest) has no workspace key, like the permission check.
  */
-export async function files_tree_db_get_share_principal_keys(
+async function files_tree_db_get_share_principal_keys(
 	ctx: QueryCtx,
 	reader: {
 		userAuth: { id: Id<"users"> };
@@ -725,8 +726,7 @@ export async function files_tree_db_get_share_principal_keys(
 
 /**
  * The tree rows of one page of share rows. A share row is a copy, so each row keeps a full access
- * check: its node must be a restricted root of the reader's workspace (or an extended root, with
- * `extendedRoots`) and readable by the reader.
+ * check. Its node must be a readable restricted or extended root in the reader's workspace.
  * Its copied fields must match the node, so the node is still where the index range read it: under
  * the read's folder and live. Rows that fail are dropped, so a page can be short.
  */
@@ -740,8 +740,6 @@ async function db_get_share_tree_rows(
 			checker: files_tree_db_FileChecker;
 		};
 		shareRows: Doc<"files_share_rows">[];
-		/** Also keep rows of items with added people. The folder streams list only restricted children. */
-		extendedRoots: boolean;
 	},
 ) {
 	const { userAuth, membership } = args.reader;
@@ -770,7 +768,7 @@ async function db_get_share_tree_rows(
 		return (
 			node.organizationId === membership.organizationId &&
 			node.workspaceId === membership.workspaceId &&
-			(node.restrictedScopeNodeId === node._id || (args.extendedRoots && node.extendedScopeNodeId === node._id))
+			(node.restrictedScopeNodeId === node._id || node.extendedScopeNodeId === node._id)
 		);
 	});
 	const kept: typeof pairs = [];
@@ -852,7 +850,7 @@ export const list_tree_children = query({
 			}
 		} else {
 			folder = await files_tree_db_get_readable_node(ctx, { reader, nodeId: args.parentId });
-			if (!folder) {
+			if (!folder || folder.kind !== "folder" || folder.archiveOperationId !== null) {
 				return refuse();
 			}
 		}
@@ -1013,7 +1011,7 @@ export const list_tree_children_sorted = query({
 			}
 		} else {
 			folder = await files_tree_db_get_readable_node(ctx, { reader, nodeId: args.parentId });
-			if (!folder) {
+			if (!folder || folder.kind !== "folder" || folder.archiveOperationId !== null) {
 				return refuse();
 			}
 		}
@@ -1610,7 +1608,7 @@ export const get_tree_ancestors = query({
 			return null;
 		}
 
-		// Archived nodes are allowed. The caller decides how to show them.
+		// Keep the id for Restore. A deleted folder has no child list.
 		const fileNode = await files_tree_db_get_readable_node(ctx, { reader, nodeId });
 		if (!fileNode) {
 			return null;
@@ -1620,7 +1618,7 @@ export const get_tree_ancestors = query({
 		let parentId = fileNode.parentId;
 		while (parentId !== files_ROOT_ID && ancestors.length < TREE_ANCESTORS_MAX_DEPTH) {
 			const parent = await files_tree_db_get_readable_node(ctx, { reader, nodeId: parentId });
-			if (!parent) {
+			if (!parent || parent.archiveOperationId !== null) {
 				break;
 			}
 
@@ -1693,179 +1691,164 @@ export const list_tree_shared_roots = query({
 			return files_tree_db_page_split_required(result);
 		}
 
-		const rows = await db_get_share_tree_rows(ctx, { reader, shareRows: result.page, extendedRoots: true });
+		const rows = await db_get_share_tree_rows(ctx, { reader, shareRows: result.page });
 		return { ...result, page: rows.map((row) => ({ ...row.treeRow, locked: false as const })) };
 	},
 });
 
-/**
- * The area picker of the Trash view: every active restricted folder the caller can open, by
- * `treePath`. The open part of the workspace is the picker's first choice and has no row.
- *
- * One page of one principal, like `list_tree_shared_roots`. Members read their share rows. The
- * owner can open every folder, so the owner reads all restricted folders on principal 0 and gets
- * empty pages for 1 to 3. The client merges the streams by `treePath` and drops a node it already
- * has. Saved rows only. A guest has no Trash view and gets nothing.
- */
-export const list_archive_areas = query({
-	args: {
-		membershipId: v.id("organizations_workspaces_users"),
-		savedStream: files_saved_stream_validator,
-		/**
-		 * 0 reads the member's own shares, 1 and 2 the shares of their roles, and 3 the folders everyone
-		 * in the workspace can view.
-		 */
-		principalIndex: v.union(v.literal(0), v.literal(1), v.literal(2), v.literal(3)),
-		paginationOpts: paginationOptsValidator,
-	},
-	returns: paginationResultValidator(v.object(tree_open_row_fields)),
-	handler: async (ctx, args) => {
-		const refused = { page: [], isDone: true, continueCursor: "" };
+const trash_row_fields = {
+	_id: v.id("files_nodes"),
+	name: v.string(),
+	kind: files_tree_locked_row_fields.kind,
+	contentType: files_tree_locked_row_fields.contentType,
+	contentByteSize: files_tree_locked_row_fields.contentByteSize,
+	updatedAt: v.number(),
+	archiveOperationId: v.string(),
+};
 
-		const reader = await files_nodes_db_get_tree_reader(ctx, { membershipId: args.membershipId });
-		if (!reader || !reader.hasWorkspaceRead) {
-			return refused;
-		}
-		const saved = await files_saved_stream_db_create(ctx.db, reader.membership, args.savedStream);
-
-		if (reader.isOwner) {
-			if (args.principalIndex !== 0) {
-				return refused;
-			}
-
-			const guard = await db_shrink_split_guard(
-				ctx,
-				saved.tag ? TREE_COHORT_RESTRICTED_OWNER_SPLIT_GUARD : TREE_RESTRICTED_SPLIT_GUARD,
-			);
-			const result = await saved.queries
-				.by_archive_restricted_kind_tree((q) =>
-					q.eq("archiveOperationId", null).eq("isRestrictedScopeRoot", true).eq("kind", "folder"),
-				)
-				.paginate({ ...args.paginationOpts, numItems: Math.min(args.paginationOpts.numItems, guard) });
-			if (files_tree_db_page_needs_split(result, guard)) {
-				return files_tree_db_page_split_required(result);
-			}
-
-			const rows = await files_tree_db_get_rows(ctx, {
-				userAuth: reader.userAuth,
-				membership: reader.membership,
-				checker: reader.checker,
-				fileNodes: await saved.read_nodes(result.page),
-			});
-			return { ...result, page: rows.map((row) => ({ ...row, locked: false as const })) };
-		}
-
-		// The server builds the key from the caller only, never from the client.
-		const principalKey = (await files_tree_db_get_share_principal_keys(ctx, reader))[args.principalIndex];
-		if (!principalKey) {
-			return refused;
-		}
-		const { tag } = saved;
-		const guard = await db_shrink_split_guard(ctx, TREE_SHARE_PAGE_MAX_ITEMS);
-
-		const result = await ctx.db
-			.query("files_share_rows")
-			.withIndex("by_org_ws_principal_restricted_kind_archive_treePath", (q) =>
-				q
-					.eq("organizationId", reader.membership.organizationId)
-					.eq("workspaceId", reader.membership.workspaceId)
-					.eq("principalKey", principalKey)
-					.eq("moveView.cohortId", tag?.cohortId)
-					.eq("moveView.view", tag?.view)
-					.eq("isRestrictedScopeRoot", true)
-					.eq("kind", "folder")
-					.eq("archiveOperationId", null),
-			)
-			.paginate({ ...args.paginationOpts, numItems: Math.min(args.paginationOpts.numItems, guard) });
-
-		// Each share row reads its node and checks its access (`TREE_SHARE_PAGE_MAX_ITEMS`).
-		if (files_tree_db_page_needs_split(result, guard)) {
-			return files_tree_db_page_split_required(result);
-		}
-
-		const rows = await db_get_share_tree_rows(ctx, { reader, shareRows: result.page, extendedRoots: false });
-		return { ...result, page: rows.map((row) => ({ ...row.treeRow, locked: false as const })) };
-	},
-});
+const trash_open_row_fields = {
+	...trash_row_fields,
+	locked: v.literal(false),
+	parentId: tree_open_row_fields.parentId,
+	updatedBy: v.id("users"),
+	canWrite: v.boolean(),
+	writeBlockedReason: tree_open_row_fields.writeBlockedReason,
+	restrictedScopeNodeId: tree_open_row_fields.restrictedScopeNodeId,
+};
 
 /**
- * The Trash view: the Trash entries of one area, newest delete first, then by the path each item had
- * when it moved to Trash. An entry is an item in Trash on its own. Items inside it from the same
- * delete do not show separately.
- *
- * `area` is the open part of the workspace (null) or one restricted folder the caller can open. A
- * restricted folder lists in the area of its parent, locked when the caller cannot open it.
- *
- * One index range, so reads grow with the rows returned at any Trash size. Each row reads its node in
- * the caller's current saved view.
+ * Use the saved parent id. Another folder can now have the path the item had at delete time.
  */
 export const list_trash_entries = query({
 	args: {
 		membershipId: v.id("organizations_workspaces_users"),
-		area: v.union(v.null(), v.id("files_nodes")),
+		folderId: v.union(v.null(), v.id("files_nodes")),
 		paginationOpts: paginationOptsValidator,
 	},
-	returns: paginationResultValidator(v.union(v.object(tree_open_row_fields), v.object(files_tree_locked_row_fields))),
+	returns: v.object({
+		...paginationResultValidator(
+			v.union(v.object(trash_open_row_fields), v.object({ ...trash_row_fields, locked: v.literal(true) })),
+		).fields,
+		status: v.union(v.literal("ok"), v.literal("folder_in_trash"), v.literal("not_found")),
+		folder: v.union(
+			v.null(),
+			v.object({ name: v.string(), path: v.string(), up: v.union(v.null(), tree_open_row_fields.parentId) }),
+		),
+		isOwner: v.boolean(),
+	}),
 	handler: async (ctx, args) => {
-		const refused = { page: [], isDone: true, continueCursor: "" };
+		const reader = await files_nodes_db_get_tree_reader(ctx, args);
+		const refuse = (status: "not_found" | "folder_in_trash") => {
+			// A refused page loses its end. Restart from the first page, like list_tree_children.
+			if (args.paginationOpts.cursor !== null)
+				throw convex_invalid_cursor_error("The listed folder changed.", "listed_folder_refused");
+			return { status, folder: null, isOwner: false, page: [], isDone: true, continueCursor: "" };
+		};
+		if (!reader?.hasWorkspaceRead) return refuse("not_found");
 
-		const reader = await files_nodes_db_get_tree_reader(ctx, { membershipId: args.membershipId });
-		// A guest has no Trash view.
-		if (!reader || !reader.hasWorkspaceRead) {
-			return refused;
-		}
-		if (args.area !== null) {
-			const areaNode = await files_tree_db_get_readable_node(ctx, { reader, nodeId: args.area });
-			if (areaNode?.restrictedScopeNodeId !== args.area) {
-				return refused;
-			}
+		const folder = args.folderId ? await files_tree_db_get_readable_node(ctx, { reader, nodeId: args.folderId }) : null;
+		if (args.folderId && folder?.kind !== "folder") return refuse("not_found");
+		if (folder?.archiveOperationId) return refuse("folder_in_trash");
+
+		let up = folder?.parentId ?? null;
+		if (up && up !== files_ROOT_ID) {
+			const parent = await files_tree_db_get_readable_node(ctx, { reader, nodeId: up });
+			if (parent?.archiveOperationId !== null) up = null;
 		}
 
-		return await files_tree_db_list_trash_entries(ctx, {
+		const result = await files_tree_db_list_trash_entries(ctx, { reader, folder, paginationOpts: args.paginationOpts });
+		return {
+			...result,
+			status: "ok" as const,
+			folder: folder && { name: folder.name, path: folder.path, up },
+			isOwner: reader.isOwner,
+			page: result.page.map(trash_row),
+		};
+	},
+});
+
+function trash_row(row: Awaited<ReturnType<typeof files_tree_db_get_list_rows>>[number]) {
+	const fields = {
+		_id: row._id,
+		name: row.name,
+		kind: row.kind,
+		contentType: row.contentType,
+		contentByteSize: row.contentByteSize,
+		updatedAt: row.updatedAt,
+		archiveOperationId: row.archiveOperationId!,
+	};
+	if (row.locked) return { ...fields, locked: true as const };
+	return {
+		...fields,
+		locked: false as const,
+		parentId: row.parentId,
+		updatedBy: row.updatedBy,
+		canWrite: row.canWrite,
+		writeBlockedReason: row.writeBlockedReason,
+		restrictedScopeNodeId: row.restrictedScopeNodeId,
+	};
+}
+
+export const list_all_trash_entries = query({
+	args: {
+		membershipId: v.id("organizations_workspaces_users"),
+		paginationOpts: paginationOptsValidator,
+	},
+	returns: paginationResultValidator(v.object({ ...trash_open_row_fields, archivedPath: v.string() })),
+	handler: async (ctx, args) => {
+		const reader = await files_nodes_db_get_tree_reader(ctx, args);
+		if (!reader?.hasWorkspaceRead || !reader.isOwner) return { page: [], isDone: true, continueCursor: "" };
+
+		const result = await files_tree_db_list_trash_entries(ctx, {
 			reader,
-			area: args.area,
+			folder: "all",
 			paginationOpts: args.paginationOpts,
 		});
+		return {
+			...result,
+			page: result.page.map((row) => {
+				const fields = trash_row(row);
+				if (fields.locked) throw should_never_happen("The owner cannot open a Trash item", { nodeId: row._id });
+				return { ...fields, archivedPath: row.path };
+			}),
+		};
 	},
 });
 
 /**
- * One page of `list_trash_entries` for a reader with workspace read and an area it may open. The agent's
- * `trash ls` reads the same page (`files_trash_agent.ts`).
+ * The app and agent check workspace read and the folder or owner before calling this.
  */
 export async function files_tree_db_list_trash_entries(
 	ctx: QueryCtx,
-	args: { reader: files_tree_db_Reader; area: Id<"files_nodes"> | null; paginationOpts: PaginationOptions },
+	args: { reader: files_tree_db_Reader; folder: Doc<"files_nodes"> | null | "all"; paginationOpts: PaginationOptions },
 ) {
-	const { reader } = args;
+	const { reader, folder } = args;
 	const { userAuth, membership } = reader;
-
 	const guard = await db_shrink_split_guard(ctx, TRASH_ENTRIES_SPLIT_GUARD);
-	const result = await ctx.db
-		.query("files_trash_entries")
-		.withIndex("by_org_ws_area_order_path", (q) =>
-			q.eq("organizationId", membership.organizationId).eq("workspaceId", membership.workspaceId).eq("area", args.area),
-		)
-		.paginate({
-			...args.paginationOpts,
-			numItems: Math.min(args.paginationOpts.numItems, TRASH_ENTRIES_PAGE_MAX_ITEMS, guard),
-		});
-	if (files_tree_db_page_needs_split(result, guard)) {
-		return files_tree_db_page_split_required(result);
-	}
+	const range = files_trash_entries_db_range(
+		ctx,
+		membership,
+		folder === "all" ? "all" : (folder?._id ?? files_ROOT_ID),
+	);
+	const result = await range.paginate({
+		...args.paginationOpts,
+		numItems: Math.min(args.paginationOpts.numItems, TRASH_ENTRIES_PAGE_MAX_ITEMS, guard),
+	});
+	if (files_tree_db_page_needs_split(result, guard)) return files_tree_db_page_split_required(result);
 
-	// Entries follow the stored nodes. While a Move runs, the current view can already show a moved
-	// node out of Trash. Its Move cleanup fixes the entry. Until then, leave the row out. Only nodes of
-	// the running Move can differ, so this drops few rows.
-	//
-	// Do not compare the node's area with `args.area`. After an unrestrict, the entry lists in the new
-	// area while the node can still have its old pointer. The list rows check each node's access.
-	const nodes = await Promise.all(result.page.map((entry) => files_saved_placement_db_get_node(ctx.db, entry.nodeId)));
+	// Only the running Move can show a node out of Trash before cleanup removes its entry.
+	const nodes = await Promise.all(
+		result.page.map(async (entry) => {
+			const stored = await ctx.db.get("files_nodes", entry.nodeId);
+			const node = stored?.moveCohortId ? await files_saved_placement_db_get_node(ctx.db, entry.nodeId) : stored;
+			return node && folder === "all" ? { ...node, path: entry.archivedPath } : node;
+		}),
+	);
 	const rows = await files_tree_db_get_list_rows(ctx, {
 		userAuth,
 		membership,
 		checker: reader.checker,
-		folder: { restrictedScopeNodeId: args.area, extendedScopeNodeId: null },
+		folder: folder === "all" ? null : folder,
 		fileNodes: nodes.filter((node): node is Doc<"files_nodes"> => node !== null && node.archiveOperationId !== null),
 	});
 	return { ...result, page: rows };

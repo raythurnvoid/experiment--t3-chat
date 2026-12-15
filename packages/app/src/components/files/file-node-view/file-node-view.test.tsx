@@ -1026,7 +1026,7 @@ describe("FileEditorSidebarPending review focus", () => {
 				<FileEditorSidebarPending />
 			</AppActivitiesProvider>,
 		);
-		expect(screen.getByText(/This draft's folder is in Trash/)).toBeTruthy();
+		expect(screen.getByText(/This folder is in Trash. Restore it first./)).toBeTruthy();
 		expect(screen.getByText(/Unsaved draft expires/)).toBeTruthy();
 		expect(screen.getByRole("button", { name: "Accept all shown pending changes" }).matches(":disabled")).toBe(true);
 		expect(mutationMock).not.toHaveBeenCalled();
@@ -1212,13 +1212,9 @@ describe("FileNodeView private targets", () => {
 			recovery: { savedParentId: NODE._id as app_convex_Id<"files_nodes">, expiresAt: 2_000_000_000_000 },
 		};
 		renderFileView({ pendingNodeId: PRIVATE_ENTRY.node._id });
-		expect(
-			await screen.findByText(
-				"This draft's folder is in Trash. You can copy or download your draft. Restore the folder before saving here.",
-			),
-		).toBeTruthy();
+		expect(await screen.findByText("This folder is in Trash. Restore it first.")).toBeTruthy();
 		expect(screen.getByText(/Unsaved draft expires/)).toBeTruthy();
-		expect(screen.getByRole("link", { name: "Open folder in Trash" }).getAttribute("data-node-id")).toBe(NODE._id);
+		expect(screen.getByRole("button", { name: "Restore folder" })).toBeTruthy();
 		expect(screen.getByText("Restore the folder from Trash before saving this draft.")).toBeTruthy();
 		expect(screen.queryByText("You don't have permission to save this draft here.")).toBeNull();
 		expect(screen.queryByTestId("editor")).toBeNull();
@@ -1839,12 +1835,17 @@ describe("FileNodeView folder clipboard", () => {
 		expect(screen.queryByRole("link", { name: "Open e.html" })).toBeNull();
 	});
 
-	test("shows an archived folder's state and disables Create a README.md", async () => {
+	test("offers Restore by id instead of opening a deleted folder", async () => {
 		node = { ...NODE, _id: "folder_1", name: "Docs", kind: "folder", archiveOperationId: "qa-archive" };
 		treeNodes = [node];
 		renderFileView({ nodeId: node._id });
-		expect(await screen.findByText("This folder is in Trash. Restore it before adding items.")).toBeTruthy();
-		expect(screen.getByRole("button", { name: "Create a README.md" }).matches(":disabled")).toBe(true);
+		fireEvent.click(await screen.findByRole("button", { name: "Restore folder" }));
+		expect(screen.queryByRole("button", { name: "Create a README.md" })).toBeNull();
+		expect(getFunctionName(mutationMock.mock.calls[0]![0])).toBe("files_nodes:unarchive_nodes");
+		expect(mutationMock.mock.calls[0]![1]).toEqual({
+			membershipId: tenantContextMock().membershipId,
+			nodeIds: [node._id],
+		});
 	});
 
 	test("copies a row and pastes into a folder from its menu", async () => {

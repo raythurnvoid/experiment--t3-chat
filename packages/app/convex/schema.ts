@@ -1210,12 +1210,8 @@ export const files_pending_update_header_validator = v.object({
 			 * review item. Missing means an ordinary delete.
 			 */
 			ignoreReadOnly: v.optional(v.literal(true)),
-			/**
-			 * The Trash area the item lists in once the delete is saved (`files_trash_entries_area_pointer`
-			 * of the live node, null for the open part). The agent's `trash ls` reads the user's draft
-			 * deletes of one area by it. The overlay flush and Move cleanup keep it right when the node's
-			 * area changes.
-			 */
+			// The saved parent. Fill old drafts before making this required.
+			parentId: v.optional(v.union(v.id("files_nodes"), v.literal("root"))),
 			area: v.union(v.id("files_nodes"), v.null()),
 			/**
 			 * When the delete was asked for. `trash ls` lists the newest first.
@@ -4001,8 +3997,14 @@ const app_convex_schema = defineSchema({
 			"pendingMove.destParent.id",
 			"pendingMove.destName",
 		])
-		// The agent's `trash ls`: one user's draft deletes in one Trash area, newest first. A doc
-		// without a delete has no `pendingArchive.area` and is outside every range.
+		// One user's draft deletes in one saved folder, newest first.
+		.index("by_org_ws_user_pendingArchive_parent_at", [
+			"organizationId",
+			"workspaceId",
+			"userId",
+			"pendingArchive.parentId",
+			"pendingArchive.at",
+		])
 		.index("by_org_ws_user_pendingArchive_area_at", [
 			"organizationId",
 			"workspaceId",
@@ -7377,7 +7379,7 @@ const app_convex_schema = defineSchema({
 	/**
 	 * One doc per item that is in Trash on its own. Items inside a deleted folder with the same delete
 	 * id have none. The steps that write it are listed in the Trash entries principle of the
-	 * files-explorer-tree skill. The Trash list of one area is one range of `by_org_ws_area_order_path`.
+	 * files-explorer-tree skill. One folder uses one range of `by_org_ws_parent_order_path`.
 	 *
 	 * The step that decides it inserts the doc (`files_trash_entries_db_insert` in
 	 * `server/files-trash-entries.ts`). The overlay flush and Move cleanup delete it when its node

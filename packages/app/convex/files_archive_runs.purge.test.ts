@@ -686,11 +686,11 @@ describe("files_nodes.purge_nodes", () => {
 			(
 				await as.query(api.files_tree.list_trash_entries, {
 					membershipId,
-					area: null,
+					folderId: liveId,
 					paginationOpts: { numItems: 10, cursor: null },
 				})
 			).page.map((row) => `${row._id}:${row.locked ? "locked" : "open"}`);
-		expect(await rows(f.asOwner, f.db.membershipId), "the owner finds the item in the area above").toEqual([
+		expect(await rows(f.asOwner, f.db.membershipId), "the owner finds the item in the live folder").toEqual([
 			`${itemId}:open`,
 		]);
 		expect(await rows(member.asUser, member.membershipId), "only the item's own sharing still grants access").toEqual([
@@ -710,7 +710,7 @@ describe("files_nodes.purge_nodes", () => {
 		});
 	});
 
-	test("an older Trash item lists in the open area when the area above its folder is gone too", async () => {
+	test("an older Trash item stays in its moved folder when the old ancestors are gone", async () => {
 		const f = await fixture();
 		const outerId = await folder(f, "/p");
 		const middleId = await folder(f, "/p/q");
@@ -749,12 +749,12 @@ describe("files_nodes.purge_nodes", () => {
 
 		const page = await f.asOwner.query(api.files_tree.list_trash_entries, {
 			membershipId: f.db.membershipId,
-			area: null,
+			folderId: liveId,
 			paginationOpts: { numItems: 10, cursor: null },
 		});
 		expect(
 			page.page.map((row) => row._id),
-			"the owner finds the item in the open area",
+			"the owner still finds the item in the live folder",
 		).toEqual([itemId]);
 	});
 

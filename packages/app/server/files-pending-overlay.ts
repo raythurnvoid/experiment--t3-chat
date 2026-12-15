@@ -2912,7 +2912,8 @@ async function db_flush_saved_node(
 		node &&
 		(old.restrictedScopeNodeId !== node.restrictedScopeNodeId ||
 			old.isRestrictedScopeRoot !== node.isRestrictedScopeRoot ||
-			old.parentScopeNodeId !== node.parentScopeNodeId)
+			old.parentScopeNodeId !== node.parentScopeNodeId ||
+			old.parentId !== node.parentId)
 	)
 		await files_trash_entries_db_sync_draft_areas(ctx, { nodeId, node });
 

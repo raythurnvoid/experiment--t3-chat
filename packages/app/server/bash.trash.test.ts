@@ -110,12 +110,12 @@ describe("bash_run_command", () => {
 	describe("trash ls", () => {
 		test("lists the user's own rm first, then the saved Trash", async () => {
 			const runner = await create_bash_runner();
-			const summaryId = await get_seeded_node_id(runner, "/reports/summary.md");
+			const summaryId = await get_seeded_node_id(runner, "/docs/tutorial.md");
 			const readmeId = await get_seeded_node_id(runner, "/docs/readme.md");
-			await archive(runner, ["/reports/summary.md"]);
+			await archive(runner, ["/docs/tutorial.md"]);
 			expect((await runner.run({ command: "rm docs/readme.md" })).metadata.exitCode).toBe(0);
 
-			const listed = await runner.run({ command: "trash ls" });
+			const listed = await runner.run({ command: "trash ls docs" });
 
 			expect(listed.metadata.exitCode, listed.stderr).toBe(0);
 			const rows = rows_of(listed.stdout);
@@ -125,13 +125,13 @@ describe("bash_run_command", () => {
 					"file",
 					"you",
 					`${summaryId}:${(await read_node(runner, summaryId)).archiveOperationId}`,
-					`${test_db_files_mount}/reports/summary.md`,
+					`${test_db_files_mount}/docs/tutorial.md`,
 				],
 			]);
-			expect(listed.stderr).toContain(`Trash of '${test_db_files_mount}'`);
+			expect(listed.stderr).toContain(`Trash of '${test_db_files_mount}/docs'`);
 		});
 
-		test("pages the pending deletes of one area without reading the other areas", async () => {
+		test("pages only draft deletes of the requested folder", async () => {
 			const runner = await create_bash_runner({
 				extraFiles: [
 					{ path: "/Team/a.md", content: "a\n", withoutYjsState: true },
@@ -143,10 +143,8 @@ describe("bash_run_command", () => {
 					})),
 				],
 			});
-			await restrict(runner, "/Team");
-			const teamId = await get_seeded_node_id(runner, "/Team");
 			expect((await runner.run({ command: "rm Team/a.md Team/b.md" })).metadata.exitCode).toBe(0);
-			// More newer deletes in the open area than one page.
+			// Put more than a page of newer draft deletes in a sibling folder.
 			const removed = await runner.run({
 				command: `rm ${Array.from({ length: 60 }, (_, index) => `bulk/f${index}.md`).join(" ")}`,
 			});
@@ -155,43 +153,41 @@ describe("bash_run_command", () => {
 			const listed = await runner.run({ command: "trash ls Team --limit 2" });
 
 			expect(listed.metadata.exitCode, listed.stderr).toBe(0);
-			expect(rows_of(listed.stdout).map((row) => row[4])).toEqual([
+			expect(
+				rows_of(listed.stdout).map((row) => row[4]),
+				"only Team drafts are listed",
+			).toEqual([
 				`${test_db_files_mount}/Team/b.md (pending delete)`,
 				`${test_db_files_mount}/Team/a.md (pending delete)`,
 			]);
 			expect(listed.stderr).toContain("Next page: trash ls Team --limit 2 --cursor");
-			const pendingAreas = (await list_pending_updates(runner)).map((row) => row.pendingArchive?.area);
-			expect(pendingAreas.filter((area) => area === teamId)).toHaveLength(2);
-			expect(pendingAreas.filter((area) => area === null)).toHaveLength(60);
 		});
 
-		test("lists only the items of the same delete inside a deleted folder, page by page", async () => {
-			const runner = await create_bash_runner();
-			const docsId = await get_seeded_node_id(runner, "/docs");
-			// An earlier delete of one file inside the folder. It is its own Trash item.
+		test("the owner list shows saved deletes only and refuses a member", async () => {
+			const runner = await create_team_runner();
 			await archive(runner, ["/docs/tutorial.md"]);
-			await archive(runner, ["/docs"]);
-			const id = `${docsId}:${(await read_node(runner, docsId)).archiveOperationId}`;
+			expect((await runner.run({ command: "rm docs/readme.md" })).metadata.exitCode).toBe(0);
+			expect((await runner.run({ command: "trash ls" })).stdout).toBe("");
+			const all = await runner.run({ command: "trash ls --all" });
+			expect(rows_of(all.stdout).map((row) => row[4])).toEqual([`${team_mount}/docs/tutorial.md`]);
+			const member = await add_member(runner, { clerkUserId: "trash-member", role: "member" });
+			expect((await member.run({ command: "trash ls --all" })).stderr).toContain("Permission denied");
+		});
 
-			const paths: string[] = [];
-			let command = `trash ls --in ${id} --limit 1`;
-			for (let page = 0; page < 5; page++) {
-				const listed = await runner.run({ command });
-				expect(listed.metadata.exitCode, listed.stderr).toBe(0);
-				paths.push(...rows_of(listed.stdout).map((row) => row[4]));
-				const next = /Next page: (.*)\n/.exec(listed.stderr);
-				if (!next) break;
-				command = next[1];
+		test("removed commands cannot list a deleted folder", async () => {
+			const runner = await create_bash_runner();
+			for (const command of ["trash areas", "trash ls --in old-id"]) {
+				const result = await runner.run({ command });
+				expect(result.metadata.exitCode).toBe(1);
+				expect(result.stderr).toContain("trash ls <folder>");
 			}
-
-			expect(paths).toEqual([`${test_db_files_mount}/docs/nested/`, `${test_db_files_mount}/docs/readme.md`]);
 		});
 
 		test("prints the path of the agent's view after a draft move of the folder", async () => {
 			const runner = await create_bash_runner();
 			expect((await runner.run({ command: "mv docs renamed && rm renamed/readme.md" })).metadata.exitCode).toBe(0);
 
-			const listed = await runner.run({ command: "trash ls" });
+			const listed = await runner.run({ command: "trash ls renamed" });
 			const restored = await runner.run({ command: "trash restore renamed/readme.md" });
 
 			expect(rows_of(listed.stdout).map((row) => row[4])).toEqual([
@@ -201,7 +197,7 @@ describe("bash_run_command", () => {
 		});
 
 		test("gives each pending row its own path read limit", async () => {
-			const paths = Array.from({ length: 8 }, (_, index) => `/deep${index}/a/b/f.md`);
+			const paths = Array.from({ length: 8 }, (_, index) => `/deep/a/b/f${index}.md`);
 			const runner = await create_bash_runner({
 				extraFiles: paths.map((path) => ({ path, content: "x\n", withoutYjsState: true })),
 			});
@@ -215,7 +211,7 @@ describe("bash_run_command", () => {
 					create(db, args.includeHidden && args.readLimit === 2048 ? { ...args, readLimit: 32 } : args),
 				);
 			try {
-				const listed = await runner.run({ command: "trash ls" });
+				const listed = await runner.run({ command: "trash ls deep/a/b" });
 
 				expect(listed.metadata.exitCode, listed.stderr).toBe(0);
 				expect(rows_of(listed.stdout)).toHaveLength(8);
@@ -231,7 +227,7 @@ describe("bash_run_command", () => {
 			expect((await member.run({ command: "rm docs/readme.md" })).metadata.exitCode).toBe(0);
 			await archive(owner, ["/docs/readme.md"]);
 
-			const listed = await member.run({ command: "trash ls" });
+			const listed = await member.run({ command: "trash ls docs" });
 			const restored = await member.run({ command: `trash restore --id ${readmeId}:pending` });
 
 			expect(rows_of(listed.stdout)[0]?.slice(3)).toEqual([
@@ -445,8 +441,7 @@ describe("bash_run_command", () => {
 
 			for (const command of [
 				"trash ls",
-				"trash areas",
-				`trash ls --in ${docsId}:t000000000000001-x`,
+				"trash ls --all",
 				`trash restore --id ${docsId}:pending`,
 				`trash restore --id ${docsId}:t000000000000001-x`,
 				`trash purge --id ${docsId}:t000000000000001-x`,
@@ -471,14 +466,9 @@ describe("bash_run_command", () => {
 			const member = await add_member(owner, { clerkUserId: "trash-member", role: "member" });
 
 			const listed = await member.run({ command: "trash ls" });
-			const wrongOperation = await member.run({ command: `trash ls --in ${lockedId}:t000000000000001-x` });
 
 			expect(listed.metadata.exitCode, listed.stderr).toBe(0);
-			expect(rows_of(listed.stdout).map((row) => row.slice(1))).toEqual([
-				["folder", "-", "-", `${team_mount}/Locked/ (locked)`],
-			]);
-			expect(wrongOperation.metadata.exitCode).toBe(1);
-			expect(wrongOperation.stderr).toBe(`trash: cannot open '${lockedId}:t000000000000001-x': Permission denied\n`);
+			expect(rows_of(listed.stdout).map((row) => row.slice(1))).toEqual([["folder", "-", "-", "Locked/ (locked)"]]);
 			for (const command of ["cat", "restore --id", "purge --id"]) {
 				const denied = await member.run({ command: `trash ${command} ${lockedId}:t000000000000001-x` });
 				expect(denied.metadata.exitCode).toBe(1);
@@ -521,37 +511,23 @@ describe("bash_run_command", () => {
 		});
 	});
 
-	describe("pendingArchive.area", () => {
-		test("follows the item when its folder is restricted and opened again", async () => {
-			const runner = await create_bash_runner();
-			const docsId = await get_seeded_node_id(runner, "/docs");
-			const readmeId = await get_seeded_node_id(runner, "/docs/readme.md");
-			expect((await runner.run({ command: "rm docs/readme.md" })).metadata.exitCode).toBe(0);
-			const area = async () => (await list_pending_updates_for_node(runner, readmeId))[0]?.pendingArchive?.area;
-			expect(await area()).toBeNull();
-
-			await restrict(runner, "/docs");
-			expect(await area()).toBe(docsId);
-			const inDocs = await runner.run({ command: "trash ls docs" });
-			expect(rows_of(inDocs.stdout).map((row) => row[4])).toEqual([
-				`${test_db_files_mount}/docs/readme.md (pending delete)`,
-			]);
-
-			const opened = await runner_as_user(runner).mutation(api.files_sharing.unrestrict_node, {
-				membershipId: runner.seeded.membershipId,
-				nodeId: docsId,
-			});
-			expect(opened._nay).toBeUndefined();
-			await drain_scheduled_continuations(runner);
-			expect(await area()).toBeNull();
+	describe("pendingArchive.parentId", () => {
+		test("a locked draft shows only the name in text and JSON", async () => {
+			const owner = await create_team_runner();
+			const member = await add_member(owner, { clerkUserId: "trash-member", role: "member" });
+			expect((await member.run({ command: "rm -r docs" })).metadata.exitCode).toBe(0);
+			await restrict(owner, "/docs");
+			const text = await member.run({ command: "trash ls" });
+			expect(rows_of(text.stdout)[0]?.slice(3)).toEqual(["-", "docs/ (pending delete) (locked)"]);
+			const json = await member.run({ command: "trash ls --format json" });
+			expect(JSON.parse(json.stdout).items).toMatchObject([{ name: "docs", locked: true, path: null, id: null }]);
 		});
 
-		// A Move skips the overlay flush, so its cleanup must update the area itself.
-		test("follows the item when a Move puts it in a restricted folder", async () => {
+		test.each([false, true])("follows a saved move when the new folder is restricted = %s", async (restricted) => {
 			const runner = await create_bash_runner({
 				extraFiles: [{ path: "/Team/keep.md", content: "k\n", withoutYjsState: true }],
 			});
-			await restrict(runner, "/Team");
+			if (restricted) await restrict(runner, "/Team");
 			const teamId = await get_seeded_node_id(runner, "/Team");
 			const readmeId = await get_seeded_node_id(runner, "/docs/readme.md");
 			expect((await runner.run({ command: "rm docs/readme.md" })).metadata.exitCode).toBe(0);
@@ -563,8 +539,8 @@ describe("bash_run_command", () => {
 			});
 
 			expect(moved._nay).toBeUndefined();
-			expect((await read_node(runner, readmeId)).restrictedScopeNodeId).toBe(teamId);
-			expect((await list_pending_updates_for_node(runner, readmeId))[0]?.pendingArchive?.area).toBe(teamId);
+			expect((await read_node(runner, readmeId)).restrictedScopeNodeId).toBe(restricted ? teamId : null);
+			expect((await list_pending_updates_for_node(runner, readmeId))[0]?.pendingArchive?.parentId).toBe(teamId);
 		});
 	});
 

@@ -1,5 +1,5 @@
 // Trash entries (`files_trash_entries`): one doc per item that is in Trash on its own. The Trash list
-// of an area is one index range over them.
+// of a folder is one index range over them.
 //
 // An entry is a fact. The step that decides "this item is in Trash on its own" inserts it. The list of
 // those steps is the Trash entries principle in `.agents/skills/files-explorer-tree/SKILL.md`. Nothing
@@ -19,7 +19,22 @@
 // (`access_control_db_resolve_trash_entry_area`).
 
 import type { Doc, Id } from "../convex/_generated/dataModel.js";
-import type { MutationCtx } from "../convex/_generated/server.js";
+import type { MutationCtx, QueryCtx } from "../convex/_generated/server.js";
+
+export function files_trash_entries_db_range(
+	ctx: QueryCtx,
+	scope: { organizationId: Id<"organizations">; workspaceId: Id<"organizations_workspaces"> },
+	parentId: Doc<"files_nodes">["parentId"] | "all",
+) {
+	const entries = ctx.db.query("files_trash_entries");
+	return parentId === "all"
+		? entries.withIndex("by_org_ws_order_path", (q) =>
+				q.eq("organizationId", scope.organizationId).eq("workspaceId", scope.workspaceId),
+			)
+		: entries.withIndex("by_org_ws_parent_order_path", (q) =>
+				q.eq("organizationId", scope.organizationId).eq("workspaceId", scope.workspaceId).eq("parentId", parentId),
+			);
+}
 
 type Placement = Pick<Doc<"files_nodes">, "restrictedScopeNodeId" | "isRestrictedScopeRoot" | "parentScopeNodeId">;
 
@@ -113,9 +128,7 @@ export async function files_trash_entries_db_sync(
 }
 
 /**
- * Keep the Trash area of each draft delete of `node` (`pendingArchive.area`) equal to the node's area
- * pointer. The agent's `trash ls` lists a user's draft deletes by that area. Call it after a write that
- * can change the node's scope fields.
+ * Keep draft deletes in their saved folder after a move. Keep the area until the schema switch.
  *
  * The range has at most one doc per member with a draft on this node.
  */
@@ -133,8 +146,10 @@ export async function files_trash_entries_db_sync_draft_areas(
 		.withIndex("by_target", (q) => q.eq("target.kind", "saved").eq("target.id", args.nodeId))
 		.collect();
 	for (const draft of drafts)
-		if (draft.pendingArchive && draft.pendingArchive.area !== area)
-			await ctx.db.patch("files_pending_updates", draft._id, { pendingArchive: { ...draft.pendingArchive, area } });
+		if (draft.pendingArchive && (draft.pendingArchive.parentId !== node.parentId || draft.pendingArchive.area !== area))
+			await ctx.db.patch("files_pending_updates", draft._id, {
+				pendingArchive: { ...draft.pendingArchive, area, parentId: node.parentId },
+			});
 }
 
 /**

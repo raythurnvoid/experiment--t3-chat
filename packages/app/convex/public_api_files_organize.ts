@@ -7,7 +7,7 @@
 // cannot open answers "Permission denied", never "not found". The Trash doors, `restore` and `jobs/get`
 // also serve plugins, which act as their file pair.
 
-import { compareValues, v, ConvexError, type Infer } from "convex/values";
+import { v, ConvexError, type Infer } from "convex/values";
 import type { RegisteredMutation, RegisteredQuery } from "convex/server";
 import { validate } from "convex-helpers/validators";
 import { z } from "zod";
@@ -31,7 +31,6 @@ import {
 import { files_nodes_db_archive_named_nodes, files_nodes_db_restore_named_nodes } from "./files_nodes.ts";
 import { files_nodes_db_create_node_recursively_at_path } from "./files_nodes_create_db.ts";
 import { files_transfer_db_start_for_api } from "./files_transfer.ts";
-import { files_tree_db_get_share_principal_keys } from "./files_tree.ts";
 import { files_transfer_status_db_require_activity } from "./files_transfer_status.ts";
 import { files_write_policy_db_has_write_context_permission } from "./files_write_policy_db.ts";
 import {
@@ -49,26 +48,13 @@ import {
 import { public_api_credentials_db_get_write_context } from "./public_api_credentials_db.ts";
 import type { r2_get_assets_ready_states_Result } from "./r2.ts";
 import { rate_limiter_limit_by_key } from "./rate_limiter.ts";
-import app_convex_schema, {
-	ai_chat_workspaces_source_validator,
-	files_refused_error_code_validator,
-	files_saved_stream_validator,
-} from "./schema.ts";
-import { ai_chat_workspaces_db_authorize_file_scope } from "./ai_chat_workspaces.ts";
+import app_convex_schema, { files_refused_error_code_validator } from "./schema.ts";
 import { convex_error } from "../server/convex-utils.ts";
 import { crypto_open_cursor, crypto_seal_cursor, crypto_sha256_hex } from "../server/crypto-utils.ts";
 import { files_db_create_path_lookups, files_db_get_path_access } from "../server/files.ts";
-import { files_index_range_apply, files_index_range_phases } from "../server/files-index-range.ts";
 import { files_saved_placement_db_get_node } from "../server/files-saved-placement.ts";
-import { files_saved_stream_db_create } from "../server/files-saved-stream.ts";
-import {
-	files_trash_areas_compare_keys,
-	files_trash_areas_key_validator,
-	files_trash_areas_merge_page,
-	type files_trash_areas_Key,
-} from "../server/files-trash-areas.ts";
+import { files_trash_entries_db_range } from "../server/files-trash-entries.ts";
 import type { files_nodes_WriteContext } from "../server/files-write-policy.ts";
-import { files_share_rows_principal_key } from "../server/files-share-rows.ts";
 import { plugins_file_grants_db_validate_pair } from "../server/plugins-file-grants.ts";
 import { server_path_normalize, server_request_json_parse_and_validate } from "../server/server-utils.ts";
 import {
@@ -76,7 +62,6 @@ import {
 	files_check_request_path_length,
 	files_ROOT_ID,
 	files_TRANSFER_SELECTION_PAGE_SIZE,
-	type files_SavedStream,
 } from "../shared/files.ts";
 import { path_extract_segments_from } from "../shared/paths.ts";
 import type { public_api_Scope } from "../shared/public-api.ts";
@@ -872,12 +857,7 @@ export async function public_api_files_organize_http_delete(args: {
 
 const TRASH_LIST_MAX_ITEMS = 100;
 
-const trash_key_validator = v.object({
-	archiveOperationId: v.string(),
-	name: v.string(),
-	createdAt: v.number(),
-	nodeId: v.string(),
-});
+const TRASH_AREA_REMOVED = "areaNodeId was removed. Use folderNodeId.";
 
 /**
  * Check the live pair and the no-guest Trash rule once per request.
@@ -906,49 +886,22 @@ export const get_plugin_trash_access = internalQuery({
 	},
 });
 
-/**
- * One page of `files/trash/list`, newest archive operation first.
- *
- * Area mode (no `folderNodeId`) reads the area's Trash entries, like the app's Trash view
- * (`files_tree.list_trash_entries`): the items in Trash on their own, then by the path they had at
- * delete time. A restricted folder lists in the area of its parent, locked when the caller cannot open
- * it. An unrestrict moves the Trash items of the opened folder and their entries to the area above, in
- * a background job. An item can get its new area later than its entry. So an area must not read the
- * items by their stored area.
- * `entriesCursor` is the Convex cursor of that range.
- *
- * Folder mode reads the archived docs directly inside the folder, by name, below `upperKey`.
- * `public_api_files_organize_http_trash_list` merges that stream across the saved views.
- */
 export const list_trash_page = internalQuery({
 	args: {
 		organizationId: v.id("organizations"),
 		workspaceId: v.id("organizations_workspaces"),
 		userId: v.id("users"),
 		subject: access_control_subject_validator,
-		savedStream: files_saved_stream_validator,
-		/**
-		 * A restricted folder, or null for the open part of the workspace. Not normalized: it comes from
-		 * the request body.
-		 */
-		areaNodeId: v.union(v.string(), v.null()),
-		/**
-		 * A folder, live or in Trash, for folder mode. Null in area mode. Not normalized: it comes from
-		 * the request body.
-		 */
+		all: v.boolean(),
 		folderNodeId: v.union(v.string(), v.null()),
-		upperKey: v.union(trash_key_validator, v.null()),
 		entriesCursor: v.union(v.string(), v.null()),
-		phase: v.number(),
 		numItems: v.number(),
 	},
 	returns: v.union(
 		v.object({
 			status: v.union(
 				v.literal("denied"),
-				v.literal("area_not_found"),
-				v.literal("area_locked"),
-				v.literal("not_an_area"),
+				v.literal("folder_in_trash"),
 				v.literal("folder_not_found"),
 				v.literal("not_a_folder"),
 			),
@@ -958,7 +911,7 @@ export const list_trash_page = internalQuery({
 			rows: v.array(
 				v.object({
 					nodeId: v.id("files_nodes"),
-					path: v.string(),
+					path: v.union(v.string(), v.null()),
 					name: v.string(),
 					kind: v.union(v.literal("file"), v.literal("folder")),
 					contentType: v.union(v.string(), v.null()),
@@ -966,13 +919,9 @@ export const list_trash_page = internalQuery({
 					updatedBy: v.union(v.string(), v.null()),
 					assetId: v.union(v.id("files_r2_assets"), v.null()),
 					archiveOperationId: v.string(),
-					createdAt: v.number(),
 					locked: v.boolean(),
-					top: v.boolean(),
 				}),
 			),
-			frontier: v.union(trash_key_validator, v.null()),
-			phaseCount: v.number(),
 			entriesCursor: v.union(v.string(), v.null()),
 			isDone: v.boolean(),
 		}),
@@ -1000,14 +949,19 @@ export const list_trash_page = internalQuery({
 			});
 			if (workspaceRead._nay) return { status: "denied" as const };
 		}
-		const saved = await files_saved_stream_db_create(ctx.db, args, args.savedStream);
-
-		// Check the area or folder on every page, so one the caller lost access to between pages answers 403.
-		let area: Id<"files_nodes"> | null = null;
-		let folder: Doc<"files_nodes"> | null = null;
-		if (args.folderNodeId !== null) {
+		// Check the owner or live folder on every page.
+		let parentId: Id<"files_nodes"> | "root" | "all" = files_ROOT_ID;
+		if (args.all) {
+			if (
+				args.subject.kind !== "user" ||
+				args.subject.plugin ||
+				(await ctx.db.get("organizations", args.organizationId))?.ownerUserId !== args.subject.userId
+			)
+				return { status: "denied" as const };
+			parentId = "all";
+		} else if (args.folderNodeId !== null) {
 			const folderId = ctx.db.normalizeId("files_nodes", args.folderNodeId);
-			const folderNode = folderId ? await files_saved_placement_db_get_node(ctx.db, folderId, saved.tag) : null;
+			const folderNode = folderId ? await files_saved_placement_db_get_node(ctx.db, folderId) : null;
 			if (
 				!folderNode ||
 				folderNode.organizationId !== args.organizationId ||
@@ -1015,8 +969,6 @@ export const list_trash_page = internalQuery({
 			) {
 				return { status: "folder_not_found" as const };
 			}
-			// The folder may be in Trash too. Account grants still work there, so an account can walk into a
-			// deleted folder of its own.
 			if (
 				!(await access_control_db_can_act_on_file_node(ctx, {
 					...args,
@@ -1024,102 +976,25 @@ export const list_trash_page = internalQuery({
 					permission: "content.read",
 				}))
 			) {
-				return { status: "area_locked" as const };
+				return { status: "denied" as const };
 			}
 			if (folderNode.kind !== "folder") return { status: "not_a_folder" as const };
-			folder = folderNode;
-		}
-		// The open part needs read at the workspace root. A person passed it with the guest check above. An
-		// account needs its own workspace grant.
-		else if (args.areaNodeId === null) {
-			if (!(await access_control_db_can_act_on_file_node(ctx, { ...args, fileNode: null, permission: "content.read" })))
-				return { status: "area_locked" as const };
-		} else {
-			const areaId = ctx.db.normalizeId("files_nodes", args.areaNodeId);
-			const areaNode = areaId ? await files_saved_placement_db_get_node(ctx.db, areaId, saved.tag) : null;
-			if (!areaNode || areaNode.organizationId !== args.organizationId || areaNode.workspaceId !== args.workspaceId) {
-				return { status: "area_not_found" as const };
-			}
-			if (
-				!(await access_control_db_can_act_on_file_node(ctx, {
-					...args,
-					fileNode: areaNode,
-					permission: "content.read",
-				}))
-			) {
-				return { status: "area_locked" as const };
-			}
-			// A file can be a restricted root too, but it holds no other items.
-			if (!areaNode.isRestrictedScopeRoot || areaNode.kind !== "folder") return { status: "not_an_area" as const };
-			area = areaNode._id;
+			if (folderNode.archiveOperationId !== null) return { status: "folder_in_trash" as const };
+			parentId = folderNode._id;
+		} else if (
+			!(await access_control_db_can_act_on_file_node(ctx, { ...args, fileNode: null, permission: "content.read" }))
+		) {
+			return { status: "denied" as const };
 		}
 
-		let nodes: Array<Doc<"files_nodes">>;
-		let frontier: TrashKey | null = null;
-		let phaseCount = 1;
-		let entriesCursor: string | null = null;
-		let isDone: boolean;
-		if (folder) {
-			const folderId = folder._id;
-			const phases = files_index_range_phases({
-				fields: [
-					"archiveOperationId",
-					"name",
-					...(args.savedStream.kind === "cohort" ? ["nodeCreationTime", "nodeId"] : ["_creationTime", "_id"]),
-				],
-				order: "desc",
-				// An active doc has a null `archiveOperationId`, so this range holds the archived docs only.
-				start: [null],
-				startInclusive: false,
-				end: args.upperKey
-					? [args.upperKey.archiveOperationId, args.upperKey.name, args.upperKey.createdAt, args.upperKey.nodeId]
-					: [],
-				endInclusive: false,
-			});
-			const phase = phases[args.phase];
-			if (!phase)
-				return {
-					status: "page" as const,
-					rows: [],
-					frontier: null,
-					phaseCount: phases.length,
-					entriesCursor: null,
-					isDone: true,
-				};
-			const result = await saved.queries
-				.by_parent_archive_name((q) => files_index_range_apply(q.eq("parentId", folderId), phase))
-				.order("desc")
-				.paginate({ cursor: null, numItems: args.numItems });
-
-			// The frontier can name a doc the caller cannot open, so the HTTP action seals it inside the
-			// public cursor.
-			const last = result.page.at(-1);
-			frontier = last
-				? {
-						archiveOperationId: last.archiveOperationId!,
-						name: last.name,
-						createdAt: "nodeId" in last ? last.nodeCreationTime : last._creationTime,
-						nodeId: "nodeId" in last ? last.nodeId : last._id,
-					}
-				: null;
-			nodes = await saved.read_nodes(result.page);
-			phaseCount = phases.length;
-			isDone = result.isDone;
-		} else {
-			const result = await ctx.db
-				.query("files_trash_entries")
-				.withIndex("by_org_ws_area_order_path", (q) =>
-					q.eq("organizationId", args.organizationId).eq("workspaceId", args.workspaceId).eq("area", area),
-				)
-				.paginate({ cursor: args.entriesCursor, numItems: args.numItems });
-			// Entries follow the stored nodes. While a Move runs, the current view can already show a node
-			// out of Trash. Its Move cleanup fixes the entry. Until then, leave the row out, like the app.
-			nodes = (
-				await Promise.all(result.page.map((entry) => files_saved_placement_db_get_node(ctx.db, entry.nodeId)))
-			).filter((node): node is Doc<"files_nodes"> => node !== null && node.archiveOperationId !== null);
-			entriesCursor = result.continueCursor;
-			isDone = result.isDone;
-		}
+		const result = await files_trash_entries_db_range(ctx, args, parentId).paginate({
+			cursor: args.entriesCursor,
+			numItems: args.numItems,
+		});
+		// During a Move the saved view can lead cleanup. Skip only entries already out of Trash.
+		const nodes = (
+			await Promise.all(result.page.map((entry) => files_saved_placement_db_get_node(ctx.db, entry.nodeId)))
+		).filter((node): node is Doc<"files_nodes"> => node !== null && node.archiveOperationId !== null);
 		const readable = new Set(
 			(
 				await access_control_db_filter_readable_file_nodes(ctx, {
@@ -1134,7 +1009,7 @@ export const list_trash_page = internalQuery({
 			const locked = !readable.has(node._id);
 			return {
 				nodeId: node._id,
-				path: node.path,
+				path: locked ? null : args.all ? (node.archivedPath ?? node.path) : node.path,
 				name: node.name,
 				kind: node.kind,
 				contentType: node.contentType,
@@ -1143,14 +1018,10 @@ export const list_trash_page = internalQuery({
 				updatedBy: locked ? null : node.updatedBy,
 				assetId: node.assetId,
 				archiveOperationId: node.archiveOperationId!,
-				createdAt: node._creationTime,
 				locked,
-				// A top item is what the app's Trash view lists: an item in Trash on its own. Every area entry is
-				// one. In a folder, it is an item of another delete than the folder.
-				top: folder ? folder.archiveOperationId !== node.archiveOperationId : true,
 			};
 		});
-		return { status: "page" as const, rows, frontier, phaseCount, entriesCursor, isDone };
+		return { status: "page" as const, rows, entriesCursor: result.continueCursor, isDone: result.isDone };
 	},
 });
 
@@ -1159,22 +1030,10 @@ type list_trash_page_Result =
 		? Awaited<ReturnValue>
 		: never;
 
-type TrashKey = Infer<typeof trash_key_validator>;
-
-function compare_trash_keys(a: TrashKey, b: TrashKey) {
-	return compareValues(
-		[a.archiveOperationId, a.name, a.createdAt, a.nodeId],
-		[b.archiveOperationId, b.name, b.createdAt, b.nodeId],
-	);
-}
-
 const trash_list_body_validator = z
 	.object({
-		areaNodeId: z.string().min(1).max(64).nullable().optional(),
-		/**
-		 * A folder, live or in Trash: list the items in Trash directly inside it. Use it instead of
-		 * `areaNodeId` when the caller can open the folder but not its area.
-		 */
+		areaNodeId: z.unknown().optional(),
+		all: z.boolean().optional(),
 		folderNodeId: z.string().min(1).max(64).optional(),
 		// A real cursor is about 1.4 KB. The cap stops a huge string before the server decodes it.
 		cursor: z.string().max(16384).nullable().optional(),
@@ -1182,14 +1041,11 @@ const trash_list_body_validator = z
 	})
 	.strict();
 
-export type public_api_files_organize_http_trash_list_Body = z.infer<typeof trash_list_body_validator>;
+export type public_api_files_organize_http_trash_list_Body = Omit<
+	z.infer<typeof trash_list_body_validator>,
+	"areaNodeId"
+>;
 
-/**
- * `files/trash/list`: the Trash entries of one area, or every archived item directly inside one
- * folder, newest delete first. Area mode reads one range of entries (`list_trash_page`). Folder mode
- * merges `list_trash_page` for the normal saved stream and, during a Move, the Move view, like
- * `files_saved_list_page` does for a folder list.
- */
 export async function public_api_files_organize_http_trash_list(args: {
 	ctx: ActionCtx;
 	request: Request;
@@ -1257,14 +1113,26 @@ export async function public_api_files_organize_http_trash_list(args: {
 			body: await fail({ status: 400, message: body._nay.message, errorCode: "invalid_input" }),
 		} as const;
 	}
-	if (body._yay.areaNodeId !== undefined && body._yay.folderNodeId !== undefined) {
+	if (body._yay.areaNodeId !== undefined) {
 		return {
 			status: 400,
-			body: await fail({ status: 400, message: "Send either areaNodeId or folderNodeId.", errorCode: "invalid_input" }),
+			body: await fail({ status: 400, message: TRASH_AREA_REMOVED, errorCode: "invalid_input" }),
+		} as const;
+	}
+	const all = body._yay.all === true;
+	if (all && (principal.kind !== "user_api_key" || principal.subject.kind !== "user")) {
+		return {
+			status: 403,
+			body: await fail({ status: 403, message: "Permission denied", errorCode: "permission_denied" }),
+		} as const;
+	}
+	if (all && body._yay.folderNodeId !== undefined) {
+		return {
+			status: 400,
+			body: await fail({ status: 400, message: "Send either all or folderNodeId.", errorCode: "invalid_input" }),
 		} as const;
 	}
 	const numItems = body._yay.limit ?? TRASH_LIST_MAX_ITEMS;
-	const areaNodeId = body._yay.areaNodeId ?? null;
 	const folderNodeId = body._yay.folderNodeId ?? null;
 
 	const viewArgs = {
@@ -1289,21 +1157,15 @@ export async function public_api_files_organize_http_trash_list(args: {
 			body: await fail({ status: 403, message: "Permission denied", errorCode: "permission_denied" }),
 		} as const;
 	}
-	const sources: files_SavedStream[] = [{ kind: "normal", generation: view.generation }];
-	if (view.cohortId !== null && view.view !== null) {
-		sources.push({ kind: "cohort", cohortId: view.cohortId, view: view.view, generation: view.generation });
-	}
-	// Source order follows migration. A doc moved between these reads is seen at least once.
-	if (view.migrationDirection === "to_normal") sources.reverse();
-
-	// The area and folder are in the scope, so a cursor works only for the place it was made for.
 	const scope = JSON.stringify([
 		principal.principalKey,
 		principal.subject,
 		membership,
-		areaNodeId,
+		all ? "all" : "folder",
 		folderNodeId,
-		sources,
+		view.generation,
+		view.cohortId,
+		view.view,
 	]);
 	// Clients restart with `cursor: null` on this code, like on `files/list`.
 	const invalid_cursor = async () =>
@@ -1315,8 +1177,6 @@ export async function public_api_files_organize_http_trash_list(args: {
 				errorCode: "invalid_cursor",
 			}),
 		}) as const;
-	// A folder pages by key. An area pages its Trash entries with their Convex cursor.
-	let upperKey: TrashKey | null = null;
 	let entriesCursor: string | null = null;
 	if (body._yay.cursor != null) {
 		let opened: unknown;
@@ -1326,149 +1186,53 @@ export async function public_api_files_organize_http_trash_list(args: {
 			if (!(error instanceof ConvexError)) throw error;
 			return await invalid_cursor();
 		}
-		if (folderNodeId !== null) {
-			if (!validate(v.object({ upperKey: trash_key_validator }), opened)) return await invalid_cursor();
-			upperKey = opened.upperKey;
-		} else {
-			if (!validate(v.object({ entriesCursor: v.string() }), opened)) return await invalid_cursor();
-			entriesCursor = opened.entriesCursor;
-		}
+		if (!validate(v.object({ entriesCursor: v.string() }), opened)) return await invalid_cursor();
+		entriesCursor = opened.entriesCursor;
 	}
 
-	type Row = Extract<list_trash_page_Result, { status: "page" }>["rows"][number];
-	const key_of = (row: Row): TrashKey => ({
-		archiveOperationId: row.archiveOperationId,
-		name: row.name,
-		createdAt: row.createdAt,
-		nodeId: row.nodeId,
-	});
-	const read_page = async (readArgs: { source: files_SavedStream; phase: number }) => {
-		let result: list_trash_page_Result;
-		try {
-			result = (await ctx.runQuery(internal.public_api_files_organize.list_trash_page, {
-				organizationId: principal.organizationId,
-				workspaceId: principal.workspaceId,
-				userId,
-				subject: principal.subject,
-				savedStream: readArgs.source,
-				areaNodeId,
-				folderNodeId,
-				upperKey,
-				entriesCursor,
-				phase: readArgs.phase,
-				numItems: numItems - page.length,
-			})) as list_trash_page_Result;
-		} catch (error) {
-			if (
-				!(error instanceof ConvexError) ||
-				!z.object({ paginationError: z.literal("InvalidCursor") }).safeParse(error.data).success
-			)
-				throw error;
-			return { refusal: await invalid_cursor() };
-		}
-		if (result.status === "area_not_found") {
-			return {
-				refusal: {
-					status: 404,
-					body: await fail({ status: 404, message: "Area not found", errorCode: "not_found" }),
-				} as const,
-			};
-		}
-		if (result.status === "folder_not_found") {
-			return {
-				refusal: {
-					status: 404,
-					body: await fail({ status: 404, message: "Folder not found", errorCode: "not_found" }),
-				} as const,
-			};
-		}
-		if (result.status === "not_a_folder") {
-			return {
-				refusal: {
-					status: 400,
-					body: await fail({
-						status: 400,
-						message: "folderNodeId must name a folder.",
-						errorCode: "invalid_input",
-					}),
-				} as const,
-			};
-		}
-		if (result.status === "denied" || result.status === "area_locked") {
-			return {
-				refusal: {
-					status: 403,
-					body: await fail({ status: 403, message: "Permission denied", errorCode: "permission_denied" }),
-				} as const,
-			};
-		}
-		if (result.status === "not_an_area") {
-			return {
-				refusal: {
-					status: 400,
-					body: await fail({
-						status: 400,
-						message: "areaNodeId must name a restricted folder. Use null for the rest of the workspace.",
-						errorCode: "invalid_input",
-					}),
-				} as const,
-			};
-		}
-		return { result };
-	};
-
-	const page: Row[] = [];
-	let isDone = false;
-	// An area has one stream, read once in the current view. Its page can be short with a cursor when
-	// the view shows some entry nodes out of Trash.
-	if (folderNodeId === null) {
-		const read = await read_page({ source: sources[0]!, phase: 0 });
-		if (read.refusal) return read.refusal;
-		page.push(...read.result.rows);
-		entriesCursor = read.result.entriesCursor;
-		isDone = read.result.isDone;
-	}
-	// A page can be short with a cursor: rows past the first unfinished stream wait for the next round.
-	for (let round = 0; folderNodeId !== null && round < 8 && page.length < numItems; round++) {
-		const batches: Array<{ rows: Row[]; frontier: TrashKey | null; done: boolean }> = [];
-		for (const source of sources) {
-			for (let phase = 0; ; phase++) {
-				const read = await read_page({ source, phase });
-				if (read.refusal) return read.refusal;
-				const { result } = read;
-				const done = result.isDone && phase + 1 >= result.phaseCount;
-				if (result.frontier || done) {
-					batches.push({ rows: result.rows, frontier: done ? null : result.frontier, done });
-					break;
-				}
-			}
-		}
-		// Keep only rows above the highest unfinished frontier: a stream may still hold rows before it.
-		const frontiers = batches.flatMap((batch) => (!batch.done && batch.frontier ? [batch.frontier] : []));
-		frontiers.sort((a, b) => compare_trash_keys(b, a));
-		const windowEnd = frontiers[0] ?? null;
-		const rows = batches
-			.flatMap((batch) => batch.rows)
-			.filter((row) => windowEnd === null || compare_trash_keys(key_of(row), windowEnd) >= 0)
-			.sort((a, b) => compare_trash_keys(key_of(b), key_of(a)));
-		// Staging or cleanup may expose the same node in both sources.
-		const seen = new Set<Id<"files_nodes">>(page.map((row) => row.nodeId));
-		const unique = rows.filter((row) => {
-			if (seen.has(row.nodeId)) return false;
-			seen.add(row.nodeId);
-			return true;
+	let result: list_trash_page_Result;
+	try {
+		result = await ctx.runQuery(internal.public_api_files_organize.list_trash_page, {
+			...memberArgs,
+			subject: principal.subject,
+			all,
+			folderNodeId,
+			entriesCursor,
+			numItems,
 		});
-		const remaining = numItems - page.length;
-		if (unique.length > remaining) {
-			page.push(...unique.slice(0, remaining));
-			upperKey = key_of(page.at(-1)!);
-			break;
-		}
-		page.push(...unique);
-		isDone = batches.every((batch) => batch.done);
-		upperKey = windowEnd ?? (page.length > 0 ? key_of(page.at(-1)!) : upperKey);
-		if (isDone) break;
+	} catch (error) {
+		if (
+			!(error instanceof ConvexError) ||
+			!z.object({ paginationError: z.literal("InvalidCursor") }).safeParse(error.data).success
+		)
+			throw error;
+		return await invalid_cursor();
 	}
+	if (result.status === "folder_not_found")
+		return {
+			status: 404,
+			body: await fail({ status: 404, message: "Folder not found", errorCode: "not_found" }),
+		} as const;
+	if (result.status === "not_a_folder")
+		return {
+			status: 400,
+			body: await fail({ status: 400, message: "folderNodeId must name a folder.", errorCode: "invalid_input" }),
+		} as const;
+	if (result.status === "folder_in_trash")
+		return {
+			status: 409,
+			body: await fail({
+				status: 409,
+				message: "This folder is in Trash. Restore it first.",
+				errorCode: "folder_in_trash",
+			}),
+		} as const;
+	if (result.status !== "page")
+		return {
+			status: 403,
+			body: await fail({ status: 403, message: "Permission denied", errorCode: "permission_denied" }),
+		} as const;
+	const { rows: page, isDone } = result;
 
 	// A Move that started or ended during the page changes the sources, so the page could miss rows.
 	const [currentView, currentMembership] = await Promise.all([
@@ -1515,16 +1279,15 @@ export async function public_api_files_organize_http_trash_list(args: {
 					// The last person who changed the item, the app's "Changed by". Usually this is who deleted it.
 					// After a restore with Skip, it is who restored it, because Skip puts the item in a new delete.
 					changedBy: row.updatedBy,
-					top: row.top,
+					top: true,
 				};
 			}),
-			// `upperKey` can name a row the caller cannot open, so the cursor hides it.
 			cursor: isDone
 				? null
 				: await crypto_seal_cursor({
 						purpose: "files_trash_list",
 						scope,
-						payload: folderNodeId !== null ? { upperKey } : { entriesCursor },
+						payload: { entriesCursor: result.entriesCursor },
 					}),
 			isDone,
 		},
@@ -1532,234 +1295,6 @@ export async function public_api_files_organize_http_trash_list(args: {
 	} as const;
 }
 
-const TRASH_AREAS_MAX_ITEMS = 100;
-
-/**
- * Page every eligible workspace or folder consent for one pair, in consent order.
- * The worker applies human access changes to by_pair_areaEligible. Do not filter the page again.
- */
-export const list_plugin_trash_areas_page = internalQuery({
-	args: {
-		organizationId: v.id("organizations"),
-		workspaceId: v.id("organizations_workspaces"),
-		pairId: v.id("plugins_file_pairs"),
-		savedStream: files_saved_stream_validator,
-		cursor: v.union(v.string(), v.null()),
-		numItems: v.number(),
-	},
-	returns: v.union(
-		v.object({ status: v.literal("denied") }),
-		v.object({
-			status: v.literal("page"),
-			rows: v.array(v.object({ nodeId: v.union(v.id("files_nodes"), v.null()), path: v.string() })),
-			cursor: v.string(),
-			isDone: v.boolean(),
-		}),
-	),
-	handler: async (ctx, args) => {
-		const pair = await plugins_file_grants_db_validate_pair(ctx, { pairId: args.pairId });
-		if (!pair || pair.organizationId !== args.organizationId || pair.workspaceId !== args.workspaceId)
-			return { status: "denied" as const };
-		const saved = await files_saved_stream_db_create(ctx.db, args, args.savedStream);
-		const result = await ctx.db
-			.query("plugins_file_consents")
-			.withIndex("by_pair_areaEligible", (q) => q.eq("pairId", args.pairId).eq("areaEligible", true))
-			.paginate({ cursor: args.cursor, numItems: args.numItems });
-		const rows = await Promise.all(
-			result.page.map(async (consent) => {
-				if (consent.rootNodeId === null) return { nodeId: null, path: "/" };
-				const node = await files_saved_placement_db_get_node(ctx.db, consent.rootNodeId, saved.tag);
-				// Purge drains consent before deleting the saved node.
-				if (!node) throw should_never_happen("Plugin Trash area has no saved node", { consentId: consent._id });
-				return { nodeId: node._id, path: node.path };
-			}),
-		);
-		return { status: "page" as const, rows, cursor: result.continueCursor, isDone: result.isDone };
-	},
-});
-
-type list_plugin_trash_areas_page_Result =
-	typeof list_plugin_trash_areas_page extends RegisteredQuery<infer _Visibility, infer _Args, infer ReturnValue>
-		? Awaited<ReturnValue>
-		: never;
-
-/**
- * One page of one stream of `files/trash/areas`: the active restricted folders after `afterKey`, by
- * `treePath`. Like the app's area picker (`files_tree.list_archive_areas`), the owner reads every
- * restricted folder on principal 0 and gets empty pages for 1 to 3. A member reads the share rows of
- * one principal. A key bound to a service account reads the account's own shares on principal 0 and
- * its role's shares on principal 1. `files_trash_areas_merge_page` merges the streams for
- * `public_api_files_organize_http_trash_areas` and the agent's `trash areas`.
- */
-export const list_trash_areas_page = internalQuery({
-	args: {
-		organizationId: v.id("organizations"),
-		workspaceId: v.id("organizations_workspaces"),
-		userId: v.id("users"),
-		subject: access_control_subject_validator,
-		savedStream: files_saved_stream_validator,
-		principalIndex: v.union(v.literal(0), v.literal(1), v.literal(2), v.literal(3)),
-		afterKey: v.union(files_trash_areas_key_validator, v.null()),
-		numItems: v.number(),
-		/** The agent's `trash areas`: the chat must still reach this workspace. */
-		agentSource: v.optional(ai_chat_workspaces_source_validator),
-	},
-	returns: v.union(
-		v.object({ status: v.literal("denied") }),
-		v.object({
-			status: v.literal("page"),
-			rows: v.array(v.object({ nodeId: v.id("files_nodes"), path: v.string(), treePath: v.string() })),
-			frontier: v.union(files_trash_areas_key_validator, v.null()),
-			isDone: v.boolean(),
-		}),
-	),
-	handler: async (ctx, args) => {
-		if (args.agentSource) {
-			const authorized = await ai_chat_workspaces_db_authorize_file_scope(ctx, {
-				...args,
-				agentSource: args.agentSource,
-			});
-			if (authorized._nay) return { status: "denied" as const };
-		}
-		const membership = await ctx.db
-			.query("organizations_workspaces_users")
-			.withIndex("by_active_user_organization_workspace", (q) =>
-				q
-					.eq("active", true)
-					.eq("userId", args.userId)
-					.eq("organizationId", args.organizationId)
-					.eq("workspaceId", args.workspaceId),
-			)
-			.first();
-		if (!membership) return { status: "denied" as const };
-		// A guest has no Trash view, like in the app. A key bound to a service account acts as the account,
-		// so its person does not count.
-		if (args.subject.kind === "user") {
-			const workspaceRead = await access_control_db_authorize_membership(ctx, {
-				userAuth: { id: args.userId },
-				membership,
-				permission: "content.read",
-			});
-			if (workspaceRead._nay) return { status: "denied" as const };
-		}
-		// The membership check above refused an organization without a default workspace.
-		const organization = (await ctx.db.get("organizations", args.organizationId))!;
-		const saved = await files_saved_stream_db_create(ctx.db, args, args.savedStream);
-		const empty = { status: "page" as const, rows: [], frontier: null, isDone: true };
-
-		// Start at the cursor path itself: another view can hold another folder at the same path.
-		let read: Array<{ key: files_trash_areas_Key; node: Doc<"files_nodes"> | null }>;
-		if (args.subject.kind === "user" && organization.ownerUserId === args.userId) {
-			if (args.principalIndex !== 0) return empty;
-			const nodes = await saved.read_nodes(
-				await saved.queries
-					.by_archive_restricted_kind_tree((q) => {
-						const roots = q.eq("archiveOperationId", null).eq("isRestrictedScopeRoot", true).eq("kind", "folder");
-						return args.afterKey ? roots.gte("treePath", args.afterKey.treePath) : roots;
-					})
-					.take(args.numItems),
-			);
-			read = nodes.map((node) => ({ key: { treePath: node.treePath, nodeId: node._id }, node }));
-		} else {
-			let principalKey: string | null;
-			if (args.subject.kind === "service_account") {
-				// An account has no workspace shares: it reads a restricted folder only through its own grant
-				// or its role (`db_has_account_scope_grant`).
-				const account = await ctx.db.get("access_control_service_accounts", args.subject.serviceAccountId);
-				principalKey =
-					[
-						files_share_rows_principal_key("service_account", args.subject.serviceAccountId),
-						account?.role !== undefined ? files_share_rows_principal_key("role", account.role) : null,
-					][args.principalIndex] ?? null;
-			} else {
-				principalKey =
-					(
-						await files_tree_db_get_share_principal_keys(ctx, {
-							userAuth: { id: args.userId },
-							membership,
-							defaultWorkspaceId: organization.defaultWorkspaceId!,
-							hasWorkspaceRead: true,
-						})
-					)[args.principalIndex] ?? null;
-			}
-			if (!principalKey) return empty;
-			const { tag } = saved;
-			const shareRows = await ctx.db
-				.query("files_share_rows")
-				.withIndex("by_org_ws_principal_restricted_kind_archive_treePath", (q) => {
-					const shares = q
-						.eq("organizationId", args.organizationId)
-						.eq("workspaceId", args.workspaceId)
-						.eq("principalKey", principalKey)
-						.eq("moveView.cohortId", tag?.cohortId)
-						.eq("moveView.view", tag?.view)
-						.eq("isRestrictedScopeRoot", true)
-						.eq("kind", "folder")
-						.eq("archiveOperationId", null);
-					return args.afterKey ? shares.gte("treePath", args.afterKey.treePath) : shares;
-				})
-				.take(args.numItems);
-			read = await Promise.all(
-				shareRows.map(async (shareRow) => ({
-					key: { treePath: shareRow.treePath, nodeId: shareRow.nodeId },
-					node: await files_saved_placement_db_get_node(ctx.db, shareRow.nodeId, shareRow.moveView),
-				})),
-			);
-		}
-
-		// The frontier is read before the rows are dropped below. It can name a folder the caller cannot
-		// open, so the HTTP action seals it inside the public cursor.
-		const frontier = read.at(-1)?.key ?? null;
-		// A share row is a copy, so check its node again. Rows the last page already had are left out too.
-		const nodes = read.flatMap(({ key, node }) =>
-			node &&
-			node.organizationId === args.organizationId &&
-			node.workspaceId === args.workspaceId &&
-			node.archiveOperationId === null &&
-			node.restrictedScopeNodeId === node._id &&
-			(args.afterKey === null || files_trash_areas_compare_keys(key, args.afterKey) > 0)
-				? [node]
-				: [],
-		);
-		const readable = await access_control_db_filter_readable_file_nodes(ctx, {
-			organizationId: args.organizationId,
-			workspaceId: args.workspaceId,
-			subject: args.subject,
-			nodes,
-		});
-		return {
-			status: "page" as const,
-			rows: readable.map((node) => ({ nodeId: node._id, path: node.path, treePath: node.treePath })),
-			frontier,
-			isDone: read.length < args.numItems,
-		};
-	},
-});
-
-type list_trash_areas_page_Result =
-	typeof list_trash_areas_page extends RegisteredQuery<infer _Visibility, infer _Args, infer ReturnValue>
-		? Awaited<ReturnValue>
-		: never;
-
-const trash_areas_body_validator = z
-	.object({
-		// A real cursor is about 1.4 KB. The cap stops a huge string before the server decodes it.
-		cursor: z.string().max(16384).nullable().optional(),
-		limit: z.number().int().min(1).max(TRASH_AREAS_MAX_ITEMS).optional(),
-	})
-	.strict();
-
-export type public_api_files_organize_http_trash_areas_Body = z.infer<typeof trash_areas_body_validator>;
-
-/**
- * `files/trash/areas`: the Trash areas the key can open, for `files/trash/list`. The first page starts
- * with the open part of the workspace (`areaNodeId: null`) when the key can open the workspace root.
- * Then come the restricted folders the key can open, by path. Each page merges the principal streams
- * of `list_trash_areas_page` for the normal saved stream and, during a Move, the Move view, like
- * `files_saved_list_page` does for a folder list.
- * Plugins page their applied consents in consent order. Folder paths come from the saved view;
- * workspace consent returns `/`.
- */
 export async function public_api_files_organize_http_trash_areas(args: {
 	ctx: ActionCtx;
 	request: Request;
@@ -1777,278 +1312,14 @@ export async function public_api_files_organize_http_trash_areas(args: {
 	if (auth._nay) {
 		return auth._nay;
 	}
-	const { principal, pluginCallId } = auth._yay;
-	const userId = public_api_visibility_user_id(principal);
-
-	// A run fails if a claimed call stays open. Close it before every refusal.
-	const fail = async <ErrorCode extends string>(failArgs: {
-		status: number;
-		message: string;
-		errorCode: ErrorCode;
-	}) => {
-		await public_api_settle_plugin_call_best_effort(ctx, {
-			callId: pluginCallId,
-			status: "failed",
-			responseStatus: failArgs.status,
-			errorCode: failArgs.errorCode,
-			errorMessage: failArgs.message,
-		});
-		return { message: failArgs.message, errorCode: failArgs.errorCode };
-	};
-
-	if (principal.kind !== "user_api_key") {
-		if (principal.subject.kind !== "plugin_pair") {
-			return {
-				status: 403,
-				body: await fail({
-					status: 403,
-					message: "Permission denied",
-					errorCode: "permission_denied",
-				}),
-			} as const;
-		}
-		const denied: string | null = await ctx.runQuery(internal.public_api_files_organize.get_plugin_trash_access, {
-			organizationId: principal.organizationId,
-			workspaceId: principal.workspaceId,
-			userId,
-			pairId: principal.subject.pairId,
-		});
-		if (denied !== null) {
-			return {
-				status: 403,
-				body: await fail({ status: 403, message: denied, errorCode: "permission_denied" }),
-			} as const;
-		}
-	}
-	const body = await server_request_json_parse_and_validate(request, trash_areas_body_validator);
-	if (body._nay) {
-		return {
-			status: 400,
-			body: await fail({ status: 400, message: body._nay.message, errorCode: "invalid_input" }),
-		} as const;
-	}
-	// The open part of the workspace counts as one item of the first page. It needs read at the workspace
-	// root, which an account with only folder grants does not have. The root answers "missing" when the
-	// caller can open it. A guest gets 403 from the streams below.
-	const withOpenArea =
-		principal.subject.kind !== "plugin_pair" &&
-		body._yay.cursor == null &&
-		(
-			await ctx.runQuery(internal.files_nodes.get_path_access, {
-				organizationId: principal.organizationId,
-				workspaceId: principal.workspaceId,
-				subject: principal.subject,
-				path: "/",
-			})
-		).status === "missing";
-	const numItems = (body._yay.limit ?? TRASH_AREAS_MAX_ITEMS) - (withOpenArea ? 1 : 0);
-
-	const viewArgs = {
-		organizationId: principal.organizationId,
-		workspaceId: principal.workspaceId,
-		visibilityUserId: userId,
-		subject: principal.subject,
-		folderPath: "/",
-	};
-	const memberArgs = {
-		organizationId: principal.organizationId,
-		workspaceId: principal.workspaceId,
-		userId,
-	};
-	const [view, membership] = await Promise.all([
-		ctx.runQuery(internal.files_visible.internal_get_move_view, viewArgs),
-		ctx.runQuery(internal.public_api.get_file_read_membership, memberArgs),
-	]);
-	if (!view || !membership) {
-		return {
-			status: 403,
-			body: await fail({ status: 403, message: "Permission denied", errorCode: "permission_denied" }),
-		} as const;
-	}
-	const sources: files_SavedStream[] = [{ kind: "normal", generation: view.generation }];
-	if (view.cohortId !== null && view.view !== null) {
-		sources.push({ kind: "cohort", cohortId: view.cohortId, view: view.view, generation: view.generation });
-	}
-	// Source order follows migration. A doc moved between these reads is seen at least once.
-	if (view.migrationDirection === "to_normal") sources.reverse();
-
-	const scope = JSON.stringify([principal.principalKey, principal.subject, membership, sources]);
-	// Clients restart with `cursor: null` on this code, like on `files/trash/list`.
-	const invalid_cursor = async () =>
-		({
-			status: 400,
-			body: await fail({
-				status: 400,
-				message: "This Trash cursor changed. Start a new page.",
-				errorCode: "invalid_cursor",
-			}),
-		}) as const;
-	if (principal.subject.kind === "plugin_pair") {
-		const pluginScope = JSON.stringify([path, principal.organizationId, principal.workspaceId, scope]);
-		let cursor: string | null = null;
-		if (body._yay.cursor != null) {
-			let opened: unknown;
-			try {
-				opened = await crypto_open_cursor({
-					purpose: "files_trash_areas",
-					scope: pluginScope,
-					cursor: body._yay.cursor,
-				});
-			} catch (error) {
-				if (!(error instanceof ConvexError)) throw error;
-				return await invalid_cursor();
-			}
-			if (!validate(v.object({ cursor: v.string() }), opened)) return await invalid_cursor();
-			cursor = opened.cursor;
-		}
-
-		let result: list_plugin_trash_areas_page_Result;
-		try {
-			result = await ctx.runQuery(internal.public_api_files_organize.list_plugin_trash_areas_page, {
-				organizationId: principal.organizationId,
-				workspaceId: principal.workspaceId,
-				pairId: principal.subject.pairId,
-				savedStream: sources.find((source) => source.kind === "cohort") ?? sources[0]!,
-				cursor,
-				numItems,
-			});
-		} catch (error) {
-			if (
-				!(error instanceof ConvexError) ||
-				!z.object({ paginationError: z.literal("InvalidCursor") }).safeParse(error.data).success
-			)
-				throw error;
-			return await invalid_cursor();
-		}
-		if (result.status === "denied") {
-			return {
-				status: 403,
-				body: await fail({ status: 403, message: "Permission denied", errorCode: "permission_denied" }),
-			} as const;
-		}
-
-		// Any saved-view change can change these paths. Compare the full view before closing the page.
-		const [currentView, currentMembership] = await Promise.all([
-			ctx.runQuery(internal.files_visible.internal_get_move_view, viewArgs),
-			ctx.runQuery(internal.public_api.get_file_read_membership, memberArgs),
-		]);
-		if (
-			!currentView ||
-			JSON.stringify(currentView) !== JSON.stringify(view) ||
-			JSON.stringify(currentMembership) !== JSON.stringify(membership)
-		) {
-			return await invalid_cursor();
-		}
-
-		await public_api_settle_plugin_call_best_effort(ctx, {
-			callId: pluginCallId,
-			status: "succeeded",
-			responseStatus: 200,
-		});
-
-		return {
-			status: 200,
-			body: {
-				areas: result.rows.map((row) => ({ areaNodeId: row.nodeId as string | null, path: row.path })),
-				cursor: result.isDone
-					? null
-					: await crypto_seal_cursor({
-							purpose: "files_trash_areas",
-							scope: pluginScope,
-							payload: { cursor: result.cursor },
-						}),
-				isDone: result.isDone,
-			},
-			headers: { "Cache-Control": "no-store" },
-		} as const;
-	}
-
-	let afterKey: files_trash_areas_Key | null = null;
-	if (body._yay.cursor != null) {
-		let opened: unknown;
-		try {
-			opened = await crypto_open_cursor({ purpose: "files_trash_areas", scope, cursor: body._yay.cursor });
-		} catch (error) {
-			if (!(error instanceof ConvexError)) throw error;
-			return await invalid_cursor();
-		}
-		if (!validate(v.object({ afterKey: v.union(files_trash_areas_key_validator, v.null()) }), opened)) {
-			return await invalid_cursor();
-		}
-		afterKey = opened.afterKey;
-	}
-
-	// A page can be short with a cursor. The first round runs even with `limit: 1`, so a guest still gets 403.
-	let merged: Awaited<ReturnType<typeof files_trash_areas_merge_page>>;
-	try {
-		merged = await files_trash_areas_merge_page({
-			sources,
-			afterKey,
-			numItems,
-			read_page: async (page) =>
-				(await ctx.runQuery(internal.public_api_files_organize.list_trash_areas_page, {
-					organizationId: principal.organizationId,
-					workspaceId: principal.workspaceId,
-					userId,
-					subject: principal.subject,
-					savedStream: page.source,
-					principalIndex: page.principalIndex,
-					afterKey: page.afterKey,
-					numItems: page.numItems,
-				})) as list_trash_areas_page_Result,
-		});
-	} catch (error) {
-		// A Move that started or ended during the page changes its saved view.
-		if (
-			!(error instanceof ConvexError) ||
-			!z.object({ paginationError: z.literal("InvalidCursor") }).safeParse(error.data).success
-		)
-			throw error;
-		return await invalid_cursor();
-	}
-	if (merged.status === "denied") {
-		return {
-			status: 403,
-			body: await fail({ status: 403, message: "Permission denied", errorCode: "permission_denied" }),
-		} as const;
-	}
-	const { page, isDone } = merged;
-	afterKey = merged.afterKey;
-
-	// A Move that started or ended during the page changes the sources, so the page could miss rows.
-	const [currentView, currentMembership] = await Promise.all([
-		ctx.runQuery(internal.files_visible.internal_get_move_view, viewArgs),
-		ctx.runQuery(internal.public_api.get_file_read_membership, memberArgs),
-	]);
-	if (
-		!currentView ||
-		currentView.generation !== view.generation ||
-		currentView.cohortId !== view.cohortId ||
-		currentView.view !== view.view ||
-		currentView.migrationDirection !== view.migrationDirection ||
-		JSON.stringify(currentMembership) !== JSON.stringify(membership)
-	) {
-		return await invalid_cursor();
-	}
-
 	await public_api_settle_plugin_call_best_effort(ctx, {
-		callId: pluginCallId,
-		status: "succeeded",
-		responseStatus: 200,
+		callId: auth._yay.pluginCallId,
+		status: "failed",
+		responseStatus: 410,
+		errorCode: "gone",
+		errorMessage: TRASH_AREA_REMOVED,
 	});
-	return {
-		status: 200,
-		body: {
-			areas: [
-				...(withOpenArea ? [{ areaNodeId: null, path: "/" }] : []),
-				...page.map((row) => ({ areaNodeId: row.nodeId as string | null, path: row.path })),
-			],
-			// `afterKey` can name a folder the caller cannot open, so the cursor hides it.
-			cursor: isDone ? null : await crypto_seal_cursor({ purpose: "files_trash_areas", scope, payload: { afterKey } }),
-			isDone,
-		},
-		headers: { "Cache-Control": "no-store" },
-	} as const;
+	return { status: 410, body: { message: TRASH_AREA_REMOVED, errorCode: "gone" } } as const;
 }
 
 /**

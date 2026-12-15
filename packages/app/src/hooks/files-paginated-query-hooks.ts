@@ -199,6 +199,7 @@ export function useFilesPaginatedQuery<Query extends PaginatedQueryReference>(
 		cacheSavedStreamFirstPage?: boolean;
 	},
 ): UsePaginatedQueryResult<PaginatedQueryItem<Query>> & {
+	firstPage: FunctionReturnType<Query> | undefined;
 	directoryView: QueryDirectoryView<Query> | undefined;
 	/**
 	 * True while the caller cannot open the listed folder: from the refusal until a first page answers
@@ -460,7 +461,9 @@ export function useFilesPaginatedQuery<Query extends PaginatedQueryReference>(
 	}, [lastResult, current.id, current.args, current.nextPageKey, directory]);
 	// The tree can retain an older result and its button while this view waits.
 	const loadMore = useFn(status.loadMore);
+	const firstPage = resultsObject[current.pageKeys[0]!];
 	return {
+		firstPage: firstPage instanceof Error ? undefined : (firstPage as FunctionReturnType<Query> | undefined),
 		results,
 		...status,
 		loadMore,

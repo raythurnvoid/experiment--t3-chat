@@ -19,7 +19,7 @@ import {
 } from "@/components/files/file-editor/file-editor.tsx";
 import { FileHtmlPreview, type FileHtmlPreview_Source } from "./file-html-preview.tsx";
 import { FileDraftRecovery } from "./file-draft-recovery.tsx";
-import { FilePendingNotice } from "./file-pending-notice.tsx";
+import { FilePendingNotice, FileRestoreFolder } from "./file-pending-notice.tsx";
 import { FileImagePreview } from "../file-image-preview.tsx";
 import { FilesBrowser } from "./files-browser.tsx";
 import {
@@ -183,6 +183,7 @@ import type { ReactNode, RefObject } from "react";
 import { createPortal } from "react-dom";
 import { z } from "zod";
 import { toast } from "sonner";
+import { FilesOpenTrashMenuItem } from "../files-sidebar-archive.tsx";
 import { FilesSidebar } from "../files-sidebar.tsx";
 import {
 	FileNodeViewFolderFilterBar,
@@ -797,6 +798,9 @@ const FileNodeViewHeader = memo(function FileNodeViewHeader(props: FileNodeViewH
 								<MyMenuItemContentPrimary>Reveal in sidebar</MyMenuItemContentPrimary>
 							</MyMenuItemContent>
 						</MyMenuItem>
+					)}
+					{!privateView && currentNode?.kind === "folder" && currentNode.archiveOperationId === null && (
+						<FilesOpenTrashMenuItem folderId={currentNode._id} />
 					)}
 					{/* The browser's Duplicate tab: the page as it is now, in a new tab. Read the URL at
 					    click time, so a `view` or `q` change that did not re-render the header still comes
@@ -4454,6 +4458,7 @@ const FileNodeViewFolderExplorerRow = memo(function FileNodeViewFolderExplorerRo
 										targetName={child.kind === "folder" ? child.name : null}
 										canPaste={capabilities.canReceiveChildren}
 									/>
+									{child.kind === "folder" && <FilesOpenTrashMenuItem folderId={child._id} />}
 									<MyMenuItem
 										variant="destructive"
 										disabled={!capabilities.canArchiveOrRestore}
@@ -6114,28 +6119,32 @@ const FileNodeViewContent = memo(function FileNodeViewContent(props: FileNodeVie
 					onlineUsers={onlineUsers}
 					onNavigateNode={onNavigateNode}
 				/>
-				<FileNodeViewFolder
-					folderItemId={node._id}
-					fileNodesList={fileNodesList}
-					protectedDescendantIds={protectedDescendantIds}
-					pendingUpdateId={pendingUpdateId}
-					committedAssetId={committedAssetId}
-					pendingUpdatesLoaded={pendingUpdatesLoaded}
-					serverSequence={serverSequence}
-					yjsLastSequenceId={yjsLastSequenceId}
-					topSafeArea={topSafeArea}
-					editorMode={editorMode}
-					presenceStore={presenceStore}
-					commentsPortalHost={commentsPortalHost}
-					toolbarPortalHost={toolbarPortalHost}
-					viewSelectPortalHost={viewSelectPortalHost}
-					committedQuery={committedQuery}
-					viewQuery={viewQuery}
-					columnsParam={columnsParam}
-					onQueryChange={onTableQueryChange}
-					onColumnsParamChange={onColumnsParamChange}
-					onEditorModeChange={onEditorModeChange}
-				/>
+				{node.archiveOperationId !== null ? (
+					<FileRestoreFolder folderId={node._id} />
+				) : (
+					<FileNodeViewFolder
+						folderItemId={node._id}
+						fileNodesList={fileNodesList}
+						protectedDescendantIds={protectedDescendantIds}
+						pendingUpdateId={pendingUpdateId}
+						committedAssetId={committedAssetId}
+						pendingUpdatesLoaded={pendingUpdatesLoaded}
+						serverSequence={serverSequence}
+						yjsLastSequenceId={yjsLastSequenceId}
+						topSafeArea={topSafeArea}
+						editorMode={editorMode}
+						presenceStore={presenceStore}
+						commentsPortalHost={commentsPortalHost}
+						toolbarPortalHost={toolbarPortalHost}
+						viewSelectPortalHost={viewSelectPortalHost}
+						committedQuery={committedQuery}
+						viewQuery={viewQuery}
+						columnsParam={columnsParam}
+						onQueryChange={onTableQueryChange}
+						onColumnsParamChange={onColumnsParamChange}
+						onEditorModeChange={onEditorModeChange}
+					/>
+				)}
 			</>
 		);
 	}
@@ -6683,6 +6692,16 @@ export const FileNodeView = memo(function FileNodeView(props: FileNodeView_Props
 	// Set when a reveal arrives while the sidebar panel is closed. The panel unmounts while closed
 	// (`closeBehavior="unmount"`), so the sidebar's listener was not there to hear that event.
 	const pendingRevealNodeIdRef = useRef<app_convex_Id<"files_nodes"> | null>(null);
+	const pendingTrashFolderRef = useRef<app_convex_Id<"files_nodes"> | null>(null);
+
+	useGlobalCustomEvent("files::open_trash", (event) => {
+		if (event.detail.membershipId !== membershipId) return;
+		handleSearchQueryChange("");
+		if (!filesSidebarOpen) {
+			pendingTrashFolderRef.current = event.detail.folderId;
+			setFilesSidebarOpen(true);
+		}
+	});
 
 	useGlobalCustomEvent("files::reveal_node", (event) => {
 		if (event.detail.membershipId !== membershipId) return;
@@ -6696,7 +6715,12 @@ export const FileNodeView = memo(function FileNodeView(props: FileNodeView_Props
 	});
 
 	useEffect(() => {
-		if (!filesSidebarOpen || !pendingRevealNodeIdRef.current) return;
+		if (!filesSidebarOpen) return;
+		if (pendingTrashFolderRef.current) {
+			global_custom_event_dispatch("files::open_trash", { membershipId, folderId: pendingTrashFolderRef.current });
+			pendingTrashFolderRef.current = null;
+		}
+		if (!pendingRevealNodeIdRef.current) return;
 		// React runs a child's effects before its parent's in the same commit, and the panel mounts
 		// its children in the commit that opens it. So the sidebar's listener is registered by the
 		// time this runs, and sending the event again reaches it.
@@ -6754,7 +6778,7 @@ export const FileNodeView = memo(function FileNodeView(props: FileNodeView_Props
 				: null
 		: resolvedNode
 			? resolvedNode.kind === "folder" && resolvedNode.archiveOperationId !== null
-				? "This folder is in Trash. Restore it before adding items."
+				? null
 				: !resolvedNode.canWrite
 					? resolvedNode.writeBlockedReason === "read_only"
 						? resolvedNode.kind === "folder"

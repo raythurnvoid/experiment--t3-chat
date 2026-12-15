@@ -53,3 +53,17 @@ export const fill_trash_entry_parent = app_migrations.define({
 });
 
 export const run_fill_trash_entry_parent = app_migrations.runner([internal.migrations.fill_trash_entry_parent]);
+
+// Frozen copies move with the schema switch. Only current drafts serve Trash lists.
+export const fill_trash_draft_parent = app_migrations.define({
+	table: "files_pending_updates",
+	migrateOne: async (ctx, draft) => {
+		if (!draft.pendingArchive || draft.target.kind !== "saved") return;
+		const node = await ctx.db.get("files_nodes", draft.target.id);
+		if (!node) throw should_never_happen("Draft delete has no node", { draftId: draft._id });
+		if (draft.pendingArchive.parentId !== node.parentId)
+			return { pendingArchive: { ...draft.pendingArchive, parentId: node.parentId } };
+	},
+});
+
+export const run_fill_trash_draft_parent = app_migrations.runner([internal.migrations.fill_trash_draft_parent]);

@@ -5201,10 +5201,12 @@ export const upsert_file_pending_archive_in_db = internalMutation({
 			existingArchive &&
 			existingArchive.fromPath === node.path &&
 			existingArchive.ignoreReadOnly === args.ignoreReadOnly &&
-			existingArchive.area === area
+			existingArchive.area === area &&
+			existingArchive.parentId === node.parentId
 				? existingArchive
 				: {
 						fromPath: node.path,
+						parentId: node.parentId,
 						...(args.ignoreReadOnly ? { ignoreReadOnly: true as const } : {}),
 						area,
 						at: now,

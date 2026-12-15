@@ -171,18 +171,16 @@
 		gap: 8px;
 	}
 
-	.FilesSidebarArchive-area-trigger {
-		flex: 1;
-		min-width: 0;
-		justify-content: space-between;
-	}
+	.FilesSidebarArchive-folder {
+		display: grid;
+		max-height: 6rem;
+		overflow: auto;
+		overflow-wrap: anywhere;
 
-	.FilesSidebarArchive-area-trigger-label {
-		min-width: 0;
-
-		text-overflow: ellipsis;
-		white-space: nowrap;
-		overflow: hidden;
+		& > span {
+			font-size: 0.9375rem;
+			color: var(--color-fg-08);
+		}
 	}
 
 	.FilesSidebarArchive-content {

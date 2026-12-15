@@ -1192,37 +1192,30 @@ Trash or Recycle Bin model. Do not promise automatic deletion after a time limit
   id is the sort key of the Trash list.
 - Design principle: list deleted items only in Trash, apart from live Files. This keeps normal
   folder paging and shared lists simple. A selected Trash item may still open as a preview.
-- The Trash view (`files-sidebar-archive.tsx`) replaces the tree. Open it from "Open Trash" in
-  the top More menu. It is sidebar state, not a route or search param.
-  An active search wins over it. Back to files and Escape (inside the view) close it.
-  While the first page of an area loads, the list shows skeleton rows with `aria-busy="true"`,
-  like the tree. Each part sits where a real Trash row draws it (icon, name line, details line,
-  More actions), so the real rows replace them without moving.
-- It shows one area at a time, like Google Drive (one Trash per shared drive) and SharePoint (one bin
-  per site). An area is the open part of the workspace (`Workspace`) or one restricted folder the
-  person can open. A restricted file holds no other items, so it is no area. One rule for
-  everybody: the picker reads `files_tree.list_archive_areas`. The owner pages restricted folders by
-  `by_archive_restricted_kind_tree`; a member pages their share rows by `isRestrictedScopeRoot`
-  and `kind`, in four streams: their own shares, their two roles, and everyone. So the index never
-  reads a restricted file. Guests get no areas and an empty list, even for shared items.
-  Their deleted shares leave normal lists and have no Trash menu actions. A readable old link
-  still opens a preview. A gone area falls back to `Workspace`.
+- The Trash view (`files-sidebar-archive.tsx`) replaces the tree. Open Trash in More shows the
+  workspace root. Open Trash on a live folder in the tree, folder table or breadcrumb shows that
+  folder. This needs workspace read and read on the folder. Guests have no Trash view.
+  The sidebar holds the folder id. A search takes priority. Back to files and Escape close Trash.
+  While the first page loads, the list shows skeleton rows with `aria-busy="true"`.
+- The header shows the folder name and current path. Up opens the parent's Trash only when the
+  parent is live and readable. Each page checks access again. Show Permission denied if the
+  folder is missing or unreadable. A deleted folder has no child list. Old links and draft
+  recovery show "This folder is in Trash. Restore it first." with Restore folder by id.
+  Draft copy and download stay available.
 - Items in Trash may share a name and a path, with each other and with an active item. Windows
   Recycle Bin, macOS Trash, Google Drive and Dropbox all allow this. So moving to Trash does not
   check names, and a Trash name clash is not a bug to fix. The name check happens at Restore, which
   asks Keep both, Replace or Skip. Decided 2026-11-08.
-- The list (`files_tree.list_trash_entries`) shows the Trash entries of the area (`files_trash_entries`,
-  `server/files-trash-entries.ts`), newest delete first, then by the path the item had when it moved
-  to Trash. An entry is an item in Trash on its own: its folder is not in Trash with the same delete
-  id. Items inside it from the same delete do not show separately. A restricted folder lists in its
-  parent's area, as a locked row when the person cannot open it. The list is one native index range,
-  so reads grow with the rows returned, at any Trash size. Each row reads its node in the current
-  saved view. While a Move runs, a row whose node the view already shows out of Trash is left out
-  until the Move cleanup fixes its entry. There is no pause and no repair job. The list does not
-  compare the node's area with the entry's: after an unrestrict or Delete permanently of the area,
-  the entry lists in the area above, even when the node still has its old pointer, and each row
-  checks the node's own access. When that area above is deleted for good too, the entry lists in the
-  open area (`access_control_db_resolve_trash_entry_area`).
+- `files_tree.list_trash_entries` reads one range of `files_trash_entries.by_org_ws_parent_order_path`
+  by saved parent id (`"root"` at the workspace root). A move of the folder keeps its Trash with it.
+  A new folder at the old path has its own Trash. Entries list newest delete first, then by old path.
+  An item has its own entry when its parent was not deleted with it in the same delete.
+- Only the organization owner as a person can open All deleted items. It uses
+  `list_all_trash_entries` and `by_org_ws_order_path` and shows the old path on each row.
+- A list shows an item once the step that puts it in Trash on its own writes the entry.
+  Move cleanup and the end of Restore can write entries late. Until then those items are missing
+  from the list. Skip a row when the current Move view already shows the node out of Trash.
+  Never fill gaps by reading children. That would expose items still being restored with their folder.
 - Design principle: **the step that decides an entry writes it.** An entry is a fact, never derived
   from a parent. Delete writes one for each named item; a forced delete writes one for each item it
   moved to Trash inside a folder it keeps; Restore Skip, a too-long path, and Replace write one for
@@ -1244,16 +1237,14 @@ Trash or Recycle Bin model. Do not promise automatic deletion after a time limit
   pause after every parent change.
 - Do not infer entries by skipping path ranges: different items in Trash may have matching or
   overlapping paths. Do not force unique names in Trash to serve a read.
-- A row shows the name, its folder, date moved to Trash and "Changed by" (`updatedBy`). Its menu:
-  Restore, Delete permanently…, Copy path. A locked row offers nothing.
+- Folder Trash rows show name, delete date and Changed by. Paths stay in the header.
+  A deleted folder has Restore and Delete permanently in its menu. Only files open a preview.
+  A locked row has only name, type, size and dates. It has no actions or path.
 - Restore brings back the selected item and the items inside it that were moved to Trash with it; see [Trash and Restore](../files-read-only/SKILL.md#trash-and-restore).
-- Delete permanently and Empty Trash need `content.permissions.manage`: on the workspace for the
-  open part, or on the restricted folder. The Trash row menu deletes one item; Empty Trash deletes
-  the shown area. There is no mixed-tree selection of deleted items.
-  The shared `FilesPurgeModal` asks first and shows a refusal inline. Empty Trash deletes every item
-  trashed in the shown area before the click (`files_nodes.empty_archive`). Only one runs per
-  workspace at a time.
-- Both run as a `files_archive_runs` job of kind "purge" (rules in `../data-deletion/SKILL.md`). A
+- Delete permanently needs `content.permissions.manage`. The row menu deletes one item.
+  The shared `FilesPurgeModal` asks first and shows a refusal inline. Do not send a folder
+  to the old area Empty job. An area can include items outside the listed folder.
+- Delete permanently and Empty Trash run as a `files_archive_runs` job of kind "purge" (rules in `../data-deletion/SKILL.md`). A
   small delete ends in the request with a toast. A bigger one shows a job toast
   (`AppActivitiesProvider.watchArchiveRun`). After a delete in the Trash view, focus moves to the
   next row, the row before, or Back to files.

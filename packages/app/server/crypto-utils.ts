@@ -137,7 +137,6 @@ if (LIST_CURSOR_SECRET_PREVIOUS && LIST_CURSOR_SECRET_PREVIOUS.length < 32) {
 type CursorPurpose =
 	| "files_list"
 	| "files_trash_list"
-	| "files_trash_areas"
 	| "files_read"
 	| "files_search"
 	| "files_query"

@@ -9,11 +9,22 @@ import type {
 	public_api_files_organize_http_restore_Body,
 	public_api_files_organize_http_stat_Body,
 	public_api_files_organize_http_transfer_Body,
-	public_api_files_organize_http_trash_areas_Body,
 	public_api_files_organize_http_trash_list_Body,
 } from "./public_api_files_organize.ts";
 
 export function public_api_files_organize_http_routes(router: { route: HttpRouter["route"] }) {
+	// Keep the removal message for old clients. Leave this route out of new SDKs.
+	const path = "/api/v1/files/trash/areas";
+	router.route({
+		path,
+		method: "POST",
+		handler: public_api_http_action(async (ctx, request) => {
+			const { public_api_files_organize_http_trash_areas } = await import("./public_api_files_organize.ts");
+			const result = await public_api_files_organize_http_trash_areas({ ctx, request, path });
+			return Response.json(result.body, result);
+		}),
+	});
+
 	return {
 		...((/* iife */ path = "/api/v1/files/stat" as const satisfies api_schemas_Main_Path) => ({
 			[path]: {
@@ -233,38 +244,6 @@ export function public_api_files_organize_http_routes(router: { route: HttpRoute
 							body: Body;
 							response: public_api_http_action_ResponseSpec<
 								typeof import("./public_api_files_organize.ts").public_api_files_organize_http_trash_list
-							>;
-						};
-					})(),
-				}))(),
-			},
-		}))(),
-		...((/* iife */ path = "/api/v1/files/trash/areas" as const satisfies api_schemas_Main_Path) => ({
-			[path]: {
-				...((/* iife */ method = "POST" as const satisfies RouteSpec["method"]) => ({
-					[method]: ((/* iife */) => {
-						type SearchParams = never;
-						type PathParams = never;
-						type Headers = Record<string, string>;
-						type Body = public_api_files_organize_http_trash_areas_Body;
-
-						router.route({
-							path,
-							method,
-							handler: public_api_http_action(async (ctx, request) => {
-								const { public_api_files_organize_http_trash_areas } = await import("./public_api_files_organize.ts");
-								const result = await public_api_files_organize_http_trash_areas({ ctx, request, path });
-								return Response.json(result.body, result);
-							}),
-						});
-
-						return {} as {
-							pathParams: PathParams;
-							searchParams: SearchParams;
-							headers: Headers;
-							body: Body;
-							response: public_api_http_action_ResponseSpec<
-								typeof import("./public_api_files_organize.ts").public_api_files_organize_http_trash_areas
 							>;
 						};
 					})(),

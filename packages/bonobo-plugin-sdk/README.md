@@ -403,14 +403,11 @@ output when current consent allows it. Plugin-data reservations keep their
 installation owner across connections, so a fresh connection can finish and replay
 the same write.
 
-With `workspace.files.read`, runs and frames can call `POST /api/v1/files/trash/list`
-and `/api/v1/files/trash/areas`. Areas page selected folders and workspace consent
-in consent order. Applied Whole workspace consent adds `{areaNodeId:null,path:"/"}`.
-Use `{ folderNodeId }` to list deleted children of an ordinary selected folder,
-even when that folder is itself in Trash. `{ areaNodeId }` names a restricted area.
-Use `{areaNodeId:null}` to list the open workspace's Trash. A file-only choice adds
-no parent access or area. Guests and scheduled runs get 403; scheduled runs get the message
-`Scheduled plugin runs cannot use Trash yet.`. Items include `changedBy`.
+With `workspace.files.read`, runs and frames can call `POST /api/v1/files/trash/list`.
+Pass `{ folderNodeId }` for one live folder or `{}` for the workspace root.
+Each page shows direct deletes only. Restore a deleted folder first (409 `folder_in_trash`).
+A locked row has `path: null` and `changedBy: null`. A file choice gives no parent access.
+Guests, scheduled runs and plugins that ask for `all: true` get 403.
 To bring items back, see [Restore](#restore).
 
 Chitchat and Council write files one way from their own databases. Files edits never change chat data or Council D1. Chitchat uses durable transcript jobs, saved folder/file IDs, writer generations, and exact write receipts through public Files APIs. A blocked transcript does not undo a saved message; its sync status is separate from the message receipt. Ordinary sync preserves unrelated manual text; a confirmed rebuild may replace it. Council replaces the full note on a later source revision. A refused pending revision can retry after access is restored while its grant remains live; a caught-up note needs another source revision.
@@ -792,7 +789,6 @@ With the `workspace.files.read` capability the UI token may call:
 | `POST /api/v1/files/list`          | `files:list`                |
 | `POST /api/v1/files/query`         | `files:list` + `files:read` |
 | `POST /api/v1/files/trash/list`    | `files:list`                |
-| `POST /api/v1/files/trash/areas`   | `files:list`                |
 | `POST /api/v1/files/jobs/get`      | `files:list`                |
 | `POST /api/v1/files/read`          | `files:read`                |
 | `POST /api/v1/files/download-urls` | `files:download`            |

@@ -1249,7 +1249,7 @@ describe("files/trash/list", () => {
 		return teamId;
 	}
 
-	test("lists the Trash entries of one area, newest delete first, and ends with a null cursor", async () => {
+	test("lists the root Trash entries, newest delete first, and ends with a null cursor", async () => {
 		const f = await fixture();
 		const ownerKey = await create_owner_key(f);
 		const olderDelete = files_archive_operation_id_new(1_000);
@@ -1287,43 +1287,35 @@ describe("files/trash/list", () => {
 				top: true,
 			}),
 			expect.objectContaining({ path: "/same.md", nodeId: secondSameId, archiveOperationId: newerDelete, top: true }),
-			// The restricted folder lists in the area of its parent.
+			// The restricted folder lists in the root.
 			expect.objectContaining({ path: "/team", kind: "folder", locked: false, top: true, nodeId: teamId }),
 			expect.objectContaining({ path: "/old.md", archiveOperationId: olderDelete, operationAt: 1_000 }),
 		]);
 
-		// Its folder is in Trash from the same delete, so it has no entry, like in the app's Trash view.
-		// Folder mode lists it.
-		expect(await post(f, "/api/v1/files/trash/list", ownerKey.credential, { areaNodeId: teamId })).toMatchObject({
-			status: 200,
-			body: { items: [], cursor: null, isDone: true },
+		expect(await post(f, "/api/v1/files/trash/list", ownerKey.credential, { folderNodeId: teamId })).toEqual({
+			status: 409,
+			body: { message: "This folder is in Trash. Restore it first.", errorCode: "folder_in_trash" },
 		});
-		expect(await post(f, "/api/v1/files/trash/list", ownerKey.credential, { folderNodeId: teamId })).toMatchObject({
-			status: 200,
-			body: { items: [expect.objectContaining({ path: "/team/inside.md", top: false })], isDone: true },
-		});
-		// A cursor works only for the area it was made for.
-		for (const body of [{ cursor: "" }, { cursor: pages[0]!.cursor, areaNodeId: teamId }]) {
+		const all = await post(f, "/api/v1/files/trash/list", ownerKey.credential, { all: true });
+		expect(all.body.items).toHaveLength(4);
+		for (const body of [
+			{ cursor: "" },
+			{ cursor: pages[0]!.cursor, folderNodeId: teamId },
+			{ cursor: pages[0]!.cursor, all: true },
+		]) {
 			expect(await post(f, "/api/v1/files/trash/list", ownerKey.credential, body)).toEqual({
 				status: 400,
 				body: { message: "This Trash cursor changed. Start a new page.", errorCode: "invalid_cursor" },
 			});
 		}
-		// A restricted file is not an area: it holds no other items.
-		const fileRootId = await insert_root_file(f, { name: "private.md", archiveOperationId: null });
-		await f.t.run((ctx) =>
-			ctx.db.patch("files_nodes", fileRootId, {
-				restrictedScopeNodeId: fileRootId,
-				isRestrictedScopeRoot: true,
-				parentScopeNodeId: null,
-			}),
-		);
-		expect(await post(f, "/api/v1/files/trash/list", ownerKey.credential, { areaNodeId: fileRootId })).toEqual({
+		const message = "areaNodeId was removed. Use folderNodeId.";
+		expect(await post(f, "/api/v1/files/trash/list", ownerKey.credential, { areaNodeId: null })).toEqual({
 			status: 400,
-			body: {
-				message: "areaNodeId must name a restricted folder. Use null for the rest of the workspace.",
-				errorCode: "invalid_input",
-			},
+			body: { message, errorCode: "invalid_input" },
+		});
+		expect(await post(f, "/api/v1/files/trash/areas", ownerKey.credential, {})).toMatchObject({
+			status: 410,
+			body: { message },
 		});
 	});
 
@@ -1389,7 +1381,7 @@ describe("files/trash/list", () => {
 		).toMatchObject({ status: 200, body: { refused: [] } });
 	});
 
-	test("an account key with one folder grant lists that folder's Trash, and gets 403 for the open area", async () => {
+	test("an account key with one folder grant lists that folder's Trash, and gets 403 for root and all", async () => {
 		const f = await fixture();
 		const sharedId = await folder(f, "/shared");
 		const otherId = await folder(f, "/other");
@@ -1407,7 +1399,7 @@ describe("files/trash/list", () => {
 			expect(await archive(f, [nodeId])).toEqual({ _yay: null });
 		}
 
-		for (const body of [{}, { areaNodeId: null }]) {
+		for (const body of [{}, { all: true }]) {
 			expect(await post(f, "/api/v1/files/trash/list", accountKey.credential, body)).toEqual({
 				status: 403,
 				body: { message: "Permission denied", errorCode: "permission_denied" },
@@ -1459,18 +1451,18 @@ describe("files/trash/list", () => {
 		expect(await post(f, "/api/v1/files/trash/list", memberKey.credential, {})).toMatchObject({
 			status: 200,
 			body: {
-				items: [expect.objectContaining({ path: "/team", locked: true, changedBy: null })],
+				items: [expect.objectContaining({ path: null, name: "team", locked: true, changedBy: null })],
 				cursor: null,
 				isDone: true,
 			},
 		});
-		expect(await post(f, "/api/v1/files/trash/list", memberKey.credential, { areaNodeId: teamId })).toEqual({
+		expect(await post(f, "/api/v1/files/trash/list", memberKey.credential, { folderNodeId: teamId })).toEqual({
 			status: 403,
 			body: { message: "Permission denied", errorCode: "permission_denied" },
 		});
 	});
 
-	test("after an unrestrict, the area above lists the folder's Trash items", async () => {
+	test("after an unrestrict, Trash items stay in their folder", async () => {
 		const f = await fixture();
 		const ownerKey = await create_owner_key(f);
 		const restrictedId = await folder(f, "/r");
@@ -1481,8 +1473,13 @@ describe("files/trash/list", () => {
 					nodeId: restrictedId,
 				}),
 			).toEqual({ _yay: null });
-		const listed = async (areaNodeId: Id<"files_nodes"> | null) => {
-			const response = await post(f, "/api/v1/files/trash/list", ownerKey.credential, { areaNodeId });
+		const listed = async (folderNodeId: Id<"files_nodes"> | null) => {
+			const response = await post(
+				f,
+				"/api/v1/files/trash/list",
+				ownerKey.credential,
+				folderNodeId ? { folderNodeId } : {},
+			);
 			expect(response.status).toBe(200);
 			return (response.body.items as Array<{ path: string }>).map((item) => item.path);
 		};
@@ -1491,148 +1488,9 @@ describe("files/trash/list", () => {
 		expect(await archive(f, [itemId])).toEqual({ _yay: null });
 		expect(await listed(restrictedId)).toEqual(["/r/x"]);
 
-		// The Trash item follows its folder to the area above, and its entry moves with it.
 		await set_restricted(false);
 		expect((await read_node(f, itemId)).restrictedScopeNodeId).toBeNull();
-		expect(await listed(null), "after the unrestrict, the area above lists the Trash item").toEqual(["/r/x"]);
-	});
-});
-
-describe("files/trash/areas", () => {
-	/**
-	 * Restricted folders `/a-mine` and `/b-team`, a restricted folder in Trash, and more restricted files
-	 * before them than the reads of one page.
-	 */
-	async function seed_areas(f: Fixture) {
-		const restrict = async (nodeId: Id<"files_nodes">) => {
-			const restricted = await f.asOwner.mutation(api.files_sharing.restrict_node, {
-				membershipId: f.db.membershipId,
-				nodeId,
-			});
-			expect(restricted).toEqual({ _yay: null });
-			return nodeId;
-		};
-		const mineId = await restrict(await folder(f, "/a-mine"));
-		const teamId = await restrict(await folder(f, "/b-team"));
-		for (let index = 0; index < 12; index++) {
-			const fileId = await insert_root_file(f, {
-				name: `0-file-${String(index).padStart(2, "0")}.md`,
-				archiveOperationId: null,
-			});
-			// Mark it directly: `restrict_node` is rate limited.
-			await test_run_with_flush(f.t, (ctx) =>
-				ctx.db.patch("files_nodes", fileId, {
-					restrictedScopeNodeId: fileId,
-					isRestrictedScopeRoot: true,
-					parentScopeNodeId: null,
-				}),
-			);
-		}
-		// An empty folder goes to Trash inside the request.
-		expect(await archive(f, [await restrict(await folder(f, "/d-gone"))])).toEqual({ _yay: null });
-		return { mineId, teamId };
-	}
-
-	test("pages the open area first, then the restricted folders by path", async () => {
-		const f = await fixture();
-		const ownerKey = await create_owner_key(f);
-		const { mineId, teamId } = await seed_areas(f);
-
-		const first = await post(f, "/api/v1/files/trash/areas", ownerKey.credential, { limit: 2 });
-		expect(first).toMatchObject({
-			status: 200,
-			body: {
-				areas: [
-					{ areaNodeId: null, path: "/" },
-					{ areaNodeId: mineId, path: "/a-mine" },
-				],
-				cursor: expect.any(String),
-				isDone: false,
-			},
-		});
-		expect(
-			await post(f, "/api/v1/files/trash/areas", ownerKey.credential, { limit: 2, cursor: first.body.cursor }),
-		).toEqual({
-			status: 200,
-			body: { areas: [{ areaNodeId: teamId, path: "/b-team" }], cursor: null, isDone: true },
-		});
-		// With `limit: 1` the first page holds only the open area.
-		const openOnly = await post(f, "/api/v1/files/trash/areas", ownerKey.credential, { limit: 1 });
-		expect(openOnly).toMatchObject({
-			status: 200,
-			body: { areas: [{ areaNodeId: null, path: "/" }], cursor: expect.any(String), isDone: false },
-		});
-		expect(
-			await post(f, "/api/v1/files/trash/areas", ownerKey.credential, { limit: 1, cursor: openOnly.body.cursor }),
-		).toMatchObject({ status: 200, body: { areas: [{ areaNodeId: mineId, path: "/a-mine" }], isDone: false } });
-		expect(await post(f, "/api/v1/files/trash/areas", ownerKey.credential, { cursor: "" })).toEqual({
-			status: 400,
-			body: { message: "This Trash cursor changed. Start a new page.", errorCode: "invalid_cursor" },
-		});
-	});
-
-	test("a member and an account key get the folders they can open, and guests get 403", async () => {
-		const f = await fixture();
-		await create_owner_key(f);
-		const { mineId } = await seed_areas(f);
-		const member = await add_member(f);
-		await test_run_with_flush(f.t, (ctx) =>
-			ctx.db.insert("access_control_permission_grants", {
-				organizationId: f.db.organizationId,
-				workspaceId: f.db.workspaceId,
-				resourceKind: "file",
-				resourceId: String(mineId),
-				principalKind: "user",
-				userId: member.userId,
-				permission: "content.read",
-				createdAt: Date.now(),
-				updatedAt: Date.now(),
-			}),
-		);
-		await f.t.run((ctx) =>
-			quotas_db_ensure(ctx, {
-				quotaName: "active_api_credentials",
-				userId: member.userId,
-				organizationId: f.db.organizationId,
-				workspaceId: f.db.workspaceId,
-				now: Date.now(),
-			}),
-		);
-		const memberKey = await create_key({ asUser: member.asUser, membershipId: member.membershipId });
-		expect(await post(f, "/api/v1/files/trash/areas", memberKey.credential, {})).toEqual({
-			status: 200,
-			body: {
-				areas: [
-					{ areaNodeId: null, path: "/" },
-					{ areaNodeId: mineId, path: "/a-mine" },
-				],
-				cursor: null,
-				isDone: true,
-			},
-		});
-
-		// The key's person is the owner, but the account has only its own grant and no workspace read.
-		const accountKey = await create_account_key(f, [{ nodeId: mineId, level: "read" }]);
-		expect(await post(f, "/api/v1/files/trash/areas", accountKey.credential, {})).toEqual({
-			status: 200,
-			body: { areas: [{ areaNodeId: mineId, path: "/a-mine" }], cursor: null, isDone: true },
-		});
-
-		// Without a role the member is a guest, and a guest has no Trash view.
-		await f.t.run(async (ctx) => {
-			for (const assignment of await ctx.db.query("access_control_role_assignments").collect())
-				if (assignment.userId === member.userId) await ctx.db.delete("access_control_role_assignments", assignment._id);
-		});
-		for (const body of [{}, { limit: 1 }]) {
-			expect(await post(f, "/api/v1/files/trash/areas", memberKey.credential, body)).toEqual({
-				status: 403,
-				body: { message: "Permission denied", errorCode: "permission_denied" },
-			});
-		}
-		// Also for the Trash of a folder shared with them.
-		expect(await post(f, "/api/v1/files/trash/list", memberKey.credential, { folderNodeId: mineId })).toEqual({
-			status: 403,
-			body: { message: "Permission denied", errorCode: "permission_denied" },
-		});
+		expect(await listed(null)).toEqual([]);
+		expect(await listed(restrictedId)).toEqual(["/r/x"]);
 	});
 });

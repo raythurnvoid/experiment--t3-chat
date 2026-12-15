@@ -159,14 +159,26 @@ vi.mock("convex/react", async (importOriginal) => {
 			return getFunctionName(query) === "access_control:get_current_user_workspace_permission" ? true : [];
 		},
 		useQueries: () => queryResults,
-		usePaginatedQuery: (query: FunctionReference<"query">, args: { clause?: unknown } | "skip") => {
+		usePaginatedQuery: (
+			query: FunctionReference<"query">,
+			args: { clause?: unknown; folderId?: string | null } | "skip",
+		) => {
 			useSyncExternalStore(subscribeSaved, () => savedState.revision);
 			if (args === "skip") return { results: [], status: "LoadingFirstPage", isLoading: true, loadMore: () => {} };
-			if (getFunctionName(query) === "files_tree:list_trash_entries") {
+			const all = getFunctionName(query) === "files_tree:list_all_trash_entries";
+			if (all || getFunctionName(query) === "files_tree:list_trash_entries") {
+				const folder = treeState.nodes.find((node) => node._id === args.folderId);
 				return {
+					firstPage: {
+						status: "ok",
+						isOwner: true,
+						folder: folder && { name: folder.name, path: folder.path, up: folder.parentId },
+					},
 					results: treeState.nodes
-						.filter((node) => node.archiveOperationId !== null)
-						.map((node) => ({ ...node, locked: false })),
+						.filter(
+							(node) => node.archiveOperationId !== null && (all || node.parentId === (args.folderId ?? files_ROOT_ID)),
+						)
+						.map((node) => ({ locked: false, ...node, ...(all ? { archivedPath: node.path } : {}) })),
 					status: "Exhausted",
 					isLoading: false,
 					loadMore: () => {},
@@ -1152,8 +1164,8 @@ describe("FilesSidebar", () => {
 		await waitFor(() => expect(view.queryByRole("menu")).toBeNull());
 		const trash = await view.findByRole("region", { name: "Trash" });
 		expect(view.queryByRole("tree", { name: "Files" })).toBeNull();
-		fireEvent.click(within(trash).getByRole("button", { name: "alpha in /" }));
-		expect(onPrimaryAction).toHaveBeenCalledWith("alpha", "folder");
+		fireEvent.click(within(trash).getByText("alpha"));
+		expect(onPrimaryAction).not.toHaveBeenCalled();
 		const back = within(trash).getByRole("button", { name: "Back to files" });
 		act(() => back.focus());
 		if (exit === "Back") fireEvent.click(back);
@@ -1162,6 +1174,32 @@ describe("FilesSidebar", () => {
 		const bravo = await view.findByRole("treeitem", { name: "bravo" });
 		await waitFor(() => expect(document.activeElement, "Leaving Trash returns focus to Files").toBe(bravo));
 		expect(view.queryByRole("treeitem", { name: /^alpha/ })).toBeNull();
+	});
+
+	test("opens a folder's Trash, goes up to the root and shows old paths only in All deleted items", async () => {
+		treeState.nodes = treeState.nodes.map((node) =>
+			node._id === "bravo"
+				? {
+						...node,
+						parentId: "alpha" as app_convex_Id<"files_nodes">,
+						path: "/old/bravo",
+						archiveOperationId: "qa-archive",
+					}
+				: node,
+		);
+		const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory() });
+		const view = render(<CreateSidebar router={router} selectedNodeId="alpha" />);
+		fireEvent.click(await view.findByRole("button", { name: "More actions for alpha" }));
+		fireEvent.click(await view.findByRole("menuitem", { name: "Open Trash" }));
+		const trash = await view.findByRole("region", { name: "Trash" });
+		expect(within(trash).getByText("/alpha")).toBeTruthy();
+		expect(within(trash).getByText("bravo")).toBeTruthy();
+		expect(trash.textContent).not.toContain("/old/bravo");
+		fireEvent.click(within(trash).getByRole("button", { name: "Up" }));
+		expect(await view.findByText("Trash is empty.")).toBeTruthy();
+		expect(view.queryByRole("button", { name: "Up" })).toBeNull();
+		fireEvent.click(view.getByRole("button", { name: "All deleted items" }));
+		expect(await view.findByText(/\/old\/bravo/)).toBeTruthy();
 	});
 
 	test("keeps pinned and locked Trash rows out of Files", async () => {
@@ -1174,6 +1212,14 @@ describe("FilesSidebar", () => {
 		await view.findByRole("treeitem", { name: "bravo" });
 		expect.soft(view.queryByRole("treeitem", { name: /^alpha/ }), "Files hides its pinned Trash preview").toBeNull();
 		expect.soft(view.queryByRole("treeitem", { name: /^old/ }), "Files hides locked Trash rows").toBeNull();
+		fireEvent.click(view.getByRole("button", { name: "More options" }));
+		fireEvent.click(await view.findByRole("menuitem", { name: "Open Trash" }));
+		const row = (await view.findByText("old")).closest("li")!;
+		expect(row.textContent).toContain("Locked");
+		expect(row.textContent).not.toContain("/old");
+		expect(within(row).queryByRole("button")).toBeNull();
+		fireEvent.contextMenu(row);
+		expect(view.queryByRole("menuitem", { name: "Copy path" })).toBeNull();
 	});
 
 	test.each([
@@ -1192,7 +1238,7 @@ describe("FilesSidebar", () => {
 		fireEvent.click(await view.findByRole("menuitem", { name: "Open Trash" }));
 		await waitFor(() => expect(view.queryByRole("menu")).toBeNull());
 
-		const row = await view.findByRole("button", { name: "alpha in /" });
+		const row = await view.findByText("alpha");
 		fireEvent.contextMenu(row);
 		const restore = await view.findByRole("menuitem", { name: /^Restore/ });
 		expect(restore.matches("[aria-disabled='true']")).toBe(!allowed);

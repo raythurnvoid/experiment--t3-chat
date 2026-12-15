@@ -84,7 +84,7 @@ import {
 	type FilesArchiveModal_Props,
 } from "./files-archive-modal.tsx";
 import { FilesShareModal } from "./files-share-modal.tsx";
-import { FilesSidebarArchive } from "./files-sidebar-archive.tsx";
+import { FilesOpenTrashMenuItem, FilesSidebarArchive } from "./files-sidebar-archive.tsx";
 import { FilesPropertiesModal } from "./files-properties-modal.tsx";
 import { FilesClipboardMenuItems, FilesClipboardProvider } from "./files-clipboard.tsx";
 import { MyInput, MyInputArea, MyInputBackground, MyInputBox, MyInputHelperText } from "@/components/my-input.tsx";
@@ -287,12 +287,12 @@ function can_rename_item(args: {
  * The backend checks the landing when the parent is in Trash, missing, or renamed after delete.
  */
 function can_unarchive_item(args: {
-	item: FilesSidebarItem;
+	item: Pick<files_VisibleTreeNode, "canWrite" | "writeBlockedReason" | "parentId">;
 	itemById: Map<string, FilesSidebarItem> | undefined;
 	canWriteItem: (item: FilesSidebarItem) => boolean;
 }) {
 	// Restore keeps the item's own flag. A read_only reason means its ACL already allowed writing.
-	if (!is_open_node(args.item) || (!args.canWriteItem(args.item) && args.item.writeBlockedReason !== "read_only")) {
+	if (!args.item.canWrite && args.item.writeBlockedReason !== "read_only") {
 		return false;
 	}
 
@@ -1353,6 +1353,7 @@ type FilesSidebarTreeItemMenuPopover_ClassNames =
 	| "FilesSidebarTreeItemMenuPopover-create-action-visible";
 
 type FilesSidebarTreeItemMenuPopover_Props = {
+	nodeId: string;
 	kind: files_TreeItem["kind"];
 	label: string;
 	/**
@@ -1388,6 +1389,7 @@ const FilesSidebarTreeItemMenuPopover = memo(function FilesSidebarTreeItemMenuPo
 	props: FilesSidebarTreeItemMenuPopover_Props,
 ) {
 	const {
+		nodeId,
 		kind,
 		label,
 		isLocked,
@@ -1544,6 +1546,7 @@ const FilesSidebarTreeItemMenuPopover = memo(function FilesSidebarTreeItemMenuPo
 				</MyMenuItemsGroup>
 				{kind === "folder" ? (
 					<MyMenuItemsGroup separator>
+						<FilesOpenTrashMenuItem folderId={nodeId as app_convex_Id<"files_nodes">} />
 						<MyMenuItem disabled={!canExpandSubtree} hideOnClick onClick={onExpandSubtree}>
 							<MyMenuItemContent>
 								<MyMenuItemContentIcon>
@@ -2836,6 +2839,7 @@ const FilesSidebarTreeRow = memo(
 					</MyContextMenuTrigger>
 
 					<FilesSidebarTreeItemMenuPopover
+						nodeId={itemData._id}
 						kind={itemData.kind}
 						label={label}
 						isLocked={isLocked}
@@ -3828,6 +3832,11 @@ const FilesSidebarTopSectionMoreAction = memo(function FilesSidebarTopSectionMor
 		onImportFolderClick,
 	} = props;
 
+	const { membershipId } = AppTenantProvider.useContext();
+	const canReadWorkspace = useQuery(app_convex_api.access_control.get_current_user_workspace_permission, {
+		membershipId,
+		permission: "content.read",
+	});
 	const selectedItemsArchiveLabel = `Move ${selectedNodeIdsCount} selected ${
 		selectedNodeIdsCount === 1 ? "item" : "items"
 	} to Trash`;
@@ -3897,7 +3906,7 @@ const FilesSidebarTopSectionMoreAction = memo(function FilesSidebarTopSectionMor
 							</>
 						)}
 					</MyMenuItemsGroup>
-					{isMultiSelectionActive ? null : (
+					{isMultiSelectionActive || !canReadWorkspace ? null : (
 						<MyMenuItemsGroup separator>
 							<MyMenuItem disabled={isBusy} hideOnClick onClick={onOpenArchiveClick}>
 								<MyMenuItemContent>
@@ -4536,6 +4545,7 @@ const FilesSidebarSharedGroupRow = memo(function FilesSidebarSharedGroupRow(prop
 					</MyButton>
 				</MyContextMenuTrigger>
 				<FilesSidebarTreeItemMenuPopover
+					nodeId={row._id}
 					kind={row.kind}
 					label={label}
 					canCreate={false}
@@ -4816,6 +4826,7 @@ const FilesSidebarSearchResultsRow = memo(function FilesSidebarSearchResultsRow(
 					</MyButton>
 				</MyContextMenuTrigger>
 				<FilesSidebarTreeItemMenuPopover
+					nodeId={row.nodeId}
 					kind={row.kind}
 					label={name}
 					isLocked={row.locked}
@@ -5250,7 +5261,8 @@ export const FilesSidebar = memo(function FilesSidebar(props: FilesSidebar_Props
 	/**
 	 * The Archive view shows in place of the tree. A search still wins: it shows while the box has text.
 	 */
-	const [isArchiveViewOpen, setIsArchiveViewOpen] = useState(false);
+	const [trashFolder, setTrashFolder] = useState<app_convex_Id<"files_nodes"> | null | undefined>(undefined);
+	const isArchiveViewOpen = trashFolder !== undefined;
 	const [expandedItems, setExpandedItems] = useState<string[]>([]);
 	const canCollapseAll = expandedItems.length > 1;
 	/** A `files::reveal_node` request waiting for its row to be in the tree. */
@@ -5572,7 +5584,7 @@ export const FilesSidebar = memo(function FilesSidebar(props: FilesSidebar_Props
 		const parentItem = parentId === files_ROOT_ID ? files_SYNTHETIC_ROOT_FOLDER : treeItems?.itemById.get(parentId);
 		return parentItem ? getItemCapabilities(parentItem).canReceiveChildren : false;
 	});
-	const canUnarchiveItem = useFn((item: FilesSidebarItem) =>
+	const canUnarchiveItem = useFn((item: Parameters<typeof can_unarchive_item>[0]["item"]) =>
 		can_unarchive_item({
 			item,
 			itemById: treeItems?.itemById,
@@ -7190,12 +7202,14 @@ export const FilesSidebar = memo(function FilesSidebar(props: FilesSidebar_Props
 	});
 
 	const handleOpenArchiveClick = useFn(() => {
-		setIsArchiveViewOpen(true);
+		setSearchQuery("");
+		onSearchQueryChange("");
+		setTrashFolder(null);
 	});
 
 	const handleArchiveViewExit = useFn(() => {
 		focusTreeAfterCloseRef.current = true;
-		setIsArchiveViewOpen(false);
+		setTrashFolder(undefined);
 	});
 
 	const handleExpandTopFilesClick = useFn(() => {
@@ -7484,6 +7498,12 @@ export const FilesSidebar = memo(function FilesSidebar(props: FilesSidebar_Props
 		tree().updateDomFocus();
 	}, [isArchiveViewOpen]);
 
+	useGlobalCustomEvent("files::open_trash", (event) => {
+		if (event.detail.membershipId !== membershipId) return;
+		setSearchQuery("");
+		setTrashFolder(event.detail.folderId);
+	});
+
 	useGlobalCustomEvent("files::reveal_node", (event) => {
 		if (event.detail.membershipId !== membershipId) return;
 		if (!treeItems?.itemById.has(event.detail.nodeId)) return;
@@ -7605,6 +7625,9 @@ export const FilesSidebar = memo(function FilesSidebar(props: FilesSidebar_Props
 			{/* The Archive view has its own scroll area. A search still wins over it. */}
 			{isArchiveViewOpen && !isSearchActive ? (
 				<FilesSidebarArchive
+					key={trashFolder ?? files_ROOT_ID}
+					folderId={trashFolder}
+					onFolderChange={setTrashFolder}
 					selectedNodeId={selectedNodeId}
 					canRestoreItem={canUnarchiveItem}
 					onOpen={onPrimaryAction}
@@ -8004,7 +8027,7 @@ if (process.env.NODE_ENV === "test" && import.meta.vitest) {
 
 			expect(
 				can_unarchive_item({
-					item: archivedFile,
+					item: { ...archivedFile, canWrite: false, writeBlockedReason: "permission" },
 					itemById: new Map(),
 					canWriteItem: () => false,
 				}),

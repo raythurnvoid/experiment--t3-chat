@@ -1304,10 +1304,10 @@ export type BonoboHttpApi = {
 				[x: string]: string;
 			};
 			body: {
-				areaNodeId?: string | null | undefined;
-				folderNodeId?: string | undefined;
 				cursor?: string | null | undefined;
+				all?: boolean | undefined;
 				limit?: number | undefined;
+				folderNodeId?: string | undefined;
 			};
 			response: {
 				200: {
@@ -1316,7 +1316,7 @@ export type BonoboHttpApi = {
 					};
 					body: {
 						items: {
-							path: string;
+							path: string | null;
 							name: string;
 							kind: "file" | "folder";
 							nodeId: import("convex/values").GenericId<"files_nodes">;
@@ -1358,6 +1358,15 @@ export type BonoboHttpApi = {
 						errorCode: "permission_denied";
 					};
 				};
+				409: {
+					headers: {
+						[x: string]: string;
+					};
+					body: {
+						message: string;
+						errorCode: "folder_in_trash";
+					};
+				};
 				401: {
 					headers: {
 						[x: string]: string;
@@ -1375,95 +1384,6 @@ export type BonoboHttpApi = {
 					body: {
 						message: string;
 						errorCode: "not_found";
-					};
-				};
-				429: {
-					headers: {
-						[x: string]: string;
-					};
-					body: {
-						message: "Plugin API call limit exceeded";
-						errorCode: "call_limit_reached";
-						retryAfterMs?: undefined;
-					} | {
-						message: "Rate limit exceeded";
-						errorCode: "rate_limited";
-						retryAfterMs: number;
-					};
-				};
-				500: {
-					headers: {
-						[x: string]: string;
-					};
-					body: {
-						message: string;
-						errorCode: "internal_error";
-					};
-				};
-			};
-		};
-	};
-	"/api/v1/files/trash/areas": {
-		POST: {
-			pathParams: never;
-			searchParams: never;
-			headers: {
-				[x: string]: string;
-			};
-			body: {
-				cursor?: string | null | undefined;
-				limit?: number | undefined;
-			};
-			response: {
-				200: {
-					headers: {
-						"Cache-Control": "no-store";
-					};
-					body: {
-						areas: ({
-							areaNodeId: string | null;
-							path: string;
-						} | {
-							areaNodeId: null;
-							path: string;
-						})[];
-						cursor: string | null;
-						isDone: boolean;
-					};
-				};
-				400: {
-					headers: {
-						[x: string]: string;
-					};
-					body: {
-						message: string;
-						errorCode: "invalid_input";
-					} | {
-						message: string;
-						errorCode: "invalid_cursor";
-					};
-				};
-				403: {
-					headers: {
-						[x: string]: string;
-					};
-					body: {
-						message: "Permission denied" | "Scheduled plugin runs cannot use Trash yet.";
-						errorCode: "permission_denied";
-						retryAfterMs?: undefined;
-					} | {
-						message: string;
-						errorCode: "permission_denied";
-					};
-				};
-				401: {
-					headers: {
-						[x: string]: string;
-					};
-					body: {
-						message: "Unauthenticated" | "Unauthorized" | "The scheduled user must grant access again" | "The scheduled user is not an active workspace member" | "Choose a scheduled user with their own permission grant" | "This schedule is not available" | "The scheduled assignment changed";
-						errorCode: "unauthenticated";
-						retryAfterMs?: undefined;
 					};
 				};
 				429: {

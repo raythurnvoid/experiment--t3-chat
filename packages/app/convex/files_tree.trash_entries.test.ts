@@ -5,7 +5,16 @@ import type { Id } from "./_generated/dataModel.js";
 import type { MutationCtx } from "./_generated/server.js";
 import { test_move_nodes, test_run_with_flush } from "./setup.test.ts";
 import { insert_tree_node, seed_folder_table } from "./files_nodes.setup.test.ts";
-import { add_member, archive, fixture, read_node, run_to_end, seed_tree } from "./files_archive_runs.setup.test.ts";
+import {
+	add_member,
+	archive,
+	fixture,
+	folder,
+	read_node,
+	run_to_end,
+	seed_tree,
+} from "./files_archive_runs.setup.test.ts";
+import * as trashEntries from "../server/files-trash-entries.ts";
 import { files_trash_entries_area_pointer, files_trash_entries_db_insert } from "../server/files-trash-entries.ts";
 import { files_archive_operation_id_new } from "../shared/files.ts";
 
@@ -64,9 +73,9 @@ async function seed_archive() {
 	const read = (
 		as: typeof f.asOwner,
 		membershipId: Id<"organizations_workspaces_users">,
-		area: Id<"files_nodes"> | null,
+		folderId: Id<"files_nodes"> | null,
 		paginationOpts: { numItems: number; cursor: string | null; endCursor?: string },
-	) => as.query(api.files_tree.list_trash_entries, { membershipId, area, paginationOpts });
+	) => as.query(api.files_tree.list_trash_entries, { membershipId, folderId, paginationOpts });
 
 	return { ...f, owner, ids, read };
 }
@@ -88,26 +97,126 @@ describe("list_trash_entries", () => {
 		}
 		expect(pages, "newest operation first, then by path").toEqual([
 			[f.ids.big, f.ids.locked],
-			[f.ids.inActive, f.ids.old],
-			[f.ids.oldest],
+			[f.ids.old, f.ids.oldest],
 		]);
 
 		const ranges = await f.asOwner.run(async (ctx) => {
 			const before = await ctx.meta.getTransactionMetrics();
 			await ctx.runQuery(api.files_tree.list_trash_entries, {
 				membershipId: f.db.membershipId,
-				area: null,
+				folderId: null,
 				paginationOpts: { numItems: 2, cursor: null },
 			});
 			return (await ctx.meta.getTransactionMetrics()).databaseQueries.used - before.databaseQueries.used;
 		});
 		expect(ranges, "the 60 archived items inside /big cost no read each").toBeLessThan(40);
 
-		// A restricted folder lists in its parent area, not in its own.
-		expect((await f.read(f.asOwner, f.db.membershipId, f.ids.locked, { numItems: 10, cursor: null })).page).toEqual([]);
+		expect(await f.read(f.asOwner, f.db.membershipId, f.ids.locked, { numItems: 10, cursor: null })).toMatchObject({
+			status: "folder_in_trash",
+			page: [],
+		});
 	});
 
-	test("pages equal-path files and an entry folder inside another entry folder's path range", async () => {
+	test("keeps a deleted child with the moved folder when another folder takes its path", async () => {
+		const f = await fixture();
+		const a = await folder(f, "/A");
+		const createMay = () =>
+			test_run_with_flush(f.t, (ctx) =>
+				insert_tree_node({ ctx, owner: f.db, kind: "folder", parentId: a, path: "/A/May" }),
+			);
+		const may = await createMay();
+		const x = await test_run_with_flush(f.t, (ctx) =>
+			insert_tree_node({ ctx, owner: f.db, kind: "folder", parentId: may, path: "/A/May/x" }),
+		);
+		const b = await folder(f, "/B");
+		expect(await archive(f, [x])).toEqual({ _yay: null });
+		const membershipId = f.db.membershipId;
+		expect(await test_move_nodes(f.t, f.asOwner, { membershipId, itemIds: [may], targetParentId: b })).toEqual({
+			_yay: null,
+		});
+		const other = await createMay();
+		const paginationOpts = { numItems: 50, cursor: null };
+		const list = (folderId: Id<"files_nodes">) =>
+			f.asOwner.query(api.files_tree.list_trash_entries, { membershipId, folderId, paginationOpts });
+		expect((await list(other)).page, "the new May's Trash is empty").toEqual([]);
+		const moved = await list(may);
+		expect(moved.folder).toEqual({ name: "may", path: "/B/may", up: b });
+		expect(moved.page.map((row) => row._id)).toEqual([x]);
+		expect(moved.page[0]).not.toHaveProperty("path");
+		const all = await f.asOwner.query(api.files_tree.list_all_trash_entries, { membershipId, paginationOpts });
+		expect(all.page).toMatchObject([{ _id: x, archivedPath: "/A/May/x" }]);
+		const member = await add_member(f);
+		const denied = await member.asUser.query(api.files_tree.list_all_trash_entries, {
+			membershipId: member.membershipId,
+			paginationOpts,
+		});
+		expect(denied.page, "member gets nothing").toEqual([]);
+	});
+
+	test("reads 50 entries for 50 rows with or without unrelated deletes and live siblings", async () => {
+		const f = await fixture();
+		const folderId = await folder(f, "/wanted");
+		const other = await folder(f, "/other");
+		const insert = async (count: number, noise: boolean) => {
+			for (let start = 0; start < count; start += 50) {
+				await test_run_with_flush(f.t, async (ctx) => {
+					const ids = [];
+					for (let i = start; i < Math.min(start + 50, count); i++) {
+						const base = { ctx, owner: f.db, kind: "file" as const };
+						if (noise) await insert_tree_node({ ...base, parentId: folderId, path: `/wanted/live${i}` });
+						ids.push(
+							await insert_tree_node({
+								...base,
+								parentId: noise ? other : folderId,
+								path: `${noise ? "/other" : "/wanted"}/f${i}`,
+								archiveOperationId: files_archive_operation_id_new((noise ? 2000 : 1000) + i),
+							}),
+						);
+					}
+					await insert_entries(ctx, ids);
+				});
+			}
+		};
+		let entriesRead = 0;
+		const range = trashEntries.files_trash_entries_db_range;
+		vi.spyOn(trashEntries, "files_trash_entries_db_range").mockImplementation((ctx, scope, parentId) => {
+			const query = range(ctx, scope, parentId);
+			const paginate = query.paginate.bind(query);
+			vi.spyOn(query, "paginate").mockImplementation(async (opts) => {
+				const before = await ctx.meta.getTransactionMetrics();
+				const result = await paginate(opts);
+				entriesRead += (await ctx.meta.getTransactionMetrics()).documentsRead.used - before.documentsRead.used;
+				return result;
+			});
+			return query;
+		});
+		const measure = async () => {
+			entriesRead = 0;
+			const { names, total } = await f.asOwner.run(async (ctx) => {
+				const before = await ctx.meta.getTransactionMetrics();
+				const result = await ctx.runQuery(api.files_tree.list_trash_entries, {
+					membershipId: f.db.membershipId,
+					folderId,
+					paginationOpts: { cursor: null, numItems: 50 },
+				});
+				return {
+					names: result.page.map((row) => row.name),
+					total: (await ctx.meta.getTransactionMetrics()).documentsRead.used - before.documentsRead.used,
+				};
+			});
+			expect(names).toEqual(Array.from({ length: 50 }, (_, i) => `f${119 - i}`));
+			expect(entriesRead).toBe(50);
+			expect(total).toBeGreaterThanOrEqual(100);
+			expect(total).toBeLessThan(120);
+			return total;
+		};
+		await insert(120, false);
+		const baseline = await measure();
+		await insert(300, true);
+		expect(await measure()).toBe(baseline);
+	});
+
+	test("pages equal paths in the owner list", async () => {
 		const f = await seed_archive();
 		const big = (await f.t.run((ctx) => ctx.db.get("files_nodes", f.ids.big)))!;
 		const inActive = (await f.t.run((ctx) => ctx.db.get("files_nodes", f.ids.inActive)))!;
@@ -139,9 +248,9 @@ describe("list_trash_entries", () => {
 		const listed: Array<Id<"files_nodes">> = [];
 		let cursor: string | null = null;
 		for (let index = 0; index < 12; index++) {
-			const page: Awaited<ReturnType<typeof f.read>> = await f.read(f.asOwner, f.db.membershipId, null, {
-				numItems: 1,
-				cursor,
+			const page = await f.asOwner.query(api.files_tree.list_all_trash_entries, {
+				membershipId: f.db.membershipId,
+				paginationOpts: { numItems: 1, cursor },
 			});
 			listed.push(...page.page.map((row) => row._id));
 			if (page.isDone) break;
@@ -197,7 +306,7 @@ describe("list_trash_entries", () => {
 			"Skip leaves both equal-path folders reachable",
 		).toEqual([f.ids.big, other]);
 		expect(
-			page.page.filter((row) => row.parentId === f.ids.big),
+			page.page.filter((row) => !row.locked && row.parentId === f.ids.big),
 			"children of the same delete stay inside their folder",
 		).toEqual([]);
 	});
@@ -217,7 +326,7 @@ describe("list_trash_entries", () => {
 		expect(await f.asOwner.mutation(api.files_sharing.unrestrict_node, args)).toEqual({ _yay: null });
 		expect(
 			(await f.read(f.asOwner, f.db.membershipId, null, { numItems: 10, cursor: null })).page.map((row) => row._id),
-		).toContain(child._id);
+		).not.toContain(child._id);
 	});
 
 	test("a scope job gives Trash items the area of their folder and keeps their path", async () => {
@@ -234,12 +343,12 @@ describe("list_trash_entries", () => {
 					nodeId: folderId,
 				}),
 			).toEqual({ _yay: null });
-		// Rows of one area as the member sees them. Both deletes can share a time, so sort the rows.
-		const member_rows = async (area: Id<"files_nodes"> | null) =>
+		// Rows in the saved folder. Both deletes can share a time, so sort the rows.
+		const member_rows = async (folderId: Id<"files_nodes"> | null) =>
 			(
 				await member.asUser.query(api.files_tree.list_trash_entries, {
 					membershipId: member.membershipId,
-					area,
+					folderId,
 					paginationOpts: { numItems: 10, cursor: null },
 				})
 			).page
@@ -278,13 +387,13 @@ describe("list_trash_entries", () => {
 			...early,
 			restrictedScopeNodeId: folderId,
 		});
-		expect(await member_rows(null), "the restrict moves the entry into the folder's Trash list").toEqual([]);
+		expect(await member_rows(folderId), "the member cannot open the restricted folder").toEqual([]);
 
 		// Delete the other file while the folder is restricted. It lists in the folder's area.
 		expect(await archive(f, [lateId])).toEqual({ _yay: null });
 		const late = await read_node(f, lateId);
 		expect(late).toMatchObject({ path: "/b/d0/f001.md", restrictedScopeNodeId: folderId });
-		expect(await member_rows(null)).toEqual([]);
+		expect(await member_rows(folderId)).toEqual([]);
 
 		await set_restricted(false);
 		expect(await read_node(f, earlyId), "the Trash item is as it was at delete time").toEqual(early);
@@ -293,13 +402,11 @@ describe("list_trash_entries", () => {
 			restrictedScopeNodeId: early.restrictedScopeNodeId,
 		});
 		const afterUnrestrict = [`${earlyId}:open`, `${lateId}:open`].toSorted();
-		expect(await member_rows(null), "after the unrestrict, the entries list in the area above, open").toEqual(
-			afterUnrestrict,
-		);
+		expect(await member_rows(folderId), "the member can open the same folder again").toEqual(afterUnrestrict);
 
 		// A later write of the Trash item, like a purge mark, keeps its entry where the unrestrict moved it.
 		await test_run_with_flush(f.t, (ctx) => ctx.db.patch("files_nodes", lateId, { updatedAt: late.updatedAt + 1 }));
-		expect(await member_rows(null), "a later write does not move the entry back").toEqual(afterUnrestrict);
+		expect(await member_rows(folderId), "a later write does not move the entry back").toEqual(afterUnrestrict);
 	});
 
 	test("an entry goes away when its item is restored or deleted for good", async () => {
@@ -336,10 +443,26 @@ describe("list_trash_entries", () => {
 		expect(page.page.map((row) => [row._id, row.locked])).toEqual([
 			[f.ids.big, false],
 			[f.ids.locked, true],
-			[f.ids.inActive, false],
 			[f.ids.old, false],
 			[f.ids.oldest, false],
 		]);
+		const paginationOpts = { numItems: 10, cursor: null };
+		expect(await f.read(member.as, member.membershipId, f.ids.locked, paginationOpts)).toMatchObject({
+			status: "not_found",
+			page: [],
+		});
+		expect(
+			await f.asOwner.query(api.files_tree.list_tree_children, {
+				membershipId: f.db.membershipId,
+				parentId: f.ids.big,
+				stream: "normal",
+				kind: "file",
+				restricted: false,
+				paginationOpts,
+			}),
+		).toMatchObject({ refused: true, page: [] });
+		expect(page.page[1]).not.toHaveProperty("path");
+		expect(page.page[1]).not.toHaveProperty("updatedBy");
 		expect(
 			await f.read(guest.as, guest.membershipId, null, { numItems: 10, cursor: null }),
 			"a readable deleted share does not give a guest a Trash list",
@@ -377,62 +500,6 @@ describe("list_trash_entries", () => {
 		).toEqual([newer, f.ids.big, f.ids.locked]);
 		expect(again.continueCursor).toBe(first.continueCursor);
 		const second = await f.read(f.asOwner, f.db.membershipId, null, { numItems: 2, cursor: first.continueCursor });
-		expect(second.page.map((row) => row._id)).toEqual([f.ids.inActive, f.ids.old]);
-	});
-});
-
-describe("list_archive_areas", () => {
-	test("lists the active restricted folders each reader can open, by path", async () => {
-		const f = await seed_folder_table();
-		const owner = { organizationId: f.db.organizationId, workspaceId: f.db.workspaceId, userId: f.db.userId };
-		const ids = await test_run_with_flush(f.t, async (ctx) => {
-			const insert = async (path: string, archiveOperationId?: string, kind: "folder" | "file" = "folder") => {
-				const nodeId = await insert_tree_node({
-					ctx,
-					owner,
-					parentId: "root",
-					path,
-					kind,
-					scope: "self",
-					archiveOperationId,
-				});
-				await ctx.db.patch("files_nodes", nodeId, { parentScopeNodeId: null });
-				return nodeId;
-			};
-			return {
-				team: await insert("/b-team"),
-				mine: await insert("/a-mine"),
-				// A restricted file holds no other items, so it is no area.
-				file: await insert("/a-file.md", undefined, "file"),
-				hidden: await insert("/c-hidden"),
-				archived: await insert("/d-archived", files_archive_operation_id_new(1000)),
-			};
-		});
-		const member = await f.add_member("clerk_area_member", "member");
-		await f.grant_read({ userId: member.userId }, [ids.mine, ids.file, ids.archived]);
-		await f.grant_read({ role: "member" }, [ids.team]);
-
-		const read = async (as: typeof f.asOwner, membershipId: Id<"organizations_workspaces_users">) => {
-			const rows = new Map<Id<"files_nodes">, string>();
-			for (const principalIndex of [0, 1, 2, 3] as const) {
-				const page = await as.query(api.files_tree.list_archive_areas, {
-					membershipId,
-					savedStream: { kind: "normal", generation: 0 },
-					principalIndex,
-					paginationOpts: { numItems: 50, cursor: null },
-				});
-				for (const row of page.page) rows.set(row._id, row.treePath);
-			}
-			return [...rows].sort((a, b) => (a[1] < b[1] ? -1 : 1)).map(([nodeId]) => nodeId);
-		};
-		expect(await read(f.asOwner, f.db.membershipId), "the owner opens every folder").toEqual([
-			ids.mine,
-			ids.team,
-			ids.hidden,
-		]);
-		expect(await read(member.as, member.membershipId), "a member gets their own and their role's shares").toEqual([
-			ids.mine,
-			ids.team,
-		]);
+		expect(second.page.map((row) => row._id)).toEqual([f.ids.old, f.ids.oldest]);
 	});
 });

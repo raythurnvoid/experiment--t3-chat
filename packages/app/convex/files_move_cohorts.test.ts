@@ -1037,7 +1037,7 @@ describe("Move cohort and folder-wide jobs", () => {
 		).toEqual({ _yay: null });
 		const during = await w.asUser.query(api.files_tree.list_trash_entries, {
 			membershipId: w.db.membershipId,
-			area: null,
+			folderId: null,
 			paginationOpts: { numItems: 10, cursor: null },
 		});
 		expect(
@@ -1047,7 +1047,7 @@ describe("Move cohort and folder-wide jobs", () => {
 		await finish_cohort({ t: w.t, runId, cohortId });
 		const final = await w.asUser.query(api.files_tree.list_trash_entries, {
 			membershipId: w.db.membershipId,
-			area: null,
+			folderId: null,
 			paginationOpts: { numItems: 10, cursor: null },
 		});
 		expect(

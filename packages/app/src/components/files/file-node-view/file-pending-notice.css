@@ -1,4 +1,17 @@
 @layer components {
+	.FileRestoreFolder {
+		padding: 12px 16px;
+		font-size: 1rem;
+
+		& > p {
+			margin: 0 0 8px;
+		}
+	}
+
+	.FilePendingNotice .FileRestoreFolder {
+		padding: 0;
+	}
+
 	.FilePendingNotice {
 		padding: 12px 16px;
 		font-size: 0.875rem;

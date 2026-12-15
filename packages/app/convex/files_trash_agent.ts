@@ -4,17 +4,13 @@
 
 import { internalQuery, type QueryCtx } from "./_generated/server.js";
 import { internalMutation } from "./functions.ts";
-import type { Doc, Id } from "./_generated/dataModel.js";
+import type { Id } from "./_generated/dataModel.js";
 import { paginationOptsValidator, paginationResultValidator } from "convex/server";
-import { compareValues, v, type Infer } from "convex/values";
+import { v, type Infer } from "convex/values";
 import { Result } from "common/errors-as-values-utils.ts";
 import { convex_error, v_result } from "../server/convex-utils.ts";
 import { files_db_get_path_access, files_db_get_pending_update } from "../server/files.ts";
-import {
-	files_saved_placement_db_get_node,
-	files_saved_placement_db_get_view,
-} from "../server/files-saved-placement.ts";
-import { files_saved_stream_db_create } from "../server/files-saved-stream.ts";
+import { files_saved_placement_db_get_node } from "../server/files-saved-placement.ts";
 import { files_visible_resolve_db_create } from "../server/files-visible-resolve.ts";
 import { files_move_reservations_db_check_node_write } from "../server/files-move-reservations.ts";
 import { doc } from "convex-helpers/validators";
@@ -26,6 +22,7 @@ import { rate_limiter_limit_by_key } from "./rate_limiter.ts";
 import {
 	files_nodes_db_get_tree_reader_for_user,
 	files_tree_db_get_list_rows,
+	files_tree_db_get_readable_node,
 	type files_tree_db_Reader,
 } from "./files_tree_db.ts";
 import { files_tree_db_list_trash_entries } from "./files_tree.ts";
@@ -79,7 +76,7 @@ const item_validator = v.union(
 	v.object({
 		locked: v.literal(true),
 		kind: kind_validator,
-		path: v.string(),
+		name: v.string(),
 		archiveOperationId: v.union(v.string(), v.null()),
 	}),
 );
@@ -103,7 +100,7 @@ const pending_item_validator = v.union(
 		locked: v.literal(true),
 		pendingUpdateId: v.id("files_pending_updates"),
 		kind: kind_validator,
-		path: v.string(),
+		name: v.string(),
 		at: v.number(),
 		inTrash: v.boolean(),
 	}),
@@ -178,7 +175,6 @@ async function db_get_items(
 	args: {
 		reader: files_tree_db_Reader;
 		rows: Awaited<ReturnType<typeof files_tree_db_get_list_rows>>;
-		withJobs: boolean;
 	},
 ) {
 	const { reader } = args;
@@ -211,12 +207,12 @@ async function db_get_items(
 	return await Promise.all(
 		args.rows.map(async (row) => {
 			if (row.locked)
-				return { locked: true as const, kind: row.kind, path: row.path, archiveOperationId: row.archiveOperationId };
+				return { locked: true as const, kind: row.kind, name: row.name, archiveOperationId: row.archiveOperationId };
 
 			let name = names.get(row.updatedBy);
 			if (!name) names.set(row.updatedBy, (name = get_name(row.updatedBy)));
 			let job = null;
-			if (args.withJobs && row.archiveOperationId !== null) {
+			if (row.archiveOperationId !== null) {
 				let read = jobs.get(row.archiveOperationId);
 				if (!read) jobs.set(row.archiveOperationId, (read = get_job(row.archiveOperationId)));
 				job = await read;
@@ -234,67 +230,61 @@ async function db_get_items(
 	);
 }
 
-/**
- * `trash ls`: the saved Trash entries of one area, in the app's order. The same page as the Trash view
- * (`files_tree_db_list_trash_entries`), so a page can be short or need a split.
- */
+async function db_get_folder(ctx: QueryCtx, reader: files_tree_db_Reader, folderId: Id<"files_nodes"> | null) {
+	const folder = folderId ? await files_tree_db_get_readable_node(ctx, { reader, nodeId: folderId }) : null;
+	if (folderId && folder?.kind !== "folder") return Result({ _nay: { message: "Permission denied" } });
+	if (folder?.archiveOperationId) return Result({ _nay: { message: "This folder is in Trash. Restore it first." } });
+	return Result({ _yay: folder });
+}
+
 export const list_entries = internalQuery({
 	args: {
 		...agent_args,
-		area: v.union(v.null(), v.id("files_nodes")),
+		folderId: v.union(v.null(), v.id("files_nodes")),
+		all: v.boolean(),
 		paginationOpts: paginationOptsValidator,
 	},
-	returns: v_result({
-		_yay: paginationResultValidator(item_validator),
-		_nay: { data: v.object({ areaPath: v.union(v.string(), v.null()) }) },
-	}),
+	returns: v_result({ _yay: paginationResultValidator(item_validator) }),
 	handler: async (ctx, args) => {
 		const reader = await files_trash_agent_db_get_reader(ctx, args);
 		if (reader._nay) return reader;
-		const area = await files_trash_agent_db_check_area(ctx, { reader: reader._yay, area: args.area });
-		if (area._nay) return area;
+		if (args.all && !reader._yay.isOwner) return Result({ _nay: { message: "Permission denied" } });
+		const folder = await db_get_folder(ctx, reader._yay, args.folderId);
+		if (folder._nay) return folder;
 
 		const result = await files_tree_db_list_trash_entries(ctx, {
 			reader: reader._yay,
-			area: args.area,
-			paginationOpts: { ...args.paginationOpts, numItems: Math.min(args.paginationOpts.numItems, PAGE_MAX_ITEMS) },
+			folder: args.all ? "all" : folder._yay,
+			paginationOpts: args.paginationOpts,
 		});
 		return Result({
-			_yay: { ...result, page: await db_get_items(ctx, { reader: reader._yay, rows: result.page, withJobs: true }) },
+			_yay: { ...result, page: await db_get_items(ctx, { reader: reader._yay, rows: result.page }) },
 		});
 	},
 });
 
-/**
- * `trash ls`: the user's own draft deletes (`rm`) of one area, newest first. They are not in Trash
- * until the user saves them. A draft whose item a saved delete already moved to Trash stays, with
- * `inTrash` set. `pendingArchive.area` is the area the item lists in once saved.
- */
 export const list_pending_deletes = internalQuery({
 	args: {
 		...agent_args,
-		area: v.union(v.null(), v.id("files_nodes")),
+		folderId: v.union(v.null(), v.id("files_nodes")),
 		paginationOpts: paginationOptsValidator,
 	},
-	returns: v_result({
-		_yay: paginationResultValidator(pending_item_validator),
-		_nay: { data: v.object({ areaPath: v.union(v.string(), v.null()) }) },
-	}),
+	returns: v_result({ _yay: paginationResultValidator(pending_item_validator) }),
 	handler: async (ctx, args) => {
 		const reader = await files_trash_agent_db_get_reader(ctx, args);
 		if (reader._nay) return reader;
-		const area = await files_trash_agent_db_check_area(ctx, { reader: reader._yay, area: args.area });
-		if (area._nay) return area;
+		const folder = await db_get_folder(ctx, reader._yay, args.folderId);
+		if (folder._nay) return folder;
 		const { membership, checker } = reader._yay;
 
 		const result = await ctx.db
 			.query("files_pending_updates")
-			.withIndex("by_org_ws_user_pendingArchive_area_at", (q) =>
+			.withIndex("by_org_ws_user_pendingArchive_parent_at", (q) =>
 				q
 					.eq("organizationId", membership.organizationId)
 					.eq("workspaceId", membership.workspaceId)
 					.eq("userId", args.userId)
-					.eq("pendingArchive.area", args.area),
+					.eq("pendingArchive.parentId", args.folderId ?? "root"),
 			)
 			.order("desc")
 			.paginate({ ...args.paginationOpts, numItems: Math.min(args.paginationOpts.numItems, PAGE_MAX_ITEMS) });
@@ -316,7 +306,7 @@ export const list_pending_deletes = internalQuery({
 			items.push(
 				(await checker.can(node, "content.read"))
 					? { locked: false as const, nodeId: node._id, pendingUpdateId, kind: node.kind, path: node.path, at, inTrash }
-					: { locked: true as const, pendingUpdateId, kind: node.kind, path: node.path, at, inTrash },
+					: { locked: true as const, pendingUpdateId, kind: node.kind, name: node.name, at, inTrash },
 			);
 		}
 		return Result({ _yay: { ...result, page: items } });
@@ -360,102 +350,6 @@ export const get_pending_delete_path = internalQuery({
 		const resolved = await resolver.resolve(pendingUpdate.target);
 		if (resolver.exhausted) throw convex_error({ message: "File path lookup exceeded its read limit." });
 		return Result({ _yay: resolved?.entry.path ?? null });
-	},
-});
-
-/**
- * `trash ls --in ID`: the items inside a folder in Trash that came with the same delete, folders first,
- * then files, each by name. This is what a restore of the folder brings back.
- *
- * Each page reads at most `numItems` docs from each saved source (the normal one, and the Move view
- * while a Move runs) after `afterKey`, so a page costs the same for any folder size. Locked rows stay.
- */
-export const list_children = internalQuery({
-	args: {
-		...agent_args,
-		nodeId: v.string(),
-		archiveOperationId: v.string(),
-		afterKey: v.union(v.null(), v.object({ kind: kind_validator, name: v.string() })),
-		numItems: v.number(),
-	},
-	returns: v_result({
-		_yay: v.object({
-			page: v.array(item_validator),
-			nextKey: v.union(v.null(), v.object({ kind: kind_validator, name: v.string() })),
-		}),
-	}),
-	handler: async (ctx, args) => {
-		const reader = await files_trash_agent_db_get_reader(ctx, args);
-		if (reader._nay) return reader;
-		const { membership, checker } = reader._yay;
-
-		// Check in this order, so a locked item never tells whether it changed or what kind it is.
-		const nodeId = ctx.db.normalizeId("files_nodes", args.nodeId);
-		const folder = nodeId ? await files_saved_placement_db_get_node(ctx.db, nodeId) : null;
-		if (!folder || folder.organizationId !== membership.organizationId || folder.workspaceId !== membership.workspaceId)
-			return Result({ _nay: { name: "not_found", message: "No Trash item" } });
-		if (!(await checker.can(folder, "content.read"))) return Result({ _nay: { message: "Permission denied" } });
-		if (folder.kind !== "folder") return Result({ _nay: { name: "not_a_folder", message: "Not a directory" } });
-		if (folder.archiveOperationId !== args.archiveOperationId)
-			return Result({ _nay: { name: "changed", message: "This Trash item changed" } });
-
-		const view = await files_saved_placement_db_get_view(ctx.db, membership);
-		const streams = [
-			await files_saved_stream_db_create(ctx.db, membership, { kind: "normal", generation: view.generation }),
-			...(view.cohortId !== null && view.view !== null
-				? [
-						await files_saved_stream_db_create(ctx.db, membership, {
-							kind: "cohort",
-							cohortId: view.cohortId,
-							view: view.view,
-							generation: view.generation,
-						}),
-					]
-				: []),
-		];
-		const numItems = Math.max(1, Math.min(args.numItems, PAGE_MAX_ITEMS));
-		const nodes: Doc<"files_nodes">[] = [];
-		for (const kind of ["folder", "file"] as const) {
-			if (args.afterKey?.kind === "file" && kind === "folder") continue;
-			const afterName = args.afterKey?.kind === kind ? args.afterKey.name : null;
-			const limit = numItems - nodes.length;
-			const batches = await Promise.all(
-				streams.map(async (stream) =>
-					stream.read_nodes(
-						await stream.queries
-							.by_parent_archive_kind_name((q) => {
-								const children = q
-									.eq("parentId", folder._id)
-									.eq("archiveOperationId", args.archiveOperationId)
-									.eq("kind", kind);
-								return afterName === null ? children : children.gt("name", afterName);
-							})
-							.take(limit),
-					),
-				),
-			);
-			// A node can show in both sources while a Move stages or cleans up.
-			const byId = new Map(batches.flat().map((node) => [node._id, node]));
-			// Sort like the index, so the next page starts right after the last name.
-			const merged = [...byId.values()].sort((a, b) => compareValues(a.name, b.name)).slice(0, limit);
-			nodes.push(...merged);
-			if (nodes.length === numItems) break;
-		}
-
-		const rows = await files_tree_db_get_list_rows(ctx, {
-			userAuth: reader._yay.userAuth,
-			membership,
-			checker,
-			folder,
-			fileNodes: nodes,
-		});
-		const last = nodes.at(-1);
-		return Result({
-			_yay: {
-				page: await db_get_items(ctx, { reader: reader._yay, rows, withJobs: false }),
-				nextKey: nodes.length === numItems && last ? { kind: last.kind, name: last.name } : null,
-			},
-		});
 	},
 });
 

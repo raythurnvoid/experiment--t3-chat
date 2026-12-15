@@ -2348,7 +2348,7 @@ async function db_cleanup_nodes(ctx: MutationCtx, cohort: Doc<"files_move_cohort
 	await files_share_rows_db_sync_node(ctx.db, { ...cohort, nodeId: record.nodeId, node: finalNode });
 	// These raw writes skip the overlay flush, so keep the node's Trash entry true here.
 	await files_trash_entries_db_sync(ctx, { nodeId: record.nodeId, node: finalNode });
-	// A Move to another area changes the area of the node's draft deletes too.
+	// Keep draft deletes with the saved parent after a Move.
 	await files_trash_entries_db_sync_draft_areas(ctx, { nodeId: record.nodeId, node: finalNode });
 	// A Move that moved the item to Trash (a replaced item, an applied draft delete) decides that it is
 	// in Trash on its own when its parent is not in the same delete.

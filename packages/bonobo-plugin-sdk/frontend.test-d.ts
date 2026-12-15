@@ -240,9 +240,10 @@ export async function trash_type_check() {
 		for (const item of trash.body.items) {
 			const nodeId: string = item.nodeId;
 			const archiveOperationId: string = item.archiveOperationId;
+			const path: string | null = item.path;
 			const changedBy: string | null = item.changedBy;
 			const locked: boolean = item.locked;
-			void [nodeId, archiveOperationId, changedBy, locked];
+			void [nodeId, archiveOperationId, changedBy, locked, path];
 		}
 		void [cursor, isDone];
 	}
@@ -250,20 +251,14 @@ export async function trash_type_check() {
 		const errorCode: "invalid_input" | "invalid_cursor" = trash.body.errorCode;
 		void errorCode;
 	}
-	const areas = await client.fetchJson("/api/v1/files/trash/areas", { cursor: null, limit: 2 });
-	if (areas.status === 200 && areas.body !== null) {
-		const cursor: string | null = areas.body.cursor;
-		for (const area of areas.body.areas) {
-			const areaNodeId: string | null = area.areaNodeId;
-			const path: string = area.path;
-			void [areaNodeId, path];
-		}
-		void cursor;
+	if (trash.status === 409 && trash.body !== null) {
+		const errorCode: "folder_in_trash" = trash.body.errorCode;
+		void errorCode;
 	}
 	// @ts-expect-error folder IDs are strings.
 	void client.fetchJson("/api/v1/files/trash/list", { folderNodeId: 1 });
-	// @ts-expect-error page sizes are numbers.
-	void client.fetchJson("/api/v1/files/trash/areas", { limit: "2" });
+	// @ts-expect-error Trash areas were removed.
+	void client.fetchJson("/api/v1/files/trash/list", { areaNodeId: "folder_1" });
 }
 
 export async function restore_type_check() {

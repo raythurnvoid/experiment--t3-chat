@@ -1,13 +1,12 @@
 import { defineCommand, type Command } from "just-bash/browser";
 import { z } from "zod";
 import { ConvexError } from "convex/values";
-import { Result_all } from "common/errors-as-values-utils.ts";
+import { Result, Result_all } from "common/errors-as-values-utils.ts";
 import type { FunctionReturnType } from "convex/server";
 import { internal } from "../convex/_generated/api.js";
 import type { Id } from "../convex/_generated/dataModel.js";
 import type { ActionCtx } from "../convex/_generated/server.js";
-import { files_archive_operation_id_time, type files_SavedStream } from "../shared/files.ts";
-import { files_trash_areas_merge_page } from "./files-trash-areas.ts";
+import { files_archive_operation_id_time } from "../shared/files.ts";
 import {
 	bash_COMMAND_EXIT_FAILURE,
 	bash_COMMAND_EXIT_USAGE,
@@ -28,9 +27,9 @@ import {
 } from "./bash-utils.ts";
 
 const USAGE =
-	"Usage: trash [ls] [AREA_PATH] [--format text|json]\n" +
-	"Usage: trash ls --in ID [--format text|json]\n" +
-	"Usage: trash areas [--format text|json]\n" +
+	"Usage: trash [ls] [FOLDER] [--format text|json]   (default /)\n" +
+	"Usage: trash ls --all [--format text|json]   (owner only, saved deletes only)\n" +
+	"Restore a deleted folder before listing it. Locked rows show a name without an id or path.\n" +
 	"Usage: trash restore PATH... | --id ID...   (Agent mode)\n" +
 	"Usage: trash purge --id ID... | trash empty [AREA_PATH]   (Agent mode)\n" +
 	"Usage: trash requests [--format text|json]\n" +
@@ -42,16 +41,11 @@ const USAGE =
 	"trash restore undoes your own pending delete. Saved restore, purge and empty create requests in Pending.\n" +
 	"Requests do not change your file view. Accept checks access again. If the name is taken, nothing changes.\n" +
 	"Read Trash text with trash cat. Use trash requests for outcomes and trash cancel to drop a request.\n";
-const GUEST_MESSAGE =
-	"Permission denied. Guests have no Trash view. A workspace member can do this, or ask for workspace access.";
 const cursor_schema = z.object({
 	key: z.string(),
-	stream: z.enum(["pending", "saved", "children", "areas", "requests"]),
+	stream: z.enum(["pending", "saved", "requests"]),
 	cursor: z.string().nullable(),
-	afterKey: z.unknown(),
 });
-const children_key_schema = z.object({ kind: z.enum(["file", "folder"]), name: z.string() }).nullable();
-const area_key_schema = z.object({ treePath: z.string(), nodeId: z.string() }).nullable();
 
 const JOB_LABELS = { archive: "moving to Trash", restore: "restoring", purge: "deleting permanently" } as const;
 
@@ -62,7 +56,8 @@ type Item = {
 	time: number | null;
 	kind: "file" | "folder";
 	changedBy: string | null;
-	path: string;
+	path: string | null;
+	name?: string;
 	locked: boolean;
 	job: { kind: keyof typeof JOB_LABELS; activityId: Id<"activities"> | null } | null;
 };
@@ -81,7 +76,7 @@ function item_line(item: Item) {
 		item.kind,
 		item.changedBy ?? "-",
 		item.id ?? "-",
-		`${item.path}${item.kind === "folder" && item.path !== "/" ? "/" : ""}${marks.join("")}`,
+		`${item.path ?? item.name}${item.kind === "folder" && item.path !== "/" ? "/" : ""}${marks.join("")}`,
 	].join("\t");
 }
 
@@ -120,7 +115,9 @@ export function bash_trash_command_create(ctx: ActionCtx, roots: bash_DbFilesRoo
 					: null;
 		const rest = command === null ? args : args.slice(1);
 		const isWrite = command === "restore" || command === "purge" || command === "empty" || command === "cancel";
-		const isList = command === null || command === "ls" || command === "areas" || command === "requests";
+		if (command === "areas") return fail("trash areas was removed. Use trash ls <folder>.");
+		const isList = command === null || command === "ls" || command === "requests";
+		let all = false;
 
 		const options: Record<string, string> = {};
 		const ids: string[] = [];
@@ -130,7 +127,6 @@ export function bash_trash_command_create(ctx: ActionCtx, roots: bash_DbFilesRoo
 			"workspace",
 			...(isList ? ["limit", "cursor", "format"] : []),
 			...(command === "restore" || command === "purge" ? ["id"] : []),
-			...(command === null || command === "ls" ? ["in"] : []),
 			...(command === "cat" ? ["start-line"] : []),
 		]);
 		for (let index = 0; index < rest.length; index++) {
@@ -139,6 +135,13 @@ export function bash_trash_command_create(ctx: ActionCtx, roots: bash_DbFilesRoo
 				if (readingIds) ids.push(arg);
 				else operands.push(arg);
 				continue;
+			}
+			if (command === null || command === "ls") {
+				if (arg === "--in" || arg.startsWith("--in=")) return fail("--in was removed. Use trash ls <folder>.");
+				if (arg === "--all" && !all) {
+					all = true;
+					continue;
+				}
 			}
 			const equals = arg.indexOf("=");
 			const name = arg.slice(2, equals === -1 ? undefined : equals);
@@ -162,9 +165,9 @@ export function bash_trash_command_create(ctx: ActionCtx, roots: bash_DbFilesRoo
 			return fail("Format must be text or json", true);
 		const limit = bash_parse_limit({ command: "trash", value: options.limit, defaultLimit: 50, maxLimit: 50 });
 		if (limit._nay) return fail(limit._nay.message, true);
-		if ((command === "areas" || command === "requests" || command === "purge") && operands.length > 0)
+		if ((all || command === "requests" || command === "purge") && operands.length > 0)
 			return fail(`Unexpected argument ${operands[0]}`, true);
-		if ((isList || command === "empty" || command === "cat") && operands.length + (options.in ? 1 : 0) > 1)
+		if ((isList || command === "empty" || command === "cat") && operands.length > 1)
 			return fail(`Unexpected argument ${operands.at(-1)}`, true);
 		if (command === "restore" && operands.length === 0 && ids.length === 0)
 			return fail("Missing PATH or --id ID", true);
@@ -205,7 +208,7 @@ export function bash_trash_command_create(ctx: ActionCtx, roots: bash_DbFilesRoo
 			workspace: root.fs.ctxData.workspaceId === source.workspaceId ? "current" : "personal",
 		})) as FunctionReturnType<typeof internal.ai_chat_workspaces.resolve>;
 		if (resolved._nay) return fail(resolved._nay.message);
-		const { organizationId, workspaceId, membershipId } = resolved._yay;
+		const { workspaceId, membershipId } = resolved._yay;
 		const common = { userId: source.userId, membershipId, agentSource: source };
 		const render = (dbFilesPath: string) =>
 			bash_db_files_path_to_current_workspace_path(root.currentWorkspacePath, dbFilesPath);
@@ -313,18 +316,9 @@ export function bash_trash_command_create(ctx: ActionCtx, roots: bash_DbFilesRoo
 		}
 
 		const json = options.format === "json";
-		let area: Id<"files_nodes"> | null = null;
-		let areaPath = "/";
-		let inFolder: { nodeId: string; archiveOperationId: string } | null = null;
-		if (options.in) {
-			const separator = options.in.lastIndexOf(":");
-			if (separator <= 0) return fail(`'${options.in}' is not a Trash id. Copy the id column of trash ls.`);
-			if (options.in.slice(separator + 1) === "pending")
-				return fail(
-					`'${options.in}' is your own pending delete. Its items are still in place: run trash restore --id ${options.in}, then ls it.`,
-				);
-			inFolder = { nodeId: options.in.slice(0, separator), archiveOperationId: options.in.slice(separator + 1) };
-		} else if (command !== "areas" && command !== "requests" && paths[0]) {
+		let folderId: Id<"files_nodes"> | null = null;
+		let folderPath = "/";
+		if (command !== "requests" && paths[0]) {
 			const { operand, dbFilesPath } = paths[0];
 			let entry;
 			try {
@@ -341,15 +335,15 @@ export function bash_trash_command_create(ctx: ActionCtx, roots: bash_DbFilesRoo
 					: fail(`'${operand}' is not a folder.`);
 			if (entry.target.kind === "private")
 				return fail(`'${operand}' is a new folder that is not saved yet. It has no Trash.`);
-			area = entry.target.kind === "root" ? null : entry.target.id;
-			areaPath = dbFilesPath;
+			folderId = entry.target.kind === "root" ? null : entry.target.id;
+			folderPath = dbFilesPath;
 		}
 		if (command === "empty") {
 			const proposed = await ctx.runMutation(internal.files_trash_requests.propose, {
 				...common,
-				request: { kind: "empty", area },
+				request: { kind: "empty", area: folderId },
 			});
-			if (proposed._nay) return fail(`cannot empty '${render(areaPath)}': ${proposed._nay.message}`);
+			if (proposed._nay) return fail(`cannot empty '${render(folderPath)}': ${proposed._nay.message}`);
 			return {
 				stdout: `empty request created: ${proposed._yay.requestId} - ${render(proposed._yay.path)}; deletes items already in this area's Trash when accepted; review it in Files Pending\n`,
 				stderr: "",
@@ -358,13 +352,13 @@ export function bash_trash_command_create(ctx: ActionCtx, roots: bash_DbFilesRoo
 		}
 
 		const key = JSON.stringify({
-			command: inFolder ? "in" : (command ?? "ls"),
+			command: command ?? "ls",
 			userId: source.userId,
 			threadId: source.threadId,
 			lifetime: source.membershipLifetime,
 			workspaceId,
-			area,
-			inFolder,
+			folderId,
+			all,
 			limit: limit._yay.limit,
 		});
 		let stored: z.infer<typeof cursor_schema> | null = null;
@@ -418,7 +412,7 @@ export function bash_trash_command_create(ctx: ActionCtx, roots: bash_DbFilesRoo
 				: await bash_cursor_id_create(
 						ctx,
 						source.userId,
-						JSON.stringify({ key, stream: "requests", cursor: listed._yay.continueCursor, afterKey: null }),
+						JSON.stringify({ key, stream: "requests", cursor: listed._yay.continueCursor }),
 					);
 			const limitNote = limit._yay.note ? `${limit._yay.note}\n` : "";
 			if (json) return { stdout: `${JSON.stringify({ requests, nextCursor })}\n`, stderr: limitNote, exitCode: 0 };
@@ -443,21 +437,11 @@ export function bash_trash_command_create(ctx: ActionCtx, roots: bash_DbFilesRoo
 		}
 
 		const items: Item[] = [];
-		const areaRows: Array<{ areaNodeId: Id<"files_nodes"> | null; path: string }> = [];
 		let next: Omit<z.infer<typeof cursor_schema>, "key"> | null = null;
-		const area_error = (nay: { name?: string; message: string; data?: { areaPath: string | null } }) => {
-			const shown = paths[0]?.operand ?? render(areaPath);
-			if (nay.name === "not_an_area") {
-				const outer = nay.data?.areaPath;
-				return outer
-					? fail(
-							`'${shown}' is not a Trash area. Its items are in the Trash of '${render(outer)}': run trash ls ${bash_shell_arg_quote(render(outer))}.`,
-						)
-					: fail(`'${shown}' is not a Trash area. Its items are in the Trash of a folder you cannot open.`);
-			}
-			if (nay.name === "guest" || nay.name === "not_a_folder") return fail(nay.message);
-			return fail(`cannot open '${shown}': ${nay.message}`);
-		};
+		const folder_error = (nay: { name?: string; message: string }) =>
+			nay.name === "guest" || all
+				? fail(nay.message)
+				: fail(`cannot open '${paths[0]?.operand ?? render(folderPath)}': ${nay.message}`);
 		const saved_item = (
 			row: NonNullable<FunctionReturnType<typeof internal.files_trash_agent.list_entries>["_yay"]>["page"][number],
 		) => ({
@@ -467,137 +451,75 @@ export function bash_trash_command_create(ctx: ActionCtx, roots: bash_DbFilesRoo
 			time: row.archiveOperationId === null ? null : files_archive_operation_id_time(row.archiveOperationId),
 			kind: row.kind,
 			changedBy: row.locked ? null : row.changedBy,
-			path: render(row.path),
+			...(row.locked ? { name: row.name, path: null } : { path: render(row.path) }),
 			locked: row.locked,
 			job: row.locked ? null : row.job,
 		});
 		try {
-			if (inFolder) {
-				const afterKey = children_key_schema.safeParse(stored?.afterKey ?? null);
-				if (!afterKey.success) return fail("Invalid cursor. Run the command again.");
-				const result = (await ctx.runQuery(internal.files_trash_agent.list_children, {
+			// The user's own draft deletes come first, newest first. Then the saved Trash in the app's order.
+			let stream = stored?.stream ?? (all ? "saved" : "pending");
+			let cursor = stored?.cursor ?? null;
+			if (stream === "pending") {
+				const result = (await ctx.runQuery(internal.files_trash_agent.list_pending_deletes, {
 					...common,
-					...inFolder,
-					afterKey: afterKey.data,
-					numItems: limit._yay.limit,
-				})) as FunctionReturnType<typeof internal.files_trash_agent.list_children>;
-				if (result._nay) {
-					const id = options.in;
-					const messages: Partial<Record<string, string>> = {
-						not_found: `no Trash item '${id}' in this workspace. If you listed it in another workspace, add --workspace home (or current).`,
-						not_a_folder: `'${id}' is not a folder.`,
-						changed: "This Trash item changed. Run trash ls and pick it again.",
-						guest: result._nay.message,
-					};
-					return fail(messages[result._nay.name ?? ""] ?? `cannot open '${id}': ${result._nay.message}`);
-				}
-				for (const row of result._yay.page) items.push(saved_item(row));
-				if (result._yay.nextKey) next = { stream: "children", cursor: null, afterKey: result._yay.nextKey };
-			} else if (command === "areas") {
-				const afterKey = area_key_schema.safeParse(stored?.afterKey ?? null);
-				if (!afterKey.success) return fail("Invalid cursor. Run the command again.");
-				const viewArgs = {
-					organizationId,
-					workspaceId,
-					visibilityUserId: source.userId,
-					subject: { kind: "user" as const, userId: source.userId, plugin: null },
-					folderPath: "/",
-				};
-				const view = await ctx.runQuery(internal.files_visible.internal_get_move_view, viewArgs);
-				if (!view) return fail(GUEST_MESSAGE);
-				const sources: files_SavedStream[] = [{ kind: "normal", generation: view.generation }];
-				if (view.cohortId !== null && view.view !== null)
-					sources.push({ kind: "cohort", cohortId: view.cohortId, view: view.view, generation: view.generation });
-				// Source order follows migration. A doc moved between these reads is seen at least once.
-				if (view.migrationDirection === "to_normal") sources.reverse();
-				// The first page starts with the open part of the workspace, which every member can open.
-				const withOpenArea = !stored;
-				const merged = await files_trash_areas_merge_page({
-					sources,
-					afterKey: afterKey.data,
-					numItems: limit._yay.limit - (withOpenArea ? 1 : 0),
-					read_page: async (page) =>
-						(await ctx.runQuery(internal.public_api_files_organize.list_trash_areas_page, {
-							organizationId,
-							workspaceId,
-							userId: source.userId,
-							subject: viewArgs.subject,
-							savedStream: page.source,
-							principalIndex: page.principalIndex,
-							afterKey: page.afterKey,
-							numItems: page.numItems,
-							agentSource: source,
-						})) as FunctionReturnType<typeof internal.public_api_files_organize.list_trash_areas_page>,
-				});
-				if (merged.status === "denied") return fail(GUEST_MESSAGE);
-				if (withOpenArea) areaRows.push({ areaNodeId: null, path: root.currentWorkspacePath });
-				for (const row of merged.page) areaRows.push({ areaNodeId: row.nodeId, path: render(row.path) });
-				if (!merged.isDone) next = { stream: "areas", cursor: null, afterKey: merged.afterKey };
-			} else {
-				// The user's own draft deletes come first, newest first. Then the saved Trash in the app's order.
-				let stream = stored?.stream ?? "pending";
-				let cursor = stored?.cursor ?? null;
-				if (stream === "pending") {
-					const result = (await ctx.runQuery(internal.files_trash_agent.list_pending_deletes, {
-						...common,
-						area,
-						paginationOpts: { numItems: limit._yay.limit, cursor },
-					})) as FunctionReturnType<typeof internal.files_trash_agent.list_pending_deletes>;
-					if (result._nay) return area_error(result._nay);
-					// Print the path of the agent's view, so `trash restore PATH` finds the item. Each row reads it
-					// with its own query, because a page of deep rows would not fit in one.
-					const viewPaths = Result_all(
-						await Promise.all(
-							result._yay.page.map(
-								async (row) =>
-									(await ctx.runQuery(internal.files_trash_agent.get_pending_delete_path, {
+					folderId,
+					paginationOpts: { numItems: limit._yay.limit, cursor },
+				})) as FunctionReturnType<typeof internal.files_trash_agent.list_pending_deletes>;
+				if (result._nay) return folder_error(result._nay);
+				// Print the path of the agent's view, so `trash restore PATH` finds the item. Each row reads it
+				// with its own query, because a page of deep rows would not fit in one.
+				const viewPaths = Result_all(
+					await Promise.all(
+						result._yay.page.map(async (row) =>
+							row.locked
+								? Result({ _yay: null })
+								: ((await ctx.runQuery(internal.files_trash_agent.get_pending_delete_path, {
 										...common,
 										pendingUpdateId: row.pendingUpdateId,
-									})) as FunctionReturnType<typeof internal.files_trash_agent.get_pending_delete_path>,
-							),
+									})) as FunctionReturnType<typeof internal.files_trash_agent.get_pending_delete_path>),
 						),
-					);
-					if (viewPaths._nay) return area_error(viewPaths._nay);
-					for (const [index, row] of result._yay.page.entries())
-						items.push({
-							id: row.locked ? null : `${row.nodeId}:pending`,
-							nodeId: row.locked ? null : row.nodeId,
-							pending: row.inTrash ? "in_trash" : "draft",
-							time: row.at,
-							kind: row.kind,
-							changedBy: row.locked ? null : "you",
-							// Null means the draft is gone, or the item is in a draft move cycle. Show its saved path then.
-							path: render(viewPaths._yay[index] ?? row.path),
-							locked: row.locked,
-							job: null,
-						});
-					if (!result._yay.isDone) next = { stream: "pending", cursor: result._yay.continueCursor, afterKey: null };
-					else {
-						stream = "saved";
-						cursor = null;
-					}
+					),
+				);
+				if (viewPaths._nay) return folder_error(viewPaths._nay);
+				for (const [index, row] of result._yay.page.entries())
+					items.push({
+						id: row.locked ? null : `${row.nodeId}:pending`,
+						nodeId: row.locked ? null : row.nodeId,
+						pending: row.inTrash ? "in_trash" : "draft",
+						time: row.at,
+						kind: row.kind,
+						changedBy: row.locked ? null : "you",
+						// Null means the draft is gone, or the item is in a draft move cycle. Show its saved path then.
+						...(row.locked ? { name: row.name, path: null } : { path: render(viewPaths._yay[index] ?? row.path) }),
+						locked: row.locked,
+						job: null,
+					});
+				if (!result._yay.isDone) next = { stream: "pending", cursor: result._yay.continueCursor };
+				else {
+					stream = "saved";
+					cursor = null;
 				}
-				const remaining = limit._yay.limit - items.length;
-				if (stream === "saved" && !next && remaining === 0) next = { stream: "saved", cursor: null, afterKey: null };
-				if (stream === "saved" && !next && remaining > 0) {
-					let endCursor: string | null = null;
-					let result;
-					// A page that would read too much asks for a split. Read its first part and continue there.
-					for (let split = 0; split < 8; split++) {
-						result = (await ctx.runQuery(internal.files_trash_agent.list_entries, {
-							...common,
-							area,
-							paginationOpts: { numItems: remaining, cursor, ...(endCursor ? { endCursor } : {}) },
-						})) as FunctionReturnType<typeof internal.files_trash_agent.list_entries>;
-						if (result._nay || result._yay.pageStatus !== "SplitRequired" || !result._yay.splitCursor) break;
-						endCursor = result._yay.splitCursor;
-					}
-					if (!result) throw new Error("trash: list_entries did not run");
-					if (result._nay) return area_error(result._nay);
-					for (const row of result._yay.page) items.push(saved_item(row));
-					if (!result._yay.isDone || endCursor)
-						next = { stream: "saved", cursor: result._yay.continueCursor, afterKey: null };
+			}
+			const remaining = limit._yay.limit - items.length;
+			if (stream === "saved" && !next && remaining === 0) next = { stream: "saved", cursor: null };
+			if (stream === "saved" && !next && remaining > 0) {
+				let endCursor: string | null = null;
+				let result;
+				// A page that would read too much asks for a split. Read its first part and continue there.
+				for (let split = 0; split < 8; split++) {
+					result = (await ctx.runQuery(internal.files_trash_agent.list_entries, {
+						...common,
+						folderId,
+						all,
+						paginationOpts: { numItems: remaining, cursor, ...(endCursor ? { endCursor } : {}) },
+					})) as FunctionReturnType<typeof internal.files_trash_agent.list_entries>;
+					if (result._nay || result._yay.pageStatus !== "SplitRequired" || !result._yay.splitCursor) break;
+					endCursor = result._yay.splitCursor;
 				}
+				if (!result) throw new Error("trash: list_entries did not run");
+				if (result._nay) return folder_error(result._nay);
+				for (const row of result._yay.page) items.push(saved_item(row));
+				if (!result._yay.isDone || endCursor) next = { stream: "saved", cursor: result._yay.continueCursor };
 			}
 		} catch (error) {
 			// A Move that starts or ends between pages changes the saved view.
@@ -612,24 +534,15 @@ export function bash_trash_command_create(ctx: ActionCtx, roots: bash_DbFilesRoo
 		const nextCursor = next ? await bash_cursor_id_create(ctx, source.userId, JSON.stringify({ key, ...next })) : null;
 		const limitNote = limit._yay.note ? `${limit._yay.note}\n` : "";
 		if (json) {
-			const body =
-				command === "areas"
-					? { areas: areaRows, nextCursor }
-					: { area: inFolder ? null : { areaNodeId: area, path: render(areaPath) }, items, nextCursor };
+			const body = { folder: all ? null : { folderNodeId: folderId, path: render(folderPath) }, items, nextCursor };
 			return { stdout: `${JSON.stringify(body)}\n`, stderr: limitNote, exitCode: 0 };
 		}
 
 		const nextLine = nextCursor
 			? `Next page: trash ${nextPageArgs} --cursor ${bash_shell_arg_quote(nextCursor)}\n`
 			: "";
-		const lines =
-			command === "areas"
-				? areaRows.map((row) => `${row.path}${row.path.endsWith("/") ? "" : "/"}`)
-				: items.map(item_line);
-		const note =
-			stored || command === "areas" || inFolder
-				? ""
-				: `trash: Trash of '${render(areaPath)}'. Restricted folders have their own Trash: trash areas. Items inside a deleted folder: trash ls --in ID.\n`;
+		const lines = items.map(item_line);
+		const note = stored || all ? "" : `trash: Trash of '${render(folderPath)}'.\n`;
 		const empty = !stored && lines.length === 0 && !nextCursor ? "(Trash is empty)\n" : "";
 		return {
 			stdout: `${lines.join("\n")}${lines.length ? "\n" : ""}`,
