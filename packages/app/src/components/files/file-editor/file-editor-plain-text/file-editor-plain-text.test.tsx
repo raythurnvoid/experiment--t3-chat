@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { toast } from "sonner";
 import { createRef, type Ref } from "react";
 
-test.each(["read_only", "permission"] as const)("keeps a live draft before access becomes %s", async (reason) => {
+test.each(["read_only", "permission"] as const)("keeps and resets a draft when access becomes %s", async (reason) => {
 	resolveQueryWithNonCollaborativeContent("{}\n");
 	const view = renderPlainTextEditor({ nonCollaborative: true });
 	await act(async () => {});
@@ -25,6 +25,8 @@ test.each(["read_only", "permission"] as const)("keeps a live draft before acces
 		/>,
 	);
 	expect(files_unsaved_text_get_snapshot()).toEqual([expect.objectContaining({ text: "unsaved words", reason })]);
+	// A later Save after a new grant must not send the kept text again.
+	expect(monacoHarness.createdModels[0]?.model.getValue(), "the editor goes back to the saved text").toBe("{}\n");
 });
 
 import type { app_convex_Id } from "@/lib/app-convex-client.ts";

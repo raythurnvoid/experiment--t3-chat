@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { toast } from "sonner";
 import { createRef, type Ref } from "react";
 
-test.each(["read_only", "permission"] as const)("keeps a live draft before access becomes %s", async (reason) => {
+test.each(["read_only", "permission"] as const)("keeps and resets a draft when access becomes %s", async (reason) => {
 	vi.useFakeTimers();
 	try {
 		resolveQueryWithNonCollaborativeContent("alpha\n");
@@ -23,6 +23,8 @@ test.each(["read_only", "permission"] as const)("keeps a live draft before acces
 			/>,
 		);
 		expect(files_unsaved_text_get_snapshot()).toEqual([expect.objectContaining({ text: "alpha beta\n", reason })]);
+		// A later Save after a new grant must not send the kept text again.
+		expect(getPanes().modified.getValue(), "the pane goes back to the committed text").toBe("alpha\n");
 	} finally {
 		vi.useRealTimers();
 	}
@@ -480,11 +482,11 @@ describe("FileEditorDiffNonCollab", () => {
 		}
 	});
 
-	test("a refused Save shows the refusal and keeps the text in the modified pane", async () => {
+	test("an unnamed Save refusal shows the refusal and keeps the text in the modified pane", async () => {
 		vi.useFakeTimers();
 		try {
 			resolveQueryWithNonCollaborativeContent("alpha\n");
-			convexActionMock.mockResolvedValue({ _nay: { message: "This file is read-only." } });
+			convexActionMock.mockResolvedValue({ _nay: { message: "Failed to save the file." } });
 
 			renderNonCollabDiffEditor();
 			await flushEditorMount();
@@ -493,10 +495,40 @@ describe("FileEditorDiffNonCollab", () => {
 			fireEvent.click(screen.getByRole("button", { name: "Save" }));
 			await act(async () => {});
 
-			expect(toast.error).toHaveBeenCalledWith("This file is read-only.");
-			// Nothing was written, so the committed pane must not move and the text must survive.
+			expect(toast.error).toHaveBeenCalledWith("Failed to save the file.");
+			// Only a read-only, Trash or permission refusal moves the text to Unsaved text. Any other
+			// refusal keeps it in the pane, so the member can try Save again.
 			expect(getPanes().original.getValue()).toBe("alpha\n");
 			expect(getPanes().modified.getValue()).toBe("alpha beta\n");
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	test("after a Save refused in Trash, the next Save sends only new edits on the committed text", async () => {
+		vi.useFakeTimers();
+		try {
+			resolveQueryWithNonCollaborativeContent("alpha\n");
+			convexActionMock
+				.mockResolvedValueOnce({ _nay: { name: "in_trash", message: '"a.md" is in Trash. Restore it first.' } })
+				.mockResolvedValue({ _yay: null });
+
+			renderNonCollabDiffEditor();
+			await flushEditorMount();
+
+			const saveButton = screen.getByRole("button", { name: "Save" });
+			await typeIntoModifiedPane("alpha refused\n");
+			fireEvent.click(saveButton);
+			await act(async () => {});
+			expect(files_unsaved_text_get_snapshot()).toEqual([
+				expect.objectContaining({ text: "alpha refused\n", reason: "in_trash" }),
+			]);
+
+			// The file was restored in another tab. The member types again and saves.
+			await typeIntoModifiedPane(`${getPanes().modified.getValue()}new\n`);
+			fireEvent.click(saveButton);
+			await act(async () => {});
+			expect(convexActionMock.mock.calls.at(-1)?.[1]?.text, "the refused text is not sent again").toBe("alpha\nnew\n");
 		} finally {
 			vi.useRealTimers();
 		}

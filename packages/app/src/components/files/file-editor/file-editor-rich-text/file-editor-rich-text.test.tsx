@@ -3,7 +3,7 @@ import { files_unsaved_text_set_user, files_unsaved_text_get_snapshot } from "@/
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { toast } from "sonner";
 
-test.each(["read_only", "permission"] as const)("keeps a live draft before access becomes %s", async (reason) => {
+test.each(["read_only", "permission"] as const)("keeps and resets a draft when access becomes %s", async (reason) => {
 	vi.useFakeTimers();
 	try {
 		resolveQueryWithNonCollaborativeContent("alpha\n");
@@ -22,6 +22,8 @@ test.each(["read_only", "permission"] as const)("keeps a live draft before acces
 			/>,
 		);
 		expect(files_unsaved_text_get_snapshot()).toEqual([expect.objectContaining({ text: "alpha beta\n", reason })]);
+		// A later Save after a new grant must not send the kept text again.
+		expect(editorHarness.editor?.getText(), "the editor goes back to the saved text").toBe("alpha");
 	} finally {
 		vi.useRealTimers();
 	}
@@ -765,11 +767,11 @@ describe("FileEditorRichTextNonCollab", () => {
 		}
 	});
 
-	test("a refused Save shows the refusal and keeps the text in the editor", async () => {
+	test("an unnamed Save refusal shows the refusal and keeps the text in the editor", async () => {
 		vi.useFakeTimers();
 		try {
 			resolveQueryWithNonCollaborativeContent("alpha\n");
-			convexActionMock.mockResolvedValue({ _nay: { message: "This file is read-only." } });
+			convexActionMock.mockResolvedValue({ _nay: { message: "Failed to save the file." } });
 
 			renderNonCollabRichEditor();
 			await flushEditorMount();
@@ -780,9 +782,39 @@ describe("FileEditorRichTextNonCollab", () => {
 			await act(async () => {});
 
 			// The refusal must be visible, and Save must stay armed: the text is still only local.
-			expect(toast.error).toHaveBeenCalledWith("This file is read-only.");
+			// Only a read-only, Trash or permission refusal moves the text to Unsaved text.
+			expect(toast.error).toHaveBeenCalledWith("Failed to save the file.");
 			expect(saveButton.hasAttribute("disabled")).toBe(false);
 			expect(screen.getByText("2 Words")).toBeTruthy();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	test("after a Save refused in Trash, the next Save sends only new edits on the saved text", async () => {
+		vi.useFakeTimers();
+		try {
+			resolveQueryWithNonCollaborativeContent("alpha\n");
+			convexActionMock
+				.mockResolvedValueOnce({ _nay: { name: "in_trash", message: '"a.md" is in Trash. Restore it first.' } })
+				.mockResolvedValue({ _yay: null });
+
+			renderNonCollabRichEditor();
+			await flushEditorMount();
+
+			const saveButton = screen.getByRole("button", { name: "Save" });
+			await typeIntoEditor(" refused");
+			fireEvent.click(saveButton);
+			await act(async () => {});
+			expect(files_unsaved_text_get_snapshot()).toEqual([
+				expect.objectContaining({ text: "alpha refused\n", reason: "in_trash" }),
+			]);
+
+			// The file was restored in another tab. The member types again and saves.
+			await typeIntoEditor(" new");
+			fireEvent.click(saveButton);
+			await act(async () => {});
+			expect(convexActionMock.mock.calls.at(-1)?.[1]?.text, "the refused text is not sent again").toBe("alpha new\n");
 		} finally {
 			vi.useRealTimers();
 		}
