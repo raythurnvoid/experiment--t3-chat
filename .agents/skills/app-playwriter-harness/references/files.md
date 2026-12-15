@@ -92,7 +92,7 @@ Use this file as a quick testing map for `/files`. Keep it short and selector-or
 - The folder toolbar's `Create files and folders` group opens a New folder dialog. Use its
   `Name` textbox and `Create folder` button. The sidebar's New folder action uses inline Rename.
 - Folder explorer rows: `.FileNodeViewFolderExplorer-row`.
-- The folder table row menu has Cut, Copy, Paste, Open Trash and Move to Trash, but no Rename. On 2026-12-15, Cut on one folder row and Paste on a sibling folder row did nothing: no Transfer, no toast, no log, and Paste stayed enabled. Move with the sidebar rows or `files_transfer.accept_input` until this is fixed. Open the item, use its breadcrumb menu's `Reveal in sidebar`, then focus `[role="treeitem"][data-file-id="<id>"]` and press `F2`. The textbox is named `Rename <current name>`. Escape cancels; Enter saves.
+- The folder table row menu has Cut, Copy, Paste, Open Trash and Move to Trash, but no Rename. Paste after Cut first opens the `Move items?` box (`.FilesMoveConfirmModal`, role `dialog`); click its `Move` button. Paste after Copy opens no box. The box is fixed-position, so its `offsetParent` is `null`: a visibility filter on `offsetParent` misses it and makes the Paste look like it did nothing. Use `element.checkVisibility()` instead. Seen 2026-12-15. Open the item, use its breadcrumb menu's `Reveal in sidebar`, then focus `[role="treeitem"][data-file-id="<id>"]` and press `F2`. The textbox is named `Rename <current name>`. Escape cancels; Enter saves.
 - Folder table drop target state: `.FileNodeViewFolderExplorer-row-drop-target`.
 - Folder table dragging state: `.FileNodeViewFolderExplorer-row-dragging`.
 - Folder table sort state: `getByRole("table", { name: "Folder contents" })` carries
