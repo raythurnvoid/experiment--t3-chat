@@ -387,7 +387,11 @@ folder by parent and old delete id, including folders whose path and area stayed
 of this delete gets its folder's path and area. Each item left in Trash alone gets its Trash entry.
 Items of other deletes keep their delete-time path. The scope job that a landing started gives
 them the folder's area.
-The ending keeps the Restore counts and gives each detached branch a new delete id. It keeps
+The ending keeps the Restore counts and gives each detached branch a new delete id. Each branch needs
+its own id: after a Keep both rename, one branch can sit at a path inside another branch, and a shared
+id would make a Restore of the outer one skip the inner one. Known limit: the job remembers only the
+first branch (`restoreLeft`), and job history names only that one and only for the first selected
+item. The other branches show in their folder's Trash list. It keeps
 its op until this ends, so queued jobs still wait. A refusal inside a page first saves that page,
 so folders the page already changed keep their queue rows. The same rule holds for app, key and
 plugin jobs. Known limit: workspace deletion (`files_archive_runs_db_delete_run_batch`) ends the job
