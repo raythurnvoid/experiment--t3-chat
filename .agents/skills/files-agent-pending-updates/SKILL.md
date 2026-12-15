@@ -410,9 +410,11 @@ Bulk review (`packages/app/convex/files_pending_update_runs.ts`):
   A Review gives up its ticket while a folder repair runs and takes a new one afterward. Once
   admitted, the group keeps its ticket through its own repair.
 - A review that waits for another Move does not poll. It parks in `files_move_waiters` with its
-  fence, and the Move's release wakes it once. While it is parked, the Activity sweep moves its
-  deadline instead of stopping it, and review recover neither restarts it nor counts a planning
-  attempt. For a Review without a ticket, the wake moves the deadline again. If the wake
+  fence, and the Move's release wakes it once. For a Review without a ticket, the Activity sweep
+  moves its deadline while it is parked instead of stopping it, review recover neither restarts it
+  nor counts a planning attempt, and the wake moves the deadline again. A Review with a ticket
+  follows the queue rule above, also while parked: it times out when the job at the front does no
+  work for a whole deadline. If the wake
   was lost, recover resumes the review, and the Activity sweep resumes a parked run whose Move
   already ended. Folder protection waits for a Move the same way. Waits for a folder-wide job or
   for overlay jobs still poll: 100 ms first, doubling to 5 s while nothing changes.

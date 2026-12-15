@@ -473,6 +473,17 @@ async function db_skip_item(ctx: MutationCtx, item: Doc<"files_transfer_items">)
 	if (!run) return;
 	const activity = await files_transfer_status_db_require_activity(ctx, run._id);
 
+	// The Move's ticket names its first pending item. Give it back before that item stops being pending,
+	// or nothing can find the ticket again. The release also wakes the queue: a wake may have skipped the
+	// next job while this Move's poll was pending.
+	if (item.state === "pending") {
+		const firstPending = await ctx.db
+			.query("files_transfer_items")
+			.withIndex("by_run_state_order", (q) => q.eq("runId", run._id).eq("state", "pending"))
+			.first();
+		if (firstPending?._id === item._id) await db_leave_queue(ctx, run, activity);
+	}
+
 	await files_nodes_content_db_discard_transfer_file_attempt(ctx, { itemId: item._id, attempt: item.attempt });
 	await files_nodes_content_db_discard_transfer_file_capture(ctx, { itemId: item._id });
 	await ctx.db.patch("files_transfer_items", item._id, {

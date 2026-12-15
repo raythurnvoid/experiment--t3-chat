@@ -1100,13 +1100,15 @@ Backend rules, limits, billing, cleanup, and Activity privacy are in
   deadline (30 minutes) stops it as timed out, after one or two deadlines: the first deadline check
   only records the step. An agent's fixed deadline never moves. Why: a large import can keep the
   queue busy for hours, and a Move must then wait, not fail. But a job ahead that only fails must
-  not keep everyone waiting forever. The poll reads neither the search generation nor the job at
-  the front: every step writes them, so the poll mutation lost its write conflicts again and again
-  under a busy queue and stopped polling (seen 2026-12-14).
+  not keep everyone waiting forever. The queue check in the poll reads neither the search
+  generation nor the job at the front: every step writes them, so the poll mutation lost its write
+  conflicts again and again under a busy queue and stopped polling (seen 2026-12-14). Only the
+  deadline check reads the job at the front. A saved Move's poll still reads the workspace slot and
+  the active Move group first, to see whether its own group runs.
   A Paste that has not joined the queue yet (no ticket) and waits for another Move keeps the older
   rule: its deadline moves on every poll, because that Move has its own deadline.
-  Stop, failure and timeout give up the Move's ticket and wake the queue, so the next job does not
-  wait for the recovery cron.
+  Stop, failure, timeout and an automatic Skip of the item that holds the ticket give up the Move's
+  ticket and wake the queue, so the next job does not wait for the recovery cron.
   A waiting Move has one poll chain (`waitPollId`). A wake starts a poll only when none is pending
   or running.
   A Move that gives way to another job (a Rename or Copy of the same person, a path repair, or a

@@ -2886,6 +2886,70 @@ describe("move", () => {
 		expect(await t.run((ctx) => ctx.db.query("files_index_tickets").collect())).toEqual([]);
 	});
 
+	test("an automatic Skip of a waiting Move lets the next file in the queue run", async () => {
+		const fixture = await create_folder_fixture(["/first", "/target/first", "/source"]);
+		const { t, db, asUser, folders } = fixture;
+		const { membershipId, organizationId, workspaceId, userId } = db;
+		const firstNodeId = await test_create_saved_text_file(t, { membershipId, path: "/first.md" });
+		const laterNodeId = await test_create_saved_text_file(t, { membershipId, path: "/later.md" });
+		const park = async (nodeId: Id<"files_nodes">) => {
+			await t.run((ctx) => files_index_db_request(ctx, { nodeId }));
+			await t.mutation(internal.files_index.start, { nodeId });
+			for (let step = 0; step < 100; step++) if ((await step_index(t, nodeId)) === "ready") return;
+			throw new Error("The index run did not get a ticket");
+		};
+		const status = async () => (await asUser.query(api.files_transfer_status.get, { membershipId, runId }))!.activity;
+		const queue = () =>
+			t.run(async (ctx) => (await ctx.db.query("files_index_tickets").collect()).map((ticket) => ticket.owner.kind));
+
+		// The user skips the first clash and every later folder clash. The Move then waits behind an index file.
+		await park(firstNodeId);
+		const started = await start_transfer(asUser, {
+			membershipId,
+			requestId: "skip-all",
+			kind: "move",
+			sourceIds: [folders.get("/first")!, folders.get("/source")!],
+			targetParentId: folders.get("/target")!,
+		});
+		if (started._nay) throw new Error(started._nay.message);
+		const { runId } = started._yay;
+		const waiting = await finish_discovery(fixture, runId);
+		expect(
+			await asUser.mutation(api.files_transfer.resolve_conflicts, {
+				membershipId,
+				runId,
+				revision: waiting.revision,
+				choices: waiting.conflicts.map((conflict) => ({ itemId: conflict.itemId, choice: "skip" as const })),
+				applyToRemaining: { file: null, folder: "skip" },
+			}),
+		).toEqual({ _yay: null });
+		for (let i = 0; i < 10 && (await status()).errorCode !== "waiting_for_index"; i++)
+			await t.mutation(internal.files_transfer.advance, { runId });
+		expect((await status()).errorCode).toBe("waiting_for_index");
+
+		// A later file queues, and a clash appears for the Move's next folder. The index file ends, and its
+		// wake sees the Move's pending poll and does nothing. That poll then skips the folder.
+		await park(laterNodeId);
+		const clash = await t.mutation(internal.files_nodes.create_folder_node_by_path, {
+			organizationId,
+			workspaceId,
+			userId,
+			path: "/target/source",
+		});
+		if (clash._nay) throw new Error(clash._nay.message);
+		await test_finish_file_index(t, firstNodeId);
+		expect(await queue()).toEqual(["transfer", "index"]);
+		await t.run(async (ctx) => {
+			for (const job of await ctx.db.system.query("_scheduled_functions").collect())
+				if (job.name === "files_index:wake" && job.state.kind === "pending") await ctx.scheduler.cancel(job._id);
+		});
+		await t.mutation(internal.files_index.wake, { organizationId, workspaceId });
+		await t.finishAllScheduledFunctions(vi.runAllTimers, 5_000);
+
+		expect((await status()).progress.skipped).toBe(2);
+		expect(await queue(), "the next file ran without waiting for the recovery cron").toEqual([]);
+	});
+
 	test("a waiting Move schedules nothing new while its poll is pending and the slot is busy", async () => {
 		const { fixture, runId } = await start_move_behind_index();
 		const { t } = fixture;
