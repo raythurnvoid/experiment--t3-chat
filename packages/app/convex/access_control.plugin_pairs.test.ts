@@ -1017,7 +1017,7 @@ test("a chosen folder in Trash is read once per checker, not once per check", as
 	const chosen = await folder(f, "/chosen");
 	await consent(f, pairId, chosen.folderId, "write");
 	await archive(f, chosen.folderId);
-	const fileIds = [];
+	const fileIds: Array<Id<"files_nodes">> = [];
 	for (let index = 0; index < 5; index++) {
 		fileIds.push(
 			await test_create_saved_text_file(f.t, { membershipId: f.db.membershipId, path: `/other/f${index}.md` }),
@@ -1036,7 +1036,7 @@ test("a chosen folder in Trash is read once per checker, not once per check", as
 			// Each check reaches the folder choices, and the chosen folder in Trash gives nothing.
 			expect(await checker.can(node, "content.read")).toBe(false);
 		}
-		return get.mock.calls.filter((call) => call[1] === chosen.folderId).length;
+		return get.mock.calls.filter((call) => call.some((arg) => arg === chosen.folderId)).length;
 	});
 	expect(reads, "5 checks read the chosen folder in Trash once").toBe(1);
 });
