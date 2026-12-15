@@ -1206,16 +1206,18 @@ describe("files_yjs_Provider outgoing update queue", () => {
 		expect(appConvexMock.app_convex.mutation).toHaveBeenCalledTimes(1);
 	});
 
-	test("drops a read-only batch and does not retry it after another local edit", async () => {
-		appConvexMock.app_convex.mutation.mockResolvedValue({
-			_nay: { message: "This item is read-only.", name: "read_only" },
-		});
+	// A batch refused in Trash must not be sent again after a Restore.
+	test.each([
+		{ name: "read_only", message: "This item is read-only." },
+		{ name: "in_trash", message: '"a.md" is in Trash. Restore it first.' },
+	] as const)("drops a $name batch and does not retry it after another local edit", async (nay) => {
+		appConvexMock.app_convex.mutation.mockResolvedValue({ _nay: nay });
 		const { provider, rootDoc } = await createReadyProvider();
 
 		insertText(rootDoc, "not saved");
 		await advanceTimersByTime(500);
 		expect(appConvexMock.app_convex.mutation).toHaveBeenCalledTimes(1);
-		expect(provider.pushRefusedReason).toBe("read_only");
+		expect(provider.pushRefusedReason).toBe(nay.name);
 
 		insertText(rootDoc, " still not saved");
 		await advanceTimersByTime(500);
