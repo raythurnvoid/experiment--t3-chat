@@ -2776,7 +2776,7 @@ export const get_job = internalQuery({
 				leftRefused.push({
 					path: node && (await checker.can(node, "content.read")) ? item.path : null,
 					message:
-						"The job stopped before this item came back, so it stayed in the Trash. Restore it to bring it back with the items inside it.",
+						"The job stopped before this item came back, so it was left in the Trash. If it is still there, restore it to bring it back with the items inside it.",
 					errorCode: "conflict" as const,
 				});
 				continue;
@@ -2951,7 +2951,7 @@ async function db_get_plugin_restore_job(
 			skipped.push({
 				path: isReadable ? item.path : null,
 				message:
-					"The job stopped before this item came back, so it stayed in the Trash. Restore it to bring it back with the items inside it.",
+					"The job stopped before this item came back, so it was left in the Trash. If it is still there, restore it to bring it back with the items inside it.",
 				errorCode: "conflict" as const,
 			});
 		} else if (item.newPath === null) {

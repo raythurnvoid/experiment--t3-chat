@@ -429,7 +429,7 @@ With `workspace.files.restore`, a run that is not scheduled may call `POST /api/
 
 Read a job with `POST /api/v1/files/jobs/get` and `{ jobId, cursor? }`. It needs `workspace.files.read`, not Restore. A run (not scheduled) or a page with the same installation and personal pair may read it, also after an upgrade. Any other job answers `404 Job not found`, and jobs are deleted 7 days after they end.
 
-- Success: `{ jobId, kind: "restore", status, progress, errorMessage, refused, renamed, refusedCursor }`. `renamed` lists Keep both items as `{ path, newPath }`. `refused` lists skipped items, one unfinished item when the job stopped, and, on the first page of the request's last job, the items the request refused.
+- Success: `{ jobId, kind: "restore", status, progress, errorMessage, refused, renamed, refusedCursor }`. `renamed` lists Keep both items as `{ path, newPath }`. `refused` lists skipped items and, on the first page of the request's last job, the items the request refused. When the job stopped partway, it also lists each selected item still in Trash and one row for each branch the job left in Trash, across all pages. These rows stay after you restore the item, so check its path before you act on a row.
 - Items come 100 per page. Follow `refusedCursor` until it is `null`. A row you cannot read now keeps its place with `path: null` (and `newPath: null`), so a page can hold only such rows.
 - `refusedCursor` is sealed. It works for the same job, installation and personal pair, also from a later run or a page. A changed cursor answers `400` with `errorCode: "invalid_cursor"`; start again with `cursor: null`.
 - `errorMessage` is a short fixed message and never names an item.

@@ -758,7 +758,7 @@ describe("files/restore", () => {
 	}
 
 	const LEFT_MESSAGE =
-		"The job stopped before this item came back, so it stayed in the Trash. Restore it to bring it back with the items inside it.";
+		"The job stopped before this item came back, so it was left in the Trash. If it is still there, restore it to bring it back with the items inside it.";
 
 	/**
 	 * Read every page of a job's history. Return the paths it names as left in Trash by the stop.
