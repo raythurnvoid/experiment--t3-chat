@@ -1095,8 +1095,8 @@ const FilesTransferRunModal = memo(function FilesTransferRunModal(props: {
 					return;
 				}
 
-				// Continue disappears once the run goes on. Move focus to Hide, which always stays, so keyboard
-				// focus does not fall to the page body.
+				// Continue disappears once the run goes on, or shows the next page of conflicts. Move focus to
+				// Hide, which always stays, so keyboard focus does not fall to the page body.
 				hideButtonRef.current?.focus();
 			})
 			.catch((error) => {

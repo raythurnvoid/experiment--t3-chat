@@ -3826,9 +3826,13 @@ export const settle_cohort = internalMutation({
 					return null;
 				}
 
-				if (run.rename)
+				// The user may not be able to open the item that has the name. It shows as a locked row with its
+				// name, so say the name and offer Skip, instead of a vague "destination changed".
+				if (run.rename || occupant)
 					await ctx.db.patch("files_transfer_items", item._id, {
-						errorMessage: `An item named "${item.targetName}" is already in "${run.targetPath}". Choose another name.`,
+						errorMessage: run.rename
+							? `An item named "${item.targetName}" is already in "${run.targetPath}". Choose another name.`
+							: `An item named "${item.targetName}" is already in "${run.targetPath}", and you cannot open it. Skip this item or stop.`,
 					});
 				await db_pause_item({ ctx, item, kind: "destination_changed" });
 				return null;

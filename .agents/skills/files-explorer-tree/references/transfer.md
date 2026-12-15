@@ -178,7 +178,10 @@ with private proposals. `files_pending_updates.ts` and
   places the item. If the cohort finds an item nobody reviewed at the name, it refuses with
   `name_taken`. Only a transfer gets this name. A review keeps `destination_changed`, because its
   readers expect that name. `settle_cohort` turns `name_taken` into the same name conflict as above,
-  with the item now at that name as the destination document.
+  with the item now at that name as the destination document. When the user cannot open that item,
+  the item offers only Skip and says `An item named "<name>" is already in "<folder>", and you cannot
+  open it. Skip this item or stop.` The check before the cohort stops the whole run with
+  `Permission denied` in the same case; the late check keeps the rest of the Move going instead.
 - A Rename never offers Keep both or Replace, like Finder. When its name is taken, it offers only
   Skip and says `An item named "<name>" is already in "<folder>". Choose another name.` The dialog
   shows that text instead of the general one.
