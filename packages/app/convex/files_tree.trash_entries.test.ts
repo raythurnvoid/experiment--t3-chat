@@ -1,4 +1,5 @@
 import { Workpool } from "@convex-dev/workpool";
+import type { FunctionReturnType } from "convex/server";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
@@ -248,10 +249,13 @@ describe("list_trash_entries", () => {
 		const listed: Array<Id<"files_nodes">> = [];
 		let cursor: string | null = null;
 		for (let index = 0; index < 12; index++) {
-			const page = await f.asOwner.query(api.files_tree.list_all_trash_entries, {
-				membershipId: f.db.membershipId,
-				paginationOpts: { numItems: 1, cursor },
-			});
+			const page: FunctionReturnType<typeof api.files_tree.list_all_trash_entries> = await f.asOwner.query(
+				api.files_tree.list_all_trash_entries,
+				{
+					membershipId: f.db.membershipId,
+					paginationOpts: { numItems: 1, cursor },
+				},
+			);
 			listed.push(...page.page.map((row) => row._id));
 			if (page.isDone) break;
 			cursor = page.continueCursor;
