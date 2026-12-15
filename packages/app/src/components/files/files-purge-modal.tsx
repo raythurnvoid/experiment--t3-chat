@@ -42,7 +42,7 @@ export type FilesPurgeModal_Request =
 export type FilesPurgeModal_Props = {
 	/** `null` keeps the dialog closed. */
 	request: FilesPurgeModal_Request | null;
-	/** Focused again when the dialog closes without deleting. */
+	/** The opener on cancel. The host picks a new target after a delete. */
 	returnFocusRef: RefObject<HTMLElement | null>;
 	/** The user closed it: Cancel, Escape, the backdrop or the close button. Nothing was deleted. */
 	onClose: () => void;
@@ -82,7 +82,6 @@ export const FilesPurgeModal = memo(function FilesPurgeModal(props: FilesPurgeMo
 		// Clear the refusal here and in `handleConfirm`, so a second open does not start with old text.
 		setError(null);
 		onClose();
-		queueMicrotask(() => returnFocusRef.current?.focus());
 	});
 
 	const handleOpenChange = useFn((open: boolean) => {
@@ -148,6 +147,7 @@ export const FilesPurgeModal = memo(function FilesPurgeModal(props: FilesPurgeMo
 			<MyModalPopover
 				className={"FilesPurgeModal" satisfies FilesPurgeModal_ClassNames}
 				initialFocus={cancelRef}
+				finalFocus={returnFocusRef}
 				unmountOnHide
 			>
 				<MyModalHeader>

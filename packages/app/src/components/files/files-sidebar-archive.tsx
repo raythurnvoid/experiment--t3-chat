@@ -309,10 +309,6 @@ export const FilesSidebarArchive = memo(function FilesSidebarArchive(props: File
 	const backButtonRef = useRef<HTMLButtonElement | null>(null);
 	const emptyButtonRef = useRef<HTMLButtonElement | null>(null);
 	const purgeReturnFocusRef = useRef<HTMLElement | null>(null);
-	/**
-	 * Set when a delete was sent. The effect that runs after the dialog closes focuses it and clears it.
-	 */
-	const focusAfterPurgeRef = useRef<HTMLElement | null>(null);
 
 	const titleId = useId();
 
@@ -390,7 +386,8 @@ export const FilesSidebarArchive = memo(function FilesSidebarArchive(props: File
 		const deletedNodeIds: string[] = purgeRequest?.kind === "items" ? purgeRequest.nodes.map((node) => node._id) : [];
 		const deletedIds = new Set<string>(deletedNodeIds);
 		const index = rows.findIndex((row) => deletedIds.has(row.getAttribute("data-archive-row-id")!));
-		focusAfterPurgeRef.current =
+		// Let the dialog move focus once the sidebar is no longer inert.
+		purgeReturnFocusRef.current =
 			index === -1 ? backButtonRef.current : (rows[index + 1] ?? rows[index - 1] ?? backButtonRef.current);
 		setPurgeRequest(null);
 		onDeleted(deletedNodeIds);
@@ -440,14 +437,6 @@ export const FilesSidebarArchive = memo(function FilesSidebarArchive(props: File
 				?.focus();
 		}
 	}, [entryRows, entryStatus, loadMoreFromIds]);
-
-	// The sidebar is inert while the dialog is open, so focus the element `handlePurged` picked only
-	// after the dialog has closed.
-	useEffect(() => {
-		if (purgeRequest !== null) return;
-		focusAfterPurgeRef.current?.focus();
-		focusAfterPurgeRef.current = null;
-	}, [purgeRequest]);
 
 	const statusText =
 		header?.status === "folder_in_trash"

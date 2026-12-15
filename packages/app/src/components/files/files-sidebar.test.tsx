@@ -1221,10 +1221,19 @@ describe("FilesSidebar", () => {
 		const view = render(<CreateSidebar router={router} selectedNodeId="alpha" />);
 		fireEvent.click(await view.findByRole("button", { name: folderId ? "More actions for alpha" : "More options" }));
 		fireEvent.click(await view.findByRole("menuitem", { name: "Open Trash" }));
-		fireEvent.click(await view.findByRole("button", { name: "Empty Trash…" }));
+		const empty = await view.findByRole("button", { name: "Empty Trash…" });
+		const back = view.getByRole("button", { name: "Back to files" });
+		// Happy DOM lets an inert button take focus. Browsers ignore that call.
+		const focus = back.focus.bind(back);
+		vi.spyOn(back, "focus").mockImplementation(() => {
+			if (!back.closest("[inert]")) focus();
+		});
+		act(() => empty.focus());
+		fireEvent.click(empty);
 		const dialog = await view.findByRole("dialog", { name: "Empty Trash?" });
 		expect(dialog.textContent).toContain(folderId ? "“/alpha”" : "“/”");
 		expect(submit).not.toHaveBeenCalled();
+		treeState.nodes = treeState.nodes.filter((node) => node._id !== "bravo");
 		fireEvent.click(within(dialog).getByRole("button", { name: "Empty Trash" }));
 		await waitFor(() =>
 			expect(submit).toHaveBeenCalledWith(app_convex_api.files_nodes.empty_archive, {
@@ -1232,6 +1241,10 @@ describe("FilesSidebar", () => {
 				folderId,
 			}),
 		);
+		await view.findByText("Trash is empty.");
+		await waitFor(() => expect(document.activeElement, "Empty Trash returns focus to Back to files").toBe(back));
+		fireEvent.keyDown(back, { key: "Escape", code: "Escape" });
+		await waitFor(() => expect(document.activeElement?.getAttribute("role")).toBe("treeitem"));
 	});
 
 	test("keeps pinned and locked Trash rows out of Files", async () => {
