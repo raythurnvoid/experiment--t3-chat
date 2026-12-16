@@ -13,6 +13,7 @@ import {
 	type files_browser_StreamWebMessage,
 	type files_browser_StreamTabIdentity,
 } from "@/lib/files-browser-stream.ts";
+import { text_head } from "../../../shared/shared-utils.ts";
 import { memo, useEffect, useRef, useState, type Ref } from "react";
 
 // The runner accepts at most this many characters in one `text.insert`.
@@ -244,7 +245,7 @@ const BrowserViewer = Object.assign(
 			}
 			event.preventDefault();
 			// Longer text is cut to the runner's limit instead of being refused as a whole.
-			const text = event.clipboardData.getData("text/plain").slice(0, BROWSER_VIEWER_PASTE_MAX_CHARS);
+			const text = text_head(event.clipboardData.getData("text/plain"), BROWSER_VIEWER_PASTE_MAX_CHARS);
 			if (text.length > 0) {
 				send({ kind: "text.insert", text });
 			}
