@@ -427,8 +427,11 @@ file or an older run publishes nothing.
 
 A ready run that is not first in the queue parks: it has no scheduled step and recovery skips it.
 It parks as soon as its preparation ends, with no extra step. It wakes the queue only when the slot
-is free (then the first ticket may be stale); the job that holds the slot wakes the queue when it
-frees it. When the queue moves, the releasing run, Move or Review wakes only the first ticket. A
+is free (then the first ticket may be stale). The job at the front wakes the queue when it ends: a
+job that holds the slot when it frees it, and a small run that publishes in one step (it never takes
+the slot) when it gives up its ticket. So during an import of small files the slot is free almost
+all the time, and almost every parked run, and every poll of a waiting Move, schedules a wake that
+does nothing. When the queue moves, the releasing run, Move or Review wakes only the first ticket. A
 wake does not schedule an index run again while its step is still pending or running, and it does
 not start a second poll for a Move that already polls. The `files_index.recover` cron retries
 failed steps and wakes each workspace that has a ticket. It skips from one workspace to the next in
@@ -444,14 +447,14 @@ change holds the publication slot for about 8 small serial steps. Before the one
 workspace indexed about 45-75 files per minute (measured on the local backend with 4 CPUs; it was
 5-10 before the parked queue), so a 10,000-file import was fully searchable after about 3.7 hours,
 and 500,000 files after about 7.7 days. The one-step publish is not measured yet. Until a file is
-indexed, search, custom-field sort and filter,
-and suggestions miss or show old values for the newest files. Opening and reading files is not
-affected. A Move or Review keeps waiting while the first ticket changes or the job at the front
-does work. It can time out if that job stops making progress (see "waiting_for_index" in the
-activities skill).
+indexed, search, custom-field sort and filter, and suggestions miss or show old values for the
+newest files. Opening and reading files is not affected. A Move or Review keeps waiting while the
+first ticket changes or the job at the front does work. It can time out if that job stops making
+progress (see "waiting_for_index" in the activities skill).
 
-A write burst also delays other background work. A small file schedules about 3-4 index jobs
-(`start`, `prepare_candidates`, one `advance`, and sometimes one `wake`). A bigger change schedules
+A write burst also delays other background work. A small file that waits in the queue schedules
+about 5 index jobs: `start`, `prepare_candidates`, a `wake` when it parks, one `advance`, and a
+`wake` when it gives up its ticket (the ticket release always wakes). A bigger change schedules
 about 12 (about 9 `advance` steps). They all run in the deployment's one scheduler, which runs due
 jobs in time order. A file that ends its preparation behind a busy slot parks without a job, and a
 wake runs only when the slot is free. Before the one-step publish, 1,000 small files written by 6

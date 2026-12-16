@@ -409,8 +409,13 @@ export const prepare_candidates = internalAction({
  * Park a ready run until the queue reaches it. Before, recovery woke every waiting run every 10
  * minutes, and thousands of waiting runs fought over the same first run and workspace slot.
  *
- * The job that holds the slot wakes the queue when it frees the slot. So wake the queue here only
- * when the slot is free: then the first ticket may be stale, or a wake before this one failed.
+ * The job at the front wakes the queue when it ends: a job that holds the slot when it frees it, and
+ * a small run that publishes in one step (it never takes the slot) when it gives up its ticket. So
+ * wake the queue here only when the slot is free: then the first ticket may be stale, or a wake
+ * before this one failed.
+ *
+ * During an import of small files the slot is free almost all the time, so almost every parked run
+ * schedules a wake here. That wake does nothing while the first run's job is still pending.
  *
  * Clear `scheduledId`. A run parked by `stage_candidates` still points to its running
  * `prepare_candidates` action, and a wake skips a run whose job is still running.
@@ -499,10 +504,12 @@ async function slot_for(ctx: MutationCtx, run: Run) {
  * - The old text docs and the old metadata docs are at most `ONE_STEP_OLD_DOCS` each. Convex allows
  *   one `paginate` per function, so these reads use `take`, which has no byte limit. A Convex doc has
  *   at most 1 MiB, so the two reads of `ONE_STEP_OLD_DOCS + 1` docs read at most 10 MiB.
- * So the reads stay under 11.5 MiB, besides the few small control docs (run, input, state, node,
- * ticket, slot) that every paged step reads too. The writes are the same docs again (insert the new
- * ones, delete the candidates and the old docs): at most 136 docs and about 11.5 MiB. Convex allows
- * 16 MiB read, 16 MiB written and 16,000 docs written in one transaction.
+ * So the reads stay under 11.5 MiB, besides small bookkeeping docs: the control docs (run, input,
+ * state, node, ticket, slot) that every paged step reads too, and the view mark, catalog and write
+ * marks that the db wrappers touch for each doc. The writes are the same index docs again (insert the
+ * new ones, delete the candidates and the old docs): about 136 index docs and 11.5 MiB, plus small
+ * bookkeeping docs. Convex allows 16 MiB read, 16 MiB written and 16,000 docs written in one
+ * transaction.
  *
  * A first index of a new file has no old docs, so an import of small files takes this path. A Save of
  * a file with more old docs takes the paged path.
@@ -529,7 +536,7 @@ async function publish_at_once(ctx: MutationCtx, run: Run, state: Doc<"files_ind
 	await files_content_heads_db_flush(ctx);
 	await mark_published(ctx, run, state);
 	await files_saved_placement_db_bump_search_generation(ctx, run);
-	await end_run(ctx, { ...run, admitted: true, published: true, previousHeadId: state.publishedHeadId }, false);
+	await end_run(ctx, run, { holdsSlot: false, publishing: true, previousHeadId: state.publishedHeadId });
 	return true;
 }
 
@@ -711,21 +718,29 @@ async function finish(ctx: MutationCtx, run: Run) {
 		.paginate({ cursor: null, numItems: PAGE_SIZE, maximumBytesRead: PAGE_BYTES });
 	for (const item of candidates.page) await ctx.db.delete("files_index_candidates", item._id);
 	if (!candidates.isDone) return await progress(ctx, run, {});
-	return await end_run(ctx, run, run.admitted);
+	return await end_run(ctx, run, {
+		holdsSlot: run.admitted,
+		publishing: run.admitted,
+		previousHeadId: run.previousHeadId,
+	});
 }
 
 /**
  * Delete the run after its candidates are gone, give up its ticket and slot, and start the next run of
- * this file when a newer Save waits.
+ * this file when a newer Save waits. `publishing` is true when the run reached its turn: then refresh
+ * the saved places. `previousHeadId` is the head the run replaced, so it can retire.
  */
-async function end_run(ctx: MutationCtx, run: Run, holdsSlot: boolean) {
+async function end_run(
+	ctx: MutationCtx,
+	run: Run,
+	ended: { holdsSlot: boolean; publishing: boolean; previousHeadId: Run["previousHeadId"] },
+) {
 	const input = await ctx.db
 		.query("files_index_inputs")
 		.withIndex("by_run", (q) => q.eq("runId", run._id))
 		.unique();
 	if (input) await ctx.db.delete("files_index_inputs", input._id);
-	const publishing = run.admitted;
-	if (holdsSlot) {
+	if (ended.holdsSlot) {
 		const slot = await slot_for(ctx, run);
 		await ctx.db.replace("files_move_workspace_slots", slot._id, {
 			organizationId: run.organizationId,
@@ -741,7 +756,7 @@ async function end_run(ctx: MutationCtx, run: Run, holdsSlot: boolean) {
 	});
 	await ctx.db.delete("files_index_runs", run._id);
 	const node = await ctx.db.get("files_nodes", run.fileNodeId);
-	if (node && publishing)
+	if (node && ended.publishing)
 		await files_pending_overlay_db_schedule_saved_places(
 			ctx,
 			{
@@ -757,7 +772,7 @@ async function end_run(ctx: MutationCtx, run: Run, holdsSlot: boolean) {
 			workspaceId: run.workspaceId,
 			_id: run.fileNodeId,
 		});
-	for (const headId of new Set([run.contentHeadId, run.previousHeadId]))
+	for (const headId of new Set([run.contentHeadId, ended.previousHeadId]))
 		if (headId) await ctx.scheduler.runAfter(0, internal.files_content_saves.retire, { headId });
 	const state = await ctx.db
 		.query("files_index_states")

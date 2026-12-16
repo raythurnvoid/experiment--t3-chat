@@ -276,8 +276,11 @@ async function db_begin(
 		owner: { ...args.origin, fence: args.fence, attemptFence: args.attemptFence },
 	});
 	if (!ticket.first || slot?.cohortId || (slot && "indexRunId" in slot)) {
-		// The job that holds the slot wakes the queue when it frees the slot. Wake here only when the
-		// slot is free: then the first ticket may be stale, or a wake before this one failed.
+		// The job at the front wakes the queue when it ends: a job that holds the slot when it frees it,
+		// and a small index run that publishes in one step (it never takes the slot) when it gives up
+		// its ticket. Wake here only when the slot is free: then the first ticket may be stale, or a
+		// wake before this one failed. Behind small index runs the slot is almost always free, so each
+		// poll of a waiting Move schedules a wake, which does nothing while the first run's job is pending.
 		if (!slot?.cohortId && !(slot && "indexRunId" in slot))
 			await ctx.scheduler.runAfter(0, internal.files_index.wake, {
 				organizationId: args.organizationId,

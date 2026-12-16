@@ -112,47 +112,15 @@ test.each([false, true])(
 	},
 );
 
-test("upload cancellation before a one-step publish publishes nothing", async () => {
-	const f = await fixture(true);
-	const nodeId = await create_upload(f, "canceled.txt");
-	await test_finish_file_index(f.t, nodeId);
-	await f.run_job("saved_places", nodeId);
-	// One small field is a change that fits in one step.
-	expect(
-		await f.asU.mutation(api.files_metadata.set_entries, {
-			membershipId: f.db.membershipId,
-			fileNodeId: nodeId,
-			metadataYaml: "field: new",
-		}),
-	).toHaveProperty("_yay");
-	await f.t.mutation(internal.files_index.start, { nodeId });
-	const runId = (await f.t.run((ctx) =>
-		ctx.db
-			.query("files_index_states")
-			.withIndex("by_fileNode", (q) => q.eq("fileNodeId", nodeId))
-			.first(),
-	))!.activeRunId!;
-	for (let step = 0; step < 100; step++) {
-		const run = await f.t.run((ctx) => ctx.db.get("files_index_runs", runId));
-		if (run!.phase === "ready") break;
-		await advance(f, run!);
-	}
-	expect(
-		await f.asU.mutation(api.files_nodes.discard_failed_upload_node, {
-			membershipId: f.db.membershipId,
-			nodeId,
-		}),
-	).toEqual({ _yay: { removed: true } });
-
-	for (let step = 0; step < 100; step++) {
-		const run = await f.t.run((ctx) => ctx.db.get("files_index_runs", runId));
-		if (!run) break;
-		await advance(f, run);
-	}
-	await expect_released(f, nodeId);
-});
-
-test.each(["prepare_candidates", "tag_text", "install_text", "install_metadata", "publish", "cleanup_metadata"] as const)(
+test.each([
+	"prepare_candidates",
+	"ready",
+	"tag_text",
+	"install_text",
+	"install_metadata",
+	"publish",
+	"cleanup_metadata",
+] as const)(
 	"upload cancellation releases an index paused at %s",
 	async (phase) => {
 		const f = await fixture(true);

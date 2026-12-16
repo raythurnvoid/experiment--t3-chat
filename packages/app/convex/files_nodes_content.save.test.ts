@@ -856,6 +856,10 @@ describe("publish_at_once", () => {
 		const ready = await index_until(f, "ready");
 		const jobs = () => f.t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect());
 		const before = new Set((await jobs()).map((job) => job._id));
+		// Search cursors compare this number, so a cursor from before the publish is refused after it.
+		const searchGeneration = () =>
+			f.t.run(async (ctx) => (await ctx.db.query("files_move_search_generations").unique())?.searchGeneration ?? 0);
+		const generationBefore = await searchGeneration();
 		await f.t.mutation(internal.files_index.advance, {
 			runId: ready._id,
 			step: ready.step,
@@ -868,14 +872,15 @@ describe("publish_at_once", () => {
 				.unique(),
 			run: await ctx.db.get("files_index_runs", ready._id),
 		}));
-		// The ticket release can also schedule a `wake`. Count only the index steps.
+		// The ticket release always schedules a `wake`. Count only the index steps.
 		const newSteps = (await jobs()).filter((job) => !before.has(job._id) && job.name === "files_index:advance").length;
-		return { ready, newSteps, ...after };
+		const generationGrew = (await searchGeneration()) > generationBefore;
+		return { ready, newSteps, generationGrew, ...after };
 	}
 
 	test("a small Save publishes in one step at its turn", async () => {
 		const f = await create_file();
-		const { ready, newSteps, state, run } = await save_and_take_turn(
+		const { ready, newSteps, generationGrew, state, run } = await save_and_take_turn(
 			f,
 			"one-step",
 			"---\ntopic: fast\n---\nFast text\n",
@@ -892,12 +897,13 @@ describe("publish_at_once", () => {
 			};
 		});
 		expect(
-			{ run, publishedRevision: state?.publishedRevision, newSteps, ...left },
-			"one step publishes, gives up the ticket and schedules no more index steps",
+			{ run, publishedRevision: state?.publishedRevision, newSteps, generationGrew, ...left },
+			"one step publishes, bumps the search generation, gives up the ticket and schedules no more index steps",
 		).toEqual({
 			run: null,
 			publishedRevision: ready.indexRevision,
 			newSteps: 0,
+			generationGrew: true,
 			tickets: [],
 			slotRunId: null,
 			tagged: [],
@@ -916,16 +922,28 @@ describe("publish_at_once", () => {
 
 	// `ONE_STEP_OLD_DOCS` in `files_index.ts` is 4. One page of new docs holds 64 docs.
 	test.each([
-		{ name: "4 old text docs", words: 900, oldChunks: 4, next: "Small text\n", oneStep: true },
-		{ name: "5 old text docs", words: 1100, oldChunks: 5, next: "Small text\n", oneStep: false },
-		{ name: "67 new text docs", words: 0, oldChunks: 0, next: test_paged_index_text(), oneStep: false },
+		{ name: "4 old text docs", old: "word ".repeat(900), oldDocs: [4, 0], next: "Small text\n", oneStep: true },
+		{ name: "5 old text docs", old: "word ".repeat(1100), oldDocs: [5, 0], next: "Small text\n", oneStep: false },
+		{
+			name: "6 old metadata docs",
+			old: "---\na: 1\nb: 2\nc: 3\n---\nText\n",
+			oldDocs: [1, 6],
+			next: "Small text\n",
+			oneStep: false,
+		},
+		{ name: "67 new text docs", old: null, oldDocs: null, next: test_paged_index_text(), oneStep: false },
 	])("a Save with $name takes the one step only inside the bound", async (item) => {
 		const f = await create_file();
-		if (item.words > 0) {
-			const old = "word ".repeat(item.words);
-			expect((await markdown_chunks.files_chunk_markdown(old))._yay).toHaveLength(item.oldChunks);
-			await save_and_take_turn(f, "old", old);
+		if (item.old !== null) {
+			await save_and_take_turn(f, "old", item.old);
 			await test_finish_file_index(f.t, f.nodeId);
+			const docs = await f.t.run(async (ctx) => [
+				(await ctx.db.query("files_plain_text_chunks").collect()).filter((doc) => doc.fileNodeId === f.nodeId).length,
+				(await ctx.db.query("files_metadata_docs").collect()).filter(
+					(doc) => doc.fileNodeId === f.nodeId && doc.fieldPath.startsWith("frontmatter"),
+				).length,
+			]);
+			expect(docs, "old text and frontmatter docs").toEqual(item.oldDocs);
 		}
 		const { run } = await save_and_take_turn(f, "next", item.next);
 		expect(run?.phase ?? "published", "a file over the bound starts the paged steps").toBe(
