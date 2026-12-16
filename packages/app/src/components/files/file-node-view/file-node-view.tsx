@@ -6299,6 +6299,13 @@ type FileNodeView_ClassNames =
 type FileNodeView_SidebarState = "closed" | "expanded";
 
 const DEFAULT_PANEL_LAYOUT = [24, 76] satisfies [number, number];
+
+/**
+ * The narrowest files sidebar, in px. Below about 140px the top action row cuts More options in half.
+ * VS Code uses the same minimum for its side bar.
+ */
+const FILES_SIDEBAR_MIN_WIDTH = 170;
+
 const DEFAULT_EDITOR_PANEL_LAYOUT = [75, 25] satisfies [number, number];
 
 export type FileNodeView_SearchParams = {
@@ -6346,6 +6353,7 @@ export const FileNodeView = memo(function FileNodeView(props: FileNodeView_Props
 	const [commentsPortalHost, setCommentsPortalHost] = useState<HTMLElement | null>(null);
 	const [toolbarPortalHost, setToolbarPortalHost] = useState<HTMLElement | null>(null);
 	const [viewSelectPortalHost, setViewSelectPortalHost] = useState<HTMLElement | null>(null);
+	const [panelGroupWidth, setPanelGroupWidth] = useState(0);
 	// Keep the folder table's Show more state here. The content below mounts again when the presence
 	// supplier around it changes, for example when the folder README turns unreadable and readable.
 	const [folderTableView, setFolderTableView] = useState<FileNodeViewFolder_TableView | null>(null);
@@ -7053,6 +7061,22 @@ export const FileNodeView = memo(function FileNodeView(props: FileNodeView_Props
 		}
 	}, [navigateToNode, queriedNodeAccess, resolvedNode, searchNodeId, setLastOpenTarget]);
 
+	// The panel library takes sizes in percent of the group. Measure the group, so the sidebar's
+	// minimum width in px can become a percent.
+	useEffect(() => {
+		const element = document.getElementById("app_file_node_view_panel_group" satisfies AppElementId);
+		if (!element) return;
+
+		const observer = new ResizeObserver(([entry]) => setPanelGroupWidth(entry!.contentRect.width));
+		observer.observe(element);
+		return () => observer.disconnect();
+	}, []);
+
+	// The percent counts the room left after the 2px resize handle. Cap it at 60%, so the main panel
+	// keeps its 40% minimum in a very narrow window. Before the first measure there is no minimum.
+	const sidebarMinSize =
+		panelGroupWidth > 0 ? Math.min(60, (FILES_SIDEBAR_MIN_WIDTH / Math.max(1, panelGroupWidth - 2)) * 100) : 0;
+
 	const contentPanelStyle =
 		isEditorActive && editorUsesRichText
 			? {
@@ -7159,6 +7183,7 @@ export const FileNodeView = memo(function FileNodeView(props: FileNodeView_Props
 		// handle sat outside every landmark, which axe flags (region). The editor keeps its own
 		// named region landmark, and the files sidebar stays an aside inside main, which ARIA allows.
 		<MyPanelGroup
+			id={"app_file_node_view_panel_group" satisfies AppElementId}
 			tagName="main"
 			className={"FileNodeView" satisfies FileNodeView_ClassNames}
 			defaultLayout={DEFAULT_PANEL_LAYOUT}
@@ -7168,6 +7193,7 @@ export const FileNodeView = memo(function FileNodeView(props: FileNodeView_Props
 		>
 			<MyPanel
 				defaultSize={savedPanelLayout?.[0] ?? DEFAULT_PANEL_LAYOUT[0]}
+				minSize={sidebarMinSize}
 				className={"FileNodeView-sidebar-panel" satisfies FileNodeView_ClassNames}
 				isOpen={filesSidebarOpen}
 				closeBehavior="unmount"

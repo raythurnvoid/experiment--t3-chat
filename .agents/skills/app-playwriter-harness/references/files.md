@@ -151,8 +151,9 @@ Use this file as a quick testing map for `/files`. Keep it short and selector-or
   220 px. In a narrower pane the right group (Expand root folders, Collapse all, More options) wraps
   to a second line, aligned right (`.FilesSidebarTopSection-actions`, 2026-12-16). Before that, a
   pane of about 186 px cut More options in half. The right group alone still needs about 140 px.
-  The sidebar panel has no minimum size, so a drag can go below that: at 100 px More options is
-  clipped again (checked 2026-12-16; 186 px and 140 px were clean). In multi-select mode the row
+  The sidebar panel stops at 170 px (`FILES_SIDEBAR_MIN_WIDTH` in `file-node-view.tsx`, turned into
+  a percent of the measured panel group), so a drag or a narrow saved width cannot go below that.
+  Before 2026-12-16 it had no minimum, and at 100 px More options was clipped. In multi-select mode the row
   stays one line and the "N items selected" label is cut with an ellipsis.
   Check control hit targets as well as document overflow. The QA profile can carry a narrow saved width (14% on 2026-09-20 hid `More options` under the
   editor). The panel sizes live in `localStorage["app_state::resizable_panel::main_panel"]` as
