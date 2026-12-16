@@ -1028,6 +1028,7 @@ describe("bash_run_command", () => {
 		expect(runQuery).toHaveBeenCalledWith(internal.value_store.get, { id: cursorId });
 		// The stored cursor holds the key of the last row; the saved stream goes on after that key.
 		const { seek } = JSON.parse(rawCursor) as { seek: unknown };
+		expect(seek, "the stored cursor has a seek key").toBeDefined();
 		expect(runQuery).toHaveBeenCalledWith(
 			internal.files_visible.internal_list_children_saved,
 			expect.objectContaining({ folderPath: "/docs", seek }),
