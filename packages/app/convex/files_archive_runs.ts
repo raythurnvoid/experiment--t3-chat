@@ -1239,7 +1239,7 @@ async function db_queue_empty_archive_page(ctx: MutationCtx, args: StepArgs): Pr
 			q
 				.eq("organizationId", args.run.organizationId)
 				.eq("workspaceId", args.run.workspaceId)
-				.eq("parentId", emptyArchive.parentId!)
+				.eq("parentId", emptyArchive.parentId)
 				.gt("order", files_trash_entries_order(emptyArchive.cutoff)),
 		)
 		.paginate({ cursor: emptyArchive.cursor || null, numItems: PAGE_SIZE });
