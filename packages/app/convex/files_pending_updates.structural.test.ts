@@ -2222,12 +2222,25 @@ describe("apply_file_pending_move", () => {
 			workspaceId: seeded.workspaceId,
 			membershipId: seeded.membershipId,
 		};
-		const other = await t.run(async (ctx) =>
-			seed_file_with_markdown({ ctx, path: "/cyc-b.md", name: "cyc-b.md", markdown: "# Cycle b", membership }),
+		// The partner sits in a folder, so the owner can restrict that folder later. Only a folder can be
+		// restricted.
+		const closedId = await t.run((ctx) =>
+			seed_folder_node({ ctx, ...membership, path: "/closed", name: "closed" }),
 		);
+		const other = await t.run(async (ctx) => {
+			const partner = await seed_file_with_markdown({
+				ctx,
+				path: "/closed/cyc-b.md",
+				name: "cyc-b.md",
+				markdown: "# Cycle b",
+				membership,
+			});
+			await ctx.db.patch("files_nodes", partner.nodeId, { parentId: closedId });
+			return partner;
+		});
 
 		// The seeded user owns the organization and bypasses every check, so the accept has to be made
-		// by somebody else. This one holds ordinary workspace write and nothing on the restricted file.
+		// by somebody else. This one holds ordinary workspace write and nothing on the restricted folder.
 		const mover = await t.run(async (ctx) => {
 			const now = Date.now();
 			const userId = await ctx.db.insert("users", { clerkUserId: "clerk_cycle_perm" });
@@ -2252,30 +2265,29 @@ describe("apply_file_pending_move", () => {
 			return { userId, membershipId };
 		});
 
-		// mv a→tmp, mv b→a, mv a→b leaves the two rows that form the cycle.
+		// mv a→tmp, mv closed/b→a, mv a→closed/b leaves the two rows that form the cycle.
 		for (const move of [
-			{ nodeId: seeded.nodeId, destName: "cyc-tmp.md" },
-			{ nodeId: other.nodeId, destName: "cyc-a.md" },
-			{ nodeId: seeded.nodeId, destName: "cyc-b.md" },
+			{ nodeId: seeded.nodeId, destParentId: files_ROOT_ID, destName: "cyc-tmp.md" },
+			{ nodeId: other.nodeId, destParentId: files_ROOT_ID, destName: "cyc-a.md" },
+			{ nodeId: seeded.nodeId, destParentId: closedId, destName: "cyc-b.md" },
 		]) {
 			const proposed = await upsert_file_pending_move_for_test({
 				t,
 				organizationId: seeded.organizationId,
 				workspaceId: seeded.workspaceId,
 				userId: mover.userId,
-				nodeId: move.nodeId,
-				destParentId: files_ROOT_ID,
-				destName: move.destName,
+				...move,
 			});
 			if (proposed._nay) {
 				throw new Error(proposed._nay.message);
 			}
 		}
 
-		// Only now is the swap partner closed off. The proposal outlived the access that made it.
-		await t.run(async (ctx) => {
-			await ctx.db.patch("files_nodes", other.nodeId, { restrictedScopeNodeId: other.nodeId });
-		});
+		// Only now is the swap partner closed off. The proposals outlived the access that made them.
+		const asOwner = t.withIdentity({ issuer: "https://clerk.test", external_id: seeded.userId, name: "Owner" });
+		expect(
+			await asOwner.mutation(api.files_sharing.restrict_node, { membershipId: seeded.membershipId, nodeId: closedId }),
+		).toEqual({ _yay: null });
 
 		const asMover = t.withIdentity({
 			issuer: "https://clerk.test",
@@ -2293,6 +2305,22 @@ describe("apply_file_pending_move", () => {
 		});
 		expect(refused._nay?.name).toBe("needs_review");
 		expect(await read_pending_review_state_for_test(t)).toEqual(beforeReview);
+
+		// A review of the whole cycle reaches the partner, which the mover can no longer open.
+		const cycle = await t.run(async (ctx) =>
+			Promise.all(
+				[seeded.nodeId, other.nodeId].map((nodeId) =>
+					read_pending_update_row({ ctx, ...membership, userId: mover.userId, nodeId }),
+				),
+			),
+		);
+		const review = await save_pending_review_for_test(
+			{ t, asUser: asMover, membershipId: mover.membershipId },
+			cycle.map((row) => row!),
+		);
+		expect(review?.activity).toMatchObject({ status: "failed", progress: { completed: 0, blocked: 2 } });
+		expect((await t.run((ctx) => ctx.db.get("files_nodes", seeded.nodeId)))?.path).toBe("/cyc-a.md");
+		expect((await t.run((ctx) => ctx.db.get("files_nodes", other.nodeId)))?.path).toBe("/closed/cyc-b.md");
 	});
 
 	test("requires one review for content within a swap", async () => {

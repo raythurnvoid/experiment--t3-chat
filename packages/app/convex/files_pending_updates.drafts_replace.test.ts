@@ -624,8 +624,8 @@ describe("private pending text", () => {
 			await t.run(async (ctx) => {
 				const ownerId = await ctx.db.insert("users", { clerkUserId: "replacement-new-owner" });
 				await ctx.db.patch("organizations", draft.organizationId, { ownerUserId: ownerId });
-				await access_control_db_ensure_role_assignment(ctx, { ...draft, role: "member", now: Date.now() });
-				await ctx.db.patch("files_nodes", occupantId, { restrictedScopeNodeId: occupantId });
+				// The occupant sits at the root, so only the workspace role can take away its write access.
+				await access_control_db_ensure_role_assignment(ctx, { ...draft, role: "viewer", now: Date.now() });
 			});
 		}
 		const savedBefore = await t.run((ctx) => ctx.db.query("files_nodes").collect());
