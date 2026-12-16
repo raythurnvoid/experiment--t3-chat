@@ -1628,7 +1628,9 @@ inside it. Everybody who had access before keeps it: added people only add acces
   can open this folder.", and a caller without edit cannot restrict (note "You need Can edit here to
   restrict this.").
 - Files. A file that follows its folder shows General access as plain text, with the note "To limit
-  who can open this file, move it to a private folder. Check who already has access first." An old
+  who can open this file, move it to a private folder. Check who already has access first." Inside a
+  restricted folder the first sentence is "To limit who can open this file further, move it to another
+  private folder." An old
   private file keeps the select, without "can view" unless it is on. Turning "can view" off asks
   first ("Turn off workspace view?"), and removing the restriction says it cannot be put back.
 - History: one-time migrations moved every old file grant onto a scope root. A

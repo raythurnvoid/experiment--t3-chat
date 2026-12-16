@@ -594,15 +594,16 @@ describe("FilesShareModal", () => {
 	});
 
 	test("a file that follows its folder shows General access as text and says how to limit it", async () => {
-		for (const shareState of [FILE_SHARE, INSIDE_SHARE]) {
+		for (const [shareState, note] of [
+			[FILE_SHARE, "To limit who can open this file, move it to a private folder."],
+			[INSIDE_SHARE, "To limit who can open this file further, move it to another private folder."],
+		] as const) {
 			mockShareState({ ...shareState, canRestrict: false });
 			renderModal();
 			await waitForDialogFocus();
 
 			expect(screen.queryByRole("combobox", { name: "Who can open this" })).toBeNull();
-			expect(generalSection().textContent).toContain(
-				"To limit who can open this file, move it to a private folder. Check who already has access first.",
-			);
+			expect(generalSection().textContent).toContain(`${note} Check who already has access first.`);
 			cleanup();
 		}
 	});

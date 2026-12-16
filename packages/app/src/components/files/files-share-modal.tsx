@@ -1494,7 +1494,9 @@ export const FilesShareModal = memo(function FilesShareModal(props: FilesShareMo
 		: !shareState?.canManage
 			? null
 			: isFile && generalValue === "base"
-				? "To limit who can open this file, move it to a private folder. Check who already has access first."
+				? baseScope
+					? "To limit who can open this file further, move it to another private folder. Check who already has access first."
+					: "To limit who can open this file, move it to a private folder. Check who already has access first."
 				: restrictBlocked
 					? "You need Can edit here to restrict this."
 					: null;
