@@ -1668,6 +1668,16 @@ export const restore_items = internalMutation({
 			nodes.push(node);
 			selectors.set(node._id, selector);
 		};
+		// A plugin gets nothing on an item whose folder is in Trash (`pair_trash_allows` in `access_control.ts`).
+		// But when the plugin also sends that folder, the folder's job brings the item back with it. So keep
+		// each locked item here, and decide it after every item is checked, so the request order does not
+		// change the answer.
+		type Refusal = (typeof refused)[number];
+		const pluginLocked: { node: Doc<"files_nodes">; selector: Selector; refusal: Refusal }[] = [];
+		const refuse_locked = (node: Doc<"files_nodes"> | null, selector: Selector, refusal: Refusal) => {
+			refused.push(refusal);
+			if (pluginRestore && node) pluginLocked.push({ node, selector, refusal });
+		};
 		const notFoundMessage = pluginRestore ? files_archive_runs_PLUGIN_RESTORE_MESSAGES.not_in_trash : "Not found";
 		for (const path of args.paths) {
 			// Two reads are enough to tell one archived item from several.
@@ -1705,7 +1715,11 @@ export const restore_items = internalMutation({
 				isReadable &&= await checker.can(fileNode, "content.read");
 			}
 			if (!isReadable) {
-				refused.push({ path, message: "Permission denied", errorCode: "permission_denied" });
+				refuse_locked(
+					archived.length === 1 ? archived[0]! : null,
+					{ nodeId: archived[0]!._id, path },
+					{ path, message: "Permission denied", errorCode: "permission_denied" },
+				);
 				continue;
 			}
 			// The same path was archived more than once, for example after a new item took the name.
@@ -1733,7 +1747,7 @@ export const restore_items = internalMutation({
 					checker: pluginRestore ? checker : null,
 				}))
 			) {
-				refused.push({ ...selector, message: "Permission denied", errorCode: "permission_denied" });
+				refuse_locked(node, selector, { ...selector, message: "Permission denied", errorCode: "permission_denied" });
 				continue;
 			}
 			add_node(node, selector);
@@ -1749,12 +1763,12 @@ export const restore_items = internalMutation({
 			}
 			// Check access before the item's state, so a locked item does not tell whether it changed.
 			if (!(await checker.can(node, "content.read"))) {
-				refused.push({
-					nodeId: selector.nodeId,
-					path: null,
-					message: "Permission denied",
-					errorCode: "permission_denied",
-				});
+				// An item from another delete than the one the caller saw never comes back with a folder.
+				refuse_locked(
+					node.archiveOperationId === selector.archiveOperationId ? node : null,
+					{ nodeId: selector.nodeId, path: null },
+					{ nodeId: selector.nodeId, path: null, message: "Permission denied", errorCode: "permission_denied" },
+				);
 				continue;
 			}
 			const path = pluginRestore ? null : node.path;
@@ -1779,10 +1793,29 @@ export const restore_items = internalMutation({
 					checker: pluginRestore ? checker : null,
 				}))
 			) {
-				refused.push({ nodeId: selector.nodeId, path, message: "Permission denied", errorCode: "permission_denied" });
+				refuse_locked(
+					node,
+					{ nodeId: selector.nodeId, path },
+					{ nodeId: selector.nodeId, path, message: "Permission denied", errorCode: "permission_denied" },
+				);
 				continue;
 			}
 			add_node(node, { nodeId: selector.nodeId, path });
+		}
+		// A locked item inside an accepted folder of the same delete and the same restricted scope comes back
+		// with that folder. The job checks it against the folder's answer (`top` in `db_check_writable_nodes`),
+		// so answer it like that folder. An item in another restricted scope still needs its own choice.
+		for (const { node, selector, refusal } of pluginLocked) {
+			const isCarried = nodes.some(
+				(root) =>
+					root.archiveOperationId === node.archiveOperationId &&
+					root.restrictedScopeNodeId === node.restrictedScopeNodeId &&
+					root.treePath.endsWith("/") &&
+					node.treePath.startsWith(root.treePath),
+			);
+			if (!isCarried) continue;
+			refused.splice(refused.indexOf(refusal), 1);
+			add_node(node, selector);
 		}
 		const restored = await files_nodes_db_restore_named_nodes(ctx, {
 			userAuth: { id: args.userId },

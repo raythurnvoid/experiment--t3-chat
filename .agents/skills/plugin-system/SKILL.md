@@ -283,7 +283,10 @@ installation must both accept Restore. Items need no plugin label. Pages, schedu
 runs and guests cannot restore.
 
 The run acts only as its file pair. Each item needs read and Edit through the person's
-file choices, with the app's landing rules. There is no Replace. A forced restore also
+file choices, with the app's landing rules. An item whose folder is in Trash gets nothing on its
+own, but when the run also sends that folder from the same delete, the item comes back with
+it and is not refused, in any order. An item in another restricted scope than that folder still
+needs its own choice. There is no Replace. A forced restore also
 needs `workspace.files.manage-read-only`.
 
 Each restore job keeps the plugin's pins in `files_archive_runs.plugin`: installation,

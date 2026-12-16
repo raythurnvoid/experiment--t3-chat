@@ -1172,6 +1172,23 @@ describe("files/restore for a plugin run", () => {
 		expect(await count_restored(f, "/chosen/"), "the folder, its sub folder and the 40 files come back").toBe(42);
 	});
 
+	test("a child sent with its chosen folder from the same delete comes back without a refusal", async () => {
+		const f = await fixture();
+		const p = await restorer(f);
+		const chosen = await folder(f, "/chosen");
+		const child = await file(f, chosen, "/chosen/a.md");
+		await select(f, p.pairId, chosen, false, "write");
+		await to_trash(f, [chosen]);
+
+		// Send the child first, so the answer does not depend on the order.
+		const restored = await post(f, p.runToken, "restore", { paths: ["/chosen/a.md", "/chosen"], requestId: "carried" });
+		expect(restored, "the child comes back with its folder, so it is not refused").toMatchObject({
+			status: 200,
+			body: { jobIds: [expect.any(String)], refused: [] },
+		});
+		expect((await read_node(f, child)).archiveOperationId, "the child is back").toBeNull();
+	});
+
 	test("an upload run needs its source when the restore is accepted, not later", async () => {
 		const f = await fixture();
 		const p = await restorer(f);
