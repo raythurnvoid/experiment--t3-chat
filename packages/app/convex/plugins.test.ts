@@ -10784,7 +10784,9 @@ describe("plugins admin hard delete", () => {
 			await t.mutation(internal.plugins.run_publish_artifact_cleanup_attempt, {
 				attemptId: seeded.attemptId,
 			}),
-		).toEqual({ done: true, deletedCount: 2 });
+		).toMatchObject({ deletedCount: 2 });
+		// The source tree takes more than one bounded run. Let the scheduled runs finish.
+		await drain_scheduled_work(t);
 		expect(await t.run((ctx) => ctx.db.get("plugins_versions", registered.pluginVersionId))).toBeNull();
 		expect(await t.run((ctx) => ctx.db.get("plugins_publish_artifact_cleanup_attempts", seeded.attemptId))).toBeNull();
 		expect(

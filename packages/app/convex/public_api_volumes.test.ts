@@ -714,8 +714,8 @@ describe("volumes stage, write, and publish", () => {
 		expect(saved.metadata.some((row) => row.fieldPath.startsWith("frontmatter."))).toBe(false);
 		expect(saved.metadata).toEqual(
 			expect.arrayContaining([
-				expect.objectContaining({ fieldPath: "metadata.source", stringValue: "plugin-volume" }),
-				expect.objectContaining({ fieldPath: "metadata.volume-path", stringValue: "README.md" }),
+				expect.objectContaining({ fieldPath: "metadata.source", searchValue: "plugin-volume" }),
+				expect.objectContaining({ fieldPath: "metadata.volume-path", searchValue: "README.md" }),
 			]),
 		);
 		expect(await unused_assets(f)).toEqual([]);

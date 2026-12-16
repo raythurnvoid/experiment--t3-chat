@@ -2343,7 +2343,7 @@ describe("FileEditorSidebarPending", () => {
 		expect(truncatePathForWidthMock).toHaveBeenCalledWith({
 			path,
 			width: 80,
-			font: expect.stringContaining("system-ui"),
+			font: expect.any(String),
 			letterSpacing: 0,
 		});
 

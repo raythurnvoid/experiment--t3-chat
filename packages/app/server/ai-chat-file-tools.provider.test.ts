@@ -130,7 +130,7 @@ describe("ai_chat_tool_create_view_image", () => {
 				call_id: "call_view_1",
 				output: [
 					{ type: "input_text", text: `Image bytes supplied for inspection: personal:${file.path}` },
-					{ type: "input_image", image_url: `data:image/png;base64,${pngBase64}` },
+					{ type: "input_image", image_url: `data:image/png;base64,${pngBase64}`, detail: "high" },
 				],
 			},
 		]);

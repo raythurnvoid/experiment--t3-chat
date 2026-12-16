@@ -9626,6 +9626,9 @@ describe("files write conflicts", () => {
 		const { t, db, asUser, write, read } = await seed_revision_writer("clerk-revision-moved-repair");
 		const first = await write({ content: "A" });
 		const { nodeId } = (await first.json()) as { nodeId: Id<"files_nodes"> };
+		// The first write queues an index run before the rename below. The rename runs with fake timers,
+		// so finish the index run here. Under load it is often not done yet.
+		await test_finish_file_index(t, nodeId);
 
 		// While the write uploads, the file is renamed away. It also can never be saved again. Its text
 		// is too large, and its update count is full.

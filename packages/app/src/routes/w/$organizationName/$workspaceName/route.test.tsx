@@ -85,6 +85,12 @@ vi.mock("@/components/main-app-sidebar.tsx", () => ({
 	},
 }));
 
+vi.mock("@/components/ai-chat/ai-chat-ui-call-responder.tsx", () => ({
+	AiChatUiCallResponder: function AiChatUiCallResponder() {
+		return null;
+	},
+}));
+
 vi.mock("@/lib/app-tenant-context.tsx", () => ({
 	AppTenantProvider: function AppTenantProvider(props: { children: ReactNode }) {
 		return props.children;

@@ -4064,10 +4064,11 @@ describe("plugins publish artifact cleanup", () => {
 		});
 		const deleteObject = vi.spyOn(R2.prototype, "deleteObject").mockResolvedValue(undefined);
 
-		expect(await t.mutation(internal.plugins.run_publish_artifact_cleanup_attempt, { attemptId })).toEqual({
-			done: true,
+		expect(await t.mutation(internal.plugins.run_publish_artifact_cleanup_attempt, { attemptId })).toMatchObject({
 			deletedCount: 2,
 		});
+		// The source tree takes more than one bounded run. Let the scheduled runs finish.
+		await drain_scheduled_work(t);
 		for (const key of keys) {
 			expect(deleteObject).toHaveBeenCalledWith(expect.anything(), key);
 		}
@@ -4134,10 +4135,11 @@ describe("plugins publish artifact cleanup", () => {
 		});
 		vi.spyOn(R2.prototype, "deleteObject").mockResolvedValue(undefined);
 
-		expect(await t.mutation(internal.plugins.run_publish_artifact_cleanup_attempt, { attemptId })).toEqual({
-			done: true,
+		expect(await t.mutation(internal.plugins.run_publish_artifact_cleanup_attempt, { attemptId })).toMatchObject({
 			deletedCount: 1,
 		});
+		// The source tree takes more than one bounded run. Let the scheduled runs finish.
+		await drain_scheduled_work(t);
 		expect(await t.run((ctx) => ctx.db.get("plugins_versions", failedVersion.pluginVersionId))).toBeNull();
 		expect(await t.run((ctx) => ctx.db.get("plugins_versions", readyVersion.pluginVersionId))).not.toBeNull();
 		expect(await t.run((ctx) => ctx.db.get("plugins_version_reviews", reviewId))).not.toBeNull();
@@ -4195,10 +4197,11 @@ describe("plugins publish artifact cleanup", () => {
 		});
 		vi.spyOn(R2.prototype, "deleteObject").mockResolvedValue(undefined);
 
-		expect(await t.mutation(internal.plugins.run_publish_artifact_cleanup_attempt, { attemptId })).toEqual({
-			done: true,
+		expect(await t.mutation(internal.plugins.run_publish_artifact_cleanup_attempt, { attemptId })).toMatchObject({
 			deletedCount: 1,
 		});
+		// The source tree takes more than one bounded run. Let the scheduled runs finish.
+		await drain_scheduled_work(t);
 		expect(await t.run((ctx) => ctx.db.get("plugins_versions", failedVersion.pluginVersionId))).toBeNull();
 		expect(await t.run((ctx) => ctx.db.get("plugins_version_reviews", reviewId))).not.toBeNull();
 	});

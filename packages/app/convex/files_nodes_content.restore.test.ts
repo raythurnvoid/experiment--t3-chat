@@ -8,6 +8,7 @@ import { files_content_sources_action_prepare } from "./files_content_sources.ts
 import {
 	test_convex,
 	test_create_saved_text_file,
+	test_finish_file_index,
 	test_finish_pending_update_run,
 	test_get_file_yjs_pointers,
 	test_meta_search,
@@ -2080,6 +2081,9 @@ describe("accept_file_pending_replacement", () => {
 			const key = `test/${filename}`;
 			objects.set(key, files_u8_to_array_buffer(bytes));
 			await t.run((ctx) => ctx.db.patch("files_r2_assets", created._yay.assetId, { r2Key: key }));
+			// The upload queues an index run before the Review in the workspace queue. The Review
+			// driver uses fake timers, so finish the index run here.
+			await test_finish_file_index(t, created._yay.nodeId);
 			return created._yay;
 		};
 		const destination = await upload("replaced.pdf", new Uint8Array([1, 2, 3]));
@@ -2137,6 +2141,9 @@ describe("accept_file_pending_replacement", () => {
 			const key = `test/${filename}`;
 			objects.set(key, bytes);
 			await t.run((ctx) => ctx.db.patch("files_r2_assets", created._yay.assetId, { r2Key: key }));
+			// The upload queues an index run before the Review in the workspace queue. The Review
+			// driver uses fake timers, so finish the index run here.
+			await test_finish_file_index(t, created._yay.nodeId);
 			return created._yay;
 		};
 		const occupant = await upload("replaced.pdf", new Uint8Array([1, 2, 3]));

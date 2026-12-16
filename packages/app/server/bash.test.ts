@@ -1023,13 +1023,11 @@ describe("bash_run_command", () => {
 			ttl: 24 * 60 * 60 * 1000,
 		});
 		expect(runQuery).toHaveBeenCalledWith(internal.value_store.get, { id: cursorId });
-		// The stored cursor holds each stream's position; the saved stream goes on from its own.
-		const saved = (JSON.parse(rawCursor) as { streams: { kind: string; position: unknown }[] }).streams.find(
-			(stream) => stream.kind === "saved",
-		);
+		// The stored cursor holds the key of the last row; the saved stream goes on after that key.
+		const { seek } = JSON.parse(rawCursor) as { seek: unknown };
 		expect(runQuery).toHaveBeenCalledWith(
 			internal.files_visible.internal_list_children_saved,
-			expect.objectContaining({ folderPath: "/docs", position: saved!.position }),
+			expect.objectContaining({ folderPath: "/docs", seek }),
 		);
 	});
 

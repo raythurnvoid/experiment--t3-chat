@@ -825,6 +825,7 @@ describe("plugin ui sessions", () => {
 				pluginName: "gallery",
 				displayName: "Gallery",
 				pluginVersionId: fixture.pluginVersionId,
+				hasAgentViewContext: false,
 				pages: [
 					{
 						id: "gallery",
@@ -1992,6 +1993,7 @@ describe("plugin ui file view sessions", () => {
 			{
 				pluginName: "gallery",
 				pluginVersionId: fixture.pluginVersionId,
+				hasAgentViewContext: false,
 				installationCreatedAt: installation?._creationTime,
 				fileViews: [video_file_view],
 			},
