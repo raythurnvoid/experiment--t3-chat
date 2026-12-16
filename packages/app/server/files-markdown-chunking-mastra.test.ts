@@ -182,6 +182,22 @@ describe("files_chunk_markdown", () => {
 		expect(chunks._yay.every((chunk) => chunk.lineStart === 1 && chunk.lineEnd === 1)).toBe(true);
 	});
 
+	test("never cuts an emoji in half inside one long word", async () => {
+		// Convex refuses to store half of a surrogate pair. The odd start puts the 1200-unit cut
+		// inside an emoji.
+		const markdownContent = `---\nkey: 00${"🍏".repeat(2047)}\n---\n`;
+
+		const chunks = await files_chunk_markdown(markdownContent);
+		if (chunks._nay) throw new Error("Expected markdown chunking to succeed", { cause: chunks._nay });
+
+		expect(chunks._yay.length).toBeGreaterThan(1);
+		expect(
+			chunks._yay.filter((chunk) => !chunk.textChunk.isWellFormed() || !chunk.plainTextChunk.isWellFormed()),
+			"No chunk holds a lone surrogate",
+		).toEqual([]);
+		expect(chunks._yay.map((chunk) => chunk.textChunk).join("")).toBe(markdownContent);
+	});
+
 	test("splits a phrase that straddles the size cut, and never overlaps to avoid it", async () => {
 		// Documents the cost of `OVERLAP = 0`: an over-size section is cut at a hard character
 		// offset, so a phrase sitting across the cut is in no single chunk. Overlap is not the fix —
@@ -246,7 +262,7 @@ describe("files_chunk_markdown_add_plain_text", () => {
 			"<div>raw <b>html</b></div>",
 			"\n\n\n",
 			"long line " + "word 中文 😀 ".repeat(40),
-			// The odd start makes a cut land inside an emoji's surrogate pair.
+			// The odd start puts a cut next to an emoji's surrogate pair.
 			"x" + "😀".repeat(100),
 		].join("\n\n");
 		const chunks = await files_chunk_markdown(markdownContent, { maxChunkSize: 60 });

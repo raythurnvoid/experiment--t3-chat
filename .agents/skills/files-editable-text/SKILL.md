@@ -516,7 +516,7 @@ Operator repair (`repair_file_yjs_state_from_visible_text` plus `finalize_file_y
 
 # Search Chunks
 
-Saved and draft workspace Markdown search joins adjacent fragments when their raw text fits in 1,200 JavaScript characters. It keeps the original offsets and line numbers and computes code and table flags from the joined range. Mounted files use the plain-text splitter. Search returns `hasChunkAbove` from the chunk number. Exact text pages have their own boundaries.
+The Markdown chunker (vendored `@mastra/rag`) cuts a long word by code points, never inside a surrogate pair: Convex refuses to store half of an emoji. Saved and draft workspace Markdown search joins adjacent fragments when their raw text fits in 1,200 JavaScript characters. It keeps the original offsets and line numbers and computes code and table flags from the joined range. Mounted files use the plain-text splitter. Search returns `hasChunkAbove` from the chunk number. Exact text pages have their own boundaries.
 
 `files_chunk_plain_text` (`packages/app/server/files-plain-text-chunking.ts`) tiles raw text into contiguous, zero-overlap chunks with the same 1,200-unit cap and doc shape as the Markdown chunker. For plain text, `textChunk` and `plainTextChunk` contain the same raw substring, so search and reads see byte-identical content. A single line longer than the cap is split MID-LINE into cap-sized surrogate-safe pieces; each piece reports that one line's number, and concatenating chunks in order reconstructs the input exactly. One accepted regression: a search token that straddles a cut inside a split line is findable in neither chunk.
 
