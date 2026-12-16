@@ -1781,10 +1781,15 @@ describe("follow-up HTTP schema", () => {
 	test("keeps the public body and success response exact", () => {
 		type Route = api_schemas_Main["/api/v1/plugin-runs/follow-up"]["POST"];
 		expectTypeOf<Route["body"]>().toEqualTypeOf<{ state: string }>();
-		expectTypeOf<Route["response"][200]["body"]>().toEqualTypeOf<{
-			readonly ok: true;
+		// The handler returns several bodies, so TypeScript gives the 200 body optional `message` and
+		// `errorCode` keys. It copies their `readonly` mark from the error body it reads first, and that
+		// order changes with the order the files are checked. `readonly` means nothing in a JSON body, so
+		// drop it on both sides. Keys, optional marks and value types stay exact.
+		type Writable<T> = { -readonly [K in keyof T]: T[K] };
+		expectTypeOf<Writable<Route["response"][200]["body"]>>().toEqualTypeOf<{
+			ok: true;
 			message?: undefined;
-			readonly errorCode?: undefined;
+			errorCode?: undefined;
 		}>();
 		type FollowUpMessage =
 			| "Unauthenticated"
