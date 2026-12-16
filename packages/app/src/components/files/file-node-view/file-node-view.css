@@ -1569,6 +1569,12 @@
 
 		background: var(--color-base-1-02);
 	}
+
+	/* The sticky Show less button and its cover take the bottom 61px of the scroll area (the 45px
+	   button and the 16px gap). Keep a row that gets focus or is scrolled into view above them. */
+	.FileNodeView-editor-area:has(.FileNodeViewFolderExplorer-show-less) {
+		scroll-padding-bottom: 61px;
+	}
 	/* #endregion folder explorer */
 
 	/* #region folder readme */
