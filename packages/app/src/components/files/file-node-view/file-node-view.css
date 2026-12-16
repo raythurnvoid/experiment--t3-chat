@@ -329,6 +329,15 @@
 		display: flex;
 		align-items: center;
 		gap: 12px;
+
+		/* In a narrow window the org switcher and the header buttons leave about 280px here, too little
+		   for the path, the presence and the billing text, so the path slid under the billing text. Hide
+		   the billing text in this header then. The billing page and the header on other pages show it. */
+		@media (max-width: 960px) {
+			& .MainAppHeaderBillingIndicator {
+				display: none;
+			}
+		}
 	}
 	/* #endregion header */
 
