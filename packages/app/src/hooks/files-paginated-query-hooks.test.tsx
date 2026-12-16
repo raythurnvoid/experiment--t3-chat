@@ -320,7 +320,8 @@ describe("useFilesSortedChildren", () => {
 			}
 			hook.rerender({ sort: [{ field: "name", direction: "asc" }], sortRefused: true });
 		});
-		expect(activeWatches()).toHaveLength(8);
+		// Folders read the open stream and the restricted twin, files only the open stream. Each has a normal and a cohort stream.
+		expect(activeWatches()).toHaveLength(6);
 		for (const { args, key } of activeWatches()) {
 			expect(args).toMatchObject({ sort: [{ field: "name", direction: "asc" }] });
 			expect(answers.has(key)).toBe(false);

@@ -1762,28 +1762,31 @@ describe("FileNodeView private targets", () => {
 describe("FileNodeView folder clipboard", () => {
 	test("shows the first page at once, merges locked rows in order, and loads the next page by itself", async () => {
 		node = { ...NODE, _id: "folder_1", name: "Docs", path: "/Docs", kind: "folder" };
-		const children = ["a.html", "b.html", "c.html", "d.html", "e.html", "f.html"].map((name) => ({
+		// Use folders: only folders have a restricted twin, because a file is never its own restricted root.
+		const children = ["a", "b", "c", "d", "e", "f"].map((name) => ({
 			...NODE,
 			_id: name,
 			name,
 			path: `/Docs/${name}`,
 			parentId: node._id,
+			kind: "folder",
 		}));
 		treeNodes = [node, ...children];
-		// Children this member cannot open. Their stream is done after one page.
-		lockedRows = ["bb.html", "z.html"].map((name) => ({
+		// Child folders this member cannot open. Their stream is done after one page.
+		lockedRows = ["bb", "z"].map((name) => ({
 			...NODE,
 			_id: name,
 			name,
 			path: `/Docs/${name}`,
 			parentId: node._id,
+			kind: "folder",
 		}));
 		let secondPageReady = false;
 		const query = queryMock.getMockImplementation()!;
 		queryMock.mockImplementation((reference: never, args: { kind?: string; restricted?: boolean; stream?: string }) => {
 			if (
 				getFunctionName(reference) !== "files_tree:list_tree_children_sorted" ||
-				args.kind !== "file" ||
+				args.kind !== "folder" ||
 				args.stream === "cohort" ||
 				args.restricted
 			) {
@@ -1803,36 +1806,36 @@ describe("FileNodeView folder clipboard", () => {
 		renderFileView({ nodeId: node._id });
 
 		// The first page shows at once. A locked row shows where it sorts once the loaded rows reach it.
-		expect(await screen.findByRole("link", { name: "Open c.html" })).toBeTruthy();
+		expect(await screen.findByRole("link", { name: "Open c" })).toBeTruthy();
 		expect(screen.getAllByRole("link", { name: /^Open / }).map((link) => link.getAttribute("aria-label"))).toEqual([
-			"Open a.html",
-			"Open b.html",
-			"Open bb.html, you don't have access",
-			"Open c.html",
+			"Open a",
+			"Open b",
+			"Open bb, you don't have access",
+			"Open c",
 		]);
 		// The table wants a full page of rows, so it asks for the next page without a click.
 		expect(loadMorePendingMock).toHaveBeenCalledWith(100);
 
 		secondPageReady = true;
 		pushQueryChanges();
-		expect(await screen.findByRole("link", { name: "Open d.html" })).toBeTruthy();
-		expect(screen.queryByRole("link", { name: "Open z.html, you don't have access" })).toBeNull();
+		expect(await screen.findByRole("link", { name: "Open d" })).toBeTruthy();
+		expect(screen.queryByRole("link", { name: "Open z, you don't have access" })).toBeNull();
 		fireEvent.click(screen.getByRole("button", { name: /Show more/ }));
 		expect(screen.getAllByRole("link", { name: /^Open / }).map((link) => link.getAttribute("aria-label"))).toEqual([
-			"Open a.html",
-			"Open b.html",
-			"Open bb.html, you don't have access",
-			"Open c.html",
-			"Open d.html",
-			"Open e.html",
-			"Open f.html",
-			"Open z.html, you don't have access",
+			"Open a",
+			"Open b",
+			"Open bb, you don't have access",
+			"Open c",
+			"Open d",
+			"Open e",
+			"Open f",
+			"Open z, you don't have access",
 		]);
 		expect(screen.queryByRole("button", { name: /Show more/ })).toBeNull();
 
 		fireEvent.click(screen.getByRole("button", { name: /Show less/ }));
-		expect(screen.getByRole("link", { name: "Open d.html" })).toBeTruthy();
-		expect(screen.queryByRole("link", { name: "Open e.html" })).toBeNull();
+		expect(screen.getByRole("link", { name: "Open d" })).toBeTruthy();
+		expect(screen.queryByRole("link", { name: "Open e" })).toBeNull();
 	});
 
 	test("offers Restore by id instead of opening a deleted folder", async () => {
@@ -2167,9 +2170,9 @@ describe("FileNodeView folder sort", () => {
 	test("the Columns menu reads the folder field list only, never the fields of a locked row", async () => {
 		node = { ...NODE, _id: "folder_1", name: "Docs", path: "/Docs", kind: "folder" };
 		treeNodes = [node, { ...NODE, _id: "a.html", name: "a.html", path: "/Docs/a.html", parentId: node._id }];
-		lockedRows = [{ ...NODE, _id: "locked.html", name: "locked.html", path: "/Docs/locked.html", parentId: node._id }];
+		lockedRows = [{ ...NODE, _id: "locked", name: "locked", path: "/Docs/locked", parentId: node._id, kind: "folder" }];
 		renderFileView({ nodeId: node._id });
-		expect(await screen.findByRole("link", { name: "Open locked.html, you don't have access" })).toBeTruthy();
+		expect(await screen.findByRole("link", { name: "Open locked, you don't have access" })).toBeTruthy();
 
 		fireEvent.click(screen.getByRole("button", { name: "Columns" }));
 		const chooser = await screen.findByRole("dialog", { name: "Columns" });
@@ -2544,15 +2547,9 @@ describe("FileNodeView folder columns", () => {
 	test("a locked row shows — in custom columns", async () => {
 		node = { ...NODE, _id: "folder_1", name: "Docs", path: "/Docs", kind: "folder" };
 		treeNodes = [node, { ...NODE, _id: "a.html", name: "a.html", path: "/Docs/a.html", parentId: node._id }];
+		// Only a folder can be locked here: a file is never its own restricted root.
 		lockedRows = [
-			{
-				...NODE,
-				_id: "locked.html",
-				name: "locked.html",
-				path: "/Docs/locked.html",
-				parentId: node._id,
-				contentByteSize: 2048,
-			},
+			{ ...NODE, _id: "locked_folder", name: "locked", path: "/Docs/locked", parentId: node._id, kind: "folder" },
 		];
 		anagraphic = { displayName: "Ada Lovelace" };
 		const previousQuery = queryMock.getMockImplementation()!;
@@ -2565,18 +2562,21 @@ describe("FileNodeView folder columns", () => {
 					}
 				: previousQuery(reference, args),
 		);
-		renderFileView({ nodeId: node._id, columns: "name,updated_by,size,metadata.status" });
+		renderFileView({ nodeId: node._id, columns: "name,updated_by,created,metadata.status" });
 		const table = await screen.findByRole("table", { name: "Folder contents" });
 		act(() => observers[0]!.emit());
 		pushQueryChanges();
 
-		const [openRow, lockedRow] = within(table).getAllByRole("row").slice(1);
+		// Folders come first.
+		const [lockedRow, openRow] = within(table).getAllByRole("row").slice(1);
 		const cell = (row: HTMLElement, field: string) => row.querySelector(`[data-column-field="${field}"]`)?.textContent;
 		expect(cell(openRow!, "metadata.status")).toBe("Open");
 		expect(cell(openRow!, "updated_by")).toBe("Ada Lovelace");
 		expect(lockedRow!.getAttribute("data-file-locked")).toBe("on");
-		expect(within(lockedRow!).getByRole("link", { name: "Open locked.html, you don't have access" })).toBeTruthy();
-		expect(cell(lockedRow!, "size")).toBe("2.0 KB");
+		expect(within(lockedRow!).getByRole("link", { name: "Open locked, you don't have access" })).toBeTruthy();
+		// A locked row still shows its dates.
+		expect(cell(lockedRow!, "created")).not.toBe("—");
+		expect(cell(lockedRow!, "created")).toBe(cell(openRow!, "created"));
 		expect(cell(lockedRow!, "metadata.status")).toBe("—");
 		expect(cell(lockedRow!, "updated_by")).toBe("—");
 		// Its custom fields are never read.
@@ -2584,7 +2584,7 @@ describe("FileNodeView folder columns", () => {
 			queryMock.mock.calls.some(
 				([reference, args]) =>
 					getFunctionName(reference) === "files_metadata:get_field_values" &&
-					JSON.stringify(args).includes("locked.html"),
+					JSON.stringify(args).includes("locked_folder"),
 			),
 		).toBe(false);
 	});
