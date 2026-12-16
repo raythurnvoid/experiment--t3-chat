@@ -320,11 +320,17 @@ export async function insert_saved_node(
 }
 
 /**
- * Share a restricted root 100 times. The share cap allows 50 shares on one node
+ * Share a scope root 100 times. The share cap allows 50 shares on one node
  * (MAX_FILE_SHARE_PRINCIPALS in files_sharing.ts). This is twice that: 50 users and 50 roles, each
- * with the three grants of a "manage" share.
+ * with the grants of one share at `level`. A restricted folder takes "manage". An item with added
+ * people takes at most "write", because Add people refuses manage.
  */
-export async function share_100_times(t: ReturnType<typeof test_convex>, db: Db, nodeId: Id<"files_nodes">) {
+export async function share_100_times(
+	t: ReturnType<typeof test_convex>,
+	db: Db,
+	nodeId: Id<"files_nodes">,
+	level: "write" | "manage",
+) {
 	await test_run_with_flush(t, async (ctx) => {
 		const principals: Array<
 			{ principalKind: "user"; userId: Id<"users"> } | { principalKind: "role"; role: Id<"access_control_roles"> }
@@ -344,7 +350,7 @@ export async function share_100_times(t: ReturnType<typeof test_convex>, db: Db,
 			principals.push({ principalKind: "user", userId }, { principalKind: "role", role });
 		}
 		for (const principal of principals)
-			for (const permission of access_control_FILE_SHARE_LEVELS.manage.permissions)
+			for (const permission of access_control_FILE_SHARE_LEVELS[level].permissions)
 				await ctx.db.insert("access_control_permission_grants", {
 					organizationId: db.organizationId,
 					workspaceId: db.workspaceId,

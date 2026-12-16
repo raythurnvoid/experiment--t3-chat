@@ -156,34 +156,34 @@ describe("locked rows in folder lists", () => {
 		const seeded = await seed_folder_table();
 		const [, secretId, sharedId] = await seeded.insert_children([
 			{ name: "notes.md", kind: "file", updatedAt: 1, lowercaseExtension: "md", contentByteSize: 2 },
-			{ name: "secret.md", kind: "file", updatedAt: 2, lowercaseExtension: "md", contentByteSize: 8, restricted: true },
-			{ name: "shared.md", kind: "file", updatedAt: 3, lowercaseExtension: "md", restricted: true },
+			{ name: "secret", kind: "folder", updatedAt: 2, contentByteSize: 8, restricted: true },
+			{ name: "shared", kind: "folder", updatedAt: 3, restricted: true },
 		]);
 		const member = await seeded.add_member("clerk_locked_member", "member");
 		await seeded.grant_read({ userId: member.userId }, [sharedId!]);
 
 		const open = await read_tree(seeded, member, { kind: "file", restricted: false });
 		expect(open.page.map((row) => [row.name, row.locked])).toEqual([["notes.md", false]]);
-		const rows = (await read_tree(seeded, member, { kind: "file", restricted: true })).page;
-		expect(rows.map((row) => row.name)).toContain("secret.md");
+		const rows = (await read_tree(seeded, member, { kind: "folder", restricted: true })).page;
+		expect(rows.map((row) => row.name)).toContain("secret");
 		expect(rows.map((row) => [row.name, row.locked])).toEqual([
-			["secret.md", true],
-			["shared.md", false],
+			["secret", true],
+			["shared", false],
 		]);
 		expect(rows[0]).toEqual(await locked_row_of(seeded, secretId!));
 		// The folder table shows the same rows.
-		expect(await seeded.read_table(BY_NAME, { member })).toEqual(["notes.md", "secret.md", "shared.md"]);
+		expect(await seeded.read_table(BY_NAME, { member })).toEqual(["secret", "shared", "notes.md"]);
 	});
 
 	test("a locked row has no metadata, updatedBy or members", async () => {
 		const seeded = await seed_folder_table();
 		const [secretId] = await seeded.insert_children([
-			{ name: "secret.md", kind: "file", updatedAt: 2, lowercaseExtension: "md", restricted: true },
+			{ name: "secret", kind: "folder", updatedAt: 2, restricted: true },
 		]);
 		await seeded.set_metadata([[secretId!, [{ key: "status", value: "Done" }]]]);
 		const member = await seeded.add_member("clerk_locked_fields", "member");
 
-		const [row] = (await read_tree(seeded, member, { kind: "file", restricted: true })).page;
+		const [row] = (await read_tree(seeded, member, { kind: "folder", restricted: true })).page;
 		expect(Object.keys(row!).sort()).toEqual(Object.keys(await locked_row_of(seeded, secretId!)).sort());
 		expect(row).not.toHaveProperty("updatedBy");
 		expect(row).not.toHaveProperty("createdBy");
@@ -196,14 +196,15 @@ describe("locked rows in folder lists", () => {
 		await seeded.insert_children(
 			Array.from({ length: 1200 }, (_, index) => ({
 				name: `f-${String(index).padStart(4, "0")}.md`,
-				kind: "file" as const,
+				// Only a folder can be restricted.
+				kind: index % 2 === 0 ? ("folder" as const) : ("file" as const),
 				updatedAt: index,
 				restricted: index % 2 === 0,
 			})),
 		);
 		const member = await seeded.add_member("clerk_locked_full_page", "member");
 
-		const twin = await read_tree_pages(seeded, member, { kind: "file", restricted: true, numItems: 150 });
+		const twin = await read_tree_pages(seeded, member, { kind: "folder", restricted: true, numItems: 150 });
 		expect(twin.map((page) => page.length)).toEqual([150, 150, 150, 150]);
 		expect(twin.flat().every((row) => row.locked)).toBe(true);
 		const open = await read_tree_pages(seeded, member, { kind: "file", restricted: false, numItems: 150 });
@@ -219,8 +220,9 @@ describe("locked rows in folder lists", () => {
 		const seeded = await seed_folder_table();
 		await seeded.insert_children(
 			Array.from({ length: 12 }, (_, index) => ({
-				name: `f-${String(index).padStart(2, "0")}.md`,
-				kind: "file" as const,
+				name: `f-${String(index).padStart(2, "0")}`,
+				// Only a folder can be restricted, so the folders mix open and locked rows.
+				kind: "folder" as const,
 				// 5 and 12 share no factor, so every file has its own time and size.
 				updatedAt: (index * 5) % 12,
 				contentByteSize: ((index * 7) % 12) * 10,
@@ -238,7 +240,7 @@ describe("locked rows in folder lists", () => {
 		const seeded = await seed_folder_table();
 		const [notesId, secretId] = await seeded.insert_children([
 			{ name: "notes.md", kind: "file", updatedAt: 1 },
-			{ name: "secret.md", kind: "file", updatedAt: 1, restricted: true },
+			{ name: "secret", kind: "folder", updatedAt: 1, restricted: true },
 		]);
 		const guest = await seeded.add_member("clerk_locked_guest", null);
 		// `/table` is restricted, as after its scope job, and shared with the guest.
@@ -256,7 +258,7 @@ describe("locked rows in folder lists", () => {
 
 		const open = await read_tree(seeded, guest, { kind: "file", restricted: false });
 		expect(open.page.map((row) => [row._id, row.locked])).toEqual([[notesId, false]]);
-		const twin = await read_tree(seeded, guest, { kind: "file", restricted: true });
+		const twin = await read_tree(seeded, guest, { kind: "folder", restricted: true });
 		expect(twin.page).toEqual([await locked_row_of(seeded, secretId!)]);
 		// The root list stays refused: the guest reads no open node.
 		expect(

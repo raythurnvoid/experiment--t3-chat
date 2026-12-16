@@ -724,8 +724,12 @@ describe("metadata catalog", () => {
 		const node = await test_run_with_flush(t, (ctx) =>
 			insert_saved_node(ctx, db, { parent: null, name: "max", kind: "file" }),
 		);
-		const docs = (round: number) =>
-			(["frontmatter", "metadata"] as const).flatMap((namespace) =>
+		const docs = (
+			round: number,
+			target = node,
+			namespaces: Array<"frontmatter" | "metadata"> = ["frontmatter", "metadata"],
+		) =>
+			namespaces.flatMap((namespace) =>
 				Array.from({ length: 128 }, (_, key) => {
 					const prefix = `${namespace}.r${round}k${key}-`;
 					const fieldPath = prefix + "x".repeat(160 - prefix.length);
@@ -733,8 +737,8 @@ describe("metadata catalog", () => {
 						organizationId: db.organizationId,
 						workspaceId: db.workspaceId,
 						sourceKind: "committed" as const,
-						fileNodeId: node._id,
-						treePath: node.treePath,
+						fileNodeId: target._id,
+						treePath: target.treePath,
 						fieldPath,
 						restrictedScopeNodeId: null,
 					};
@@ -815,8 +819,17 @@ describe("metadata catalog", () => {
 		});
 		await compact();
 		expect(await count("files_metadata_catalog")).toBe(1152);
-		// A restrict of the node itself: its keys move from `parent` to `parent_restricted`. The
-		// `key` and `value` rows do not change.
+		// A restrict of a folder: its own keys move from `parent` to `parent_restricted`. The `key` and
+		// `value` rows do not change. Only a folder can be restricted, and a folder has no frontmatter,
+		// so it holds at most the 128 metadata keys.
+		const folder = await test_run_with_flush(t, (ctx) =>
+			insert_saved_node(ctx, db, { parent: null, name: "maxdir", kind: "folder" }),
+		);
+		await test_run_with_flush(t, async (ctx) => {
+			for (const doc of docs(2, folder, ["metadata"])) await ctx.db.insert("files_metadata_docs", doc);
+		});
+		await compact();
+		const catalogBeforeRestrict = await count("files_metadata_catalog");
 		test_spy_handler(run_overlay_job, async (handler, ctx, args) => {
 			const before = await ctx.meta.getTransactionMetrics();
 			const result = await handler(ctx, args);
@@ -824,14 +837,14 @@ describe("metadata catalog", () => {
 			return result;
 		});
 		await measure("catalog/restrict", async (ctx) => {
-			await ctx.db.patch("files_nodes", node._id, {
+			await ctx.db.patch("files_nodes", folder._id, {
 				isRestrictedScopeRoot: true,
-				restrictedScopeNodeId: node._id,
+				restrictedScopeNodeId: folder._id,
 			});
 			await files_metadata_db_patch_file_scope(ctx, {
 				organizationId: db.organizationId,
 				workspaceId: db.workspaceId,
-				nodeId: node._id,
+				nodeId: folder._id,
 			});
 		});
 		await test_finish_saved_scope_jobs(t);
@@ -839,26 +852,33 @@ describe("metadata catalog", () => {
 		const deltas = await t.run((ctx) => ctx.db.query("files_metadata_catalog_deltas").collect());
 		expect(
 			new Set(deltas.map((row) => JSON.stringify([row.family, row.parentId, row.fieldPath, row.stringValue]))).size,
-		).toBe(512);
+		).toBe(256);
 		await compact();
-		expect(await count("files_metadata_catalog")).toBe(1152);
+		expect(await count("files_metadata_catalog")).toBe(catalogBeforeRestrict);
 		console.info("metadata catalog peaks at maximum delta sizes", JSON.stringify(Object.fromEntries(peaks)));
 		expect(peaks.get("catalog/compactor")?.measured.documentsRead).toBeGreaterThan(1000);
 	}, 600_000);
 });
 
 describe("content save", () => {
-	// A content save patches the file node, so the flush rewrites every share row of a shared file
-	// that is a restricted root (see `share_100_times`).
+	// A content save patches the file node, so the flush rewrites every share row of a file with added
+	// people (see `share_100_times`). A file is never restricted itself, so it sits in a restricted
+	// folder and has its own added people on top, like Add people on a file there.
 	test("saves a shared file with 100 shares", async () => {
 		const t = test_convex({ transactionLimits: true });
 		const db = await t.run((ctx) => test_mocks_fill_db_with.membership(ctx));
 		const file = await test_run_with_flush(t, async (ctx) => {
-			const file = await insert_saved_node(ctx, db, { parent: null, name: "shared.md", kind: "file" });
-			await ctx.db.patch("files_nodes", file._id, { restrictedScopeNodeId: file._id, isRestrictedScopeRoot: true });
+			const folder = await insert_saved_node(ctx, db, { parent: null, name: "private", kind: "folder" });
+			await ctx.db.patch("files_nodes", folder._id, { restrictedScopeNodeId: folder._id, isRestrictedScopeRoot: true });
+			const file = await insert_saved_node(ctx, db, { parent: folder, name: "shared.md", kind: "file" });
+			await ctx.db.patch("files_nodes", file._id, {
+				restrictedScopeNodeId: folder._id,
+				extendedScopeNodeId: file._id,
+				parentExtendedScopeNodeId: null,
+			});
 			return file;
 		});
-		await share_100_times(t, db, file._id);
+		await share_100_times(t, db, file._id, "write");
 
 		const cost = await test_run_with_flush(t, async (ctx) => {
 			const before = await ctx.meta.getTransactionMetrics();
@@ -891,7 +911,7 @@ describe("content save", () => {
 			await ctx.db.patch("files_nodes", shared._id, { restrictedScopeNodeId: shared._id, isRestrictedScopeRoot: true });
 			return { parent, shared };
 		});
-		await share_100_times(t, db, shared._id);
+		await share_100_times(t, db, shared._id, "manage");
 		const renamed = await t.run(async (ctx) => {
 			await ctx.db.patch("files_nodes", parent._id, {
 				name: "p2",

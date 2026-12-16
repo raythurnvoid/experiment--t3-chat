@@ -2741,12 +2741,11 @@ describe("list_tree_children_sorted", () => {
 		const { insert_children, read_table } = await seed_folder_table();
 		const names = Array.from({ length: 600 }, (_, index) => `n-${String(index).padStart(3, "0")}.md`);
 		await insert_children(
+			// Only a folder can be restricted.
 			names.map((name, index) => ({
 				name,
-				kind: "file" as const,
+				kind: "folder" as const,
 				updatedAt: index,
-				lowercaseExtension: "md",
-				contentByteSize: 600 - index,
 				restricted: index % 2 === 1,
 			})),
 		);
@@ -2755,7 +2754,8 @@ describe("list_tree_children_sorted", () => {
 		expect(await read_table({ field: "name", direction: "asc" }, { numItems: 50 })).toEqual(names);
 		expect(await read_table({ field: "name", direction: "desc" }, { numItems: 50 })).toEqual(reversed);
 		expect(await read_table({ field: "updated", direction: "desc" }, { numItems: 50 })).toEqual(reversed);
-		expect(await read_table({ field: "size", direction: "asc" }, { numItems: 50 })).toEqual(reversed);
+		// A folder has no size, so the size sort keeps the name order.
+		expect(await read_table({ field: "size", direction: "asc" }, { numItems: 50 })).toEqual(names);
 		expect(await read_table({ field: "created", direction: "asc" }, { numItems: 50 })).toEqual(names);
 	});
 
@@ -2769,16 +2769,16 @@ describe("list_tree_children_sorted", () => {
 		"a page whose end cursor holds more rows than it asks for asks for a split and reads no row ($field, restricted $restricted)",
 		async ({ restricted, field }) => {
 			const { t, insert_children, set_metadata, read_page } = await seed_folder_table();
+			// Only a folder can be restricted.
+			const kind = restricted ? ("folder" as const) : ("file" as const);
 			const names = Array.from({ length: 103 }, (_, index) => `n-${String(index).padStart(4, "0")}.md`);
-			const ids = await insert_children(
-				names.map((name) => ({ name, kind: "file" as const, updatedAt: 1, restricted })),
-			);
+			const ids = await insert_children(names.map((name) => ({ name, kind, updatedAt: 1, restricted })));
 			if (field !== "name") await set_metadata(ids.map((id) => [id, [{ key: "status", value: "open" }]]));
 			const sort = { field, direction: "asc" as const };
 
 			// Read 100 rows, then 2 more, to get the cursor right after row 102: one more than `numItems` + 1.
 			const first = await read_page({
-				kind: "file",
+				kind,
 				sort,
 				restricted,
 				paginationOpts: { numItems: 100, cursor: null },
@@ -2786,7 +2786,7 @@ describe("list_tree_children_sorted", () => {
 			expect(first.page).toHaveLength(100);
 			const endCursor = (
 				await read_page({
-					kind: "file",
+					kind,
 					sort,
 					restricted,
 					paginationOpts: { numItems: 2, cursor: first.continueCursor },
@@ -2801,7 +2801,7 @@ describe("list_tree_children_sorted", () => {
 					: ctx.db.delete("files_nodes", ids[101]!),
 			);
 			expect(
-				await read_page({ kind: "file", sort, restricted, paginationOpts: { numItems: 100, cursor: null, endCursor } }),
+				await read_page({ kind, sort, restricted, paginationOpts: { numItems: 100, cursor: null, endCursor } }),
 			).toEqual({
 				directoryView: null,
 				page: [],
@@ -2812,7 +2812,7 @@ describe("list_tree_children_sorted", () => {
 			});
 			// A pinned page under the guard gives its rows.
 			const small = await read_page({
-				kind: "file",
+				kind,
 				sort,
 				restricted,
 				paginationOpts: { numItems: 200, cursor: null, endCursor: first.continueCursor },
@@ -2830,10 +2830,12 @@ describe("list_tree_children_sorted", () => {
 		"the $guard guard fits the measured reads of the worst row ($field, restricted $restricted)",
 		async ({ restricted, field, guard }) => {
 			const { insert_children, set_metadata, read_page_cost } = await seed_folder_table();
+			// Only a folder can be restricted.
+			const kind = restricted ? ("folder" as const) : ("file" as const);
 			const ids = await insert_children(
 				Array.from({ length: 6 }, (_, index) => ({
 					name: `n-${index}.md`,
-					kind: "file" as const,
+					kind,
 					updatedAt: 1,
 					restricted,
 				})),
@@ -2843,13 +2845,13 @@ describe("list_tree_children_sorted", () => {
 
 			// The page cost minus the cost of a one-row page is what the other rows read.
 			const one = await read_page_cost({
-				kind: "file",
+				kind,
 				sort,
 				restricted,
 				paginationOpts: { numItems: 1, cursor: null },
 			});
 			const six = await read_page_cost({
-				kind: "file",
+				kind,
 				sort,
 				restricted,
 				paginationOpts: { numItems: 6, cursor: null },
