@@ -935,6 +935,39 @@ describe("publish_at_once", () => {
 		await expect_saved_text(f, item.next);
 	});
 
+	test("a small file moved to the Trash before its turn publishes nothing", async () => {
+		const f = await create_file();
+		expect(
+			await f.asU.action(api.files_nodes_content.replace_file_content, {
+				membershipId: f.db.membershipId,
+				nodeId: f.nodeId,
+				requestId: "trashed",
+				text: "---\ntopic: trashed\n---\nTrashed text\n",
+			}),
+		).toHaveProperty("_yay");
+		const ready = await index_until(f, "ready");
+		// The Trash keeps the file but changes its place, so the captured run is out of date.
+		expect(
+			await f.asU.mutation(api.files_nodes.archive_nodes, { membershipId: f.db.membershipId, nodeIds: [f.nodeId] }),
+		).toHaveProperty("_yay");
+		await f.t.mutation(internal.files_index.advance, {
+			runId: ready._id,
+			step: ready.step,
+			generation: ready.generation,
+		});
+		const after = await f.t.run(async (ctx) => ({
+			run: await ctx.db.get("files_index_runs", ready._id),
+			state: await ctx.db
+				.query("files_index_states")
+				.withIndex("by_fileNode", (q) => q.eq("fileNodeId", f.nodeId))
+				.unique(),
+		}));
+		expect(
+			{ aborting: after.run?.aborting, publishedRevision: after.state?.publishedRevision },
+			"the run stops without publishing",
+		).toEqual({ aborting: true, publishedRevision: ready.indexRevision - 1 });
+	});
+
 	test("a Save while a small run waits publishes the captured revision first", async () => {
 		const f = await create_file();
 		expect(
