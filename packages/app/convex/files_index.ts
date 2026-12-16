@@ -52,6 +52,10 @@ const PAGE_SIZE = 32;
  */
 const PARKED_AT = Number.MAX_SAFE_INTEGER;
 const PAGE_BYTES = 512 * 1024;
+/**
+ * The most old index docs of each kind that `publish_at_once` replaces. See its bound.
+ */
+const ONE_STEP_OLD_DOCS = 4;
 const guard_args = { runId: v.id("files_index_runs"), step: v.number(), generation: v.number() };
 type Guard = { runId: Id<"files_index_runs">; step: number; generation: number };
 type Run = Doc<"files_index_runs">;
@@ -451,6 +455,7 @@ async function admit(ctx: MutationCtx, run: Run) {
 		!same_placement(node, run.placement)
 	)
 		return await progress(ctx, run, { phase: "cleanup_candidates", aborting: true, nextPosition: 0 });
+	if (await publish_at_once(ctx, run, state)) return null;
 	const fields = {
 		organizationId: run.organizationId,
 		workspaceId: run.workspaceId,
@@ -480,38 +485,92 @@ async function slot_for(ctx: MutationCtx, run: Run) {
 	return slot;
 }
 
+/**
+ * Publish a small file in this one transaction: delete its old index docs, insert the new ones, mark
+ * them published and give up the ticket. The run holds the first ticket and the slot is free, so this
+ * is its turn in the queue. Readers see the old docs before and the new docs after, never a half state.
+ * So the run needs no view marks and never takes the slot. Return false for a bigger file. It takes
+ * the paged steps below, and nothing was written.
+ *
+ * The bound, checked before any write:
+ * - All new candidates (text and metadata) are one page: at most `2 * PAGE_SIZE` docs, and the read
+ *   stops near `PAGE_BYTES` (`isDone` on the first page). A page can pass `PAGE_BYTES` by its last
+ *   doc, so this reads at most 1.5 MiB.
+ * - The old text docs and the old metadata docs are at most `ONE_STEP_OLD_DOCS` each. Convex allows
+ *   one `paginate` per function, so these reads use `take`, which has no byte limit. A Convex doc has
+ *   at most 1 MiB, so the two reads of `ONE_STEP_OLD_DOCS + 1` docs read at most 10 MiB.
+ * So the reads stay under 11.5 MiB, besides the few small control docs (run, input, state, node,
+ * ticket, slot) that every paged step reads too. The writes are the same docs again (insert the new
+ * ones, delete the candidates and the old docs): at most 136 docs and about 11.5 MiB. Convex allows
+ * 16 MiB read, 16 MiB written and 16,000 docs written in one transaction.
+ *
+ * A first index of a new file has no old docs, so an import of small files takes this path. A Save of
+ * a file with more old docs takes the paged path.
+ */
+async function publish_at_once(ctx: MutationCtx, run: Run, state: Doc<"files_index_states">) {
+	const candidates = await ctx.db
+		.query("files_index_candidates")
+		.withIndex("by_run", (q) => q.eq("runId", run._id))
+		.paginate({ cursor: null, numItems: 2 * PAGE_SIZE, maximumBytesRead: PAGE_BYTES });
+	if (!candidates.isDone) return false;
+	// Use the same ranges as the paged steps: `admit` picks the text steps only for `rebuildText`, and
+	// the metadata steps for either rebuild.
+	const oldText = run.rebuildText ? await old_docs(ctx, run, "text").take(ONE_STEP_OLD_DOCS + 1) : [];
+	const oldMetadata =
+		run.rebuildText || run.rebuildProperties ? await old_docs(ctx, run, "metadata").take(ONE_STEP_OLD_DOCS + 1) : [];
+	if (oldText.length > ONE_STEP_OLD_DOCS || oldMetadata.length > ONE_STEP_OLD_DOCS) return false;
+
+	for (const item of [...oldText, ...oldMetadata]) {
+		const table = "plainTextChunk" in item ? "files_plain_text_chunks" : "files_metadata_docs";
+		await ctx.db.delete(table, item._id);
+	}
+	await insert_docs(ctx, run, candidates.page, undefined);
+	for (const item of candidates.page) await ctx.db.delete("files_index_candidates", item._id);
+	await files_content_heads_db_flush(ctx);
+	await mark_published(ctx, run, state);
+	await files_saved_placement_db_bump_search_generation(ctx, run);
+	await end_run(ctx, { ...run, admitted: true, published: true, previousHeadId: state.publishedHeadId }, false);
+	return true;
+}
+
+/**
+ * This file's normal index docs that the run replaces.
+ */
+function old_docs(ctx: MutationCtx, run: Run, kind: "text" | "metadata") {
+	const prefix = run.rebuildText ? files_metadata_FRONTMATTER_FIELD_PREFIX : files_metadata_METADATA_FIELD_PREFIX;
+	return kind === "text"
+		? ctx.db
+				.query("files_plain_text_chunks")
+				.withIndex("by_organization_workspace_source_fileNode_yjsSequence_chunkIndex", (q) =>
+					q
+						.eq("organizationId", run.organizationId)
+						.eq("workspaceId", run.workspaceId)
+						.eq("sourceKind", "committed")
+						.eq("fileNodeId", run.fileNodeId)
+						.eq("moveView.cohortId", undefined)
+						.eq("moveView.view", undefined),
+				)
+		: ctx.db.query("files_metadata_docs").withIndex("by_organization_workspace_source_fileNode_fieldPath", (q) => {
+				const rows = q
+					.eq("organizationId", run.organizationId)
+					.eq("workspaceId", run.workspaceId)
+					.eq("sourceKind", "committed")
+					.eq("fileNodeId", run.fileNodeId)
+					.eq("moveView.cohortId", undefined)
+					.eq("moveView.view", undefined);
+				return run.rebuildText && run.rebuildProperties
+					? rows
+					: rows.gte("fieldPath", prefix).lt("fieldPath", prefix.slice(0, -1) + "/");
+			});
+}
+
 async function tag_old(ctx: MutationCtx, run: Run) {
 	await slot_for(ctx, run);
-	const prefix = run.rebuildText ? files_metadata_FRONTMATTER_FIELD_PREFIX : files_metadata_METADATA_FIELD_PREFIX;
-	const page =
-		run.phase === "tag_text"
-			? await ctx.db
-					.query("files_plain_text_chunks")
-					.withIndex("by_organization_workspace_source_fileNode_yjsSequence_chunkIndex", (q) =>
-						q
-							.eq("organizationId", run.organizationId)
-							.eq("workspaceId", run.workspaceId)
-							.eq("sourceKind", "committed")
-							.eq("fileNodeId", run.fileNodeId)
-							.eq("moveView.cohortId", undefined)
-							.eq("moveView.view", undefined),
-					)
-					.paginate({ cursor: null, numItems: PAGE_SIZE, maximumBytesRead: PAGE_BYTES })
-			: await ctx.db
-					.query("files_metadata_docs")
-					.withIndex("by_organization_workspace_source_fileNode_fieldPath", (q) => {
-						const rows = q
-							.eq("organizationId", run.organizationId)
-							.eq("workspaceId", run.workspaceId)
-							.eq("sourceKind", "committed")
-							.eq("fileNodeId", run.fileNodeId)
-							.eq("moveView.cohortId", undefined)
-							.eq("moveView.view", undefined);
-						return run.rebuildText && run.rebuildProperties
-							? rows
-							: rows.gte("fieldPath", prefix).lt("fieldPath", prefix.slice(0, -1) + "/");
-					})
-					.paginate({ cursor: null, numItems: PAGE_SIZE, maximumBytesRead: PAGE_BYTES });
+	const page = await old_docs(ctx, run, run.phase === "tag_text" ? "text" : "metadata").paginate({
+		cursor: null,
+		numItems: PAGE_SIZE,
+		maximumBytesRead: PAGE_BYTES,
+	});
 	for (const item of page.page) {
 		const table = "plainTextChunk" in item ? "files_plain_text_chunks" : "files_metadata_docs";
 		await ctx.db.patch(table, item._id, { moveView: { cohortId: run._id, view: "before" } });
@@ -530,13 +589,16 @@ async function tag_old(ctx: MutationCtx, run: Run) {
 	);
 }
 
-async function install(ctx: MutationCtx, run: Run) {
-	await slot_for(ctx, run);
-	const kind = run.phase === "install_text" ? "text" : "metadata";
-	const page = await ctx.db
-		.query("files_index_candidates")
-		.withIndex("by_run_kind_position", (q) => q.eq("runId", run._id).eq("kind", kind))
-		.paginate({ cursor: run.cursor, numItems: PAGE_SIZE, maximumBytesRead: PAGE_BYTES });
+/**
+ * Insert new index docs from candidates. The paged steps tag them with the after view. A small file
+ * published in one transaction inserts normal docs.
+ */
+async function insert_docs(
+	ctx: MutationCtx,
+	run: Run,
+	items: Array<Doc<"files_index_candidates">>,
+	moveView: { cohortId: Id<"files_index_runs">; view: "after" } | undefined,
+) {
 	const head = run.contentHeadId ? await ctx.db.get("files_saved_content_heads", run.contentHeadId) : null;
 	if (run.contentHeadId && !head) throw should_never_happen("Index candidate lost its source", { runId: run._id });
 	const db = head ? files_content_heads_db_for_head(ctx, head) : ctx.db;
@@ -546,9 +608,9 @@ async function install(ctx: MutationCtx, run: Run) {
 		fileNodeId: run.fileNodeId,
 		sourceKind: "committed" as const,
 		yjsSequence: run.yjsSequence,
-		moveView: { cohortId: run._id, view: "after" as const },
+		...(moveView ? { moveView } : {}),
 	};
-	for (const item of page.page) {
+	for (const item of items) {
 		if (item.kind === "text") await db.insert("files_plain_text_chunks", { ...scope, ...item.value });
 		else
 			await db.insert("files_metadata_docs", {
@@ -557,6 +619,16 @@ async function install(ctx: MutationCtx, run: Run) {
 				restrictedScopeNodeId: run.placement.restrictedScopeNodeId,
 			});
 	}
+}
+
+async function install(ctx: MutationCtx, run: Run) {
+	await slot_for(ctx, run);
+	const kind = run.phase === "install_text" ? "text" : "metadata";
+	const page = await ctx.db
+		.query("files_index_candidates")
+		.withIndex("by_run_kind_position", (q) => q.eq("runId", run._id).eq("kind", kind))
+		.paginate({ cursor: run.cursor, numItems: PAGE_SIZE, maximumBytesRead: PAGE_BYTES });
+	await insert_docs(ctx, run, page.page, { cohortId: run._id, view: "after" });
 	await files_content_heads_db_flush(ctx);
 	await files_saved_placement_db_bump_search_generation(ctx, run);
 	return await progress(
@@ -566,6 +638,26 @@ async function install(ctx: MutationCtx, run: Run) {
 			? { phase: kind === "text" ? "install_metadata" : "publish", cursor: null }
 			: { cursor: page.continueCursor },
 	);
+}
+
+async function mark_published(ctx: MutationCtx, run: Run, state: Doc<"files_index_states">) {
+	const input = await ctx.db
+		.query("files_index_inputs")
+		.withIndex("by_run", (q) => q.eq("runId", run._id))
+		.unique();
+	if (!input) throw should_never_happen("Index publish lost its source metadata", { runId: run._id });
+	await ctx.db.patch("files_index_states", state._id, {
+		publishedRevision: run.indexRevision,
+		publishedHeadId: run.contentHeadId,
+		publishedInputs: {
+			// A Properties run can overlap an identical Save that advanced this source.
+			contentRevision: run.rebuildText
+				? run.contentRevision
+				: (state.publishedInputs?.contentRevision ?? run.contentRevision),
+			metadataMapId: input.metadataMapId,
+			metadataRevision: input.metadataRevision,
+		},
+	});
 }
 
 async function publish(ctx: MutationCtx, run: Run) {
@@ -582,25 +674,7 @@ async function publish(ctx: MutationCtx, run: Run) {
 		state.publishedRevision < run.indexRevision &&
 		node &&
 		same_placement(node, run.placement);
-	if (valid) {
-		const input = await ctx.db
-			.query("files_index_inputs")
-			.withIndex("by_run", (q) => q.eq("runId", run._id))
-			.unique();
-		if (!input) throw should_never_happen("Index publish lost its source metadata", { runId: run._id });
-		await ctx.db.patch("files_index_states", state._id, {
-			publishedRevision: run.indexRevision,
-			publishedHeadId: run.contentHeadId,
-			publishedInputs: {
-				// A Properties run can overlap an identical Save that advanced this source.
-				contentRevision: run.rebuildText
-					? run.contentRevision
-					: (state.publishedInputs?.contentRevision ?? run.contentRevision),
-				metadataMapId: input.metadataMapId,
-				metadataRevision: input.metadataRevision,
-			},
-		});
-	}
+	if (valid) await mark_published(ctx, run, state);
 	await ctx.db.patch("files_move_workspace_slots", slot._id, {
 		visibleView: valid ? "after" : "before",
 		migrationDirection: "to_normal",
@@ -637,13 +711,21 @@ async function finish(ctx: MutationCtx, run: Run) {
 		.paginate({ cursor: null, numItems: PAGE_SIZE, maximumBytesRead: PAGE_BYTES });
 	for (const item of candidates.page) await ctx.db.delete("files_index_candidates", item._id);
 	if (!candidates.isDone) return await progress(ctx, run, {});
+	return await end_run(ctx, run, run.admitted);
+}
+
+/**
+ * Delete the run after its candidates are gone, give up its ticket and slot, and start the next run of
+ * this file when a newer Save waits.
+ */
+async function end_run(ctx: MutationCtx, run: Run, holdsSlot: boolean) {
 	const input = await ctx.db
 		.query("files_index_inputs")
 		.withIndex("by_run", (q) => q.eq("runId", run._id))
 		.unique();
 	if (input) await ctx.db.delete("files_index_inputs", input._id);
 	const publishing = run.admitted;
-	if (publishing) {
+	if (holdsSlot) {
 		const slot = await slot_for(ctx, run);
 		await ctx.db.replace("files_move_workspace_slots", slot._id, {
 			organizationId: run.organizationId,

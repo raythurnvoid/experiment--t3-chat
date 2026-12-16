@@ -24,6 +24,7 @@ import {
 	test_push_empty_yjs_update,
 	test_spy_handler,
 	test_move_nodes,
+	test_paged_index_entries,
 } from "./setup.test.ts";
 import { files_ROOT_ID, files_u8_to_array_buffer } from "../server/files.ts";
 import { files_content_heads_db_wrap } from "../server/files-content-heads.ts";
@@ -4858,10 +4859,8 @@ describe("public files API", () => {
 			await test_run_with_flush(t, async (ctx) =>
 				files_metadata_db_write_entries(ctx, {
 					fileNode: (await ctx.db.get("files_nodes", nodeId))!,
-					entries: [
-						{ key: "status", value: "open" },
-						{ key: "color", value: "blue" },
-					],
+					// The extra entries make the run take the paged index steps, so it can stop at `publish`.
+					entries: [{ key: "status", value: "open" }, { key: "color", value: "blue" }, ...test_paged_index_entries()],
 				}),
 			);
 			let reads = 0;
@@ -5083,10 +5082,8 @@ describe("public files API", () => {
 		await test_run_with_flush(t, async (ctx) =>
 			files_metadata_db_write_entries(ctx, {
 				fileNode: (await ctx.db.get("files_nodes", bId))!,
-				entries: [
-					{ key: "status", value: "open" },
-					{ key: "color", value: "red" },
-				],
+				// The extra entries make the run take the paged index steps, so it can stop at `publish`.
+				entries: [{ key: "status", value: "open" }, { key: "color", value: "red" }, ...test_paged_index_entries()],
 			}),
 		);
 		const hold = new Error("hold");

@@ -542,7 +542,8 @@ plugin runs. The route spec is "Field queries" in the `public-api` skill. It rea
   `files_saved_index_db_get_range_view` in `server/files-saved-index.ts`). A save or a Move in
   another folder or field leaves it idle. A save that edits only `color` still counts for a
   `status` query when its file has a `status`: the run copies every field doc of the file, so it
-  tags that `status` doc too. An index run's docs count only while the reader can open its file
+  tags that `status` doc too. A small run that publishes in one step tags nothing, so it never adds
+  a round. An index run's docs count only while the reader can open its file
   there. The folder table's field pagers read the same range view, so a save or Move elsewhere
   never resets their "Show more".
 - Search mode runs the same walk as the search box below, with no draft user. `prefix` and `range`

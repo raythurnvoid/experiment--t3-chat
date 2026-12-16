@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { R2 } from "@convex-dev/r2";
 import { replace_file_content } from "./files_nodes_content.ts";
 import { api, internal } from "./_generated/api.js";
@@ -12,6 +12,8 @@ import {
 	test_finish_saved_scope_jobs,
 	test_move_nodes,
 	test_max_chunks_markdown,
+	test_paged_index_entries,
+	test_paged_index_text,
 	test_spy_handler,
 } from "./setup.test.ts";
 import { search_saved_metadata_all, seed_billing_snapshot_for_user } from "./files_nodes.setup.test.ts";
@@ -662,7 +664,7 @@ test("an old source stays pinned until the new index finishes cleanup", async ()
 		await f.asU.action(api.files_nodes_content.replace_file_content, {
 			...args,
 			requestId: "pin-second",
-			text: "Second source\n",
+			text: `Second source\n${test_paged_index_text()}`,
 		}),
 	).toHaveProperty("_yay");
 	const publishing = await index_until(f, "publish");
@@ -687,7 +689,7 @@ test("an old source stays pinned until the new index finishes cleanup", async ()
 		await f.t.run((ctx) => ctx.db.get("files_saved_content_heads", headId)),
 		"the old source can retire only after cleanup releases it",
 	).toMatchObject({ retired: true });
-	await expect_saved_text(f, "Second source\n");
+	await expect_saved_text(f, `Second source\n${test_paged_index_text()}`);
 });
 
 test("a busy file publishes its captured source before catching up to the latest Save", async () => {
@@ -697,7 +699,7 @@ test("a busy file publishes its captured source before catching up to the latest
 		await f.asU.action(api.files_nodes_content.replace_file_content, {
 			...args,
 			requestId: "captured-a",
-			text: "---\ntopic: first\n---\nFirst saved text\n",
+			text: `---\ntopic: first\n---\nFirst saved text\n${test_paged_index_text()}`,
 		}),
 	).toHaveProperty("_yay");
 	const firstRun = await index_until(f, "prepare_candidates");
@@ -815,7 +817,7 @@ test("ready index jobs share the workspace in their ready order", async () => {
 				membershipId: file.db.membershipId,
 				nodeId: file.nodeId,
 				requestId: `fair:${file.nodeId}`,
-				text: "Saved text\n",
+				text: `Saved text\n${test_paged_index_text()}`,
 			}),
 		).toHaveProperty("_yay");
 	const firstReady = await index_until(f, "ready");
@@ -838,9 +840,163 @@ test("ready index jobs share the workspace in their ready order", async () => {
 	await test_finish_file_index(f.t, second.nodeId);
 });
 
+describe("publish_at_once", () => {
+	/**
+	 * Save `text`, run the index until it waits for its turn, then run that one step.
+	 */
+	async function save_and_take_turn(f: Awaited<ReturnType<typeof create_file>>, requestId: string, text: string) {
+		expect(
+			await f.asU.action(api.files_nodes_content.replace_file_content, {
+				membershipId: f.db.membershipId,
+				nodeId: f.nodeId,
+				requestId,
+				text,
+			}),
+		).toHaveProperty("_yay");
+		const ready = await index_until(f, "ready");
+		const jobs = () => f.t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect());
+		const before = new Set((await jobs()).map((job) => job._id));
+		await f.t.mutation(internal.files_index.advance, {
+			runId: ready._id,
+			step: ready.step,
+			generation: ready.generation,
+		});
+		const after = await f.t.run(async (ctx) => ({
+			state: await ctx.db
+				.query("files_index_states")
+				.withIndex("by_fileNode", (q) => q.eq("fileNodeId", f.nodeId))
+				.unique(),
+			run: await ctx.db.get("files_index_runs", ready._id),
+		}));
+		// The ticket release can also schedule a `wake`. Count only the index steps.
+		const newSteps = (await jobs()).filter((job) => !before.has(job._id) && job.name === "files_index:advance").length;
+		return { ready, newSteps, ...after };
+	}
+
+	test("a small Save publishes in one step at its turn", async () => {
+		const f = await create_file();
+		const { ready, newSteps, state, run } = await save_and_take_turn(
+			f,
+			"one-step",
+			"---\ntopic: fast\n---\nFast text\n",
+		);
+		const left = await f.t.run(async (ctx) => {
+			const slot = await ctx.db.query("files_move_workspace_slots").first();
+			return {
+				tickets: await ctx.db.query("files_index_tickets").collect(),
+				slotRunId: slot && "indexRunId" in slot ? slot.indexRunId : null,
+				tagged: [
+					...(await ctx.db.query("files_metadata_docs").collect()),
+					...(await ctx.db.query("files_plain_text_chunks").collect()),
+				].filter((doc) => doc.moveView !== undefined),
+			};
+		});
+		expect(
+			{ run, publishedRevision: state?.publishedRevision, newSteps, ...left },
+			"one step publishes, gives up the ticket and schedules no more index steps",
+		).toEqual({
+			run: null,
+			publishedRevision: ready.indexRevision,
+			newSteps: 0,
+			tickets: [],
+			slotRunId: null,
+			tagged: [],
+		});
+
+		// Readers see the new values right after that step.
+		const metadataArgs = { ...f.u, subject: { kind: "user" as const, userId: f.u.userId, plugin: null }, path: f.path };
+		expect(await f.t.query(internal.files_metadata.get_index_values_by_path, metadataArgs)).toMatchObject({
+			values: [{ fieldPath: "frontmatter.topic", stringValue: "fast" }],
+		});
+		const chunks = await f.t.run((ctx) => ctx.db.query("files_plain_text_chunks").collect());
+		expect(chunks.filter((chunk) => chunk.fileNodeId === f.nodeId).map((chunk) => chunk.plainTextChunk)).toEqual([
+			expect.stringContaining("Fast text"),
+		]);
+	});
+
+	// `ONE_STEP_OLD_DOCS` in `files_index.ts` is 4. One page of new docs holds 64 docs.
+	test.each([
+		{ name: "4 old text docs", words: 900, oldChunks: 4, next: "Small text\n", oneStep: true },
+		{ name: "5 old text docs", words: 1100, oldChunks: 5, next: "Small text\n", oneStep: false },
+		{ name: "67 new text docs", words: 0, oldChunks: 0, next: test_paged_index_text(), oneStep: false },
+	])("a Save with $name takes the one step only inside the bound", async (item) => {
+		const f = await create_file();
+		if (item.words > 0) {
+			const old = "word ".repeat(item.words);
+			expect((await markdown_chunks.files_chunk_markdown(old))._yay).toHaveLength(item.oldChunks);
+			await save_and_take_turn(f, "old", old);
+			await test_finish_file_index(f.t, f.nodeId);
+		}
+		const { run } = await save_and_take_turn(f, "next", item.next);
+		expect(run?.phase ?? "published", "a file over the bound starts the paged steps").toBe(
+			item.oneStep ? "published" : "tag_text",
+		);
+		await test_finish_file_index(f.t, f.nodeId);
+		await expect_saved_text(f, item.next);
+	});
+
+	test("a Save while a small run waits publishes the captured revision first", async () => {
+		const f = await create_file();
+		expect(
+			await f.asU.action(api.files_nodes_content.replace_file_content, {
+				membershipId: f.db.membershipId,
+				nodeId: f.nodeId,
+				requestId: "captured-first",
+				text: "---\ntopic: first\n---\nFirst text\n",
+			}),
+		).toHaveProperty("_yay");
+		const ready = await index_until(f, "ready");
+		expect(
+			await f.asU.action(api.files_nodes_content.replace_file_content, {
+				membershipId: f.db.membershipId,
+				nodeId: f.nodeId,
+				requestId: "captured-second",
+				text: "---\ntopic: second\n---\nSecond text\n",
+			}),
+		).toHaveProperty("_yay");
+		await f.t.mutation(internal.files_index.advance, {
+			runId: ready._id,
+			step: ready.step,
+			generation: ready.generation,
+		});
+		const state = await f.t.run((ctx) =>
+			ctx.db
+				.query("files_index_states")
+				.withIndex("by_fileNode", (q) => q.eq("fileNodeId", f.nodeId))
+				.unique(),
+		);
+		expect(
+			[state?.publishedRevision, state?.activeRunId, state?.needsRun],
+			"the captured revision is published in one step, and a new run waits for the newer Save",
+		).toEqual([ready.indexRevision, null, true]);
+		expect(state!.requestedRevision).toBeGreaterThan(ready.indexRevision);
+		const metadataArgs = { ...f.u, subject: { kind: "user" as const, userId: f.u.userId, plugin: null }, path: f.path };
+		expect(await f.t.query(internal.files_metadata.get_index_values_by_path, metadataArgs)).toMatchObject({
+			values: [{ fieldPath: "frontmatter.topic", stringValue: "first" }],
+		});
+
+		await test_finish_file_index(f.t, f.nodeId);
+		expect(await f.t.query(internal.files_metadata.get_index_values_by_path, metadataArgs)).toMatchObject({
+			values: [{ fieldPath: "frontmatter.topic", stringValue: "second" }],
+		});
+	});
+});
+
+/**
+ * A first file that takes the paged index steps, so a test can stop it while it holds the slot.
+ */
+async function paged_first_file(f: Awaited<ReturnType<typeof fixture>>) {
+	const nodeId = await test_create_saved_text_file(f.t, {
+		membershipId: f.db.membershipId,
+		path: "/first.md",
+		textContent: test_paged_index_text(),
+	});
+	return { _id: nodeId, path: "/first.md" };
+}
+
 async function parked_index_queue() {
 	const f = await fixture(true);
-	const first = await f.saved(null, "first.md");
+	const first = await paged_first_file(f);
 	await f.t.run((ctx) => files_index_db_request(ctx, { nodeId: first._id }));
 	const publisher = await index_until({ ...f, nodeId: first._id, path: first.path }, "tag_text");
 	await f.t.run((ctx) => ctx.scheduler.cancel(publisher.scheduledId!));
@@ -861,7 +1017,7 @@ async function parked_index_queue() {
 
 async function busy_index_slot() {
 	const f = await fixture(true);
-	const first = await f.saved(null, "first.md");
+	const first = await paged_first_file(f);
 	await f.t.run((ctx) => files_index_db_request(ctx, { nodeId: first._id }));
 	const publisher = await index_until({ ...f, nodeId: first._id, path: first.path }, "tag_text");
 	await f.t.run((ctx) => ctx.scheduler.cancel(publisher.scheduledId!));
@@ -1072,7 +1228,7 @@ test("a rebuilding source keeps the newer revision of an identical Save", async 
 			membershipId: f.db.membershipId,
 			nodeId: f.nodeId,
 			requestId,
-			text: "searchable source",
+			text: `searchable source\n\n${test_paged_index_text()}`,
 		});
 	expect(await save("first-in-flight")).toHaveProperty("_yay");
 	const first = await index_until(f, "publish");
@@ -1116,7 +1272,11 @@ test.each([
 		await f.asU.mutation(api.files_metadata.set_entries, {
 			membershipId,
 			fileNodeId: f.nodeId,
-			metadataYaml: "topic: paused",
+			// The extra fields make this run take the paged index steps.
+			metadataYaml: [
+				"topic: paused",
+				...test_paged_index_entries().map((entry) => `${entry.key}: ${entry.value}`),
+			].join("\n"),
 		}),
 	).toHaveProperty("_yay");
 	if (started) await index_until(f, "publish");
@@ -1326,7 +1486,7 @@ test("saved-only search follows Move while Properties and identical Save race wi
 });
 
 test("custom metadata is frozen during a build and catches up after clear and recreate", async () => {
-	const f = await create_file();
+	const f = await create_file("/save.md", test_paged_index_text());
 	const metadataArgs = { membershipId: f.db.membershipId, fileNodeId: f.nodeId };
 	expect(
 		await f.asU.mutation(api.files_metadata.set_entries, { ...metadataArgs, metadataYaml: "topic: first" }),
@@ -1368,12 +1528,13 @@ test.each([false, true])("a restriction survives index publication and cleanup: 
 	// Only a folder can be restricted, so the file sits in `/locked` and the test restricts that folder.
 	const f = await create_file("/locked/save.md");
 	const folderId = (await f.t.run((ctx) => ctx.db.get("files_nodes", f.nodeId)))!.parentId as Id<"files_nodes">;
+	const text = `---\ntopic: secret\n---\nPrivate text\n${test_paged_index_text()}`;
 	expect(
 		await f.asU.action(api.files_nodes_content.replace_file_content, {
 			membershipId: f.db.membershipId,
 			nodeId: f.nodeId,
 			requestId: "restricted-index",
-			text: "---\ntopic: secret\n---\nPrivate text\n",
+			text,
 		}),
 	).toHaveProperty("_yay");
 	const publishing = await index_until(f, "publish");
@@ -1426,7 +1587,7 @@ test.each([false, true])("a restriction survives index publication and cleanup: 
 			})
 		)._nay,
 	).toBeDefined();
-	await expect_saved_text(f, "---\ntopic: secret\n---\nPrivate text\n");
+	await expect_saved_text(f, text);
 });
 
 const longestPath = `/${"a".repeat(255)}/${"b".repeat(255)}/${"c".repeat(255)}/${"n".repeat(252)}.md`;

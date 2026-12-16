@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { internal } from "./_generated/api.js";
 import type { Doc, Id } from "./_generated/dataModel.js";
 import { fixture } from "./files_pending_overlay.setup.test.ts";
-import { test_finish_file_index, test_meta_search } from "./setup.test.ts";
+import { test_finish_file_index, test_meta_search, test_paged_index_entries } from "./setup.test.ts";
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
@@ -35,7 +35,8 @@ test("agent metadata search keeps complete saved results and private drafts acro
 	const saved = await f.saved(null, "saved", "folder");
 	await f.create_private("/private", "folder");
 	await f.set_metadata("/private", [{ key: "status", value: "draft" }]);
-	await f.set_metadata("/saved", [{ key: "status", value: "old" }]);
+	// The next build replaces many old docs, so it takes the paged index steps.
+	await f.set_metadata("/saved", [{ key: "status", value: "old" }, ...test_paged_index_entries()]);
 	await f.settle();
 	await test_finish_file_index(f.t, saved._id);
 

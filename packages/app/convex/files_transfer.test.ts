@@ -15,6 +15,7 @@ import {
 	test_finish_transfer_run,
 	test_mocks,
 	test_mocks_fill_db_with,
+	test_paged_index_text,
 } from "./setup.test.ts";
 import { files_sort_text_key } from "../shared/files-sort.ts";
 import { files_ROOT_ID } from "../shared/files.ts";
@@ -2673,10 +2674,16 @@ describe("move", () => {
 		const fixture = await create_folder_fixture(["/source", "/spare"]);
 		const { t, db, asUser, folders } = fixture;
 		// Queue three index runs before the Move. The first takes the workspace slot. The other two wait.
-		// Save every file first: a save waits for the slot too.
+		// Save every file first: a save waits for the slot too. Each file takes the paged index steps.
 		const nodeIds = [];
 		for (const path of ["/other-1.md", "/other-2.md", "/other-3.md"])
-			nodeIds.push(await test_create_saved_text_file(t, { membershipId: db.membershipId, path }));
+			nodeIds.push(
+				await test_create_saved_text_file(t, {
+					membershipId: db.membershipId,
+					path,
+					textContent: test_paged_index_text(),
+				}),
+			);
 		// A test can queue this file later, behind the Move.
 		const laterNodeId = await test_create_saved_text_file(t, { membershipId: db.membershipId, path: "/other-4.md" });
 		for (const nodeId of nodeIds) {
@@ -2700,6 +2707,65 @@ describe("move", () => {
 		const status = () => asUser.query(api.files_transfer_status.get, { membershipId: db.membershipId, runId });
 		return { fixture, nodeIds, laterNodeId, runId, status };
 	}
+
+	test("small files that publish in one step keep their place around a Move", async () => {
+		const fixture = await create_folder_fixture(["/source"]);
+		const { t, db, asUser, folders } = fixture;
+		// The first file takes the paged steps and holds the slot. A small file waits behind it.
+		const firstId = await test_create_saved_text_file(t, {
+			membershipId: db.membershipId,
+			path: "/first.md",
+			textContent: test_paged_index_text(),
+		});
+		const smallId = await test_create_saved_text_file(t, { membershipId: db.membershipId, path: "/small.md" });
+		const laterId = await test_create_saved_text_file(t, { membershipId: db.membershipId, path: "/later.md" });
+		const queue = async (nodeId: Id<"files_nodes">) => {
+			await t.run((ctx) => files_index_db_request(ctx, { nodeId }));
+			await t.mutation(internal.files_index.start, { nodeId });
+			for (let step = 0; step < 100; step++) if ((await step_index(t, nodeId)) === "ready") break;
+		};
+		await queue(firstId);
+		await queue(smallId);
+
+		// The Move queues behind the small file, and one more small file queues behind the Move.
+		const started = await start_transfer(asUser, {
+			membershipId: db.membershipId,
+			requestId: "move-between-small-files",
+			kind: "move",
+			sourceIds: [folders.get("/source")!],
+			targetParentId: folders.get("/target")!,
+		});
+		if (started._nay) throw new Error(started._nay.message);
+		const { runId } = started._yay;
+		await finish_discovery(fixture, runId);
+		await t.mutation(internal.files_transfer.advance, { runId });
+		await queue(laterId);
+		const run_of = (nodeId: Id<"files_nodes">) =>
+			t.run(async (ctx) => {
+				const state = await ctx.db
+					.query("files_index_states")
+					.withIndex("by_fileNode", (q) => q.eq("fileNodeId", nodeId))
+					.unique();
+				return state?.activeRunId ? await ctx.db.get("files_index_runs", state.activeRunId) : null;
+			});
+		const status = () => asUser.query(api.files_transfer_status.get, { membershipId: db.membershipId, runId });
+
+		await test_finish_file_index(t, firstId);
+		await t.mutation(internal.files_transfer.advance, { runId });
+		expect((await status())?.activity.errorCode, "the Move waits for the small file before it").toBe(
+			"waiting_for_index",
+		);
+		expect(await step_index(t, smallId)).toBe("ready");
+		expect(await run_of(smallId), "the small file publishes in one step at its turn").toBeNull();
+
+		expect(await step_index(t, laterId)).toBe("ready");
+		expect((await run_of(laterId))?.phase, "the later small file waits for the Move").toBe("ready");
+		await test_finish_transfer_run(asUser, runId);
+		expect((await status())?.activity.status).toBe("succeeded");
+		await test_finish_file_index(t, laterId);
+		expect(await run_of(laterId)).toBeNull();
+		expect(await t.run((ctx) => ctx.db.query("files_index_tickets").collect())).toEqual([]);
+	});
 
 	test("a Move behind a moving index queue outlives its deadline", async () => {
 		const { fixture, nodeIds, runId, status } = await start_move_behind_index();
@@ -2899,7 +2965,11 @@ describe("move", () => {
 		const fixture = await create_folder_fixture(["/first", "/target/first", "/source"]);
 		const { t, db, asUser, folders } = fixture;
 		const { membershipId, organizationId, workspaceId, userId } = db;
-		const firstNodeId = await test_create_saved_text_file(t, { membershipId, path: "/first.md" });
+		const firstNodeId = await test_create_saved_text_file(t, {
+			membershipId,
+			path: "/first.md",
+			textContent: test_paged_index_text(),
+		});
 		const laterNodeId = await test_create_saved_text_file(t, { membershipId, path: "/later.md" });
 		const park = async (nodeId: Id<"files_nodes">) => {
 			await t.run((ctx) => files_index_db_request(ctx, { nodeId }));

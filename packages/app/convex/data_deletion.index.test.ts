@@ -2,7 +2,12 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api.js";
 import { data_deletion_db_request } from "./data_deletion_requests.ts";
 import { mock_nodes_content_storage } from "./files_nodes_content.setup.test.ts";
-import { test_convex, test_create_saved_text_file, test_mocks_fill_db_with } from "./setup.test.ts";
+import {
+	test_convex,
+	test_create_saved_text_file,
+	test_mocks_fill_db_with,
+	test_paged_index_text,
+} from "./setup.test.ts";
 
 beforeEach(() => {
 	vi.useFakeTimers();
@@ -38,7 +43,8 @@ test("workspace purge drains saved index work and receipts without touching anot
 				membershipId: owner.membershipId,
 				nodeId,
 				requestId: "save-before-purge",
-				text: "---\nstatus: saved\n---\nNew text\n",
+				// The run must stop at `publish`, so it takes the paged index steps.
+				text: `---\nstatus: saved\n---\nNew text\n${test_paged_index_text()}`,
 			}),
 		).toHaveProperty("_yay");
 		await t.mutation(internal.files_index.start, { nodeId });

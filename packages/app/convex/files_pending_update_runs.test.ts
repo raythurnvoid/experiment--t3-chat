@@ -11,6 +11,7 @@ import {
 	test_move_nodes,
 	test_mocks,
 	test_mocks_fill_db_with,
+	test_paged_index_text,
 	test_run_with_flush,
 	test_spy_handler,
 } from "./setup.test.ts";
@@ -140,10 +141,16 @@ describe("Review in the index queue", () => {
 	async function start_review_behind_index(count = 1) {
 		const f = await fixture();
 		const { t, db } = f;
-		// Save all the files before the first index run takes the slot.
+		// Save all the files before the first index run takes the slot. Each file takes the paged index steps.
 		const nodeIds = [];
 		for (let i = 0; i < count; i++)
-			nodeIds.push(await test_create_saved_text_file(t, { membershipId: db.membershipId, path: `/other-${i}.md` }));
+			nodeIds.push(
+				await test_create_saved_text_file(t, {
+					membershipId: db.membershipId,
+					path: `/other-${i}.md`,
+					textContent: test_paged_index_text(),
+				}),
+			);
 		const step = async (nodeId: Id<"files_nodes">) => {
 			const index = await t.run((ctx) =>
 				ctx.db

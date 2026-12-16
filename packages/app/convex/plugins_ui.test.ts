@@ -26,6 +26,7 @@ import {
 	test_wake_move_cohort,
 	test_run_with_flush,
 	test_create_saved_text_file,
+	test_paged_index_entries,
 } from "./setup.test.ts";
 import { crypto_sha256_hex } from "../server/crypto-utils.ts";
 import { files_ROOT_ID, files_u8_to_array_buffer } from "../server/files.ts";
@@ -3650,10 +3651,8 @@ describe("files/query folder mode during index runs and Moves", () => {
 		await test_run_with_flush(t, async (ctx) =>
 			files_metadata_db_write_entries(ctx, {
 				fileNode: (await ctx.db.get("files_nodes", savedId!))!,
-				entries: [
-					{ key: "status", value: "open" },
-					{ key: "color", value: "blue" },
-				],
+				// The extra entries make the run take the paged index steps, so it can stop at `publish`.
+				entries: [{ key: "status", value: "open" }, { key: "color", value: "blue" }, ...test_paged_index_entries()],
 			}),
 		);
 
@@ -3843,7 +3842,8 @@ describe("files/query folder mode during index runs and Moves", () => {
 		const expected = names.filter((_, index) => index % 2 === 0).map((name) => `/listings/${name}.md`);
 
 		// f-04 (open) and f-05 (closed) get a save of another Properties key, so their status docs are
-		// tagged and copied while the status stays the same.
+		// tagged and copied while the status stays the same. The extra entries make each run take the
+		// paged index steps.
 		for (const [round, savedId] of [ids[4]!, ids[5]!].entries()) {
 			await test_run_with_flush(t, async (ctx) =>
 				files_metadata_db_write_entries(ctx, {
@@ -3851,6 +3851,7 @@ describe("files/query folder mode during index runs and Moves", () => {
 					entries: [
 						{ key: "status", value: round === 0 ? "open" : "closed" },
 						{ key: "color", value: "blue" },
+						...test_paged_index_entries(),
 					],
 				}),
 			);
@@ -3876,16 +3877,14 @@ describe("files/query folder mode during index runs and Moves", () => {
 		await test_run_with_flush(t, async (ctx) =>
 			files_metadata_db_write_entries(ctx, {
 				fileNode: (await ctx.db.get("files_nodes", ids[8]!))!,
-				entries: [
-					{ key: "status", value: "open" },
-					{ key: "color", value: "green" },
-				],
+				entries: [{ key: "status", value: "open" }, { key: "color", value: "green" }, ...test_paged_index_entries()],
 			}),
 		);
 		let trashed = false;
 		let aborted = false;
 		await test_finish_file_index(t, ids[8]!, async (phase) => {
-			if (phase === "publish" && !trashed) {
+			// The walks below also take steps, so the callback can skip `publish`. Trash before it.
+			if ((phase === "install_metadata" || phase === "publish") && !trashed) {
 				trashed = true;
 				const result = await fixture.asOwner.mutation(api.files_nodes.archive_nodes, {
 					membershipId: fixture.membership.membershipId,
@@ -4032,6 +4031,7 @@ describe("files/query folder mode during index runs and Moves", () => {
 
 	/**
 	 * Save new Properties on a file or folder. Its index run starts on the next `test_finish_file_index`.
+	 * The save adds extra entries, so the run takes the paged index steps and a test can stop it between them.
 	 */
 	async function save_properties(
 		t: ReturnType<typeof test_convex>,
@@ -4039,7 +4039,10 @@ describe("files/query folder mode during index runs and Moves", () => {
 		entries: files_metadata_Entry[],
 	) {
 		await test_run_with_flush(t, async (ctx) =>
-			files_metadata_db_write_entries(ctx, { fileNode: (await ctx.db.get("files_nodes", nodeId))!, entries }),
+			files_metadata_db_write_entries(ctx, {
+				fileNode: (await ctx.db.get("files_nodes", nodeId))!,
+				entries: [...entries, ...test_paged_index_entries()],
+			}),
 		);
 	}
 

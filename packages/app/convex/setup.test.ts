@@ -1458,6 +1458,24 @@ export function test_max_chunks_markdown(head = "") {
 	return head + unit.repeat(Math.floor((files_MAX_TEXT_CONTENT_BYTES - head.length) / unit.length));
 }
 
+/**
+ * Text whose index change is too big for one transaction (`publish_at_once` in `files_index.ts`): it
+ * makes 67 text chunks, over the 64 candidates of one step. Put it in a file when a test must stop
+ * that file's index run between its paged steps.
+ */
+export function test_paged_index_text() {
+	return "word ".repeat(16_000);
+}
+
+/**
+ * Custom metadata entries with the same purpose as `test_paged_index_text`: 33 entries make 66
+ * metadata docs, over the 64 candidates of one step. Add them to a Properties save whose index run a
+ * test stops between its paged steps.
+ */
+export function test_paged_index_entries() {
+	return Array.from({ length: 33 }, (_, index) => ({ key: `paged-${index}`, value: "value" }));
+}
+
 const test_max_chunks_by_head = new Map<string, ReturnType<typeof files_chunk_markdown>>();
 
 /**

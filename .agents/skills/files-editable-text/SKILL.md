@@ -414,6 +414,17 @@ publication queue serves ready index, Move and Review work in order. It stays he
 the view switch and cleanup. Source Save does not wait for that queue. Readers use the last complete
 index until the next complete one is selected. See [metadata](../file-metadata/SKILL.md).
 
+A small file publishes in one step. When its run is first in the queue and the slot is free, one
+mutation deletes the old index docs, inserts the new ones, marks them published and gives up the
+ticket. It never takes the slot and writes no view marks: readers see the old docs before that
+transaction and the new docs after it. A run takes this step only when its whole change fits a
+proven bound: all new docs fit one candidate page, and the file has at most 4 old text docs and 4
+old metadata docs in the replaced ranges. `publish_at_once` in `files_index.ts` explains why this
+stays inside the Convex transaction limits. A first index of a new file has no old docs, so an
+import of small files takes this step. A bigger change takes the paged steps (tag, install,
+publish, cleanup) unchanged. Both paths check the same run, file and placement first, so a deleted
+file or an older run publishes nothing.
+
 A ready run that is not first in the queue parks: it has no scheduled step and recovery skips it.
 It parks as soon as its preparation ends, with no extra step. It wakes the queue only when the slot
 is free (then the first ticket may be stale); the job that holds the slot wakes the queue when it
@@ -428,27 +439,30 @@ that try runs depends on the scheduler. This keeps queue work per step
 about constant, also when thousands of files wait after a large import.
 
 Known limit: index queue speed (accepted 2026-12-14, review before any big-import feature).
-Each workspace has one publisher. Each file holds the publication slot for about 8 small serial
-steps, so one workspace indexes about 45-75 files per minute (measured on the local backend with
-4 CPUs; it was 5-10 before the parked queue). A 10,000-file import is fully searchable after about
-3.7 hours, and 500,000 files after about 7.7 days. Until then, search, custom-field sort and filter,
+Each workspace has one publisher. A small file now takes one publish step at its turn; a bigger
+change holds the publication slot for about 8 small serial steps. Before the one-step publish, one
+workspace indexed about 45-75 files per minute (measured on the local backend with 4 CPUs; it was
+5-10 before the parked queue), so a 10,000-file import was fully searchable after about 3.7 hours,
+and 500,000 files after about 7.7 days. The one-step publish is not measured yet. Until a file is
+indexed, search, custom-field sort and filter,
 and suggestions miss or show old values for the newest files. Opening and reading files is not
 affected. A Move or Review keeps waiting while the first ticket changes or the job at the front
 does work. It can time out if that job stops making progress (see "waiting_for_index" in the
 activities skill).
 
-A write burst also delays other background work. Each new file schedules about 12 index jobs
-(`start`, `prepare_candidates`, about 9 `advance` steps, and about 1 `wake`) in the deployment's one
-scheduler, which runs due jobs in time order. A file that ends its preparation behind a busy slot
-parks without a job, and a wake runs only when the slot is free. 1,000 small files written by 6
+A write burst also delays other background work. A small file schedules about 3-4 index jobs
+(`start`, `prepare_candidates`, one `advance`, and sometimes one `wake`). A bigger change schedules
+about 12 (about 9 `advance` steps). They all run in the deployment's one scheduler, which runs due
+jobs in time order. A file that ends its preparation behind a busy slot parks without a job, and a
+wake runs only when the slot is free. Before the one-step publish, 1,000 small files written by 6
 writers in about 4 minutes left at most 260 jobs waiting, and other scheduled jobs started at most
 24 seconds late (95% within 15 seconds). Before parking at preparation end, the same burst made
 about 14 jobs per file, up to 759 waiting jobs, and up to 2 minutes of delay (local backend,
 2026-12-14).
 
-Next steps, in order of cost:
-- q2: publish a small file in one transaction (about 2-3 days, medium risk; estimated 120-300 files
-  per minute, so about 1-3 days for 500,000 files). Measure it with a prototype first.
+Next steps:
+- Measure the one-step publish (files per minute, jobs per file, scheduler delay) and update the
+  numbers above.
 - q4: change the reader design (partitioned search ranges with their own versions, or a search
   engine with atomic publish). Weeks. It is the only option that removes the one-publisher limit.
 

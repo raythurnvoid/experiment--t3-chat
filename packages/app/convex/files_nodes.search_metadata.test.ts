@@ -25,6 +25,7 @@ import {
 	test_mocks_fill_db_with,
 	test_run_with_flush,
 	test_finish_file_index,
+	test_paged_index_entries,
 } from "./setup.test.ts";
 import { files_pending_update_index_revision, files_ROOT_ID, files_u8_to_array_buffer } from "../server/files.ts";
 import {
@@ -3217,7 +3218,8 @@ describe("list_tree_children_sorted field mode", () => {
 		await test_run_with_flush(f.t, async (ctx) =>
 			files_metadata_db_write_entries(ctx, {
 				fileNode: (await ctx.db.get("files_nodes", other))!,
-				entries: [{ key: "status", value: "open" }],
+				// The extra entries make the run take the paged index steps, so it can stop at `publish`.
+				entries: [{ key: "status", value: "open" }, ...test_paged_index_entries()],
 			}),
 		);
 		let revoked = false;
@@ -3379,7 +3381,8 @@ describe("list_tree_children_sorted field mode", () => {
 			await test_run_with_flush(f.t, async (ctx) =>
 				files_metadata_db_write_entries(ctx, {
 					fileNode: (await ctx.db.get("files_nodes", moving))!,
-					entries: [{ key: "status", value }],
+					// The extra entries make the run take the paged index steps, so each step can be checked.
+					entries: [{ key: "status", value }, ...test_paged_index_entries()],
 				}),
 			);
 		};
@@ -3453,7 +3456,12 @@ describe("list_tree_children_sorted field mode", () => {
 			await test_run_with_flush(f.t, async (ctx) =>
 				files_metadata_db_write_entries(ctx, {
 					fileNode: (await ctx.db.get("files_nodes", nodeId))!,
-					entries: [...(nodeId === color ? [] : [status]), { key: "color", value: "blue" }],
+					// The extra entries make the run take the paged index steps, so it can stop at `publish`.
+					entries: [
+						...(nodeId === color ? [] : [status]),
+						{ key: "color", value: "blue" },
+						...test_paged_index_entries(),
+					],
 				}),
 			);
 			let checked = false;
