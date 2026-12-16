@@ -2210,7 +2210,7 @@ describe("apply_file_pending_move", () => {
 		},
 	);
 
-	test("keeps a restricted swap partner unchanged before review", async () => {
+	test("keeps a restricted swap partner unchanged", async () => {
 		const t = test_convex();
 
 		const seeded = await t.run(async (ctx) =>
@@ -2224,9 +2224,7 @@ describe("apply_file_pending_move", () => {
 		};
 		// The partner sits in a folder, so the owner can restrict that folder later. Only a folder can be
 		// restricted.
-		const closedId = await t.run((ctx) =>
-			seed_folder_node({ ctx, ...membership, path: "/closed", name: "closed" }),
-		);
+		const closedId = await t.run((ctx) => seed_folder_node({ ctx, ...membership, path: "/closed", name: "closed" }));
 		const other = await t.run(async (ctx) => {
 			const partner = await seed_file_with_markdown({
 				ctx,
@@ -2294,6 +2292,7 @@ describe("apply_file_pending_move", () => {
 			external_id: mover.userId,
 			name: "Mover",
 		});
+		// A single Save asks for a review because the partner is not selected, not because of the restriction.
 		const beforeReview = await read_pending_review_state_for_test(t);
 		const refused = await test_apply_file_pending_move(asMover, {
 			membershipId: mover.membershipId,
