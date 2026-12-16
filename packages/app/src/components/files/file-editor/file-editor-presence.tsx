@@ -50,7 +50,12 @@ export function FileEditorPresence(props: FileEditorPresence_Props) {
 	return (
 		<MyTooltip timeout={0} placement="bottom-start">
 			<MyTooltipTrigger>
-				<div className={cn("FileEditorPresence" satisfies FileEditorPresence_ClassNames)}>
+				{/* The tooltip anchor makes this a tab stop that opens the name list, so give it a role and a name. */}
+				<div
+					className={cn("FileEditorPresence" satisfies FileEditorPresence_ClassNames)}
+					role="group"
+					aria-label="People viewing this file"
+				>
 					{visibleUsers.map((user, index) => (
 						<MyAvatar
 							key={user.userId}
