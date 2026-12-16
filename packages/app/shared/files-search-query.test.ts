@@ -620,9 +620,12 @@ describe("files_search_query_to_plans", () => {
 
 describe("search_content_snippet", () => {
 	test("never starts or ends on half of an emoji", () => {
-		// The "a" puts both cuts of the window inside an emoji.
+		// The "a" puts the start of the window inside an emoji.
 		const snippet = search_content_snippet(`a${"🍏".repeat(40)} needle ${"🍏".repeat(80)}`, "needle");
 		expect(snippet).toContain("needle");
-		expect(snippet.isWellFormed(), "The snippet holds no half emoji").toBe(true);
+		expect(snippet.isWellFormed(), "The snippet start holds no half emoji").toBe(true);
+		// The "x" puts the end of the window inside an emoji.
+		const head = search_content_snippet(`x${"🍏".repeat(100)}`, "x");
+		expect(head.isWellFormed(), "The snippet end holds no half emoji").toBe(true);
 	});
 });
