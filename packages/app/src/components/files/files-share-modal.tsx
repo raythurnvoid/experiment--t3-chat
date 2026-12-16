@@ -1323,14 +1323,10 @@ export const FilesShareModal = memo(function FilesShareModal(props: FilesShareMo
 		if (!shareState) return null;
 
 		const lines: string[] = [];
-		const linkLine =
-			shareState.nodeKind === "file"
-				? shareState.link
-					? "The public link turns off. Changing who can open this always turns it off. You can turn it on again after."
-					: null
-				: shareState.linksInside
-					? "Any public links in this folder turn off. You can turn them on again after."
-					: null;
+		// Only a folder changes its own access, so only the links inside a folder can end here.
+		const linkLine = shareState.linksInside
+			? "Any public links in this folder turn off. You can turn them on again after."
+			: null;
 
 		// Restricting asks only about the public links it ends. Otherwise it is a clear choice: the caller
 		// keeps access, and the list shows who still has access right after. Product decision, 2026-10-26.
@@ -1342,15 +1338,6 @@ export const FilesShareModal = memo(function FilesShareModal(props: FilesShareMo
 			return linkLine
 				? { title: 'Change to "Everyone in this workspace can view"?', lines: [linkLine], action: "Change" }
 				: null;
-		}
-
-		// A file cannot turn workspace view on again, so turning it off asks first.
-		if (change.kind === "workspace_view" && !change.enabled && shareState.nodeKind === "file") {
-			return {
-				title: "Turn off workspace view?",
-				lines: ["You cannot turn this back on for this file."],
-				action: "Turn off",
-			};
 		}
 
 		// Only the grant changes, so no link ends and nobody on the list loses their own level.
@@ -1384,10 +1371,6 @@ export const FilesShareModal = memo(function FilesShareModal(props: FilesShareMo
 			// workspace in, the members who are not on that folder's list lose access.
 			if (baseScope && workspaceView && !baseScope.workspaceView) {
 				lines.push(`People in this workspace who cannot open ${baseScope.name} lose access.`);
-			}
-			// A file cannot become restricted again, so removing its restriction always asks first.
-			if (shareState.nodeKind === "file") {
-				lines.push("If you remove this file’s restriction, you cannot put it back here.");
 			}
 			if (linkLine) lines.push(linkLine);
 			return lines.length > 0 ? { title: `Change to "${baseLabel}"?`, lines, action: "Change" } : null;
@@ -1483,8 +1466,7 @@ export const FilesShareModal = memo(function FilesShareModal(props: FilesShareMo
 		setAddPrincipalValue(value);
 	};
 
-	// Only a folder can start its own access limit. A file follows its folder, and an old private file can
-	// only drop workspace view or its restriction.
+	// Only a folder can start its own access limit. A file always follows its folder.
 	const isFile = shareState?.nodeKind === "file";
 	// Leaving the access from above restricts the item. A missing edit permission blocks it, and
 	// General access says why in text, not only in a tooltip.
@@ -1493,7 +1475,7 @@ export const FilesShareModal = memo(function FilesShareModal(props: FilesShareMo
 		? "Restore this item before changing its restriction."
 		: !shareState?.canManage
 			? null
-			: isFile && generalValue === "base"
+			: isFile
 				? baseScope
 					? "To limit who can open this file further, move it to another private folder. Check who already has access first."
 					: "To limit who can open this file, move it to a private folder. Check who already has access first."
@@ -1502,24 +1484,19 @@ export const FilesShareModal = memo(function FilesShareModal(props: FilesShareMo
 					: null;
 	// "Can view" for the whole workspace only goes on where the workspace has access above: no restricted
 	// folder above, or one that the whole workspace can view too. Elsewhere it is offered only while it is
-	// already on, so it can be turned off. A file never turns it on.
+	// already on, so it can be turned off.
 	const workspaceInAbove = !trash?.restrictedFolderDeleted && (baseScope === null || baseScope.workspaceView === true);
 	// Trash keeps its restriction.
 	const generalOptions = [
 		{ value: "base" as const, label: baseLabel, disabled: Boolean(trash) },
-		...((!isFile && workspaceInAbove) || generalValue === "view"
+		...(!isFile && (workspaceInAbove || generalValue === "view")
 			? [{ value: "view" as const, label: "Everyone in this workspace can view", disabled: restrictBlocked }]
 			: []),
-		...(isFile && generalValue === "base"
-			? []
-			: [{ value: "people" as const, label: "Only people added", disabled: restrictBlocked }]),
+		...(isFile ? [] : [{ value: "people" as const, label: "Only people added", disabled: restrictBlocked }]),
 	];
-	// A file shows its access as text when it has nothing it can change to. A folder keeps its select.
+	// A file has nothing it can change to, so it shows its access as text. A folder keeps its select.
 	// An item in Trash is read-only, and that includes its sharing, so it shows text too.
-	const generalEditable =
-		Boolean(shareState?.canManage) &&
-		!trash &&
-		(!isFile || generalOptions.some((option) => option.value !== generalValue && !option.disabled));
+	const generalEditable = Boolean(shareState?.canManage) && !trash && !isFile;
 
 	// A change that costs something asks first and says what. The box shows in the section whose
 	// control started the change, so it appears next to that control.

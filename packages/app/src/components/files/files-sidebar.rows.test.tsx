@@ -898,28 +898,23 @@ describe("FilesSidebar", () => {
 		treeState.nodes = treeState.nodes.map((node) =>
 			node._id === "bravo"
 				? { ...node, kind: "file" }
-				: node._id === "charlie"
-					? { ...node, kind: "file", restrictedScopeNodeId: node._id }
-					: node._id === "delta"
-						? { ...node, kind: "file", canWrite: false }
-						: node,
+				: node._id === "delta"
+					? { ...node, kind: "file", canWrite: false }
+					: node,
 		);
-		set_links([link("bravo"), link("charlie"), link("delta")]);
+		set_links([link("bravo"), link("delta")]);
 		const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory() });
 		const view = render(<CreateSidebar router={router} selectedNodeId="alpha" />);
 
 		const bravo = await view.findByRole("treeitem", { name: "bravo, public link" });
-		const charlie = view.getByRole("treeitem", { name: "charlie restricted, public link" });
 		view.getByRole("treeitem", { name: "delta, View only, public link" });
 		const alpha = view.getByRole("treeitem", { name: "alpha" });
 		expect(bravo.getAttribute("data-file-public-link")).toBe("on");
 		expect(alpha.hasAttribute("data-file-public-link")).toBe(false);
 		expect(bravo.querySelector(".FilesSidebarTreeItemIcon-public-link")).not.toBeNull();
 		expect(alpha.querySelector(".FilesSidebarTreeItemIcon-public-link")).toBeNull();
-		// A restricted file shows both marks.
-		expect(charlie.querySelector("[data-file-restricted='self'] .FilesSidebarTreeItemIcon-public-link")).not.toBeNull();
 
-		// The link comes first in the row tooltip. The restricted row keeps its Files access note.
+		// The link comes first in the row tooltip.
 		const bravoAction = bravo.querySelector(".FilesSidebarTreeItemPrimaryAction")!;
 		fireEvent.pointerEnter(bravoAction);
 		fireEvent.pointerMove(bravoAction);
@@ -927,16 +922,9 @@ describe("FilesSidebar", () => {
 			/^Anyone with the link can view\. Updated .+ by /,
 		);
 		fireEvent.pointerLeave(bravoAction);
-		await waitFor(() => expect(within(document.body).queryByRole("tooltip")).toBeNull(), { timeout: 4_000 });
-		const charlieAction = charlie.querySelector(".FilesSidebarTreeItemPrimaryAction")!;
-		fireEvent.pointerEnter(charlieAction);
-		fireEvent.pointerMove(charlieAction);
-		expect((await within(document.body).findByRole("tooltip", {}, { timeout: 4_000 })).textContent).toBe(
-			"Anyone with the link can view. In Files, only chosen people and roles have access.",
-		);
 
 		// Turning a link off removes its mark.
-		act(() => set_links([link("charlie")]));
+		act(() => set_links([link("delta")]));
 		await view.findByRole("treeitem", { name: "bravo" });
 		expect(view.getByRole("treeitem", { name: "bravo" }).hasAttribute("data-file-public-link")).toBe(false);
 	});

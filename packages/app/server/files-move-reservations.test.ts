@@ -9,12 +9,7 @@ import { r2_create_asset_key } from "../convex/r2_assets.ts";
 import type { Doc, Id } from "../convex/_generated/dataModel.js";
 import type { MutationCtx } from "../convex/_generated/server.js";
 import { files_private_storage_db_reserve } from "../convex/files_private_storage.ts";
-import {
-	test_mocks,
-	test_mocks_fill_db_with,
-	test_run_with_flush,
-	test_restrict_old_file,
-} from "../convex/setup.test.ts";
+import { test_mocks, test_mocks_fill_db_with, test_run_with_flush } from "../convex/setup.test.ts";
 import { files_sort_text_key } from "../shared/files-sort.ts";
 import { test_create_saved_placement_fixture as fixture } from "./files-saved-placement.test-fixtures.ts";
 import {
@@ -667,16 +662,19 @@ describe("Move write reservations", () => {
 	});
 
 	test("public unrestrict inherits each saved placement's current parent scope", async () => {
-		const f = await fixture();
+		const f = await fixture({ folder: true });
 		expect(
 			await f.asUser.mutation(api.files_sharing.restrict_node, {
 				membershipId: f.db.membershipId,
 				nodeId: f.parentId,
 			}),
 		).toEqual({ _yay: null });
-		expect(await test_restrict_old_file(f.asUser, { membershipId: f.db.membershipId, nodeId: f.nodeId })).toEqual({
-			_yay: null,
-		});
+		expect(
+			await f.asUser.mutation(api.files_sharing.restrict_node, {
+				membershipId: f.db.membershipId,
+				nodeId: f.nodeId,
+			}),
+		).toEqual({ _yay: null });
 		const places = () =>
 			f.t.run((ctx) =>
 				ctx.db
@@ -759,17 +757,20 @@ describe("Move write reservations", () => {
 		expect(node?.parentExtendedScopeNodeId).toBe(null);
 	});
 
-	test("restricting a file that a Move moves stores each view's parent scope", async () => {
-		const f = await fixture();
+	test("restricting a folder that a Move moves stores each view's parent scope", async () => {
+		const f = await fixture({ folder: true });
 		expect(
 			await f.asUser.mutation(api.files_sharing.restrict_node, {
 				membershipId: f.db.membershipId,
 				nodeId: f.parentId,
 			}),
 		).toEqual({ _yay: null });
-		expect(await test_restrict_old_file(f.asUser, { membershipId: f.db.membershipId, nodeId: f.nodeId })).toEqual({
-			_yay: null,
-		});
+		expect(
+			await f.asUser.mutation(api.files_sharing.restrict_node, {
+				membershipId: f.db.membershipId,
+				nodeId: f.nodeId,
+			}),
+		).toEqual({ _yay: null });
 		const places = await f.t.run((ctx) =>
 			ctx.db
 				.query("files_saved_places")
@@ -785,7 +786,7 @@ describe("Move write reservations", () => {
 	});
 
 	test("restricting a node that a Move holds queues its metadata docs for the Move end", async () => {
-		const f = await fixture();
+		const f = await fixture({ folder: true });
 		await f.t.run(async (ctx) => {
 			await ctx.db.insert("files_move_source_reservations", {
 				cohortId: f.cohortId,
@@ -814,9 +815,12 @@ describe("Move write reservations", () => {
 				});
 			}
 		});
-		expect(await test_restrict_old_file(f.asUser, { membershipId: f.db.membershipId, nodeId: f.nodeId })).toEqual({
-			_yay: null,
-		});
+		expect(
+			await f.asUser.mutation(api.files_sharing.restrict_node, {
+				membershipId: f.db.membershipId,
+				nodeId: f.nodeId,
+			}),
+		).toEqual({ _yay: null });
 		const docs = await f.t.run((ctx) =>
 			ctx.db
 				.query("files_metadata_docs")

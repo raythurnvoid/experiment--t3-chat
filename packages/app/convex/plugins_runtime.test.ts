@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, expectTypeOf, test, vi } from 
 
 import { api, components, internal } from "./_generated/api.js";
 import type { Doc, Id } from "./_generated/dataModel.js";
-import { test_convex, test_mocks_fill_db_with, test_restrict_old_file } from "./setup.test.ts";
+import { test_convex, test_mocks_fill_db_with } from "./setup.test.ts";
 import { activities_db_finish, activities_db_start } from "./activities_db.ts";
 import { plugins_schedules_db_cancel, plugins_scheduled_runs_workpool } from "./plugins_schedules_db.ts";
 import {
@@ -1682,9 +1682,15 @@ describe("list_run_history", () => {
 			key: key ?? "test-upload-key",
 			url: "https://files.test/upload",
 		}));
-		const upload = await f.asOwner.mutation(api.files_nodes.create_upload_node, {
+		const folder = await f.asOwner.mutation(api.files_nodes.create_folder_node, {
 			membershipId: f.owner.membershipId,
 			parentId: "root",
+			path: "/private",
+		});
+		if (folder._nay) throw new Error(folder._nay.message);
+		const upload = await f.asOwner.mutation(api.files_nodes.create_upload_node, {
+			membershipId: f.owner.membershipId,
+			parentId: folder._yay.nodeId,
 			filename: "private.png",
 			contentType: "image/png",
 			size: 1_024,
@@ -1705,12 +1711,12 @@ describe("list_run_history", () => {
 		).toMatchObject({
 			_id: enqueued._yay.runId,
 			event: "files.run.requested",
-			file: { name: "private.png", path: "/private.png", size: 1_024 },
+			file: { name: "private.png", path: "/private/private.png", size: 1_024 },
 		});
 		expect(
-			await test_restrict_old_file(f.asOwner, {
+			await f.asOwner.mutation(api.files_sharing.restrict_node, {
 				membershipId: f.owner.membershipId,
-				nodeId: upload._yay.nodeId,
+				nodeId: folder._yay.nodeId,
 			}),
 		).toEqual({ _yay: null });
 		expect(
@@ -1720,7 +1726,7 @@ describe("list_run_history", () => {
 		expect(
 			(await f.asOwner.query(api.plugins.list_run_history, { ...args, membershipId: f.owner.membershipId })).page[0]
 				?.file,
-		).toMatchObject({ name: "private.png", path: "/private.png", size: 1_024 });
+		).toMatchObject({ name: "private.png", path: "/private/private.png", size: 1_024 });
 	});
 });
 

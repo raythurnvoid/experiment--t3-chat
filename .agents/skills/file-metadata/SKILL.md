@@ -680,9 +680,8 @@ The doors sit in the search box region of `convex/files_metadata.ts`, except `se
   `range` only at a workspace root. Mounts share a stored tree across versions. Use `eq` or
   `exists` there, including at the mount root. Before the first page, Bash checks the encoded
   index bounds for the requested folder or mount and each readable restricted child found on
-  page one, even when the search starts at the workspace root. A restricted file has its own
-  upper bound. If either end reaches 2,500 bytes, Bash names the visible path that exceeds the limit and
-  refuses the search. Use a shorter value or search higher in the same tree. In a mount,
+  page one, even when the search starts at the workspace root. If either end reaches 2,500 bytes,
+  Bash names the visible path that exceeds the limit and refuses the search. Use a shorter value or search higher in the same tree. In a mount,
   `meta get <path>` reads one item's metadata. For workspace files,
   search from the workspace root and filter paths with `grep`.
   The search box and public search also check folders found while building page one. The public

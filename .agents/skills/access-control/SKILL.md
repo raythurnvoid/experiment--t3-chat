@@ -1281,13 +1281,10 @@ The model:
 - **Only folders start a restriction.** `restrict_node` and `set_node_workspace_view(true)` refuse a
   file before any write: "Only folders can have their own access limits. Move the file to a private
   folder." and "You can no longer turn on workspace view for one file. Share it with people or roles
-  instead." A file with its own restriction drops out of filtered folder lists, so no new ones are
-  made. `get_node_share_state` answers `canRestrict: false` for every file.
-
-  Old private files from before keep their list and still work. They can turn workspace view off
-  and drop the restriction, and a repeat restrict answers yes, but they cannot get either back.
-  Added people on a plain file are still allowed. Decided 2026-12-13 (sharing release 1). Release 3
-  retires them in place: see "Retire old restricted files" below.
+  instead." A file with its own restriction would drop out of filtered folder lists, so none are
+  made. `get_node_share_state` answers `canRestrict: false` for every file. Added people on a
+  plain file are still allowed. Decided 2026-12-13 (sharing release 1). Release 3 retired the old
+  ones (see "Old restricted files" below), so no file has its own restriction.
 - A node is restricted exactly when `restrictedScopeNodeId === _id`. Everything under it points at
   the same id. `restrict_node` and `unrestrict_node` refuse an item in Trash, like every sharing change (see
   [Trash and Restore](../files-read-only/SKILL.md#trash-and-restore)). They set the node's own scope
@@ -1333,149 +1330,10 @@ The model:
 - Three levels — `read`, `write`, `manage` — each a superset of the last, saved as one grant doc per
   permission. `access_control_FILE_SHARE_LEVELS` is the source of truth.
 
-### Retire old restricted files (sharing release 3, temporary)
+### Old restricted files
 
-Old data can still hold files that are their own restricted root. Each one moves into a new
-owner-only restricted folder next to it, and then its own restriction ends. It stays the same file.
-Remove this section, `convex/files_restricted_retire.ts` and its test file once every deployment has
-none.
-
-The rule: the new folder is **owner-only**. The file keeps its people as **added people on the file
-itself** (Add people), with the same levels. They are not put on the folder: a folder grant also
-covers every later file in it, and lets an editor create files there and a manager control its Trash.
-An ordinary file cannot take workspace View or Can manage for another person, so those are losses the
-owner must accept (see below). Decided 2026-12-13.
-
-Why in place, not a copy: the file keeps its id, so its comments, version history, metadata, plugin
-choices, and embeds and links in other documents keep working. A copy got a new id and broke all of
-them. On 2026-12-13 a local run of the copy design broke the image and video embedded in another
-document, and a copy-then-delete also needed a purge that a file with a long history cannot finish.
-
-Every change runs as the organization owner, through the same code as the app's own doors, with the
-same rules as for any owner. Only the Move (step 3) uses the owner's login (`convex run --identity`
-with the owner's `external_id` and email, see the `convex-admin-ops` skill). Steps 2 and 4 and the
-checks are temporary tools in `convex/files_restricted_retire.ts`: call them with the admin key
-(`convex run`), and pass the owner's membership id to steps 2 and 4.
-
-- `check_restricted_files({ cursor })` (the gate) pages every `files_nodes` row, every
-  `files_saved_places` row, then every workspace. It lists each file whose flag is true or whose
-  pointer is itself (live, in Trash, tagged with a Move, or staged in a Move view), and each busy
-  workspace (a Move or index run, a subtree job, an active archive, restore or purge run, or a
-  workspace being deleted). It is a full table read, allowed only because no user waits on it. Call it
-  again with the returned cursor until the cursor is null. Run one walk at a time, at a quiet time. On
-  the local self-hosted backend (then 3 GiB) one walk of 152 pages raised its memory from 1.5 to
-  2.4 GiB, and it settled near 2.7 GiB after more walks (2026-12-13).
-- `check_restricted_file_retire({ fileId, originalParentId, stage, newFolderId?, approval? })` writes
-  nothing and costs no credit. `originalParentId` is the file's folder before step 2 (`"root"` at the
-  top). `stage` says where the runbook is:
-  - `before_move`: the file's blockers (differences), its losses, and its `approval` state: the file
-    id, people, public links, the public page flag, and whether the file has an open plugin choice.
-    With `newFolderId` it also checks the empty owner-only folder in the original folder. It also
-    checks that the folder name and the moved path fit the Files limits.
-  - `after_move`: the file is in the new folder and still restricted, the folder is still in the
-    original folder and holds only the file, and nothing is busy. Before the Move this stage fails.
-  - `after_retire`: the file takes its access from the folder and keeps its people as added people.
-    With `approval` it also compares the people with the approval.
-- `retire_restricted_file_prepare({ membershipId, fileId, originalParentId, folderName, approval })` is
-  step 2. Pass the owner's `membershipId`. In one transaction it runs the `before_move` check with the
-  approval, refuses a taken or wrong folder name or a real name (with its `-2`, `-3`) that makes the
-  folder path or the moved file path too long, makes the folder with the same create code as the app,
-  and restricts it with the same code as `files_sharing.restrict_node`. So nobody can save into the
-  folder while it is still open. On any difference it refuses and makes nothing. Never make the folder
-  with two separate calls. Each step 2 and 4 counts against the owner's `files_sharing_write` rate
-  limit, so on a long run wait and try again when it refuses for the rate limit.
-- `retire_restricted_file_finish({ membershipId, fileId, folderId, originalParentId, approval })` is
-  step 4. Pass the owner's `membershipId`. In one transaction it runs the `after_move` check with the
-  approval, and only when nothing differs does it call the same code as `files_sharing.unrestrict_node`.
-  On any difference it refuses and changes nothing. Never run a bare `unrestrict_node` for this.
-
-Both steps act as the member of the passed `membershipId`, with the same permission checks as the app.
-They refuse with "Unauthorized" and change nothing unless that membership is active, is in the file's
-organization and workspace, and belongs to the organization owner. Call them with the admin key and without `--identity`: `convex run --identity` cannot call an
-internal function, and answers "Could not find function" (seen 2026-12-13).
-
-Blockers stop the file until someone fixes them:
-
-- **In Trash:** `unrestrict_node` refuses items in Trash. There is no special path. The owner restores
-  the file and retires it like any other, or deletes it for good in the app (Trash, Delete permanently) as
-  their own decision. Every draft of the file goes with it.
-- **Stale flag or pointer:** only one of the two signs is set, so it is not clear who can open the file
-  today. A developer repairs the row on its own first (`check_restricted_scopes` lists the
-  mismatch).
-- **A public grant:** ask a developer.
-- **A busy workspace or a Move tag:** wait and run the check again.
-- **Read-only on the file or its folder:** the Move refuses it. Only the owner may unlock it; nobody
-  unlocks it for them.
-- **A folder name or path over the limits:** the folder name must be `<base>-private` in the file's own
-  folder, so it cannot be made shorter. The owner renames the file or moves it higher, and the run
-  starts again from step 1.
-
-Drafts: drafts aimed at the file keep working after the retire, because the id stays. Before step 2,
-ask the authors of drafts that would put something in the new folder's place, or that move or replace
-the file, to save or discard them, and wait. Step 2 makes and restricts the folder in one transaction,
-so no draft can aim at the folder while it is open. The checks with `newFolderId` refuse while the
-folder holds a draft (a new item in it, or a Move into it), through the existing pending indexes. Never
-delete a folder only because the check says it is empty: ask the draft's author first.
-
-Losses the owner may accept, one by one, before the Move. The Move (step 3) is the first step that
-cannot be undone for a public link, so the owner approves before it.
-
-- `public_link`: the file's public link stops working **at the Move**: a Move ends a link even when the
-  new folder has the same people. This is the rule for every Move in the app. It also ends a link that
-  a manager makes after the last check, until the Move reaches the file: no check can see that link
-  before the Move ends it (see step 2). A Move back does not bring a link back. The owner can make a
-  new one later. A new public link on a rich text document also makes its eligible embedded images
-  and videos public: check what the page would show first.
-- `public_embed`: the file is shown on a public page (`isPublic`). The Move keeps it; the finish ends
-  it, so a page may lose the embed. The owner turns public on again and checks the page.
-- `workspace_view`: only the listed people keep access. The rest of the workspace loses it.
-- `plugin_choice`: the file has open plugin choices and workspace View. A choice ends when its person
-  could read the file only through workspace View, and it does not come back when they get access
-  later. If the owner agrees, give those people a direct or role share before step 1, so the approval
-  includes them. The check does not list each choice: nothing limits how many one file has. So the
-  check compares only whether the file has any open choice. With workspace View, the `after_retire`
-  check does not compare it, because the plugin jobs end those choices later. Without workspace View
-  every choice stays, and the check compares it.
-- `manager`: a person with Can manage keeps Can edit. A revoked service account is not a loss: it has
-  no access today (`:revoked` in the people list). When it had Can manage, the finish deletes all its
-  rows. Without Can manage its rows stay, like in the app.
-- `move_out`: after the finish only the owner can Move the file out of its new folder. People with Can
-  edit can still rename it and change it.
-
-Write the owner's decision for each loss and the `approval` object in the run's handoff file (who,
-when, which losses) before step 2. The approval names one file. A role in the people list is approved
-as a role: whoever holds the role later keeps the role's level.
-
-Steps for one file. Stop at any difference or failed step; never go on to the next step.
-
-1. Run the gate. For each file, run the check with `stage: "before_move"` and its current folder as
-   `originalParentId`. Fix blockers. Ask the owner about the losses and record the answer and the
-   `approval`.
-2. As the owner: `retire_restricted_file_prepare` with `folderName: "<base>-private"`. When the name
-   is taken, it refuses: use `-2`, `-3`, ... Check with `newFolderId` and the approval (`before_move`).
-   From this step until the Move succeeds, ask every person with Can manage on the file not to make
-   public links: the Move would end them.
-3. As the owner: Move the file into the folder (`files_transfer.accept_input` with `kind: "move"`, then
-   `seal`). Wait until the run succeeded and the workspace is not busy. The file is still its own
-   restricted root, so its people keep it and nobody else gains it. Check with `stage: "after_move"`
-   and the approval: no differences, `retired` false.
-4. As the owner: `retire_restricted_file_finish`. Then check with `stage: "after_retire"` and the
-   approval, after the background job has finished: no differences, `retired` true.
-5. After the last file, run the gate twice in full: nothing left and no busy workspace. Only then may
-   phase B (removing the old code paths) start. While any file stays, phase B waits.
-
-Recovery:
-
-- Before step 3 the only change is the new empty owner-only folder. Delete it if needed.
-- After step 3 only the public link has ended, which the owner approved. The finish refuses while the
-  file is not in the folder, so a refused or stopped Move is safe: Move the file back if needed.
-- If the finish refuses because people, links or choices changed after the Move, ask the owner about
-  the new state. Record a new approval and run the finish again, or Move the file back and start again
-  from step 1.
-- After step 4 the share dialog can fix View and Edit people on the file. It cannot give back Can
-  manage, workspace View or the file's own restriction: an ordinary file cannot take them. If the
-  check after step 4 finds that the file is not in the owner-only folder, the owner Moves it there at
-  once, so the result is the same as a normal retire.
+Release 3 moved every old file with its own restriction into a private folder and ended the
+file's own restriction. The cleanup is done and its code is gone. No file has its own restriction now.
 
 ### Everyone in this workspace can view
 
@@ -1495,7 +1353,7 @@ no id field, and only `content.read`. Decided 2026-10-27.
   A person can select a readable item in **My file permissions** for a personal plugin.
   The extended chain (added people) and the public-link checks never read this grant.
 - **Only folders turn it on.** A file cannot, because that would restrict the file (see "Only
-  folders start a restriction" above). An old private file can still turn it off.
+  folders start a restriction" above).
 - **Only where the workspace has access above.** `set_node_workspace_view` turns it on only when
   the item's parent area is open, or is a restricted folder that has this grant too. Inside any
   other restricted folder it refuses: it would open the item past that folder's list, and members
@@ -1630,9 +1488,7 @@ inside it. Everybody who had access before keeps it: added people only add acces
 - Files. A file that follows its folder shows General access as plain text, with the note "To limit
   who can open this file, move it to a private folder. Check who already has access first." Inside a
   restricted folder the first sentence is "To limit who can open this file further, move it to another
-  private folder." An old
-  private file keeps the select, without "can view" unless it is on. Turning "can view" off asks
-  first ("Turn off workspace view?"), and removing the restriction says it cannot be put back.
+  private folder."
 - History: one-time migrations moved every old file grant onto a scope root. A
   grant on an open item made it an extended root; a grant on a plain item inside a restricted folder
   gave nothing (a dormant grant) and was deleted; a `manage` grant on an extended root was lowered to
@@ -2008,7 +1864,7 @@ not change. New nodes start not public, copies included. Writers: `files_nodes_d
 `files_nodes_db_restore_node`. So:
 
 - Restricting or unrestricting a folder clears the flag of every file inside when its job writes
-  that file. Unrestricting an old private file clears its own flag (a file can no longer be restricted).
+  that file.
 - A Move keeps the flag only when the area stays the same.
 - Restore uses the same rule. Restore to the same place, or into the same area, keeps the flag.
 - Ending a link changes no public flag. The flag belongs to the file, not to a link, so other linked

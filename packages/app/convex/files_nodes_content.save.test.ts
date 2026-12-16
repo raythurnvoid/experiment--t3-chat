@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { R2 } from "@convex-dev/r2";
 import { replace_file_content } from "./files_nodes_content.ts";
 import { api, internal } from "./_generated/api.js";
-import type { Doc } from "./_generated/dataModel.js";
+import type { Doc, Id } from "./_generated/dataModel.js";
 import { fixture } from "./files_pending_overlay.setup.test.ts";
 import { mock_nodes_content_storage, objects } from "./files_nodes_content.setup.test.ts";
 import { test_retire_storage_head } from "./files_storage_budget.setup.test.ts";
@@ -13,7 +13,6 @@ import {
 	test_move_nodes,
 	test_max_chunks_markdown,
 	test_spy_handler,
-	test_restrict_old_file,
 } from "./setup.test.ts";
 import { search_saved_metadata_all, seed_billing_snapshot_for_user } from "./files_nodes.setup.test.ts";
 import { upsert_file_pending_update_public_for_test } from "./files_pending_updates.setup.test.ts";
@@ -1366,7 +1365,9 @@ test("custom metadata is frozen during a build and catches up after clear and re
 });
 
 test.each([false, true])("a restriction survives index publication and cleanup: after flip %s", async (afterFlip) => {
-	const f = await create_file();
+	// Only a folder can be restricted, so the file sits in `/locked` and the test restricts that folder.
+	const f = await create_file("/locked/save.md");
+	const folderId = (await f.t.run((ctx) => ctx.db.get("files_nodes", f.nodeId)))!.parentId as Id<"files_nodes">;
 	expect(
 		await f.asU.action(api.files_nodes_content.replace_file_content, {
 			membershipId: f.db.membershipId,
@@ -1383,9 +1384,9 @@ test.each([false, true])("a restriction survives index publication and cleanup: 
 			generation: publishing.generation,
 		});
 	expect(
-		await test_restrict_old_file(f.asU, {
+		await f.asU.mutation(api.files_sharing.restrict_node, {
 			membershipId: f.db.membershipId,
-			nodeId: f.nodeId,
+			nodeId: folderId,
 		}),
 	).toHaveProperty("_yay");
 	expect(
@@ -1395,7 +1396,7 @@ test.each([false, true])("a restriction survives index publication and cleanup: 
 				nodeId: f.nodeId,
 			})
 		)._nay,
-		"the member loses access as soon as the file is restricted",
+		"the member loses access as soon as the folder is restricted",
 	).toBeDefined();
 	await test_finish_file_index(f.t, f.nodeId);
 	await test_finish_saved_scope_jobs(f.t);
@@ -1414,7 +1415,7 @@ test.each([false, true])("a restriction survives index publication and cleanup: 
 	);
 	expect(docs.length).toBeGreaterThan(0);
 	expect(
-		docs.every((doc) => doc.sourceKind === "committed" && doc.restrictedScopeNodeId === f.nodeId),
+		docs.every((doc) => doc.sourceKind === "committed" && doc.restrictedScopeNodeId === folderId),
 		"index cleanup never restores the old open scope",
 	).toBe(true);
 	expect(

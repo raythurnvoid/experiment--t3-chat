@@ -846,8 +846,8 @@
 		}
 	}
 
-	/* The public link badge sits over the icon's corner, so a restricted file can show both marks. Its
-	   filled circle keeps it readable over the file outline in every row state. */
+	/* The public link badge sits over the file icon's corner. Its filled circle keeps it readable over
+	   the file outline in every row state. */
 	.FilesSidebarTreeItemIcon:has(> .FilesSidebarTreeItemIcon-public-link) {
 		position: relative;
 	}

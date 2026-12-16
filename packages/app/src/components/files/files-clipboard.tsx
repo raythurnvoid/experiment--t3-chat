@@ -810,9 +810,9 @@ type FilesMoveConfirmModal_Props = {
 };
 
 /**
- * Asked before every manual Move. A Move keeps direct invitations and a file's own restriction, but the
- * new folder can give or take access, and public links end. The text is the same for everybody, so it
- * reads no access list and tells nothing about who has access.
+ * Asked before every manual Move. A Move keeps direct invitations, but the new folder can give or take
+ * access, and public links end. The text is the same for everybody, so it reads no access list and
+ * tells nothing about who has access.
  */
 const FilesMoveConfirmModal = memo(function FilesMoveConfirmModal(props: FilesMoveConfirmModal_Props) {
 	const { open, onCancel, onConfirm } = props;
@@ -841,8 +841,7 @@ const FilesMoveConfirmModal = memo(function FilesMoveConfirmModal(props: FilesMo
 				</MyModalHeader>
 				<MyModalScrollableArea>
 					<p className={"FilesMoveConfirmModal-text" satisfies FilesMoveConfirmModal_ClassNames}>
-						Direct invitations and a file’s own restrictions stay. Everyone in the workspace may still be able to view
-						the file. Other people may gain or lose access.
+						Direct invitations stay. Other people may gain or lose access.
 					</p>
 					<p className={"FilesMoveConfirmModal-text" satisfies FilesMoveConfirmModal_ClassNames}>
 						Moving a file to another folder ends its public link. Moving a folder ends public links inside it. Check

@@ -608,60 +608,6 @@ describe("FilesShareModal", () => {
 		}
 	});
 
-	test("an old private file asks before it turns workspace view off or drops its restriction, and cannot turn view on", async () => {
-		const oldPrivateFile = {
-			...FILE_SHARE,
-			canRestrict: false,
-			scope: { nodeId: "node_1", name: "notes.md", path: "/notes.md", isSelf: true },
-			access: "restricted_root",
-		};
-		mockShareState({ ...oldPrivateFile, workspaceView: true });
-		renderModal();
-		await chooseGeneral("Only people added");
-
-		const confirmBox = () =>
-			generalSection().querySelector('[data-share-confirm="workspace_view"]') as HTMLElement | null;
-		expect(within(confirmBox()!).getByRole("heading").textContent).toBe("Turn off workspace view?");
-		// Cancel keeps View on: the file could not turn it back on later.
-		fireEvent.click(within(confirmBox()!).getByRole("button", { name: "Cancel" }));
-		expect(confirmBox()).toBeNull();
-		expect(mutationMock).not.toHaveBeenCalled();
-
-		await chooseGeneral("Only people added");
-		fireEvent.click(within(confirmBox()!).getByRole("button", { name: "Turn off" }));
-		await waitFor(() =>
-			expect(mutationMock).toHaveBeenCalledWith("set_workspace_view", {
-				membershipId: "membership_1",
-				nodeId: "node_1",
-				enabled: false,
-			}),
-		);
-		cleanup();
-		mutationMock.mockClear();
-
-		mockShareState(oldPrivateFile);
-		renderModal();
-		await waitForDialogFocus();
-		fireEvent.click(screen.getByRole("combobox", { name: "Who can open this" }));
-		expect(await screen.findByRole("option", { name: "Everyone in this workspace" })).toBeTruthy();
-		expect(screen.queryByRole("option", { name: "Everyone in this workspace can view" })).toBeNull();
-		fireEvent.click(screen.getByRole("option", { name: "Everyone in this workspace" }));
-
-		const unrestrictBox = generalSection().querySelector('[data-share-confirm="unrestrict"]') as HTMLElement;
-		expect(within(unrestrictBox).getByRole("alert").textContent).toContain(
-			"If you remove this file’s restriction, you cannot put it back here.",
-		);
-		expect(mutationMock).not.toHaveBeenCalled();
-
-		// A refusal from the server shows in the toast, and the select keeps the choice the file still has.
-		mutationMock.mockResolvedValue({ _nay: { message: "This item is in Trash. Restore it before changing access." } });
-		fireEvent.click(within(unrestrictBox).getByRole("button", { name: "Change" }));
-		await waitFor(() =>
-			expect(toastErrorMock).toHaveBeenCalledWith("This item is in Trash. Restore it before changing access."),
-		);
-		expect(screen.getByRole("combobox", { name: "Who can open this" }).textContent).toContain("Only people added");
-	});
-
 	test("Only people added on a view-only item turns the workspace grant off", async () => {
 		mockShareState({ ...SHARE, workspaceView: true });
 		renderModal();

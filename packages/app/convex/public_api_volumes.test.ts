@@ -11,7 +11,6 @@ import {
 	test_finish_file_index,
 	test_mocks_fill_db_with,
 	test_run_with_flush,
-	test_restrict_old_file,
 } from "./setup.test.ts";
 import { crypto_sha256_hex } from "../server/crypto-utils.ts";
 import { files_saved_content_collect, files_saved_content_db_text_chunks } from "../server/files-saved-content.ts";
@@ -426,7 +425,7 @@ async function readable_file(f: Awaited<ReturnType<typeof fixture>>, path = "/no
 // Select the workspace too when a test must list above a selected file.
 async function open_root(f: Awaited<ReturnType<typeof fixture>>) {
 	await reset_manage_limit(f);
-	await grant_plugin_file_access({
+	const consent = await grant_plugin_file_access({
 		t: f.t,
 		userId: f.owner.userId,
 		membershipId: f.owner.membershipId,
@@ -435,6 +434,7 @@ async function open_root(f: Awaited<ReturnType<typeof fixture>>) {
 		level: "read",
 	});
 	await reset_manage_limit(f);
+	return consent._id;
 }
 
 function api_request(args: { f: Awaited<ReturnType<typeof fixture>>; path: string; body: unknown }) {
@@ -1201,12 +1201,6 @@ describe("scheduled Files response authority", () => {
 			).toEqual({ _yay: null });
 		}
 		expect(
-			await test_restrict_old_file(f.asOwner, {
-				membershipId: f.owner.membershipId,
-				nodeId: file.nodeId,
-			}),
-		).toEqual({ _yay: null });
-		expect(
 			await f.asOwner.mutation(api.files_sharing.set_node_share_grant, {
 				membershipId: f.owner.membershipId,
 				nodeId: file.nodeId,
@@ -1322,26 +1316,21 @@ describe("scheduled Files response authority", () => {
 	test.each(["read", "list"] as const)("%s rechecks personal file consent after I/O", async (kind) => {
 		const f = await fixture({ scheduled: true });
 		const file = await readable_file(f);
-		if (kind === "list") {
-			// Root consent allows the list, but this restricted file still needs its own consent.
-			expect(
-				await test_restrict_old_file(f.asOwner, {
-					membershipId: f.owner.membershipId,
-					nodeId: file.nodeId,
-				}),
-			).toEqual({ _yay: null });
-			await open_root(f);
-		}
+		// Root consent allows the list. A file follows its folder, so the list loses the file only when
+		// the root consent goes too.
+		const rootConsentId = kind === "list" ? await open_root(f) : null;
 		let sawIo = false;
 		const afterIo = async () => {
 			sawIo = true;
-			// Remove the grant through the real door.
-			const removed = await f.asOwner.mutation(api.plugins_access.revoke_file_access_as_me, {
-				membershipId: f.owner.membershipId,
-				installationId: f.installationId,
-				consentId: file.consentId,
-			});
-			if (removed._nay) throw new Error(removed._nay.message);
+			// Remove the grants through the real door.
+			for (const consentId of [file.consentId, ...(rootConsentId ? [rootConsentId] : [])]) {
+				const removed = await f.asOwner.mutation(api.plugins_access.revoke_file_access_as_me, {
+					membershipId: f.owner.membershipId,
+					installationId: f.installationId,
+					consentId,
+				});
+				if (removed._nay) throw new Error(removed._nay.message);
+			}
 		};
 		const response = kind === "read" ? await read_after_io(f, afterIo) : await list_after_io(f, afterIo);
 		// The file is still there, so losing the grant makes it locked, not missing.

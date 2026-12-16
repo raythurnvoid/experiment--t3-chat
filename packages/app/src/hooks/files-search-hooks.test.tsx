@@ -442,27 +442,28 @@ describe("useFilesSortedChildren", () => {
 	});
 
 	test("puts folders first and holds a locked row until the loaded rows reach it", () => {
-		sorted.rows.set(sorted_fixture_key({ kind: "folder", segment: "value", field: "name", direction: "asc" }), [
-			saved_row({ kind: "folder", name: "docs" }),
-		]);
+		// Only a folder can be restricted, so the locked rows come from the folders' restricted stream.
 		sorted.rows.set(
-			sorted_fixture_key({ kind: "file", segment: "value", field: "name", direction: "asc" }),
-			file_names(150).map((name) => saved_row({ kind: "file", name })),
+			sorted_fixture_key({ kind: "folder", segment: "value", field: "name", direction: "asc" }),
+			file_names(150).map((name) => saved_row({ kind: "folder", name })),
 		);
-		const locked = [locked_row({ kind: "file", name: "file-005b.md" }), locked_row({ kind: "file", name: "zz.md" })];
+		const locked = [
+			locked_row({ kind: "folder", name: "file-005b.md" }),
+			locked_row({ kind: "folder", name: "zz.md" }),
+		];
 		sorted.rows.set(
-			sorted_fixture_key({ kind: "file", segment: "value", field: "name", direction: "asc", restricted: true }),
+			sorted_fixture_key({ kind: "folder", segment: "value", field: "name", direction: "asc", restricted: true }),
 			locked,
 		);
+		sorted.rows.set(sorted_fixture_key({ kind: "file", segment: "value", field: "name", direction: "asc" }), [
+			saved_row({ kind: "file", name: "a.md" }),
+		]);
 		const { result } = render_sorted(NAME_ASC);
 
 		const firstPage = file_names(100);
 		firstPage.splice(firstPage.indexOf("file-005.md") + 1, 0, "file-005b.md");
-		expect(result.current.rows?.map((row) => row.name)).toEqual(["docs", ...firstPage]);
-		expect(result.current.rows?.find((row) => row.name === "file-000.md")).toMatchObject({
-			createdAt: 2,
-			contentByteSize: 42,
-		});
+		expect(result.current.rows?.map((row) => row.name)).toEqual(firstPage);
+		expect(result.current.rows?.find((row) => row.name === "file-000.md")).toMatchObject({ createdAt: 2 });
 		// A locked row has no "Updated by".
 		expect(result.current.rows?.find((row) => row.name === "zz.md")).toBeUndefined();
 		expect(result.current.rows?.find((row) => row.name === "file-005b.md")).toMatchObject({ updatedBy: null });
@@ -470,10 +471,10 @@ describe("useFilesSortedChildren", () => {
 
 		act(() => result.current.loadMore());
 		expect(result.current.rows?.map((row) => row.name)).toEqual([
-			"docs",
 			...firstPage,
 			...file_names(150).slice(100),
 			"zz.md",
+			"a.md",
 		]);
 		expect(result.current.isDone).toBe(true);
 	});
@@ -482,12 +483,12 @@ describe("useFilesSortedChildren", () => {
 		const open = file_names(150, "b");
 		const restricted = [...file_names(75, "a"), ...file_names(75, "c")];
 		sorted.rows.set(
-			sorted_fixture_key({ kind: "file", segment: "value", field: "name", direction: "asc" }),
-			open.map((name) => saved_row({ kind: "file", name })),
+			sorted_fixture_key({ kind: "folder", segment: "value", field: "name", direction: "asc" }),
+			open.map((name) => saved_row({ kind: "folder", name })),
 		);
 		sorted.rows.set(
-			sorted_fixture_key({ kind: "file", segment: "value", field: "name", direction: "asc", restricted: true }),
-			restricted.map((name) => saved_row({ kind: "file", name })),
+			sorted_fixture_key({ kind: "folder", segment: "value", field: "name", direction: "asc", restricted: true }),
+			restricted.map((name) => saved_row({ kind: "folder", name })),
 		);
 		const all = [...open, ...restricted].sort();
 		const shown: string[][] = [];
@@ -521,12 +522,12 @@ describe("useFilesSortedChildren", () => {
 		const open = file_names(150, "o");
 		const restricted = file_names(150, "r");
 		sorted.rows.set(
-			sorted_fixture_key({ kind: "file", segment: "value", field: "created", direction: "desc" }),
-			open.map((name, index) => saved_row({ kind: "file", name, part: [time(index)] })),
+			sorted_fixture_key({ kind: "folder", segment: "value", field: "created", direction: "desc" }),
+			open.map((name, index) => saved_row({ kind: "folder", name, part: [time(index)] })),
 		);
 		sorted.rows.set(
-			sorted_fixture_key({ kind: "file", segment: "value", field: "created", direction: "desc", restricted: true }),
-			restricted.map((name, index) => saved_row({ kind: "file", name, part: [time(index)] })),
+			sorted_fixture_key({ kind: "folder", segment: "value", field: "created", direction: "desc", restricted: true }),
+			restricted.map((name, index) => saved_row({ kind: "folder", name, part: [time(index)] })),
 		);
 		// Newest first. On a tie the open stream comes first, because it ranks first.
 		const all = [0, 1, 2].flatMap((block) => [
@@ -564,30 +565,30 @@ describe("useFilesSortedChildren", () => {
 		sorted.rows.set(fixture("folder", "missing"), [saved_row({ kind: "folder", name: "docs", part: null })]);
 		sorted.rows.set(fixture("folder", "missing", true), [locked_row({ kind: "folder", name: "beta", part: null })]);
 		sorted.rows.set(fixture("file", "value"), [saved_row({ kind: "file", name: "a.md", part: ["md", "a.md"] })]);
-		sorted.rows.set(fixture("file", "value", true), [
-			locked_row({ kind: "file", name: "b.txt", part: ["txt", "b.txt"] }),
-		]);
 		sorted.rows.set(fixture("file", "missing"), [saved_row({ kind: "file", name: "c", part: null })]);
-		sorted.rows.set(fixture("file", "missing", true), [locked_row({ kind: "file", name: "a-plain", part: null })]);
 		const { result } = render_sorted(sort);
 
 		// Folders have no extension, so they all sit in the missing segment, by name.
-		expect(result.current.rows?.map((row) => row.name)).toEqual(["beta", "docs", "a.md", "b.txt", "a-plain", "c"]);
+		expect(result.current.rows?.map((row) => row.name)).toEqual(["beta", "docs", "a.md", "c"]);
 		expect(result.current.isDone).toBe(true);
 		expect(
-			paginatedArgsSeen.some((args) => args.kind === "file" && args.segment === "missing" && args.restricted === true),
+			paginatedArgsSeen.some(
+				(args) => args.kind === "folder" && args.segment === "missing" && args.restricted === true,
+			),
 		).toBe(true);
+		// A file always follows its folder, so files read no restricted stream.
+		expect(paginatedArgsSeen.some((args) => args.kind === "file" && args.restricted === true)).toBe(false);
 	});
 
 	test("merges the locked rows in a desc sort", () => {
 		const sort: files_sort_Sort = [{ field: "name", direction: "desc" }];
 		sorted.rows.set(
-			sorted_fixture_key({ kind: "file", segment: "value", field: "name", direction: "desc" }),
-			["d.md", "b.md"].map((name) => saved_row({ kind: "file", name })),
+			sorted_fixture_key({ kind: "folder", segment: "value", field: "name", direction: "desc" }),
+			["d.md", "b.md"].map((name) => saved_row({ kind: "folder", name })),
 		);
 		sorted.rows.set(
-			sorted_fixture_key({ kind: "file", segment: "value", field: "name", direction: "desc", restricted: true }),
-			["e.md", "c.md", "a.md"].map((name) => locked_row({ kind: "file", name })),
+			sorted_fixture_key({ kind: "folder", segment: "value", field: "name", direction: "desc", restricted: true }),
+			["e.md", "c.md", "a.md"].map((name) => locked_row({ kind: "folder", name })),
 		);
 		const { result } = render_sorted(sort);
 
@@ -600,18 +601,18 @@ describe("useFilesSortedChildren", () => {
 		// rows sort first, so no open row may show before them.
 		const open = file_names(150, "b");
 		const restricted = file_names(30, "a");
-		sorted.pages.set(sorted_fixture_key({ kind: "file", segment: "value", field: "name", direction: "asc" }), [
-			open.slice(0, 100).map((name) => saved_row({ kind: "file", name })),
-			open.slice(100).map((name) => saved_row({ kind: "file", name })),
+		sorted.pages.set(sorted_fixture_key({ kind: "folder", segment: "value", field: "name", direction: "asc" }), [
+			open.slice(0, 100).map((name) => saved_row({ kind: "folder", name })),
+			open.slice(100).map((name) => saved_row({ kind: "folder", name })),
 		]);
 		const restrictedKey = sorted_fixture_key({
-			kind: "file",
+			kind: "folder",
 			segment: "value",
 			field: "name",
 			direction: "asc",
 			restricted: true,
 		});
-		sorted.pages.set(restrictedKey, [[], [], restricted.map((name) => saved_row({ kind: "file", name }))]);
+		sorted.pages.set(restrictedKey, [[], [], restricted.map((name) => saved_row({ kind: "folder", name }))]);
 		const { result } = render_sorted(NAME_ASC);
 
 		expect(result.current.rows?.map((row) => row.name)).toEqual([...restricted, ...open.slice(0, 100)]);
@@ -944,21 +945,9 @@ describe("useFilesSortedChildren", () => {
 			sorted_fixture_key({ kind: "file", segment: "value", field: "name", direction: "asc", filter, namePrefix: "re" }),
 			[saved_row({ kind: "file", name: "report.md" })],
 		);
-		sorted.rows.set(
-			sorted_fixture_key({
-				kind: "file",
-				segment: "value",
-				field: "name",
-				direction: "asc",
-				filter,
-				namePrefix: "re",
-				restricted: true,
-			}),
-			[locked_row({ kind: "file", name: "readme.md" })],
-		);
 		const { result } = render_filtered(NAME_ASC, filter, "re");
 
-		expect(result.current.rows?.map((row) => row.name)).toEqual(["readme.md", "report.md"]);
+		expect(result.current.rows?.map((row) => row.name)).toEqual(["report.md"]);
 		expect(result.current.isDone).toBe(true);
 		expect(paginatedArgsSeen.every((args) => args.segment === "value" && args.namePrefix === "re")).toBe(true);
 		expect(new Set(paginatedArgsSeen.map((args) => args.restricted))).toEqual(new Set([false, true]));

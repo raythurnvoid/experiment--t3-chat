@@ -10310,7 +10310,7 @@ const app_convex_schema = defineSchema({
 		 */
 		resourceId: v.string(),
 		/**
-		 * `"workspace"` is "Everyone in this workspace can view" on a restricted file or folder. It has
+		 * `"workspace"` is "Everyone in this workspace can view" on a restricted folder. It has
 		 * no id field and only the `content.read` permission. It lets in each member whose own
 		 * workspace access can read an open item (see `has_restricted_file_permission`).
 		 */

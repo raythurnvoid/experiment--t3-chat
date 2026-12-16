@@ -1,9 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
-import { test_restrict_old_file } from "./setup.test.ts";
 import { files_media_build_file_src, files_media_build_private_src } from "../shared/files-media.ts";
-import { mock_media_storage, save_media, fixture, map_refs } from "./files_transfer_media.setup.test.ts";
+import { mock_media_storage, save_media, fixture, lock_media, map_refs } from "./files_transfer_media.setup.test.ts";
 
 // Lets one test make the media readers of one workspace act like they ran out of reads: they report
 // readable media as missing. Copy preparation uses other readers, so it still runs.
@@ -134,35 +133,25 @@ describe("files_transfer_media_db_map_refs", () => {
 	});
 
 	test("keeps an unselected or locked link unchanged", async () => {
-		const f = await fixture({ selected: false });
+		const f = await fixture({ selected: false, mediaInFolder: true });
 		const kept = {
 			_yay: { referencePairs: [[f.sourceRef, f.sourceRef]], mediaDependencies: [{ src: f.sourceRef, keptLink: true }] },
 		};
 		expect(await map_refs(f)).toEqual(kept);
-		expect(
-			await test_restrict_old_file(f.asOwner, {
-				membershipId: f.owner.membershipId,
-				nodeId: f.media.target.id as Id<"files_nodes">,
-			}),
-		).toEqual({ _yay: null });
+		expect(await lock_media(f)).toEqual({ _yay: null });
 		expect(await map_refs(f)).toEqual(kept);
 	});
 
 	test("keeps a selected link whose media became locked", async () => {
-		const f = await fixture();
-		expect(
-			await test_restrict_old_file(f.asOwner, {
-				membershipId: f.owner.membershipId,
-				nodeId: f.media.target.id as Id<"files_nodes">,
-			}),
-		).toEqual({ _yay: null });
+		const f = await fixture({ mediaInFolder: true });
+		expect(await lock_media(f)).toEqual({ _yay: null });
 		expect(await map_refs(f)).toEqual({
 			_yay: { referencePairs: [[f.sourceRef, f.sourceRef]], mediaDependencies: [{ src: f.sourceRef, keptLink: true }] },
 		});
 	});
 
 	test("transfer history does not retain a linked media path after access is revoked", async () => {
-		const f = await fixture({ selected: false });
+		const f = await fixture({ selected: false, mediaInFolder: true });
 		await f.t.action(internal.files_nodes_content.copy_transfer_file, {
 			itemId: f.document._id,
 			attempt: f.document.attempt,
@@ -173,12 +162,7 @@ describe("files_transfer_media_db_map_refs", () => {
 			result: { kind: "success", returnValue: null },
 		});
 		await f.t.mutation(internal.files_transfer.advance, { runId: f.document.runId });
-		expect(
-			await test_restrict_old_file(f.asOwner, {
-				membershipId: f.owner.membershipId,
-				nodeId: f.media.target.id as Id<"files_nodes">,
-			}),
-		).toEqual({ _yay: null });
+		expect(await lock_media(f)).toEqual({ _yay: null });
 		const args = { membershipId: f.current.membershipId, runId: f.document.runId };
 		const view = await f.asUser.query(api.files_transfer_status.get, args);
 		const items = await f.asUser.query(api.files_transfer_status.list_items, {

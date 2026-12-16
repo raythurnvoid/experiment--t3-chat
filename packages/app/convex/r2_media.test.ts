@@ -2,12 +2,8 @@ import { R2 } from "@convex-dev/r2";
 import { Workpool } from "@convex-dev/workpool";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api.js";
-import {
-	test_save_file_pending_update,
-	test_convex,
-	test_mocks_fill_db_with,
-	test_restrict_old_file,
-} from "./setup.test.ts";
+import type { Id } from "./_generated/dataModel.js";
+import { test_save_file_pending_update, test_convex, test_mocks_fill_db_with } from "./setup.test.ts";
 
 beforeEach(() => {
 	vi.spyOn(Workpool.prototype, "enqueueAction").mockResolvedValue("work_media_test" as never);
@@ -20,7 +16,7 @@ afterEach(() => {
 	vi.useRealTimers();
 });
 
-async function fixture() {
+async function fixture(path = "/photo.png") {
 	const t = test_convex();
 	const owner = await t.run((ctx) =>
 		test_mocks_fill_db_with.membership(ctx, { organizationName: "media-team", workspaceName: "home" }),
@@ -50,7 +46,7 @@ async function fixture() {
 		...scope,
 		requestId: "media-draft",
 		attemptId: "media-attempt",
-		path: "/photo.png",
+		path,
 		size: 4,
 		contentType: "image/png",
 		digest: "a".repeat(64),
@@ -158,8 +154,9 @@ describe("get_media_by_reference", () => {
 	});
 
 	test("a published private reference follows the saved file's current access rules", async () => {
-		const f = await fixture();
+		const f = await fixture("/locked/photo.png");
 		const target = await save_media(f);
+		const node = await f.t.run((ctx) => ctx.db.get("files_nodes", target.id));
 		expect(
 			await f.asUser.query(api.r2.get_media_by_reference, {
 				membershipId: f.scope.membershipId,
@@ -167,9 +164,9 @@ describe("get_media_by_reference", () => {
 			}),
 		).not.toBeNull();
 		expect(
-			await test_restrict_old_file(f.asOwner, {
+			await f.asOwner.mutation(api.files_sharing.restrict_node, {
 				membershipId: f.owner.membershipId,
-				nodeId: target.id,
+				nodeId: node!.parentId as Id<"files_nodes">,
 			}),
 		).toEqual({ _yay: null });
 		for (const src of [f.src, `bonobo-file://${target.id}`]) {

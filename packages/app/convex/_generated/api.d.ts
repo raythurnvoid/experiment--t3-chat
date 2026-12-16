@@ -99,7 +99,6 @@ import type * as files_pending_updates from "../files_pending_updates.js";
 import type * as files_pending_updates_db from "../files_pending_updates_db.js";
 import type * as files_private_storage from "../files_private_storage.js";
 import type * as files_purge_db from "../files_purge_db.js";
-import type * as files_restricted_retire from "../files_restricted_retire.js";
 import type * as files_scopes from "../files_scopes.js";
 import type * as files_search from "../files_search.js";
 import type * as files_share_links from "../files_share_links.js";
@@ -320,7 +319,6 @@ declare const fullApi: ApiFromModules<{
   files_pending_updates_db: typeof files_pending_updates_db;
   files_private_storage: typeof files_private_storage;
   files_purge_db: typeof files_purge_db;
-  files_restricted_retire: typeof files_restricted_retire;
   files_scopes: typeof files_scopes;
   files_search: typeof files_search;
   files_share_links: typeof files_share_links;

@@ -25,7 +25,6 @@ import {
 	test_mocks_fill_db_with,
 	test_run_with_flush,
 	test_finish_archive_jobs,
-	test_restrict_old_file,
 } from "./setup.test.ts";
 import {
 	files_node_has_editable_yjs_state,
@@ -1580,10 +1579,13 @@ describe("get_visible_target_by_path", () => {
 	});
 
 	test("a restricted path is null for a member, and the member's own draft at that path opens for them", async () => {
-		const { t, db, asOwner, folder, file, by_path } = await seed_paths();
+		const { t, db, asOwner, folder, by_path } = await seed_paths();
 		const a = await folder("/a");
-		const secretId = await file(a, "/a", "secret.md");
-		expect(await test_restrict_old_file(asOwner, { membershipId: db.membershipId, nodeId: secretId })).toEqual({
+		// Only a folder can be restricted, so the locked item is a folder.
+		const secretId = await folder("/a/secret");
+		expect(
+			await asOwner.mutation(api.files_sharing.restrict_node, { membershipId: db.membershipId, nodeId: secretId }),
+		).toEqual({
 			_yay: null,
 		});
 		const member = await t.run(async (ctx) => {
@@ -1609,8 +1611,8 @@ describe("get_visible_target_by_path", () => {
 		});
 		const asMember = t.withIdentity({ issuer: "https://clerk.test", external_id: member.userId });
 
-		expect(await by_path("/a/secret.md")).toEqual({ target: { kind: "saved", id: secretId }, kind: "file" });
-		expect(await by_path("/a/secret.md", asMember, member.membershipId)).toBeNull();
+		expect(await by_path("/a/secret")).toEqual({ target: { kind: "saved", id: secretId }, kind: "folder" });
+		expect(await by_path("/a/secret", asMember, member.membershipId)).toBeNull();
 
 		const draft = await t.run((ctx) =>
 			files_pending_nodes_db_create(ctx, {
@@ -1618,17 +1620,17 @@ describe("get_visible_target_by_path", () => {
 				workspaceId: db.workspaceId,
 				userId: member.userId,
 				parent: { kind: "saved", id: a },
-				name: "secret.md",
-				kind: "file",
+				name: "secret",
+				kind: "folder",
 			}),
 		);
 		if (draft._nay) throw new Error(draft._nay.message);
-		expect(await by_path("/a/secret.md", asMember, member.membershipId)).toEqual({
+		expect(await by_path("/a/secret", asMember, member.membershipId)).toEqual({
 			target: { kind: "private", id: draft._yay.privateNodeId },
-			kind: "file",
+			kind: "folder",
 		});
 		// The owner still opens the saved row.
-		expect(await by_path("/a/secret.md")).toEqual({ target: { kind: "saved", id: secretId }, kind: "file" });
+		expect(await by_path("/a/secret")).toEqual({ target: { kind: "saved", id: secretId }, kind: "folder" });
 	});
 });
 

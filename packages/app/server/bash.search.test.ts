@@ -6,12 +6,7 @@ import * as files_metadata from "../convex/files_metadata.ts";
 import { api, internal } from "../convex/_generated/api.js";
 import type { ai_chat_files_patch_thread_tmp_files_Args } from "../convex/ai_chat_files.ts";
 import { access_control_db_ensure_role_assignment } from "../convex/access_control.ts";
-import {
-	test_convex,
-	test_finish_file_index,
-	test_mocks_fill_db_with,
-	test_restrict_old_file,
-} from "../convex/setup.test.ts";
+import { test_convex, test_finish_file_index, test_mocks_fill_db_with } from "../convex/setup.test.ts";
 import { bash_COMMAND_EXIT_USAGE, bash_READ_INLINE_MAX_BYTES, bash_shell_arg_quote } from "./bash-utils.ts";
 import { ai_chat_tool_create_set_file_metadata } from "./server-ai-tools.ts";
 import {
@@ -2849,24 +2844,6 @@ describe("recursive reads stop at a locked folder", () => {
 		expect(result.stdout).toContain(`${mount}/reports/old.md`);
 		expect(result.stdout).not.toContain("new.md");
 		expect(result.stdout).not.toContain("old-root.md");
-	});
-
-	test("find -mmin --content-type leaves out a locked file", async () => {
-		const { runner, owner, asOwner, seeded } = await seed_locked_docs();
-		expect(
-			(
-				await test_restrict_old_file(asOwner, {
-					membershipId: seeded.membershipId,
-					nodeId: await get_seeded_node_id(owner, "/reports/summary.md"),
-				})
-			)._nay,
-		).toBeUndefined();
-		await drain_scheduled_continuations(owner);
-
-		const all = await runner.run({ command: `find ${mount} -mmin -60` });
-		expect(all.stdout, "the locked file shows by name").toContain(`${mount}/reports/summary.md`);
-		const typed = await runner.run({ command: `find ${mount} -mmin -60 --content-type text/` });
-		expect(typed.stdout, "a type search does not match a locked file").not.toContain("summary.md");
 	});
 
 	test("find -mmin does not show another user's drafts", async () => {

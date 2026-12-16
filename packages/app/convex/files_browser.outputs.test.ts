@@ -10,7 +10,6 @@ import {
 	test_convex,
 	test_create_saved_text_file,
 	test_mocks_fill_db_with,
-	test_restrict_old_file,
 } from "./setup.test.ts";
 import type { Id } from "./_generated/dataModel.js";
 import { quotas_db_ensure } from "./quotas.ts";
@@ -655,7 +654,10 @@ describe("get_file_read_source", () => {
 			saved._yay.target,
 		);
 
-		expect((await test_restrict_old_file(asOwner, { membershipId: scope.membershipId, nodeId }))._nay).toBeUndefined();
+		const folderId = (await t.run((ctx) => ctx.db.get("files_nodes", nodeId)))!.parentId as Id<"files_nodes">;
+		expect(
+			await asOwner.mutation(api.files_sharing.restrict_node, { membershipId: scope.membershipId, nodeId: folderId }),
+		).toEqual({ _yay: null });
 		expect((await t.query(internal.files_nodes_content.get_file_read_source, memberRead))._nay).toBeDefined();
 		expect(
 			(
@@ -994,11 +996,16 @@ describe("fill_browser_chooser_from_files", () => {
 
 	test("refuses the whole call when one file is not readable", async () => {
 		const t = test_convex();
-		const { owner, first, second } = await seed_chooser_files(t);
-		const member = await add_workspace_member({ t, owner, role: "member", plan: "Pro" });
-		const restricted = await test_restrict_old_file(authed(t, owner.userId), {
+		const { owner, first } = await seed_chooser_files(t);
+		const hidden = await test_create_saved_text_file(t, {
 			membershipId: owner.membershipId,
-			nodeId: second,
+			path: "/locked/hidden.txt",
+			textContent: "hidden",
+		});
+		const member = await add_workspace_member({ t, owner, role: "member", plan: "Pro" });
+		const restricted = await authed(t, owner.userId).mutation(api.files_sharing.restrict_node, {
+			membershipId: owner.membershipId,
+			nodeId: await saved_node_id_by_path({ t, fixture: owner, path: "/locked" }),
 		});
 		expect(restricted._nay).toBeUndefined();
 		const started = await start_web_session({ t, fixture: member });
@@ -1006,7 +1013,7 @@ describe("fill_browser_chooser_from_files", () => {
 
 		runnerQueue.push({ ok: true });
 		expect(
-			await fill({ t, fixture: member, sessionId: started._yay.session.sessionId, nodeIds: [first, second] }),
+			await fill({ t, fixture: member, sessionId: started._yay.session.sessionId, nodeIds: [first, hidden] }),
 		).toEqual({
 			_nay: { message: "Not found" },
 		});

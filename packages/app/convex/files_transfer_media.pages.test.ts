@@ -1,12 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { internal } from "./_generated/api.js";
-import type { Id } from "./_generated/dataModel.js";
-import { test_restrict_old_file } from "./setup.test.ts";
 import {
 	mock_media_storage,
 	create_media,
 	save_media,
 	fixture,
+	lock_media,
 	prepare_document_capture,
 	copy_again,
 } from "./files_transfer_media.setup.test.ts";
@@ -63,19 +62,14 @@ describe("copy_transfer_file media", () => {
 	}, 120_000);
 
 	test("rejects a source ACL change after the first validation page without changing P", async () => {
-		const f = await fixture({ mediaCount: 4 });
+		const f = await fixture({ mediaCount: 4, mediaInFolder: true });
 		const capture = await prepare_document_capture(f);
 		const validate = { itemId: capture.itemId, attempt: capture.attempt, workId: capture.workId, text: capture.text };
 		expect(
 			await f.t.mutation(internal.files_nodes_content.validate_transfer_file_media, { ...validate, offset: 0 }),
 		).toEqual({ _yay: { offset: 3, isDone: false } });
 		const pendingVersions = await f.t.run((ctx) => ctx.db.query("files_pending_review_versions").collect());
-		expect(
-			await test_restrict_old_file(f.asOwner, {
-				membershipId: f.owner.membershipId,
-				nodeId: f.media.target.id as Id<"files_nodes">,
-			}),
-		).toEqual({ _yay: null });
+		expect(await lock_media(f)).toEqual({ _yay: null });
 		expect(await f.t.run((ctx) => ctx.db.query("files_pending_review_versions").collect())).toEqual(pendingVersions);
 		expect(
 			await f.t.mutation(internal.files_nodes_content.validate_transfer_file_media, { ...validate, offset: 3 }),

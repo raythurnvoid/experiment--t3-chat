@@ -447,14 +447,10 @@ export async function files_tree_walk_page<Row>(args: {
 			// Locked: list it and read nothing under it. Boundaries and rows inside it are job lag.
 			skipBelow = [files_tree_walk_frame_end(boundary.node)];
 			lower = { key: skipBelow, inclusive: true };
-			if ((boundary.row || boundary.node.kind === "folder") && !seen.has(boundary.node._id)) {
+			// A restricted root is always a folder, so a locked one always gets its "Permission denied" line.
+			if (!seen.has(boundary.node._id)) {
 				seen.add(boundary.node._id);
-				entries.push({
-					key: item.key,
-					row: boundary.row,
-					denied: boundary.node.kind === "folder" ? boundary.path : null,
-					cursor: cursor_at(lower),
-				});
+				entries.push({ key: item.key, row: boundary.row, denied: boundary.path, cursor: cursor_at(lower) });
 				if (boundary.row) listed++;
 			}
 		}

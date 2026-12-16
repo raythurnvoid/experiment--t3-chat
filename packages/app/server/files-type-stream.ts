@@ -121,8 +121,6 @@ export async function files_type_stream_db_walk(
 	// A private root, or the old saved path of a draft move, has no saved subtree here.
 	if (stream.savedPrefix !== "/" && (root?.kind !== "folder" || root.treePath !== stream.savedPrefix))
 		return { items: [], cursor: null, lowerPath: stream.ownerPrefix };
-	const type = files_parse_content_type_prefix(query.contentType);
-	if (!type) throw should_never_happen("File type query has an invalid type", { queryId: query._id });
 	const sources: Array<files_saved_placement_FixedView | undefined> = [undefined];
 	if (view.cohortId !== null && view.view !== null) sources.push({ cohortId: view.cohortId, view: view.view });
 	let lower = args.cursor ?? { key: [stream.savedPrefix], inclusive: false };
@@ -183,10 +181,10 @@ export async function files_type_stream_db_walk(
 			workspaceId: query.workspaceId,
 			subject: { kind: "user", userId: query.userId, plugin: null },
 		});
-		const readable = await checker.can(node, "content.read");
-		const skip = !readable && node.kind === "folder";
+		// A restricted root is always a folder. A readable one is walked into; a locked one is skipped.
+		const skip = !(await checker.can(node, "content.read"));
 		lower = { key: skip ? [path_tree_prefix_upper_bound(node.treePath)] : key(boundary), inclusive: skip };
-		if (skip || (readable && node.kind === "file" && node[type.field] === type.value)) selected.push(boundary);
+		if (skip) selected.push(boundary);
 		done = false;
 	}
 	return {

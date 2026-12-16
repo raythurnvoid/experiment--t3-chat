@@ -14,7 +14,6 @@ import {
 	test_mocks,
 	test_mocks_fill_db_with,
 	test_run_with_flush,
-	test_restrict_old_file,
 } from "./setup.test.ts";
 import { files_sort_text_key } from "../shared/files-sort.ts";
 import {
@@ -230,12 +229,23 @@ describe("list_folder_fields", () => {
 	});
 
 	test("lists folder keys only to the owner, with restricted children in the restricted twin", async () => {
-		const { scope, asOwner, viewer, asViewer, parentId, child, catalog } = await fixture();
+		const { t, scope, owner, asOwner, viewer, asViewer, parentId, child, catalog } = await fixture();
 		await child({ name: "public.md", entries: [{ key: "public", value: true }] });
-		const hidden = await child({ name: "hidden.md", entries: [{ key: "hidden", value: "secret" }] });
+		// Only a folder can be its own restricted root, so the restricted child is a folder.
+		const created = await t.mutation(internal.files_nodes.create_folder_node_by_path, {
+			...owner,
+			path: "/table/hidden",
+		});
+		if (created._nay) throw new Error(created._nay.message);
+		const hidden = created._yay.nodeId;
+		await test_run_with_flush(t, async (ctx) => {
+			const fileNode = (await ctx.db.get("files_nodes", hidden))!;
+			await files_metadata_db_write_entries(ctx, { fileNode, entries: [{ key: "hidden", value: "secret" }] });
+		});
+		await test_finish_file_index(t, hidden);
 		expect(
-			(await test_restrict_old_file(asOwner, { membershipId: scope.membershipId, nodeId: hidden }))._nay,
-		).toBeUndefined();
+			await asOwner.mutation(api.files_sharing.restrict_node, { membershipId: scope.membershipId, nodeId: hidden }),
+		).toEqual({ _yay: null });
 		const read = async (
 			asWho: typeof asOwner,
 			membershipId: Id<"organizations_workspaces_users">,
@@ -507,9 +517,14 @@ describe("get_field_values", () => {
 	});
 
 	test("returns null for a hidden target, grants access, then removes it on revocation", async () => {
-		const { scope, asOwner, viewer, asViewer, child } = await fixture();
-		const nodeId = await child({ name: "hidden.md", entries: [{ key: "status", value: "secret" }] });
-		await test_restrict_old_file(asOwner, { membershipId: scope.membershipId, nodeId });
+		const { t, scope, owner, asOwner, viewer, asViewer, child } = await fixture();
+		const created = await t.mutation(internal.files_nodes.create_folder_node_by_path, { ...owner, path: "/locked" });
+		if (created._nay) throw new Error(created._nay.message);
+		const folderId = created._yay.nodeId;
+		const nodeId = await child({ name: "hidden.md", entries: [{ key: "status", value: "secret" }], folderId });
+		expect(
+			await asOwner.mutation(api.files_sharing.restrict_node, { membershipId: scope.membershipId, nodeId: folderId }),
+		).toEqual({ _yay: null });
 		const args = {
 			membershipId: viewer.membershipId,
 			target: { kind: "saved" as const, id: nodeId },

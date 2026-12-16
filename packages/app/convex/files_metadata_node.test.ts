@@ -2,6 +2,7 @@ import { R2 } from "@convex-dev/r2";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { applyUpdate, Doc as YjsDoc, encodeStateAsUpdate, encodeStateVector } from "yjs";
 import { api, internal } from "./_generated/api.js";
+import type { Id } from "./_generated/dataModel.js";
 import { access_control_db_ensure_role_assignment } from "./access_control.ts";
 import { text_search_files_all_pages } from "./files_nodes.setup.test.ts";
 import {
@@ -12,7 +13,7 @@ import {
 	prepare_agent_replacement,
 	start_agent_copy,
 } from "./files_nodes_content.setup.test.ts";
-import { test_create_saved_text_file, test_meta_search, test_restrict_old_file } from "./setup.test.ts";
+import { test_create_saved_text_file, test_meta_search } from "./setup.test.ts";
 import { files_metadata_stringify_entries_yaml } from "../shared/files-metadata.ts";
 import { files_u8_to_array_buffer } from "../shared/files.ts";
 import { files_yjs_doc_update_from_text } from "../shared/files-tiptap.ts";
@@ -84,6 +85,20 @@ async function all_pages(read: (cursor: string | null) => Promise<PageResult>, f
 		expect(cursors.has(cursor), "Each page moves forward").toBe(false);
 		cursors.add(cursor);
 	}
+}
+
+/**
+ * Restrict the folder that holds the fixture file. Only a folder can be restricted, so a test that
+ * needs a file that only added people can open keeps it in `/locked`.
+ */
+async function restrict_parent_folder(fixture: Fixture) {
+	const node = await fixture.t.run((ctx) => ctx.db.get("files_nodes", fixture.nodeId));
+	expect(
+		await fixture.asUser.mutation(api.files_sharing.restrict_node, {
+			membershipId: fixture.db.membershipId,
+			nodeId: node!.parentId as Id<"files_nodes">,
+		}),
+	).toEqual({ _yay: null });
 }
 
 function read_path(fixture: Fixture, field: string, cursor: string | null = null, path = "/restore.md") {
@@ -298,7 +313,7 @@ describe("full metadata reads", () => {
 
 	test("removing a normal share during the snapshot fetch withholds the full page", async () => {
 		vi.useFakeTimers();
-		const fixture = await create_file_fixture("rich_text", "---\nsummary: saved\n---\n\nBody\n");
+		const fixture = await create_file_fixture("rich_text", "---\nsummary: saved\n---\n\nBody\n", "/locked/restore.md");
 		const { document, snapshotKey } = await load_editor_document(fixture);
 		await push_editor_text(fixture, document, "---\nsummary: private editor text\n---\n\nBody\n");
 		const viewer = await fixture.t.run(async (ctx) => {
@@ -322,14 +337,7 @@ describe("full metadata reads", () => {
 			return { userId, membershipId };
 		});
 		const asViewer = fixture.t.withIdentity({ issuer: "https://clerk.test", external_id: viewer.userId });
-		expect(
-			(
-				await test_restrict_old_file(fixture.asUser, {
-					membershipId: fixture.db.membershipId,
-					nodeId: fixture.nodeId,
-				})
-			)._nay,
-		).toBeUndefined();
+		await restrict_parent_folder(fixture);
 		const grant = {
 			membershipId: fixture.db.membershipId,
 			nodeId: fixture.nodeId,
@@ -479,7 +487,7 @@ describe("full metadata reads", () => {
 
 	test("a retained draft stays private and current access loss blocks every read", async () => {
 		const savedText = "---\nsummary: saved snapshot\n---\n\nSaved body\n";
-		const fixture = await create_file_fixture("rich_text", savedText);
+		const fixture = await create_file_fixture("rich_text", savedText, "/locked/restore.md");
 		const member = await fixture.t.run(async (ctx) => {
 			const userId = await ctx.db.insert("users", { clerkUserId: "retained_draft_owner" });
 			const membershipId = await ctx.db.insert("organizations_workspaces_users", {
@@ -525,7 +533,7 @@ describe("full metadata reads", () => {
 		const readArgs = {
 			...reader.scope,
 			subject: { kind: "user" as const, userId: member.userId, plugin: null },
-			path: "/restore.md",
+			path: "/locked/restore.md",
 		};
 		const searchArgs = {
 			...reader.scope,
@@ -543,7 +551,9 @@ describe("full metadata reads", () => {
 			readArgs,
 		);
 		expect(content?.content).toBe(draftText);
-		expect(full_values([page(await read_path(reader, "frontmatter.summary"))])).toEqual(["owner draft"]);
+		expect(full_values([page(await read_path(reader, "frontmatter.summary", null, readArgs.path))])).toEqual([
+			"owner draft",
+		]);
 		expect((await text_search_files_all_pages(fixture.t, searchArgs)).items.map((item) => item.path)).toEqual([
 			readArgs.path,
 		]);
@@ -558,7 +568,9 @@ describe("full metadata reads", () => {
 				})
 			)?.content,
 		).toBe(savedText);
-		expect(full_values([page(await read_path(fixture, "frontmatter.summary"))])).toEqual(["saved snapshot"]);
+		expect(full_values([page(await read_path(fixture, "frontmatter.summary", null, readArgs.path))])).toEqual([
+			"saved snapshot",
+		]);
 		expect(
 			(
 				await text_search_files_all_pages(fixture.t, {
@@ -569,18 +581,13 @@ describe("full metadata reads", () => {
 			).items,
 		).toEqual([]);
 		expect((await test_meta_search(fixture.t, { ...metadataArgs, userId: fixture.db.userId })).items).toEqual([]);
-		expect(
-			(
-				await test_restrict_old_file(fixture.asUser, {
-					membershipId: fixture.db.membershipId,
-					nodeId: fixture.nodeId,
-				})
-			)._nay,
-		).toBeUndefined();
+		await restrict_parent_folder(fixture);
 		expect(
 			await fixture.t.action(internal.files_nodes_content.get_file_last_available_text_content_by_path, readArgs),
 		).toBeNull();
-		expect(await read_path(reader, "frontmatter.summary")).toEqual({ _nay: { message: "Permission denied" } });
+		expect(await read_path(reader, "frontmatter.summary", null, readArgs.path)).toEqual({
+			_nay: { message: "Permission denied" },
+		});
 		expect((await text_search_files_all_pages(fixture.t, searchArgs)).items).toEqual([]);
 		expect((await test_meta_search(fixture.t, metadataArgs)).items).toEqual([]);
 		expect(await fixture.t.run((ctx) => ctx.db.get("files_pending_updates", pending._id))).toEqual(pending);
@@ -620,7 +627,11 @@ describe("full metadata reads", () => {
 	});
 
 	test("removing a normal file share refuses a viewer's next page", async () => {
-		const fixture = await create_file_fixture("rich_text", `---\nsummary: ${"x".repeat(100_000)}\n---\n\nBody\n`);
+		const fixture = await create_file_fixture(
+			"rich_text",
+			`---\nsummary: ${"x".repeat(100_000)}\n---\n\nBody\n`,
+			"/locked/restore.md",
+		);
 		const viewer = await fixture.t.run(async (ctx) => {
 			const userId = await ctx.db.insert("users", { clerkUserId: "metadata_full_reader" });
 			const membershipId = await ctx.db.insert("organizations_workspaces_users", {
@@ -642,14 +653,7 @@ describe("full metadata reads", () => {
 			return { userId, membershipId };
 		});
 		const asViewer = fixture.t.withIdentity({ issuer: "https://clerk.test", external_id: viewer.userId });
-		expect(
-			(
-				await test_restrict_old_file(fixture.asUser, {
-					membershipId: fixture.db.membershipId,
-					nodeId: fixture.nodeId,
-				})
-			)._nay,
-		).toBeUndefined();
+		await restrict_parent_folder(fixture);
 		const grant = {
 			membershipId: fixture.db.membershipId,
 			nodeId: fixture.nodeId,

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
-import { test_create_saved_text_file, test_move_nodes, test_restrict_old_file } from "./setup.test.ts";
+import { test_create_saved_text_file, test_move_nodes } from "./setup.test.ts";
 import { files_subtree_ops_STEP_MAX_NODES } from "./files_subtree_ops_rebuild.ts";
 import {
 	fixture,
@@ -113,20 +113,6 @@ test("a second running op on the same root keeps the boundary until the newer op
 	const done = await get_node(f, folderId);
 	expect(done.parentScopeNodeId).toBeUndefined();
 	expect(done.scopeOpId).toBeUndefined();
-});
-
-test("unrestricting a file removes its boundary at once", async () => {
-	const f = await fixture();
-	const result = await test_restrict_old_file(f.asOwner, { membershipId: f.db.membershipId, nodeId: f.nodeId });
-	expect(result._nay).toBeUndefined();
-	expect((await get_node(f, f.nodeId)).parentScopeNodeId).toBe(null);
-
-	// A file gets no op, so nothing would remove the field later.
-	await set_restricted(f, f.nodeId, false);
-
-	const file = await get_node(f, f.nodeId);
-	expect(file.parentScopeNodeId).toBeUndefined();
-	expect(file.scopeOpId).toBeUndefined();
 });
 
 test("moving a restricted folder into another restricted folder updates its parent scope", async () => {

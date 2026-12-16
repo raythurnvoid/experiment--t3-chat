@@ -26,7 +26,6 @@ import {
 	test_move_nodes,
 	test_mocks,
 	test_mocks_fill_db_with,
-	test_restrict_old_file,
 } from "./setup.test.ts";
 import { crypto_sha256_hex } from "../server/crypto-utils.ts";
 import type { access_control_SystemRole } from "../shared/access-control.ts";
@@ -2193,95 +2192,70 @@ describe("invoke file write preconditions", () => {
 		).toEqual([]);
 	});
 
-	test.each(["folder", "file"] as const)(
-		"a hidden %s returns 403 before parent details and personal consent restores access",
-		async (kind) => {
-			const t = test_convex();
-			const fixture = await seed_file_writer(t);
-			const member = await join_member_with_role({ t, fixture, clerkUserId: "invoke-hidden-writer", role: "member" });
-			let restrictedNodeId = fixture.parentId;
-			if (kind === "file") {
-				const prepared = await prepare_file({ t, fixture });
-				if (prepared._nay) throw new Error(prepared._nay.message);
-				const created = await t.mutation(internal.public_api.publish_file_write, {
-					stageId: prepared._yay.stageId,
-					targetAnchor: prepared._yay.targetAnchor,
-					content: "# Original\n",
-					addedFileRefs: [],
-					nonCollaborative: true,
-				});
-				if (created._nay) throw new Error(created._nay.message);
-				restrictedNodeId = created._yay.nodeId;
-			}
-			const args = { membershipId: fixture.membershipId, nodeId: restrictedNodeId };
-			expect(
-				kind === "file"
-					? await test_restrict_old_file(fixture.asUser, args)
-					: await fixture.asUser.mutation(api.files_sharing.restrict_node, args),
-			).toEqual({ _yay: null });
-			await t.run(async (ctx) => {
-				await test_mocks_fill_db_with.plan(ctx, { userId: member.userId, plan: "Pay As You Go" });
-				const filePairId = await seed_file_pair(ctx, fixture.installationId, member.userId);
-				await ctx.db.patch("plugins_event_runs", fixture.runId, { actorUserId: member.userId, filePairId });
-				await seed_file_consent(ctx, { ...fixture, filePairId }, null, "write");
-			});
-			const parent = await t.run((ctx) => ctx.db.get("files_nodes", fixture.parentId));
-			if (!parent || parent.parentId === files_ROOT_ID) throw new Error("Expected a nested folder");
-			const request = () =>
-				t.fetch("/api/v1/files/write", {
-					method: "POST",
-					headers: service_headers(fixture.apiToken),
-					body: JSON.stringify({
-						path: "/mirror/private/doc.md",
-						content: "# Changed\n",
-						expectedParentNodeId: parent.parentId,
-					}),
-				});
-			const denied = await request();
-			expect(denied.status).toBe(403);
-			expect(await denied.json()).toEqual({ message: "Permission denied", errorCode: "permission_denied" });
-			expect(await t.run((ctx) => ctx.db.query("public_api_file_write_stages").collect())).toEqual([]);
-
-			expect(
-				await fixture.asUser.mutation(api.files_sharing.set_node_share_grant, {
-					membershipId: fixture.membershipId,
-					nodeId: restrictedNodeId,
-					principal: { kind: "user", userId: member.userId },
-					level: "write",
+	test("a hidden folder returns 403 before parent details and personal consent restores access", async () => {
+		const t = test_convex();
+		const fixture = await seed_file_writer(t);
+		const member = await join_member_with_role({ t, fixture, clerkUserId: "invoke-hidden-writer", role: "member" });
+		const restrictedNodeId = fixture.parentId;
+		expect(
+			await fixture.asUser.mutation(api.files_sharing.restrict_node, {
+				membershipId: fixture.membershipId,
+				nodeId: restrictedNodeId,
+			}),
+		).toEqual({ _yay: null });
+		await t.run(async (ctx) => {
+			await test_mocks_fill_db_with.plan(ctx, { userId: member.userId, plan: "Pay As You Go" });
+			const filePairId = await seed_file_pair(ctx, fixture.installationId, member.userId);
+			await ctx.db.patch("plugins_event_runs", fixture.runId, { actorUserId: member.userId, filePairId });
+			await seed_file_consent(ctx, { ...fixture, filePairId }, null, "write");
+		});
+		const parent = await t.run((ctx) => ctx.db.get("files_nodes", fixture.parentId));
+		if (!parent || parent.parentId === files_ROOT_ID) throw new Error("Expected a nested folder");
+		const request = () =>
+			t.fetch("/api/v1/files/write", {
+				method: "POST",
+				headers: service_headers(fixture.apiToken),
+				body: JSON.stringify({
+					path: "/mirror/private/doc.md",
+					content: "# Changed\n",
+					expectedParentNodeId: parent.parentId,
 				}),
-			).toEqual({ _yay: null });
-			await t.run(async (ctx) => {
-				const filePairId = await seed_file_pair(ctx, fixture.installationId, member.userId);
-				await seed_file_consent(ctx, { ...fixture, filePairId }, restrictedNodeId, "write");
 			});
-			const accessible = await request();
-			expect(accessible.status).toBe(409);
-			expect(await accessible.json()).toEqual({
-				message: "The parent folder changed during the write",
-				errorCode: "stale_write",
-			});
-			const prepared = await prepare_file({ t, fixture: { ...fixture, userId: member.userId } });
-			if (prepared._nay) throw new Error(prepared._nay.message);
-			const published =
-				kind === "file"
-					? await t.mutation(internal.public_api.publish_file_fill, {
-							stageId: prepared._yay.stageId,
-							expectedNodeId: restrictedNodeId,
-							content: "# Changed\n",
-							addedFileRefs: [],
-							nonCollaborative: true,
-						})
-					: await t.mutation(internal.public_api.publish_file_write, {
-							stageId: prepared._yay.stageId,
-							targetAnchor: prepared._yay.targetAnchor,
-							content: "# Changed\n",
-							addedFileRefs: [],
-							nonCollaborative: true,
-						});
-			expect(published._nay).toBeUndefined();
-			expect(published._yay?.nodeId).toBeDefined();
-		},
-	);
+		const denied = await request();
+		expect(denied.status).toBe(403);
+		expect(await denied.json()).toEqual({ message: "Permission denied", errorCode: "permission_denied" });
+		expect(await t.run((ctx) => ctx.db.query("public_api_file_write_stages").collect())).toEqual([]);
+
+		expect(
+			await fixture.asUser.mutation(api.files_sharing.set_node_share_grant, {
+				membershipId: fixture.membershipId,
+				nodeId: restrictedNodeId,
+				principal: { kind: "user", userId: member.userId },
+				level: "write",
+			}),
+		).toEqual({ _yay: null });
+		await t.run(async (ctx) => {
+			const filePairId = await seed_file_pair(ctx, fixture.installationId, member.userId);
+			await seed_file_consent(ctx, { ...fixture, filePairId }, restrictedNodeId, "write");
+		});
+		const accessible = await request();
+		expect(accessible.status).toBe(409);
+		expect(await accessible.json()).toEqual({
+			message: "The parent folder changed during the write",
+			errorCode: "stale_write",
+		});
+		const prepared = await prepare_file({ t, fixture: { ...fixture, userId: member.userId } });
+		if (prepared._nay) throw new Error(prepared._nay.message);
+		const published = await t.mutation(internal.public_api.publish_file_write, {
+			stageId: prepared._yay.stageId,
+			targetAnchor: prepared._yay.targetAnchor,
+			content: "# Changed\n",
+			addedFileRefs: [],
+			nonCollaborative: true,
+		});
+		expect(published._nay).toBeUndefined();
+		expect(published._yay?.nodeId).toBeDefined();
+	});
 
 	test("refuses an anchored upload run", async () => {
 		const t = test_convex();

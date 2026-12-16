@@ -1475,7 +1475,6 @@ describe("files_share_rows", () => {
 	test("a hard deleted shared file leaves no row", async () => {
 		const f = await fixture();
 		const x = await f.saved(null, "x.md");
-		await f.restrict(x);
 		await f.share(x, { kind: "user", userId: f.v.userId }, "read");
 		expect(await share_rows(f, x._id)).toMatchObject([{ kind: "file", lowercaseExtension: "md" }]);
 
@@ -1651,7 +1650,6 @@ describe("files_share_rows", () => {
 	test("a size patch and a content save of a shared file update its rows", async () => {
 		const f = await fixture();
 		const x = await f.saved(null, "x.md");
-		await f.restrict(x);
 		await f.share(x, { kind: "user", userId: f.v.userId }, "read");
 
 		// A materialization patches the size alone. A content save also patches `updatedAt`.

@@ -15,7 +15,6 @@ import {
 	test_move_nodes,
 	test_progress_guard,
 	test_spy_handler,
-	test_restrict_old_file,
 } from "./setup.test.ts";
 import { create_fixture, create_folder, mock_move_scale_storage } from "./files_move_scale.setup.test.ts";
 import { files_saved_placement_db_get_view } from "../server/files-saved-placement.ts";
@@ -589,18 +588,29 @@ describe("Move unchanged plain chunks", () => {
 		async ({ phase, stop }) => {
 			const f = await fixture();
 			const member = await add_member(f, "scope-reader");
-			const move = await start_move(f, f.nodeId);
+			// Only a folder can be restricted, so the test moves and restricts `/source`. The folder has its
+			// own marker: the file inside keeps its open scope until the scope job runs after the Move.
+			expect(
+				await f.asUser.mutation(api.files_metadata.set_entries, {
+					membershipId: f.db.membershipId,
+					fileNodeId: f.sourceId,
+					metadataYaml: "folder-marker: yes",
+				}),
+			).toEqual({ _yay: null });
+			await test_finish_file_index(f.t, f.sourceId);
+			await test_finish_saved_scope_jobs(f.t);
+			const move = await start_move(f, f.sourceId);
 			await drive_to(f, move, phase);
 			expect(
-				await test_restrict_old_file(f.asUser, {
+				await f.asUser.mutation(api.files_sharing.restrict_node, {
 					membershipId: f.db.membershipId,
-					nodeId: f.nodeId,
+					nodeId: f.sourceId,
 				}),
 			).toEqual({ _yay: null });
 			expect(
 				await member.asUser.query(api.files_tree.get_file_node_for_membership, {
 					membershipId: member.membershipId,
-					fileNodeId: f.nodeId,
+					fileNodeId: f.sourceId,
 				}),
 				"restriction closes the selected Move view before metadata refresh",
 			).toBeNull();
@@ -609,7 +619,7 @@ describe("Move unchanged plain chunks", () => {
 					f,
 					{
 						kind: "metadata",
-						plan: { op: "eq", fieldPath: "metadata.marker", value: "yes" },
+						plan: { op: "eq", fieldPath: "metadata.folder-marker", value: "yes" },
 					},
 					undefined,
 					member,
@@ -621,7 +631,7 @@ describe("Move unchanged plain chunks", () => {
 				await f.t.run((ctx) =>
 					ctx.db
 						.query("files_pending_overlay_jobs")
-						.withIndex("by_kind_key", (q) => q.eq("kind", "saved_scope").eq("key", f.nodeId))
+						.withIndex("by_kind_key", (q) => q.eq("kind", "saved_scope").eq("key", f.sourceId))
 						.unique(),
 				),
 				"metadata scope work waits for the winning Move side",
@@ -651,18 +661,16 @@ describe("Move unchanged plain chunks", () => {
 							.eq("organizationId", f.db.organizationId)
 							.eq("workspaceId", f.db.workspaceId)
 							.eq("sourceKind", "committed")
-							.eq("fileNodeId", f.nodeId),
+							.eq("fileNodeId", f.sourceId),
 					)
 					.collect(),
 			);
-			expect(docs, "Move keeps one complete metadata version").toHaveLength(256);
+			expect(docs, "Move keeps one complete metadata version").toHaveLength(2);
 			for (const doc of docs) {
 				if (doc.sourceKind !== "committed") throw new Error("Expected saved metadata");
 				expect(doc.moveView).toBeUndefined();
-				expect(doc.treePath, "cleanup keeps the winning placement").toBe(
-					published ? "/target/note.txt" : "/source/note.txt",
-				);
-				expect(doc.restrictedScopeNodeId, "cleanup cannot restore the old open metadata scope").toBe(f.nodeId);
+				expect(doc.treePath, "cleanup keeps the winning placement").toBe(published ? "/target/source/" : "/source/");
+				expect(doc.restrictedScopeNodeId, "cleanup cannot restore the old open metadata scope").toBe(f.sourceId);
 				if (doc.docKind === "field") expect(doc.isRestrictedScopeRoot).toBe(true);
 			}
 		},

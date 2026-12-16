@@ -162,11 +162,12 @@ Tree-item components:
     on it announces the reason; opening a folder announces "Opened <path>". A locked row (a browse row
     or a search hit with `locked: true`) shows the `Lock` icon and is disabled with "You don't have
     access to this folder." (or "this file."), so a locked folder does not open.
-- Each open folder loads its subfolders and its files at once, each kind from 2 streams of 200 rows,
-  like the folder table: the open stream (`list_tree_children`, `restricted: false`) and the
-  restricted twin (`restricted: true`). Everyone reads both. The twin gives each child that is its own
-  restricted root: an open row when the reader can open it, else a locked row (`locked: true`, see
-  "Locked rows" under "Data path"). `files_tree_stream_args` builds the args of both. Rename updates
+- Each open folder loads its subfolders and its files at once, in streams of 200 rows, like the
+  folder table. Subfolders come from 2 streams: the open stream (`list_tree_children`,
+  `restricted: false`) and the restricted twin (`restricted: true`). Files come from the open
+  stream only, because a file is never its own restricted root. Everyone reads the same streams.
+  The twin gives each subfolder that is its own restricted root: an open row when the reader can
+  open it, else a locked row (`locked: true`, see "Locked rows" under "Data path"). `files_tree_stream_args` builds the args of both. Rename updates
   the saved rows when its group publishes. `files_merge_sorted_streams` merges each kind in the server
   order, and a node both streams hold for a moment shows once. `loadMore` loads the stream
   that holds the merge back, subfolders first. A pager reports rows only when every stream is
@@ -537,9 +538,11 @@ and `find` also keep raw name order.
     stream reads about 2,526 ranges (3,031 with a separate write checker); a test keeps it under
     3,000.
 - `useFilesSortedChildren` in `packages/app/src/hooks/files-search-hooks.ts` merges it all:
-  - Per kind and segment there are two streams per source: the open stream and the restricted
-    twin, each from the normal and the cohort source. Each stream uses `useFilesPaginatedQuery`,
-    with pages of 100. Every reader reads the same streams; there are no per-reader share streams.
+  - Per segment, folders read two streams per source: the open stream and the restricted twin,
+    each from the normal and the cohort source. Files read the open stream only: a file is never
+    its own restricted root, so the client never asks for a file twin. Each stream uses
+    `useFilesPaginatedQuery`, with pages of 100. Every reader reads the same streams; there are no
+    per-reader share streams.
   - **Field mode** (a `metadata.*` or `frontmatter.*` sort or filter, detected with
     `files_table_metadata_field`, an "is" filter sorted by name included). A custom field sorts and
     filters files only, for every reader. The file segment reads the field order with the open
@@ -877,8 +880,7 @@ and `find` also keep raw name order.
   of the open folders.
 - Every manual move asks first: a drag, a Paste after Cut, and a rename to a path with `/` open the
   "Move items?" box (`FilesMoveConfirmModal` in `files-clipboard.tsx`). It says that direct
-  invitations and a file's own restriction stay, that other people may gain or lose access, and that
-  public links end. Nothing starts before Move. Cancel or Escape keeps the Cut. While the box is
+  invitations stay, that other people may gain or lose access, and that public links end. Nothing starts before Move. Cancel or Escape keeps the Cut. While the box is
   open, `isPasting` is true, so a second Paste or drag waits. A double click on Move starts one
   move. Copy never asks. Focus starts on the box, not on a button: a path rename opens it from the
   Enter key, and that same key press would click a focused button. Before it starts, Move checks again that the membership, the busy state
@@ -1303,16 +1305,15 @@ the tree. The link rules live in the "Public file links" section of `../access-c
 - While the list loads, or when it is refused (`null`), the set is empty and no row has a mark. The
   mark is only a hint.
 - The mark is a small link badge over the corner of the leading icon
-  (`FilesSidebarTreeItemIcon-public-link`), not a second icon. A restricted file already shows the
-  `FileUser` icon, so a restricted file with a link shows both marks. The badge is decoration only:
-  the icon is `aria-hidden`, and the badge has no tooltip or pointer target of its own.
+  (`FilesSidebarTreeItemIcon-public-link`), not a second icon. A file is never restricted, so a
+  file row shows the plain file icon with the badge. The badge is decoration only: the icon is
+  `aria-hidden`, and the badge has no tooltip or pointer target of its own.
 - The row gets `data-file-public-link="on"`. Rows without a link have no such attribute. Browser
   tests read this attribute instead of a screenshot.
 - The row's accessible name ends in ", public link", after every other suffix (restricted,
   read-only, trashed, ready to move, uploading).
-- The row tooltip starts with "Anyone with the link can view." Then it says "In Files, only chosen
-  people and roles have access." for a restricted file, or the usual updated-when/by text for other
-  files. A restricted row without a link keeps "Only chosen people and roles can open this".
+- The row tooltip starts with "Anyone with the link can view." Then it shows the usual
+  updated-when/by text. A restricted folder row keeps "Only chosen people and roles can open this".
 
 ## Drag And Drop
 

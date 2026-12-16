@@ -1698,7 +1698,7 @@ export async function files_nodes_db_hard_delete_node(
 				q.eq("organizationId", args.organizationId).eq("workspaceId", args.workspaceId).eq("fileNodeId", node._id),
 			)
 			.collect(),
-		// A single file can be restricted too, and then it owns share grants. Deleting the file without
+		// A file with added people owns share grants. Deleting the file without
 		// them would leave rows nothing can ever reach or remove.
 		ctx.db
 			.query("access_control_permission_grants")

@@ -1,13 +1,7 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { api } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
-import {
-	test_create_saved_text_file,
-	test_move_nodes,
-	test_restrict_old_file,
-	test_run_with_flush,
-	test_spy_handler,
-} from "./setup.test.ts";
+import { test_create_saved_text_file, test_move_nodes, test_run_with_flush, test_spy_handler } from "./setup.test.ts";
 import { get_node_share_state, restrict_node, set_node_workspace_view } from "./files_sharing.ts";
 import { expect_under_convex_limits, transaction_cost } from "./files_pending_overlay_limits.setup.test.ts";
 import { access_control_ADDED_PEOPLE_LEVEL_MESSAGE } from "../shared/access-control.ts";
@@ -1358,24 +1352,15 @@ test("a file cannot start its own restriction or workspace view, and the refusal
 	expect(state?.canRestrict).toBe(false);
 });
 
-test("a file in Trash names Trash before the file rule, also for an old private file", async () => {
+test("a file in Trash names Trash before the file rule", async () => {
 	const f = await fixture();
 	await seed_folder(f, "/v");
 	const fileId = await file_at(f, "/v/x.md");
-	const oldId = await test_create_saved_text_file(f.t, { membershipId: f.db.membershipId, path: "/v/old.md" });
-	expect(
-		await test_restrict_old_file(f.asOwner, { membershipId: f.db.membershipId, nodeId: oldId, workspaceView: true }),
-	).toEqual({ _yay: null });
 	await archive_file(f, "/v/x.md");
-	await archive_file(f, "/v/old.md");
 	await f.t.finishAllScheduledFunctions(vi.runAllTimers);
 
-	// Both check Trash first, so an old private file in Trash keeps its workspace view too.
 	expect((await restrict_as_owner(f, fileId))._nay?.message).toBe('"x.md" is in Trash. Restore it first.');
 	expect((await set_workspace_view(f, fileId, true))._nay?.message).toBe('"x.md" is in Trash. Restore it first.');
-	expect((await set_workspace_view(f, oldId, false))._nay?.message).toBe('"old.md" is in Trash. Restore it first.');
-	expect(await workspace_grants(f, oldId)).toHaveLength(1);
-	expect((await get_node(f, oldId)).restrictedScopeNodeId).toBe(oldId);
 });
 
 test("the file refusals cost the same with 300 sibling files as with none, and schedule nothing", async () => {
@@ -1417,59 +1402,4 @@ test("the file refusals cost the same with 300 sibling files as with none, and s
 	expect(restrictBig!.databaseQueries).toBe(restrictSmall!.databaseQueries);
 	expect(viewBig!.databaseQueries).toBe(viewSmall!.databaseQueries);
 	expect(costs.map((cost) => cost.functionsScheduled)).toEqual([0, 0, 0, 0]);
-});
-
-test("an old private file can turn workspace view off and drop its restriction, but cannot get either back", async () => {
-	const f = await fixture();
-	await seed_folder(f, "/v");
-	const fileId = await file_at(f, "/v/x.md");
-	expect(
-		await test_restrict_old_file(f.asOwner, { membershipId: f.db.membershipId, nodeId: fileId, workspaceView: true }),
-	).toEqual({ _yay: null });
-	expect(await can(f, member(f), fileId)).toBe(true);
-
-	expect(await set_workspace_view(f, fileId, false)).toEqual({ _yay: null });
-	expect((await get_node(f, fileId)).restrictedScopeNodeId).toBe(fileId);
-	expect(await workspace_grants(f, fileId)).toEqual([]);
-	expect(await can(f, member(f), fileId)).toBe(false);
-	expect((await set_workspace_view(f, fileId, true))._nay?.message).toBe(FILE_VIEW_REFUSAL);
-
-	// It is still restricted, so a repeat answers yes, like a double click.
-	expect(await restrict_as_owner(f, fileId)).toEqual({ _yay: null });
-
-	await set_restricted(f, fileId, false);
-	await f.t.finishAllScheduledFunctions(vi.runAllTimers);
-	expect((await get_node(f, fileId)).restrictedScopeNodeId).toBeNull();
-	expect(await can(f, member(f), fileId)).toBe(true);
-	expect((await restrict_as_owner(f, fileId))._nay?.message).toBe(FILE_RESTRICT_REFUSAL);
-});
-
-test("an old file everyone can view keeps that and its direct invitations when it moves into a restricted folder", async () => {
-	const f = await fixture();
-	const { restrictedId } = await seed_restricted(f);
-	// `/r` already holds an `x.md`, so use another name.
-	const fileId = await test_create_saved_text_file(f.t, { membershipId: f.db.membershipId, path: "/v/y.md" });
-	expect(
-		await test_restrict_old_file(f.asOwner, { membershipId: f.db.membershipId, nodeId: fileId, workspaceView: true }),
-	).toEqual({ _yay: null });
-	expect((await share_with(f, fileId, "write"))._nay).toBeUndefined();
-
-	await reset_rate_limits(f.t, [f.db.userId]);
-	const moved = await test_move_nodes(f.t, f.asOwner, {
-		membershipId: f.db.membershipId,
-		itemIds: [fileId],
-		targetParentId: restrictedId,
-	});
-	expect(moved._nay).toBeUndefined();
-	await f.t.finishAllScheduledFunctions(vi.runAllTimers);
-
-	expect(await get_node(f, fileId)).toMatchObject({ treePath: "/r/y.md", restrictedScopeNodeId: fileId });
-	expect(await member_levels(f, fileId)).toEqual(["content.read", "content.write"]);
-	expect(await can(f, member(f), fileId, "content.write")).toBe(true);
-
-	// Without the invitation, workspace view alone still lets the member read it inside /r.
-	await unshare(f, fileId, { kind: "user", userId: f.memberId });
-	expect(await workspace_grants(f, fileId)).not.toEqual([]);
-	expect(await can(f, member(f), fileId)).toBe(true);
-	expect(await can(f, member(f), fileId, "content.write")).toBe(false);
 });

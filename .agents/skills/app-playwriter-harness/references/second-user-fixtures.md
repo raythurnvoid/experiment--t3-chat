@@ -118,7 +118,7 @@ Owner-side fixture calls:
 - `files_nodes.create_folder_node({ membershipId, parentId: "root", path })`
 - `files_nodes_content.create_text_node({ membershipId, parentId, path })` (an action, not a mutation). It makes an empty file. `replace_file_content` answers `Not found` on a collaborative file, so to give a fixture one line of text, turn collaboration off for that file first (seen 2026-10-10).
 - `files_sharing.restrict_node({ membershipId, nodeId })` — folders only. A file answers "Only folders can have their own access limits..." A file is private when it sits in a restricted folder.
-- `files_sharing.set_node_workspace_view({ membershipId, nodeId, enabled })` — "Everyone in this workspace can view". `enabled: true` works on folders only, and on an open folder it restricts it first. `enabled: false` still works on an old private file. A member whose role reads open files can then view it, and a guest cannot.
+- `files_sharing.set_node_workspace_view({ membershipId, nodeId, enabled })` — "Everyone in this workspace can view". `enabled: true` works on folders only, and on an open folder it restricts it first. A member whose role reads open files can then view it, and a guest cannot.
 - `files_sharing.set_node_share_grant({ membershipId, nodeId, principal: { kind: "user", userId }, level: "read" | "write" | "manage" })` — `nodeId` must be the restricted node itself
 - `files_transfer.accept_input({ membershipId, requestId, kind: "move", expectedSourceCount, sourceIds, targetParentId })` — append further input pages with `append_input`. Complete Move input starts in that transaction. Wait for `get` to report the final Activity and read the item results with `list_items`.
 

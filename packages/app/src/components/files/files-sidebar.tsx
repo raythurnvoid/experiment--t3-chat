@@ -36,7 +36,6 @@ import {
 	Edit2,
 	FilePlus,
 	FileText,
-	FileUser,
 	Folder,
 	FolderPlus,
 	FolderUp,
@@ -1156,13 +1155,12 @@ type FilesSidebarTreeItemIcon_Props = {
  * reads as "you are shut out". So the closed padlock (`Lock`) marks only a locked row, one the user
  * cannot open. `LockKeyhole` is the read-only mark, a different icon.
  *
- * Files get lucide's own `FileUser`. Folders have no such icon in the set, so one is composed from
+ * Only a folder can be restricted. Lucide has no such folder icon, so one is composed from
  * `Folder` and `UserRound` instead of hand-drawing an SVG we would then have to keep in step with
  * lucide. Both halves inherit `currentColor`, so the mark keeps the row's contrast in every state
  * and stays visible under forced colors.
  *
- * A public link is a small badge over the corner, not a second icon, so a restricted file with a
- * link shows both marks.
+ * A public link is a small badge over the file icon's corner, not a second icon.
  */
 const FilesSidebarTreeItemIcon = memo(function FilesSidebarTreeItemIcon(props: FilesSidebarTreeItemIcon_Props) {
 	const { kind, isRestricted, hasPublicLink, isLocked } = props;
@@ -1175,13 +1173,9 @@ const FilesSidebarTreeItemIcon = memo(function FilesSidebarTreeItemIcon(props: F
 		);
 	}
 
-	// Decoration only. The row's accessible name already ends in "restricted" and its tooltip spells
-	// out what that means, so announcing it here would say the same thing twice.
-	const restrictedAttributes = isRestricted
-		? ({ "data-file-restricted": "self" } satisfies FilesSidebarTreeItemRestrictedIcon_CustomAttributes)
-		: null;
-
 	if (kind === "folder" && isRestricted) {
+		// Decoration only. The row's accessible name already ends in "restricted" and its tooltip spells
+		// out what that means, so announcing it here would say the same thing twice.
 		return (
 			<MyIcon
 				className={cn(
@@ -1189,7 +1183,7 @@ const FilesSidebarTreeItemIcon = memo(function FilesSidebarTreeItemIcon(props: F
 					"FilesSidebarTreeItemIcon-restricted-folder" satisfies FilesSidebarTreeItemIcon_ClassNames,
 				)}
 				aria-hidden="true"
-				{...restrictedAttributes}
+				{...({ "data-file-restricted": "self" } satisfies FilesSidebarTreeItemRestrictedIcon_CustomAttributes)}
 			>
 				<Folder />
 				<UserRound
@@ -1200,12 +1194,8 @@ const FilesSidebarTreeItemIcon = memo(function FilesSidebarTreeItemIcon(props: F
 	}
 
 	return (
-		<MyIcon
-			className={"FilesSidebarTreeItemIcon" satisfies FilesSidebarTreeItemIcon_ClassNames}
-			aria-hidden="true"
-			{...restrictedAttributes}
-		>
-			{kind === "folder" ? <Folder /> : isRestricted ? <FileUser /> : <FileText />}
+		<MyIcon className={"FilesSidebarTreeItemIcon" satisfies FilesSidebarTreeItemIcon_ClassNames} aria-hidden="true">
+			{kind === "folder" ? <Folder /> : <FileText />}
 			{hasPublicLink ? (
 				<span className={"FilesSidebarTreeItemIcon-public-link" satisfies FilesSidebarTreeItemIcon_ClassNames}>
 					<Link />
@@ -1926,12 +1916,10 @@ const FilesSidebarTreeItemPrimaryAction = memo(function FilesSidebarTreeItemPrim
 	// explains a locked, restricted or public row. The row itself shows no updated-when/by text, so
 	// this tooltip is the only place that exposes it.
 	const updatedText = `Updated ${format_relative_time(updatedAt, { prefixForDatesPast7Days: "the" })} by ${updatedByDisplayName}`;
-	// A public file can also be restricted: the link reaches anyone, while Files still limits who sees
-	// the file in the tree.
 	const tooltipContent = isLocked
 		? "You don't have access"
 		: hasPublicLink
-			? `Anyone with the link can view. ${isRestricted ? "In Files, only chosen people and roles have access." : updatedText}`
+			? `Anyone with the link can view. ${updatedText}`
 			: isRestricted
 				? "Only chosen people and roles can open this"
 				: updatedText;

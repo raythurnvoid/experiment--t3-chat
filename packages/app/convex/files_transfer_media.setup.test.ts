@@ -190,6 +190,8 @@ export async function fixture(
 		documentText?: (src: string) => string;
 		mediaCount?: number;
 		aliases?: boolean;
+		// Put the first media file in `/locked`, so `lock_media` can restrict that folder.
+		mediaInFolder?: boolean;
 	} = {},
 ) {
 	const t = test_convex({ transactionLimits: true });
@@ -220,7 +222,11 @@ export async function fixture(
 	const sourceWorkspace = options.sourceWorkspace ?? "current";
 	const source = sourceWorkspace === "current" ? current : personal;
 	const destination = sourceWorkspace === "current" ? personal : current;
-	const media = await create_media({ t, scope: source, path: options.video ? "/clip.mp4" : "/photo.png" });
+	const media = await create_media({
+		t,
+		scope: source,
+		path: `${options.mediaInFolder ? "/locked" : ""}${options.video ? "/clip.mp4" : "/photo.png"}`,
+	});
 	const original = media.target;
 	if (options.sourceKind !== "private")
 		media.target = await save_media({
@@ -397,6 +403,18 @@ export async function fixture(
 		}
 	}
 	throw new Error("Document worker did not start");
+}
+
+/**
+ * Take the first media file away from its creator: the owner restricts its folder, `/locked`.
+ * The fixture must use `mediaInFolder`.
+ */
+export async function lock_media(f: Awaited<ReturnType<typeof fixture>>) {
+	const media = await f.t.run((ctx) => ctx.db.get("files_nodes", f.media.target.id as Id<"files_nodes">));
+	return await f.asOwner.mutation(api.files_sharing.restrict_node, {
+		membershipId: f.owner.membershipId,
+		nodeId: media!.parentId as Id<"files_nodes">,
+	});
 }
 
 export async function map_refs(f: Awaited<ReturnType<typeof fixture>>, refs = [f.sourceRef]) {

@@ -192,7 +192,7 @@ export const access_control_ENFORCED_PERMISSIONS = (
 ).filter((permission) => !("enforcedBy" in access_control_PERMISSION_CATALOG[permission]));
 
 /**
- * What one person or one role may do on a restricted file or folder.
+ * What one person or one role may do on a shared file or folder.
  *
  * A grant doc carries a single permission, so a level is saved as one doc per permission in
  * `permissions`. The UI only ever shows the level, because "can edit but cannot read" is a state

@@ -50,6 +50,7 @@ export function mock_nodes_content_storage() {
 export async function create_file_fixture(
 	rootKind: "plain_text" | "rich_text" = "plain_text",
 	text = "Original text\n",
+	path = rootKind === "rich_text" ? "/restore.md" : "/restore.txt",
 ) {
 	const t = test_convex();
 	const db = await t.run(async (ctx) => test_mocks_fill_db_with.membership(ctx));
@@ -57,7 +58,7 @@ export async function create_file_fixture(
 	const scope = { organizationId: db.organizationId, workspaceId: db.workspaceId, userId: db.userId };
 	const nodeId = await test_create_saved_text_file(t, {
 		membershipId: db.membershipId,
-		path: rootKind === "rich_text" ? "/restore.md" : "/restore.txt",
+		path,
 		textContent: text,
 	});
 	const pointers = await test_get_file_yjs_pointers(t, nodeId);

@@ -24,6 +24,8 @@ function placement_header(node: Doc<"files_nodes">) {
 // Seeds before and after docs for reader tests. Native producer tests use real worker steps.
 export async function test_create_saved_placement_fixture(args?: {
 	normalPaths?: string[];
+	// Move the folder `/old` instead of the file `/old.txt`. Only a folder can be restricted.
+	folder?: boolean;
 	signedIn?: boolean;
 	transactionLimits?: NonNullable<Parameters<typeof test_convex>[0]>["transactionLimits"];
 	beforeMove?: (args: {
@@ -42,11 +44,19 @@ export async function test_create_saved_placement_fixture(args?: {
 		),
 	);
 	const asUser = t.withIdentity({ issuer: "https://clerk.test", external_id: db.userId });
-	const nodeId = await test_create_saved_text_file(t, {
-		membershipId: db.membershipId,
-		path: "/old.txt",
-		textContent: "old text",
-	});
+	const nodeId = args?.folder
+		? (
+				await asUser.mutation(api.files_nodes.create_folder_node, {
+					membershipId: db.membershipId,
+					parentId: "root",
+					path: "/old",
+				})
+			)._yay!.nodeId
+		: await test_create_saved_text_file(t, {
+				membershipId: db.membershipId,
+				path: "/old.txt",
+				textContent: "old text",
+			});
 	const created = await asUser.mutation(api.files_nodes.create_folder_node, {
 		membershipId: db.membershipId,
 		parentId: "root",
@@ -67,7 +77,7 @@ export async function test_create_saved_placement_fixture(args?: {
 		userId: db.userId,
 		target: { kind: "saved", id: nodeId },
 		destParent: { kind: "saved", id: parentId },
-		destName: "new.txt",
+		destName: args?.folder ? "new" : "new.txt",
 	});
 	if (moved._nay) throw new Error(moved._nay.message);
 	await args?.beforeMove?.({ t, db, nodeId, parentId, normalNodes });

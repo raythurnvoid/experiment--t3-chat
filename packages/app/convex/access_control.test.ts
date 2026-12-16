@@ -16,7 +16,6 @@ import {
 	test_mocks_cancel_pending_home_file_seeds,
 	test_mocks_fill_db_with,
 	test_mocks,
-	test_restrict_old_file,
 } from "./setup.test.ts";
 import {
 	access_control_db_ensure_role_assignment,
@@ -11041,7 +11040,7 @@ describe("file sharing", () => {
 		});
 		const { folderId } = await seed_restricted_folder({ t, fixture, name: "closed" });
 
-		// A file inside `/closed` that gets its own share list. The member ends up able to write this
+		// A file inside `/closed` with added people. The member ends up able to write this
 		// file and unable to write the folder holding it, which is the shape the bug needs.
 		const noteId = await test_run_with_flush(t, async (ctx) => {
 			return await ctx.db.insert("files_nodes", {
@@ -11078,12 +11077,6 @@ describe("file sharing", () => {
 				readOnlyDecisionId: null,
 			});
 		});
-
-		const restricted = await test_restrict_old_file(fixture.asOwner, {
-			membershipId: fixture.ownerMembershipId,
-			nodeId: noteId,
-		});
-		expect(restricted._nay).toBeUndefined();
 
 		const shared = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
 			membershipId: fixture.ownerMembershipId,
@@ -11264,12 +11257,6 @@ describe("file sharing", () => {
 				readOnlyDecisionId: null,
 			});
 		});
-
-		const restricted = await test_restrict_old_file(fixture.asOwner, {
-			membershipId: fixture.ownerMembershipId,
-			nodeId: noteId,
-		});
-		expect(restricted._nay).toBeUndefined();
 
 		const shared = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
 			membershipId: fixture.ownerMembershipId,

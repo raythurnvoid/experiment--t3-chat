@@ -3,7 +3,6 @@ import { Workpool } from "@convex-dev/workpool";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { api, internal } from "../convex/_generated/api.js";
 import { access_control_db_ensure_role_assignment } from "../convex/access_control.ts";
-import { test_restrict_old_file } from "../convex/setup.test.ts";
 import { create_bash_runner, get_seeded_node_id, runner_as_user } from "./bash.setup.test.ts";
 import { test_create_saved_placement_fixture } from "./files-saved-placement.test-fixtures.ts";
 import { files_saved_placement_db_get_view } from "./files-saved-placement.ts";
@@ -96,8 +95,8 @@ test.each([
 	expect(found).toEqual(paths);
 });
 
-test("keeps readable file boundaries and skips locked subtrees before reading their files", async () => {
-	const paths = ["/typed/a.txt", "/typed/b/inside.txt", "/typed/b0.txt", "/typed/c.txt", "/typed/d.txt"];
+test("keeps readable folder boundaries and skips locked subtrees before reading their files", async () => {
+	const paths = ["/typed/b/inside.txt", "/typed/b0.txt", "/typed/c/inside.txt", "/typed/d.txt"];
 	const runner = await create_bash_runner({
 		extraFiles: paths.map((path) => ({ path, contentType: "text/plain", withoutYjsState: true })),
 	});
@@ -123,20 +122,16 @@ test("keeps readable file boundaries and skips locked subtrees before reading th
 		return userId;
 	});
 	const owner = runner_as_user(runner);
-	for (const path of ["/typed/a.txt", "/typed/b", "/typed/c.txt"]) {
+	for (const path of ["/typed/b", "/typed/c"]) {
 		const args = { membershipId: runner.seeded.membershipId, nodeId: await get_seeded_node_id(runner, path) };
-		const result =
-			path === "/typed/b"
-				? await owner.mutation(api.files_sharing.restrict_node, args)
-				: await test_restrict_old_file(owner, args);
-		expect(result._nay).toBeUndefined();
+		expect((await owner.mutation(api.files_sharing.restrict_node, args))._nay).toBeUndefined();
 	}
 	await runner.t.finishAllScheduledFunctions(vi.runAllTimers);
 	expect(
 		(
 			await owner.mutation(api.files_sharing.set_node_share_grant, {
 				membershipId: runner.seeded.membershipId,
-				nodeId: await get_seeded_node_id(runner, "/typed/c.txt"),
+				nodeId: await get_seeded_node_id(runner, "/typed/c"),
 				principal: { kind: "user", userId: memberId },
 				level: "read",
 			})
@@ -175,7 +170,7 @@ test("keeps readable file boundaries and skips locked subtrees before reading th
 		cursor = JSON.stringify({ queryId: page._yay.queryId, step: page._yay.step });
 	}
 	expect(done).toBe(true);
-	expect(found).toEqual(["/typed/b0.txt", "/typed/c.txt", "/typed/d.txt"]);
+	expect(found).toEqual(["/typed/b0.txt", "/typed/c/inside.txt", "/typed/d.txt"]);
 	expect(denied).toEqual(["/typed/b"]);
 	expect(readPaths).not.toContain("/typed/b/inside.txt");
 });

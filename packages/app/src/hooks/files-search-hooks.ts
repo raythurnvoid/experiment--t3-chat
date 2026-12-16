@@ -505,21 +505,18 @@ type FilesSortedChildrenSegment_Props = {
 	kind: app_convex_Doc<"files_nodes">["kind"];
 	segment: FilesSortedChildrenRow["segment"];
 	active: boolean;
-	/**
-	 * Read the restricted twin too. A custom field sorts and filters files only, and a file is never
-	 * its own restricted root, so a custom-field segment reads no twin.
-	 */
-	withTwin: boolean;
 };
 
 /**
- * The streams of one kind and one segment of the folder table: the open rows and the restricted
- * twin. The twin gives each child the user cannot open as a locked row.
+ * The streams of one kind and one segment of the folder table: the open rows and, for folders, the
+ * restricted twin. The twin gives each child the user cannot open as a locked row. A file is never
+ * its own restricted root, so a file segment reads no twin.
  */
 function useFilesSortedChildrenSource(
 	props: FilesSortedChildrenSegment_Props & { stream: "normal" | "cohort" },
 ): FilesSortedChildrenStream[] {
-	const { membershipId, folderId, sort, filter, namePrefix, kind, segment, active, withTwin, stream } = props;
+	const { membershipId, folderId, sort, filter, namePrefix, kind, segment, active, stream } = props;
+	const withTwin = kind === "folder";
 	const sortedArgs = (restricted: boolean) =>
 		!active || sort === null || (restricted && !withTwin)
 			? ("skip" as const)
@@ -751,7 +748,6 @@ export function useFilesSortedChildren(props: useFilesSortedChildren_Props) {
 		sort: folderSort,
 		filter: folderFilter,
 		namePrefix: folderNamePrefix,
-		withTwin: true,
 	});
 	const fileValue = useFilesSortedChildrenSegment({
 		...segmentProps,
@@ -759,7 +755,6 @@ export function useFilesSortedChildren(props: useFilesSortedChildren_Props) {
 		sort,
 		filter,
 		namePrefix,
-		withTwin: !fieldMode,
 	});
 	const wantedScope = JSON.stringify([membershipId, folderId, sort, filter, namePrefix]);
 	const sortScope = JSON.stringify([wantedScope, folderValue[0]?.directoryView]);
@@ -772,7 +767,6 @@ export function useFilesSortedChildren(props: useFilesSortedChildren_Props) {
 		filter,
 		namePrefix,
 		segment: "missing" as const,
-		withTwin: true,
 	};
 	const folderMissing = useFilesSortedChildrenSegment({
 		...missingProps,

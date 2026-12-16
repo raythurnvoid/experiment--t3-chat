@@ -22,7 +22,7 @@ import {
 	test_seed_folder_chain,
 	test_push_empty_yjs_update,
 	test_spy_handler,
-	test_restrict_old_file,
+	test_move_nodes,
 } from "./setup.test.ts";
 import { files_ROOT_ID, files_u8_to_array_buffer } from "../server/files.ts";
 import { files_content_heads_db_wrap } from "../server/files-content-heads.ts";
@@ -4890,7 +4890,14 @@ describe("public files API", () => {
 			tagged: true,
 		});
 
-		// A file the caller can no longer open after the folder read is left out too.
+		// A file that moves to a folder the caller cannot open after the folder read is left out too.
+		// A file never has its own restriction, so a Move is how one file of the folder gets locked.
+		const away = await asOwner.mutation(api.files_nodes.create_folder_node, {
+			membershipId: owner.membershipId,
+			parentId: "root",
+			path: "/away",
+		});
+		if (away._nay) throw new Error(away._nay.message);
 		let restricted = false;
 		const afterFolderRead = await t.action(async (ctx) => {
 			const response = await public_api_files_query_http({
@@ -4900,11 +4907,12 @@ describe("public files API", () => {
 						const result = await ctx.runQuery(...args);
 						if (!restricted && getFunctionName(args[0]) === "files_tree:list_children_by_field") {
 							restricted = true;
-							const done = await test_restrict_old_file(asOwner, {
+							const moved = await test_move_nodes(t, asOwner, {
 								membershipId: owner.membershipId,
-								nodeId: cId,
+								itemIds: [cId],
+								targetParentId: away._yay.nodeId,
 							});
-							expect(done).toEqual({ _yay: null });
+							expect(moved._nay).toBeUndefined();
 						}
 						return result;
 					},
@@ -4923,7 +4931,7 @@ describe("public files API", () => {
 		});
 		expect(restricted).toBe(true);
 		expect(afterFolderRead).toEqual({ status: 200, paths: ["/notes/a.md"] });
-		expect(await page_with_locked_save(cId), "c.md was restricted").toEqual({
+		expect(await page_with_locked_save(cId), "c.md moved away").toEqual({
 			status: 200,
 			paths: ["/notes/a.md"],
 			reads: 1,
@@ -4947,9 +4955,11 @@ describe("public files API", () => {
 			"b.md opens during the round",
 		).toEqual({ status: 200, paths: ["/notes/a.md", "/notes/b.md"], reads: 3, tagged: true });
 
-		// a.md is restricted after the page read its details. The final check leaves it out.
-		const aId = (await t.run(async (ctx) =>
-			(await ctx.db.query("files_nodes").collect()).find((node) => node.path === "/notes/a.md"),
+		// The guest loses `/notes` after the page read its details. The owner restricts it, and the
+		// guest's workspace role no longer opens it, then removes the guest. The final check sees the
+		// locked folder and answers "Permission denied" with no row.
+		const notesId = (await t.run(async (ctx) =>
+			(await ctx.db.query("files_nodes").collect()).find((node) => node.path === "/notes"),
 		))!._id;
 		let detailsRead = false;
 		const afterDetails = await t.action(async (ctx) => {
@@ -4960,9 +4970,14 @@ describe("public files API", () => {
 						const result = await ctx.runQuery(...args);
 						if (!detailsRead && getFunctionName(args[0]) === "files_metadata:get_query_items") {
 							detailsRead = true;
-							expect(await test_restrict_old_file(asOwner, { membershipId: owner.membershipId, nodeId: aId })).toEqual({
-								_yay: null,
-							});
+							const args = { membershipId: owner.membershipId, nodeId: notesId };
+							expect(await asOwner.mutation(api.files_sharing.restrict_node, args)).toEqual({ _yay: null });
+							expect(
+								await asOwner.mutation(api.files_sharing.remove_node_share_grant, {
+									...args,
+									principal: { kind: "user", userId: guestUserId },
+								}),
+							).toEqual({ _yay: null });
 						}
 						return result;
 					},
@@ -4980,7 +4995,7 @@ describe("public files API", () => {
 			};
 		});
 		expect(detailsRead).toBe(true);
-		expect(afterDetails).toEqual({ status: 200, paths: ["/notes/b.md"] });
+		expect(afterDetails).toEqual({ status: 403, paths: [] });
 	});
 
 	test("files/query pages with a cursor exactly while a locked file's save is held or aborts", async () => {

@@ -4,12 +4,13 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { getFunctionName } from "convex/server";
 import { api, internal } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
-import { test_spy_handler, test_restrict_old_file } from "./setup.test.ts";
+import { test_spy_handler } from "./setup.test.ts";
 import { copy_transfer_file } from "./files_nodes_content.ts";
 import {
 	mock_media_storage,
 	save_media,
 	fixture,
+	lock_media,
 	read_dependencies,
 	prepare_document_capture,
 	finish_document,
@@ -167,7 +168,7 @@ describe("copy_transfer_file media", () => {
 	});
 
 	test("rejects a source ACL change after the media proof is sealed", async () => {
-		const f = await fixture();
+		const f = await fixture({ mediaInFolder: true });
 		const capture = await prepare_document_capture(f);
 		expect(
 			await f.t.mutation(internal.files_nodes_content.validate_transfer_file_media, {
@@ -178,12 +179,7 @@ describe("copy_transfer_file media", () => {
 				offset: 0,
 			}),
 		).toEqual({ _yay: { offset: 1, isDone: true } });
-		expect(
-			await test_restrict_old_file(f.asOwner, {
-				membershipId: f.owner.membershipId,
-				nodeId: f.media.target.id as Id<"files_nodes">,
-			}),
-		).toEqual({ _yay: null });
+		expect(await lock_media(f)).toEqual({ _yay: null });
 		expect(await f.t.mutation(internal.files_nodes_content.finalize_transfer_file_copy, capture)).toMatchObject({
 			_nay: { message: "Media access changed during validation. Try again." },
 		});
@@ -196,7 +192,7 @@ describe("copy_transfer_file media", () => {
 	test.each(["revoked", "archived folder", "new folder"] as const)(
 		"rechecks media after a stale publication proof: %s",
 		async (change) => {
-			const f = await fixture();
+			const f = await fixture({ mediaInFolder: change === "revoked" });
 			const mediaBefore = await f.t.run((ctx) => ctx.db.get("files_nodes", f.media.target.id as Id<"files_nodes">));
 			const unrelated =
 				change === "archived folder"
@@ -217,10 +213,7 @@ describe("copy_transfer_file media", () => {
 					) {
 						const changed =
 							change === "revoked"
-								? await test_restrict_old_file(f.asOwner, {
-										membershipId: f.owner.membershipId,
-										nodeId: f.media.target.id as Id<"files_nodes">,
-									})
+								? await lock_media(f)
 								: change === "archived folder"
 									? await f.asUser.mutation(api.files_nodes.archive_nodes, {
 											membershipId: f.destination.membershipId,

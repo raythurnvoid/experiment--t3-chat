@@ -80,10 +80,9 @@ function children_key(args: {
  * Answer the first page of the restricted twins of a folder with an empty, done page, like the server
  * does for a folder with no restricted child.
  */
+// Only folders have a restricted twin. A file always follows its folder.
 function receive_empty_twins(parentId: string) {
-	for (const kind of ["folder", "file"] as const) {
-		receive(children_key({ parentId, kind, cursor: null, restricted: true }), EMPTY_PAGE);
-	}
+	receive(children_key({ parentId, kind: "folder", cursor: null, restricted: true }), EMPTY_PAGE);
 }
 
 function shared_roots_key(args: {
@@ -659,32 +658,31 @@ describe("FilesTreeProvider.useFolders", () => {
 				<FoldersConsumer folderIds={["root"]} />
 			</TestWorkspace>,
 		);
-		receive_empty_twins("root");
-		receive(children_key({ parentId: "root", kind: "folder", cursor: null }), EMPTY_PAGE);
-		receive(children_key({ parentId: "root", kind: "file", cursor: null }), {
-			page: [row("a.md"), row("d.md")],
+		receive(children_key({ parentId: "root", kind: "file", cursor: null }), EMPTY_PAGE);
+		receive(children_key({ parentId: "root", kind: "folder", cursor: null }), {
+			page: [row("a"), row("d")],
 			isDone: true,
 			continueCursor: "",
 		});
-		receive(children_key({ parentId: "root", kind: "file", cursor: null, restricted: true }), {
-			page: [locked_row("b.md")],
+		receive(children_key({ parentId: "root", kind: "folder", cursor: null, restricted: true }), {
+			page: [locked_row("b")],
 			isDone: false,
 			continueCursor: "b",
 		});
-		// `d.md` waits: the next page of the twin could still hold a row before it.
-		expect(screen.getByLabelText("Rows").textContent).toBe("a.md,b.md");
+		// `d` waits: the next page of the twin could still hold a row before it.
+		expect(screen.getByLabelText("Rows").textContent).toBe("a,b");
 		expect(screen.getByLabelText("Status").textContent).toBe("root:more");
 
 		fireEvent.click(screen.getByRole("button", { name: "More root" }));
-		expect(listeners.get(children_key({ parentId: "root", kind: "file", cursor: "b", restricted: true }))?.size).toBe(
+		expect(listeners.get(children_key({ parentId: "root", kind: "folder", cursor: "b", restricted: true }))?.size).toBe(
 			1,
 		);
-		receive(children_key({ parentId: "root", kind: "file", cursor: "b", restricted: true }), {
-			page: [locked_row("c.md")],
+		receive(children_key({ parentId: "root", kind: "folder", cursor: "b", restricted: true }), {
+			page: [locked_row("c")],
 			isDone: true,
 			continueCursor: "",
 		});
-		expect(screen.getByLabelText("Rows").textContent).toBe("a.md,b.md,c.md,d.md");
+		expect(screen.getByLabelText("Rows").textContent).toBe("a,b,c,d");
 		expect(screen.getByLabelText("Status").textContent).toBe("root:done");
 	});
 
@@ -694,10 +692,9 @@ describe("FilesTreeProvider.useFolders", () => {
 				<FoldersConsumer folderIds={[]} pinnedNodeIds={["gone.md"]} />
 			</TestWorkspace>,
 		);
-		for (const kind of ["folder", "file"] as const) {
-			for (const restricted of [false, true]) {
-				receive(children_key({ parentId: "root", kind, cursor: null, restricted }), EMPTY_PAGE);
-			}
+		receive(children_key({ parentId: "root", kind: "file", cursor: null }), EMPTY_PAGE);
+		for (const restricted of [false, true]) {
+			receive(children_key({ parentId: "root", kind: "folder", cursor: null, restricted }), EMPTY_PAGE);
 		}
 		receive(ancestors_key("gone.md"), {
 			node: { ...row("gone.md"), archiveOperationId: "old-delete" },
@@ -707,7 +704,7 @@ describe("FilesTreeProvider.useFolders", () => {
 		const listQueries = subscriptions.filter(
 			({ name }) => name === "files_tree:list_tree_children" || name === "files_tree:list_tree_shared_roots",
 		);
-		expect(listQueries, "a preview uses eight live tree streams and three shared streams").toHaveLength(11);
+		expect(listQueries, "a preview uses six live tree streams and three shared streams").toHaveLength(9);
 		expect(
 			listQueries.some(({ args }) => "archived" in args),
 			"list requests have no mixed Trash mode",
@@ -781,28 +778,28 @@ describe("FilesTreeProvider.useFolders", () => {
 				<FoldersConsumer folderIds={[]} />
 			</TestWorkspace>,
 		);
-		expect(watched_tree_streams()).toBe(8);
-		expect(listeners.get(children_key({ parentId: "root", kind: "file", cursor: null, restricted: true }))?.size).toBe(
-			1,
-		);
+		// Each of the two views reads folders, their restricted twin, and files. A file has no twin.
+		expect(watched_tree_streams()).toBe(6);
+		expect(
+			listeners.get(children_key({ parentId: "root", kind: "folder", cursor: null, restricted: true }))?.size,
+		).toBe(1);
 
 		receive(organizations_key, { workspaceIdsPermissionsDict: { workspace_1: "all" } });
-		expect(watched_tree_streams()).toBe(8);
+		expect(watched_tree_streams()).toBe(6);
 		expect(listeners.get(shared_roots_key({ principalIndex: 0 }))?.size).toBe(0);
 		receive(children_key({ parentId: "root", kind: "folder", cursor: null }), EMPTY_PAGE);
-		receive(children_key({ parentId: "root", kind: "folder", cursor: null, restricted: true }), EMPTY_PAGE);
+		receive(children_key({ parentId: "root", kind: "folder", cursor: null, restricted: true }), {
+			page: [locked_row("a")],
+			isDone: true,
+			continueCursor: "",
+		});
 		receive(children_key({ parentId: "root", kind: "file", cursor: null }), {
 			page: [row("b.md")],
 			isDone: true,
 			continueCursor: "",
 		});
-		receive(children_key({ parentId: "root", kind: "file", cursor: null, restricted: true }), {
-			page: [locked_row("a.md")],
-			isDone: true,
-			continueCursor: "",
-		});
 		// The owner's skipped group does not hold the folder or the group back.
-		expect(screen.getByLabelText("Rows").textContent).toBe("a.md,b.md");
+		expect(screen.getByLabelText("Rows").textContent).toBe("a,b.md");
 		expect(screen.getByLabelText("Status").textContent).toBe("root:done");
 		expect(screen.getByLabelText("Shared").textContent).toBe(":done");
 
@@ -812,11 +809,11 @@ describe("FilesTreeProvider.useFolders", () => {
 				<FoldersConsumer folderIds={[]} />
 			</TestWorkspace>,
 		);
-		// Each view has the same twin: it gives the children the member cannot open as locked rows.
-		expect(watched_tree_streams()).toBe(8);
-		expect(listeners.get(children_key({ parentId: "root", kind: "file", cursor: null, restricted: true }))?.size).toBe(
-			1,
-		);
+		// Each view has the same twin: it gives the folders the member cannot open as locked rows.
+		expect(watched_tree_streams()).toBe(6);
+		expect(
+			listeners.get(children_key({ parentId: "root", kind: "folder", cursor: null, restricted: true }))?.size,
+		).toBe(1);
 		expect(listeners.get(shared_roots_key({ principalIndex: 0 }))?.size).toBe(1);
 	});
 });

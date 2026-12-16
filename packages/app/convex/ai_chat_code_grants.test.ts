@@ -3,6 +3,7 @@ import { RateLimiter } from "@convex-dev/rate-limiter";
 import { Workpool } from "@convex-dev/workpool";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api.js";
+import type { Id } from "./_generated/dataModel.js";
 import { getFunctionName } from "convex/server";
 import { public_api_http_read_file } from "./public_api.ts";
 import * as publicApiHttpAuth from "./public_api_http_auth.ts";
@@ -12,7 +13,6 @@ import {
 	test_mocks_fill_db_with,
 	test_run_with_flush,
 	test_save_file_pending_update,
-	test_restrict_old_file,
 } from "./setup.test.ts";
 import { crypto_sha256_hex } from "../server/crypto-utils.ts";
 
@@ -274,25 +274,28 @@ describe("two-root code grants", () => {
 
 	test("says permission denied for a locked saved file and not found for a missing one", async () => {
 		const f = await fixture();
-		const nodeId = await f.file({ workspace: "current", textContent: "hidden content" });
+		const nodeId = await test_create_saved_text_file(f.t, {
+			membershipId: f.roots.current.membershipId,
+			path: "/locked/data.txt",
+			textContent: "hidden content",
+		});
+		const folderId = (await f.t.run((ctx) => ctx.db.get("files_nodes", nodeId)))!.parentId as Id<"files_nodes">;
 		expect(
-			(
-				await test_restrict_old_file(f.asOwner, {
-					membershipId: f.owner.membershipId,
-					nodeId,
-				})
-			)._nay,
-		).toBeUndefined();
+			await f.asOwner.mutation(api.files_sharing.restrict_node, {
+				membershipId: f.owner.membershipId,
+				nodeId: folderId,
+			}),
+		).toEqual({ _yay: null });
 		await f.mint();
 		const responses = [];
-		for (const path of ["/data.txt", "/missing.txt"]) {
+		for (const path of ["/locked/data.txt", "/missing.txt"]) {
 			const response = await f.request({ workspace: "current", route: "read", body: { path } });
 			responses.push({ status: response.status, body: JSON.stringify(await response.json()) });
 		}
 		const [locked, missing] = responses;
 		expect(locked?.status).toBe(403);
 		expect(missing?.status).toBe(404);
-		expect(locked?.body).toContain("Permission denied: /data.txt");
+		expect(locked?.body).toContain("Permission denied: /locked/data.txt");
 		expect(missing?.body).not.toContain("Permission denied");
 		expect(locked?.body).not.toContain("hidden content");
 	});

@@ -4,7 +4,7 @@ import { describe, expect, test, vi } from "vitest";
 import { api, internal } from "../convex/_generated/api.js";
 import type { Id } from "../convex/_generated/dataModel";
 import { access_control_db_ensure_role_assignment } from "../convex/access_control.ts";
-import { test_convex, test_mocks_fill_db_with, test_restrict_old_file } from "../convex/setup.test.ts";
+import { test_convex, test_mocks_fill_db_with } from "../convex/setup.test.ts";
 import { bash_DbFilesFs, bash_READ_INLINE_MAX_BYTES } from "./bash-utils.ts";
 import {
 	test_db_files_mount,
@@ -646,8 +646,11 @@ describe("bash_run_command", () => {
 				nodeId,
 				principal: { kind: "user" as const, userId: member.userId },
 			};
+			// Restrict `/docs`, so the file grant is the member's only access to the file.
+			const docsId = await get_seeded_node_id(owner, "/docs");
 			expect(
-				(await test_restrict_old_file(asOwner, { membershipId: seeded.membershipId, nodeId }))._nay,
+				(await asOwner.mutation(api.files_sharing.restrict_node, { membershipId: seeded.membershipId, nodeId: docsId }))
+					._nay,
 			).toBeUndefined();
 			expect(
 				(await asOwner.mutation(api.files_sharing.set_node_share_grant, { ...share, level: "read" }))._nay,

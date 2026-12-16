@@ -179,9 +179,9 @@ type FilesTreeFolderPager_Props = {
 };
 
 /**
- * The streams of one kind of one folder: the open children and the restricted twin. Every reader
- * reads both. The twin gives each child the user cannot open as a locked row. With `enabled`
- * false, no stream is read.
+ * The streams of one kind of one folder: the open children and, for folders, the restricted twin.
+ * The twin gives each child the user cannot open as a locked row. A file is never its own
+ * restricted root, so files read no twin. With `enabled` false, no stream is read.
  */
 function useFilesTreeKindSource(
 	args: Parameters<typeof files_tree_stream_args>[0] & {
@@ -192,10 +192,12 @@ function useFilesTreeKindSource(
 	const { pageSize, enabled } = args;
 	const streamArgs = files_tree_stream_args(args);
 	const options = { initialNumItems: pageSize };
-	const streamArgsOrSkip = (restricted: boolean) => (enabled ? streamArgs.children(restricted) : ("skip" as const));
+	const withTwin = args.kind === "folder";
+	const streamArgsOrSkip = (restricted: boolean) =>
+		enabled && (!restricted || withTwin) ? streamArgs.children(restricted) : ("skip" as const);
 	const open = useFilesPaginatedQuery(app_convex_api.files_tree.list_tree_children, streamArgsOrSkip(false), options);
 	const twin = useFilesPaginatedQuery(app_convex_api.files_tree.list_tree_children, streamArgsOrSkip(true), options);
-	return [open, twin];
+	return withTwin ? [open, twin] : [open];
 }
 
 function useFilesTreeKindStreams(

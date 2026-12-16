@@ -20,7 +20,6 @@ import {
 	test_mocks_fill_db_with,
 	test_push_empty_yjs_update,
 	test_run_with_flush,
-	test_restrict_old_file,
 } from "./setup.test.ts";
 import {
 	plugins_REVIEW_POLICY_VERSION,
@@ -9991,7 +9990,23 @@ describe("plugins metadata file doors", () => {
 					).status,
 				).toBe(200);
 			}
-			const blocked = (await find_active_node({ t, fixture, path: "/probe/z.md" }))!;
+			// A file always follows its folder, so the permission case blocks a restricted folder.
+			if (reason === "permission")
+				expect(
+					(
+						await door_call({
+							t,
+							path: "/api/v1/files/plugin-folders/ensure",
+							apiToken: ownerRun.apiToken,
+							body: { path: "/probe/z" },
+						})
+					).status,
+				).toBe(200);
+			const blocked = (await find_active_node({
+				t,
+				fixture,
+				path: reason === "permission" ? "/probe/z" : "/probe/z.md",
+			}))!;
 
 			let token = ownerRun.apiToken;
 			if (reason === "label") {
@@ -10013,7 +10028,7 @@ describe("plugins metadata file doors", () => {
 			} else {
 				const member = await seed_file_member(t, fixture);
 				expect(
-					await test_restrict_old_file(fixture.asOwner, {
+					await fixture.asOwner.mutation(api.files_sharing.restrict_node, {
 						membershipId: fixture.membership.membershipId,
 						nodeId: blocked._id,
 					}),
@@ -10048,7 +10063,8 @@ describe("plugins metadata file doors", () => {
 				return;
 			}
 			expect(refused.status).toBe(200);
-			expect(await refused.json()).toMatchObject({ archivedNodes: 1, complete: false });
+			// The permission case also archives `/probe/z.md`, because only the folder `/probe/z` is blocked.
+			expect(await refused.json()).toMatchObject({ archivedNodes: reason === "permission" ? 2 : 1, complete: false });
 			expect(await t.run((ctx) => ctx.db.get("files_nodes", blocked._id))).toEqual(before);
 			expect(await find_active_node({ t, fixture, path: "/probe/a.md" })).toBeNull();
 			expect(await find_active_node({ t, fixture, path: "/probe" })).not.toBeNull();

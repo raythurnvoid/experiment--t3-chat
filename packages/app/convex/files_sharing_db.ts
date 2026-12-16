@@ -53,9 +53,9 @@ export async function files_nodes_db_set_restricted_scope(args: {
 	const isRestrictedScopeRoot = args.restrictedScopeNodeId === args.nodeId;
 	// A restricted root is a boundary of its parent's area. A folder that stops being one stays a
 	// boundary until its scope op ends, so a recursive read still finds the items the op has not
-	// reached. A file has no op, so it stops being one at once.
+	// reached.
 	const boundary = (parentScopeNodeId: Id<"files_nodes"> | null) =>
-		isRestrictedScopeRoot ? { parentScopeNodeId } : node?.kind === "file" ? { parentScopeNodeId: undefined } : {};
+		isRestrictedScopeRoot ? { parentScopeNodeId } : {};
 	// A restricted root starts with no added people from above, and it is never an extended root. An
 	// item that stops being restricted takes the added people of its parent.
 	const extended = (parentExtendedScopeNodeId: Id<"files_nodes"> | null) =>

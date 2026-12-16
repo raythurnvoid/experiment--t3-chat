@@ -6,7 +6,7 @@ import { createCommandContext, InMemoryFs } from "just-bash/browser";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { encodeStateAsUpdate } from "yjs";
 import { api, internal } from "./_generated/api.js";
-import { test_convex, test_create_saved_text_file, test_restrict_old_file } from "./setup.test.ts";
+import { test_convex, test_create_saved_text_file } from "./setup.test.ts";
 import type { Id } from "./_generated/dataModel.js";
 import { files_yjs_doc_create_from_text } from "../shared/files-tiptap.ts";
 import { files_u8_to_array_buffer } from "../server/files.ts";
@@ -409,7 +409,8 @@ describe("start_browser", () => {
 				r2Objects.delete(key);
 			});
 			const t = test_convex();
-			const fixture = await seed_html_file(t);
+			// Keep the page in a folder, so the test can end the member's access by restricting the folder.
+			const fixture = await seed_html_file(t, "/site/page.html");
 			const asOwner = authed(t, fixture.userId);
 			const member = await add_workspace_member({ t, owner: fixture, role: "member", plan: "Pro" });
 			const asMember = authed(t, member.userId);
@@ -498,14 +499,13 @@ describe("start_browser", () => {
 			expect(runnerCalls[0]?.body).toMatchObject({ html: proposed, sourceKind: "proposed" });
 			expect(await readDraft()).toEqual(before);
 
+			const folderId = (await t.run((ctx) => ctx.db.get("files_nodes", fixture.nodeId)))!.parentId as Id<"files_nodes">;
 			expect(
-				(
-					await test_restrict_old_file(asOwner, {
-						membershipId: fixture.membershipId,
-						nodeId: fixture.nodeId,
-					})
-				)._nay,
-			).toBeUndefined();
+				await asOwner.mutation(api.files_sharing.restrict_node, {
+					membershipId: fixture.membershipId,
+					nodeId: folderId,
+				}),
+			).toEqual({ _yay: null });
 			expect(
 				await asMember.query(api.files_browser.browser_source_current_version, {
 					membershipId: member.membershipId,

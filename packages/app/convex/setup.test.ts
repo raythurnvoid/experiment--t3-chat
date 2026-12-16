@@ -57,10 +57,10 @@ import { files_saved_placement_db_bump_search_generation } from "../server/files
 export { test_convex };
 
 /**
- * Restrict a file the way `restrict_node` did before only folders could be restricted. The app has a
- * few such old private files, and they keep working until the owner recreates them. Tests of those
- * files seed them with this. It makes the same scope write and grants as the old door, through the
- * same write wrappers, and answers like the door did.
+ * Restrict a file the way `restrict_node` did before only folders could be restricted. No such file
+ * is left in the app. Only the channels tests still use this helper. Remove it when they restrict a
+ * folder instead. It makes the same scope write and grants as the old door, through the same write
+ * wrappers, and answers like the door did.
  *
  * It does not check the grants the file already has. Use it only when the caller is not on the file's
  * list yet, or the caller gets a second copy of each grant.
