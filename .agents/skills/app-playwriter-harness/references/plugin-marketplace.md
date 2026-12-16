@@ -83,8 +83,10 @@ access use these choices. Older installations still show the note that these cho
 - Check the chosen item's scope fields return to their starting state after removing a new
   test consent. Do not remove a permission that existed before the test.
 - On a narrow screen, use `Minimize sidebar`, then restore it with `Expand sidebar` afterward.
-  The accessibility screen flags each radio's hidden 1px input. Check the enclosing
-  `label.MyRadioButton` instead: it owns the visible click target. Also test keyboard Space.
+  Click a choice through its label, `locator("label.MyRadioButton", { hasText: "Whole workspace" })`.
+  `check()` on the radio input waits with `intercepts pointer events`, because the label text covers
+  it. Since 2026-12-16 the hidden input fills the button, so the audit no longer flags it as small.
+  Also test keyboard Space.
 
 Verified with Save, Edit, Remove, persisted readback, and a 390px viewport on 2026-11-05.
 The workspace choice also passed keyboard Space, Tab into the level group, ArrowRight

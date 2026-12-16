@@ -1263,6 +1263,15 @@ rule that made this a user-only blocker no longer applies.
   For a local check, add a context route that fetches the R2 request and adds
   `access-control-allow-origin: http://localhost:5174` (answer `OPTIONS` with 204), then reload.
   Remove the route with `context().unroute(...)` when the check ends. Seen 2026-12-15.
+  In the route, fetch with the sandbox's Node `fetch` (drop the `origin`, `referer`, `host` and
+  `sec-*` headers) and answer with `route.fulfill(...)`. Do not use `route.fetch()`: it can kill the
+  relay. Install the route before you open any plugin page in that tab. Worked for a whole session
+  on 2026-12-16.
+- The self-hosted backend can be slow on its first calls after an idle time. On 2026-12-16 the first
+  `files_nodes_content.create_text_node` failed with `Function execution timed out (maximum duration:
+  2s)` while the folder it created was already saved, and a 120-item `files/write-many` timed out
+  in the sandbox after 30 s but wrote every item. Read the result back (`files/list`, the tree)
+  before you retry, so a retry does not make a second copy.
 - Do not `import("/@id/yjs")` in an app page to build a test update. It loads a second Yjs copy
   ("Yjs was already imported"), and the open editor then stops saving until a reload. Reload the tab
   before any edit you want to trust. Seen 2026-12-15.
@@ -1708,8 +1717,15 @@ one entry.
 
 Return the raw audit object, or read the four names above exactly. Also expect two benign entries on
 any dialog holding a Monaco editor: Monaco's `div.native-edit-context` appears in `smallTargets` and
-in `blockedHitTargets`, covered by its own `div.view-line`. A `MyCheckboxButton` adds a third, its
-1px `input.MyCheckboxButton-control`, whose `<label>` is the real click target.
+in `blockedHitTargets`, covered by its own `div.view-line`.
+
+Since `000a5781f` (2026-12-16) the hidden input of `MyCheckboxButton` and `MyRadioButton` fills the
+whole button, so the audit no longer lists it as a 1px small target. To prove a check catches a
+regression, set the input to `width: 1px; height: 1px` inline: the audit then lists it again. The
+visible label text sits above the input, so `check()` or `click()` on the input waits with
+`MyRadioButtonLabel ... intercepts pointer events`. Click the label instead, for example
+`locator("label.MyRadioButton", { hasText: "Whole workspace" })`, then read `isChecked()` on the
+input (seen 2026-12-16 in a plugin's My file permissions).
 
 ## Disabling a focused control mid-action throws keyboard focus to `<body>`
 
