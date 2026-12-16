@@ -1,31 +1,23 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { R2 } from "@convex-dev/r2";
 import type { FunctionArgs } from "convex/server";
 import { api } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
 import { access_control_db_ensure_role_assignment } from "./access_control.ts";
+import { mock_nodes_content_storage } from "./files_nodes_content.setup.test.ts";
 import { channels_db_purge_channel_batch } from "./files_purge_db.ts";
 import { r2_create_asset_key } from "./r2_assets.ts";
-import {
-	test_convex,
-	test_mocks,
-	test_mocks_fill_db_with,
-	test_run_with_flush,
-	test_restrict_old_file,
-} from "./setup.test.ts";
+import { test_convex, test_create_saved_text_file, test_mocks_fill_db_with } from "./setup.test.ts";
 
 // Fake timers keep the scheduled job rows, so the test sees every row the purge must delete.
 beforeEach(() => {
 	vi.useFakeTimers();
-	vi.spyOn(R2.prototype, "generateUploadUrl").mockImplementation(async (key) => ({
-		key: key!,
-		url: "https://upload.test/object",
-	}));
+	mock_nodes_content_storage();
 });
 
 afterEach(() => {
 	vi.useRealTimers();
 	vi.restoreAllMocks();
+	vi.unstubAllGlobals();
 });
 
 const CHANNEL_TABLES = [
@@ -106,38 +98,26 @@ describe("channels_db_purge_channel_batch", () => {
 			});
 			expect(result._nay).toBeUndefined();
 		};
-		const [fileNodeId, otherFileNodeId] = await test_run_with_flush(t, (ctx) =>
-			Promise.all(
-				["plan.md", "notes.md"].map((name) =>
-					ctx.db.insert("files_nodes", {
-						...test_mocks.files.base(),
-						organizationId: f.organizationId,
-						workspaceId: f.workspaceId,
-						kind: "file",
-						name,
-						path: `/${name}`,
-						treePath: `/${name}`,
-						textKind: "rich_text",
-						createdBy: f.userId,
-						updatedBy: f.userId,
-					}),
-				),
-			),
-		);
+		const fileNodeId = await test_create_saved_text_file(t, {
+			membershipId: f.owner.membershipId,
+			path: "/locked/plan.md",
+		});
+		const otherFileNodeId = await test_create_saved_text_file(t, {
+			membershipId: f.owner.membershipId,
+			path: "/notes.md",
+		});
 
 		// The purged channel: two threads, replies, reactions, a mention and an upload.
-		const root = await send(f.owner, { kind: "file_comment", fileNodeId: fileNodeId!, anchorExcerpt: null }, [
-			f.member.userId,
-		]);
+		const root = await send(f.owner, { kind: "file_comment", fileNodeId, anchorExcerpt: null }, [f.member.userId]);
 		await send(f.member, { kind: "thread", rootMessageId: root.rootMessageId });
 		await send(f.member, { kind: "thread", rootMessageId: root.rootMessageId });
-		await send(f.member, { kind: "file_comment", fileNodeId: fileNodeId!, anchorExcerpt: null });
+		await send(f.member, { kind: "file_comment", fileNodeId, anchorExcerpt: null });
 		await react(f.owner, root.messageId, "👍");
 		await react(f.member, root.messageId, "👍");
 		await react(f.member, root.messageId, "🎉");
 		const target = await as(f.owner).mutation(api.channels_uploads.create_upload_target, {
 			membershipId: f.owner.membershipId,
-			target: { kind: "file", fileNodeId: fileNodeId! },
+			target: { kind: "file", fileNodeId },
 			name: "report.txt",
 			contentType: "text/plain",
 			size: 8,
@@ -145,11 +125,11 @@ describe("channels_db_purge_channel_batch", () => {
 		expect(target._nay).toBeUndefined();
 
 		// The kept channel in the same workspace.
-		await send(f.member, { kind: "file_comment", fileNodeId: otherFileNodeId!, anchorExcerpt: null });
+		await send(f.member, { kind: "file_comment", fileNodeId: otherFileNodeId, anchorExcerpt: null });
 
 		const [channelId, otherChannelId] = await t.run((ctx) =>
 			Promise.all(
-				[fileNodeId!, otherFileNodeId!].map(async (nodeId) => {
+				[fileNodeId, otherFileNodeId].map(async (nodeId) => {
 					const channel = await ctx.db
 						.query("channels")
 						.withIndex("by_organization_workspace_fileNode", (q) =>
@@ -190,11 +170,12 @@ describe("channels_db_purge_channel_batch", () => {
 				return rows;
 			});
 
-		// A sharing change on the file queues the channel's access job.
+		// Restricting the parent folder queues the file channel's access job.
+		const folderId = (await t.run((ctx) => ctx.db.get("files_nodes", fileNodeId)))!.parentId as Id<"files_nodes">;
 		expect(
-			await test_restrict_old_file(as(f.owner), {
+			await as(f.owner).mutation(api.files_sharing.restrict_node, {
 				membershipId: f.owner.membershipId,
-				nodeId: fileNodeId!,
+				nodeId: folderId,
 			}),
 		).toEqual({ _yay: null });
 

@@ -4,10 +4,10 @@ import { api, internal } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
 import {
 	test_convex,
+	test_create_saved_text_file,
 	test_mocks,
 	test_mocks_cancel_pending_home_file_seeds,
 	test_mocks_fill_db_with,
-	test_restrict_old_file,
 	test_run_with_flush,
 } from "./setup.test.ts";
 import {
@@ -15,6 +15,7 @@ import {
 	organizations_db_ensure_default_organization_and_workspace_for_user,
 } from "./organizations.ts";
 import { access_control_db_ensure_role_assignment } from "./access_control.ts";
+import { mock_nodes_content_storage } from "./files_nodes_content.setup.test.ts";
 import { quotas_db_ensure } from "./quotas.ts";
 import {
 	channels_notifications_db_advance_authority,
@@ -675,22 +676,17 @@ describe("Messages access and identity", () => {
 		expect((await state())!.member!.hidden).toBe(false);
 	});
 
-	test("restricting a file rechecks only its comment channel", async () => {
+	test("restricting a folder rechecks only its file's comment channel", async ({ onTestFinished }) => {
+		mock_nodes_content_storage();
+		onTestFinished(() => {
+			vi.restoreAllMocks();
+			vi.unstubAllGlobals();
+		});
 		const f = await fixture();
-		const fileNodeId = await test_run_with_flush(f.t, (ctx) =>
-			ctx.db.insert("files_nodes", {
-				...test_mocks.files.base(),
-				organizationId: f.organizationId,
-				workspaceId: f.workspaceId,
-				kind: "file",
-				name: "plan.md",
-				path: "/plan.md",
-				treePath: "/plan.md",
-				textKind: "rich_text",
-				createdBy: f.owner.userId,
-				updatedBy: f.owner.userId,
-			}),
-		);
+		const fileNodeId = await test_create_saved_text_file(f.t, {
+			membershipId: f.owner.membershipId,
+			path: "/locked/plan.md",
+		});
 		await send(f, { kind: "file_comment", fileNodeId, anchorExcerpt: null }, {}, f.reader);
 		// A comment does not follow the file. The reader follows it here, so the mention also counts
 		// as a mention channel.
@@ -708,9 +704,10 @@ describe("Messages access and identity", () => {
 		await settle(f);
 		const senderBefore = await summary(f, f.sender);
 		expect(await summary(f)).toMatchObject({ state: "delayed", mentionChannels: 1, unreadInbox: 1 });
-		const restricted = await test_restrict_old_file(f.as(f.owner), {
+		const folderId = (await f.t.run((ctx) => ctx.db.get("files_nodes", fileNodeId)))!.parentId as Id<"files_nodes">;
+		const restricted = await f.as(f.owner).mutation(api.files_sharing.restrict_node, {
 			membershipId: f.owner.membershipId,
-			nodeId: fileNodeId,
+			nodeId: folderId,
 		});
 		expect(restricted).toEqual({ _yay: null });
 		expect(await summary(f, f.sender), "other members keep their totals while one file is rechecked").toEqual(
