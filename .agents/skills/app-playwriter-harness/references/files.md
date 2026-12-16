@@ -155,6 +155,14 @@ Use this file as a quick testing map for `/files`. Keep it short and selector-or
   a percent of the measured panel group), so a drag or a narrow saved width cannot go below that.
   Before 2026-12-16 it had no minimum, and at 100 px More options was clipped. In multi-select mode the row
   stays one line and the "N items selected" label is cut with an ellipsis.
+  Live check 2026-12-16: a drag stops at 170 px. In a 700 px viewport the sidebar is 170 px and the main
+  panel 272 px. Below about 540 px the 60% cap wins (520 px viewport: sidebar 157 px, main 105 px). A
+  saved `[5,95]` opens at 170 px after a reload, and the stored value stays `[5,95]` until the next drag.
+  Read the width from the panel box, not from `aria-valuemin` on the separator: right after a load it
+  still says 0 and only changes on the next layout change. At 170 px the header `Close` button has its
+  right corners under the `Resize files sidebar` grip, and at the default width the open file's row
+  does (`blockedHitTargets`, same kind as the Trash rows). For a narrow viewport use
+  `getCDPSession({ page: state.page })`; `context.newCDPSession` fails in extension mode.
   Check control hit targets as well as document overflow. The QA profile can carry a narrow saved width (14% on 2026-09-20 hid `More options` under the
   editor). The panel sizes live in `localStorage["app_state::resizable_panel::main_panel"]` as
   `[sidebarPercent, mainPercent]`; write `[24,76]` (the default) and reload. Only a drag end
