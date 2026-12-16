@@ -210,7 +210,7 @@ For generated PDF sibling QA, see `references/files.md` and use fixture `.agents
 
 ## Inspect Files Resize Handle
 
-Checks the files-sidebar splitter geometry, grip icon contrast, and cursor at the grip center.
+Checks the files-sidebar splitter geometry, grip icon contrast, and cursor at the grip center. The grip has `pointer-events: none` (since 2026-12-16), so the hit at its center is the 8px separator control, not the grip.
 
 ```powershell
 vp env exec pnpx playwriter -s $session --% -e "await state.appPlaywriterHarness.bindOpenTab({ urlIncludes: '/w/personal/home/files' }); await state.appPlaywriterHarness.inspectElement({ selector: '.MyPanelResizeHandle', attribute: { name: 'aria-label', value: 'Resize files sidebar' }, computedStyles: [{ name: 'pill', selector: '.MyPanelResizeHandleGrip-pill', properties: ['backgroundColor', 'outlineColor', 'outlineWidth'] }, { name: 'icon', selector: '.MyPanelResizeHandleGrip-icon', properties: ['stroke', 'color', 'zIndex'] }], hitTargets: [{ name: 'grip center', selector: '.MyPanelResizeHandleGrip' }] });"

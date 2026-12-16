@@ -59,6 +59,11 @@
 
 		color: var(--color-fg-09);
 
+		/* The grip is wider than the 8px control and reaches into both panels, so it would cover
+		   buttons there. Keep it a visual mark only, like the VS Code sash: the control takes the
+		   pointer along the whole handle, and the grip lights up through its hover and drag state. */
+		pointer-events: none;
+
 		transition: color 0.1s linear;
 	}
 
@@ -120,13 +125,11 @@
 		height: 16px;
 	}
 
-	.MyPanelResizeHandle-control[data-resize-handle-state="hover"] .MyPanelResizeHandleGrip,
-	.MyPanelResizeHandle-control:has(.MyPanelResizeHandleGrip:hover) .MyPanelResizeHandleGrip {
+	.MyPanelResizeHandle-control[data-resize-handle-state="hover"] .MyPanelResizeHandleGrip {
 		color: var(--color-fg-10);
 	}
 
-	.MyPanelResizeHandle-control[data-resize-handle-state="hover"] .MyPanelResizeHandleGrip-pill,
-	.MyPanelResizeHandle-control:has(.MyPanelResizeHandleGrip:hover) .MyPanelResizeHandleGrip-pill {
+	.MyPanelResizeHandle-control[data-resize-handle-state="hover"] .MyPanelResizeHandleGrip-pill {
 		background-color: var(--color-base-alt-1-11);
 		box-shadow:
 			inset 0 1px 1px oklch(1 0 0 / 0.12),
@@ -135,14 +138,12 @@
 	}
 
 	.MyPanelResizeHandle-control[data-resize-handle-state="drag"] .MyPanelResizeHandleGrip,
-	.MyPanelResizeHandle-control:active .MyPanelResizeHandleGrip,
-	.MyPanelResizeHandle-control:has(.MyPanelResizeHandleGrip:active) .MyPanelResizeHandleGrip {
+	.MyPanelResizeHandle-control:active .MyPanelResizeHandleGrip {
 		color: var(--color-fg-12);
 	}
 
 	.MyPanelResizeHandle-control[data-resize-handle-state="drag"] .MyPanelResizeHandleGrip-pill,
-	.MyPanelResizeHandle-control:active .MyPanelResizeHandleGrip-pill,
-	.MyPanelResizeHandle-control:has(.MyPanelResizeHandleGrip:active) .MyPanelResizeHandleGrip-pill {
+	.MyPanelResizeHandle-control:active .MyPanelResizeHandleGrip-pill {
 		background-color: var(--color-base-alt-1-12);
 	}
 	/* #endregion handle grip */
@@ -210,20 +211,14 @@
 			background-color: var(--color-base-alt-1-07);
 		}
 
-		&[data-resize-handle-state="hover"] > .MyPanelResizeHandle-track,
-		&:has(.MyPanelResizeHandleGrip:hover) > .MyPanelResizeHandle-track {
+		&[data-resize-handle-state="hover"] > .MyPanelResizeHandle-track {
 			width: 8px;
 
 			background-color: var(--color-base-alt-1-10);
 		}
 
-		&:has(.MyPanelResizeHandleGrip:hover) {
-			width: 24px;
-		}
-
 		&[data-resize-handle-state="drag"] > .MyPanelResizeHandle-track,
-		&:active > .MyPanelResizeHandle-track,
-		&:has(.MyPanelResizeHandleGrip:active) > .MyPanelResizeHandle-track {
+		&:active > .MyPanelResizeHandle-track {
 			width: 8px;
 
 			background-color: var(--color-base-alt-2-10);
@@ -263,20 +258,14 @@
 			background-color: var(--color-base-alt-1-07);
 		}
 
-		&[data-resize-handle-state="hover"] > .MyPanelResizeHandle-track,
-		&:has(.MyPanelResizeHandleGrip:hover) > .MyPanelResizeHandle-track {
+		&[data-resize-handle-state="hover"] > .MyPanelResizeHandle-track {
 			height: 8px;
 
 			background-color: var(--color-base-alt-1-10);
 		}
 
-		&:has(.MyPanelResizeHandleGrip:hover) {
-			height: 24px;
-		}
-
 		&[data-resize-handle-state="drag"] > .MyPanelResizeHandle-track,
-		&:active > .MyPanelResizeHandle-track,
-		&:has(.MyPanelResizeHandleGrip:active) > .MyPanelResizeHandle-track {
+		&:active > .MyPanelResizeHandle-track {
 			height: 8px;
 
 			background-color: var(--color-base-alt-2-10);
