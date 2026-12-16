@@ -65,22 +65,30 @@
 		margin: 0 12px;
 	}
 
+	/* The two button groups need about 220px. In a narrower pane the right group wraps to its own line,
+	   so every button stays whole and clickable. */
 	.FilesSidebarTopSection-actions {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
 		justify-content: space-between;
 		gap: 8px;
 
 		padding: 0 16px;
 
-		contain: strict;
-		height: 36px;
+		contain: content;
+		min-height: 36px;
 	}
 
 	.FilesSidebarTopSection-actions-group {
 		display: flex;
 		align-items: center;
 		gap: 0;
+
+		/* Keep the last group on the right, also when it wraps to its own line. */
+		&:last-child {
+			margin-inline-start: auto;
+		}
 	}
 
 	.FilesSidebarTopSection-actions-icon-button {

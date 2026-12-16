@@ -147,10 +147,11 @@ Use this file as a quick testing map for `/files`. Keep it short and selector-or
 - `Failed to scroll to index ... after 10 attempts` is an unresolved scroll result. Record the
   focused id, scroll offset, row count, and build. A later wheel scroll does not prove End or drag
   auto-scroll passed. Test those actions separately.
-- Narrow-layout limit observed at 512 px: the sidebar header can clip Collapse all and More options.
-  Its five 36 px buttons, gap, and padding need 220 px, while the saved panel width is a percentage.
-  Check control hit targets as well as document overflow. This limit was not fixed by virtual rows.
-  The QA profile can carry a narrow saved width (14% on 2026-09-20 hid `More options` under the
+- Narrow sidebar: the action row under the search box has five 36 px buttons, a gap and padding, about
+  220 px. In a narrower pane the right group (Expand root folders, Collapse all, More options) wraps
+  to a second line, aligned right (`.FilesSidebarTopSection-actions`, 2026-12-16). Before that, a
+  pane of about 186 px cut More options in half. The right group alone still needs about 140 px.
+  Check control hit targets as well as document overflow. The QA profile can carry a narrow saved width (14% on 2026-09-20 hid `More options` under the
   editor). The panel sizes live in `localStorage["app_state::resizable_panel::main_panel"]` as
   `[sidebarPercent, mainPercent]`; write `[24,76]` (the default) and reload. Only a drag end
   persists a size, so a keyboard resize on the `Resize files sidebar` separator is lost on reload.
