@@ -924,6 +924,9 @@ Writes:
   `skipped` with `skipReason: "permission_denied"` and nothing under a locked folder is read. `cp`
   prints `cannot open '<path>' for reading: Permission denied` (file) or `cannot access '<path>':
   Permission denied` (folder) for the first 100, then `cp: more items were not copied: Permission denied`, and exits 1.
+  A file that fails to copy prints `cp: '<path>': <reason>` the same way, then `cp: more failures are listed
+  in Files`. Like GNU `cp`, there is no extra summary line when only files failed. A run that stopped for
+  another reason still prints `cp: <reason>`.
   Move does not check children: a folder Move moves its locked items with it, like GNU `mv`. Other users' private
   drafts are outside that view. Move stays inside one workspace. Cross-workspace `mv` returns
   `cross_workspace_move` and suggests `cp` or `cp -R`; never add automatic `rm` or Move to Trash.

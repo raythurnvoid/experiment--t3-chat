@@ -374,23 +374,35 @@ export async function bash_transfer_command_run(
 						: `cp: cannot access '${sourceRoot.renderShellPath(item.path)}': Permission denied\n`,
 				);
 				if (denied && !denied.isDone) issueLines.push("cp: more items were not copied: Permission denied\n");
+				const failedMessages = new Set<string>();
 				if (command === "cp" && failed > 0) {
 					const problems = await ctx.runQuery(internal.files_transfer.list_denied_for_agent, {
 						...scope,
 						failed: true,
 					});
-					for (const item of problems?.items ?? [])
+					for (const item of problems?.items ?? []) {
+						if (item.message !== undefined) failedMessages.add(item.message);
 						issueLines.push(`cp: '${sourceRoot.renderShellPath(item.path)}': ${item.message}\n`);
+					}
 					if (problems && !problems.isDone) issueLines.push("cp: more failures are listed in Files\n");
 				}
+				// Like GNU `cp`, print only the per-file lines when the run failed only because files failed.
+				// The run keeps the first file's message without its path, so here it would only repeat a line
+				// above. Any other reason, such as a stop, still gets its own line.
+				const errorMessage =
+					activity.errorCode === "copy_failed" &&
+					activity.errorMessage !== null &&
+					failedMessages.has(activity.errorMessage)
+						? null
+						: activity.errorMessage;
 				return {
 					stdout: stoppedEmpty
 						? ""
 						: `Transfer ${runId}: ${completed} ready for review, ${skipped} skipped, ${failed} failed. Activity ${activityId}. Review in Files.\n`,
 					stderr:
 						issueLines.join("") +
-						(activity.errorMessage
-							? `${command}: ${activity.errorMessage}\n`
+						(errorMessage
+							? `${command}: ${errorMessage}\n`
 							: stoppedEmpty
 								? `${command}: transfer stopped. Activity ${activityId}\n`
 								: ""),

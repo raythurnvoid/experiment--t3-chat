@@ -943,9 +943,7 @@ describe("bash_run_command", () => {
 			command: `cp ${test_db_files_mount}/docs/readme.md ${test_db_files_mount}/docs/failed-copy.md`,
 		});
 		expect(copied.metadata.exitCode).not.toBe(0);
-		expect(copied.stderr).toBe(
-			`cp: '${test_db_files_mount}/docs/readme.md': Could not copy file\ncp: Could not copy file\n`,
-		);
+		expect(copied.stderr).toBe(`cp: '${test_db_files_mount}/docs/readme.md': Could not copy file\n`);
 		expect(copied.stdout).toMatch(
 			/^Transfer \S+: 0 ready for review, 0 skipped, 1 failed\. Activity \S+\. Review in Files\.\n$/,
 		);
@@ -1018,9 +1016,7 @@ describe("bash_run_command", () => {
 			command: `cp ${test_db_files_mount}/docs/readme.md ${test_db_files_mount}/docs/copy-target.md`,
 		});
 		expect(copied.metadata.exitCode).not.toBe(0);
-		expect(copied.stderr).toBe(
-			`cp: '${test_db_files_mount}/docs/readme.md': Could not copy file\ncp: Could not copy file\n`,
-		);
+		expect(copied.stderr).toBe(`cp: '${test_db_files_mount}/docs/readme.md': Could not copy file\n`);
 		expect((await get_seeded_node(runner, "/docs/copy-target.md"))._id).toBe(targetId);
 		expect(await read_committed_text(runner, targetId)).toBe("saved target\n");
 		expect(await list_pending_updates(other)).toEqual(otherDraft);
