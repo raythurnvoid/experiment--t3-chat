@@ -1189,6 +1189,55 @@ describe("files/restore for a plugin run", () => {
 		expect((await read_node(f, child)).archiveOperationId, "the child is back").toBeNull();
 	});
 
+	test("a restricted child sent with its chosen folder stays locked", async () => {
+		const f = await fixture();
+		const p = await restorer(f);
+		const chosen = await folder(f, "/a");
+		const secret = await folder(f, "/a/secret");
+		expect(
+			(await f.asOwner.mutation(api.files_sharing.restrict_node, { membershipId: f.db.membershipId, nodeId: secret }))
+				._nay,
+		).toBeUndefined();
+		await select(f, p.pairId, chosen, false, "write");
+		await to_trash(f, [chosen]);
+
+		// The job checks every item before it writes, so the locked folder inside stops the whole job.
+		const restored = await post(f, p.runToken, "restore", { paths: ["/a/secret", "/a"], requestId: "other-scope" });
+		expect(restored, "the restricted folder keeps its own refusal, with no node id").toEqual({
+			status: 200,
+			body: {
+				jobIds: [],
+				isDone: true,
+				refused: [
+					{ path: "/a/secret", message: "Permission denied", errorCode: "permission_denied" },
+					{ nodeId: chosen, path: "/a", message: "Permission denied", errorCode: "permission_denied" },
+				],
+			},
+		});
+		expect((await read_node(f, secret)).archiveOperationId, "the restricted folder stays in Trash").not.toBeNull();
+	});
+
+	test("a child from an older delete is refused while its chosen folder comes back", async () => {
+		const f = await fixture();
+		const p = await restorer(f);
+		const chosen = await folder(f, "/a");
+		const older = await file(f, chosen, "/a/older.md");
+		await select(f, p.pairId, chosen, false, "write");
+		await to_trash(f, [older]);
+		await to_trash(f, [chosen]);
+
+		const restored = await post(f, p.runToken, "restore", { paths: ["/a/older.md", "/a"], requestId: "other-delete" });
+		expect(restored, "the older delete does not come back with the folder").toMatchObject({
+			status: 200,
+			body: {
+				jobIds: [expect.any(String)],
+				refused: [{ path: "/a/older.md", message: "Permission denied", errorCode: "permission_denied" }],
+			},
+		});
+		expect((await read_node(f, chosen)).archiveOperationId, "the chosen folder is back").toBeNull();
+		expect((await read_node(f, older)).archiveOperationId, "the older delete stays in Trash").not.toBeNull();
+	});
+
 	test("an upload run needs its source when the restore is accepted, not later", async () => {
 		const f = await fixture();
 		const p = await restorer(f);
