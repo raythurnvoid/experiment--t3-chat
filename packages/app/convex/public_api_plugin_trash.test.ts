@@ -1736,7 +1736,7 @@ describe("files/restore for a plugin run", () => {
 			expect(read.body.refused).toEqual(
 				Array.from({ length: left }, () => ({
 					path: expect.stringMatching(/^\/big\/f\d+\.md$/u),
-					message: expect.stringContaining("stayed in the Trash"),
+					message: expect.stringContaining("left in the Trash"),
 					errorCode: "conflict",
 				})),
 			);
