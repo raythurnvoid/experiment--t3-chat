@@ -768,6 +768,12 @@
 		&:is(:hover, :focus-within):not(.app-scrollable-fits) {
 			scrollbar-color: var(--app-scrollbar-thumb-active) var(--color-base-1-03);
 		}
+
+		/* The resize handles next to this panel reach 3px into it: an 8px control on a 2px slot. The
+		   scroll area ends at the border, so keep it out of that strip, and no button sits half under a
+		   handle. The background paints the bar and its bottom line under the transparent border. */
+		border-inline: 3px solid transparent;
+		background: linear-gradient(var(--color-base-1-03) 44px, var(--color-fg-02) 44px 45px, transparent 45px) border-box;
 	}
 
 	.FileNodeViewToolbar-surface {
