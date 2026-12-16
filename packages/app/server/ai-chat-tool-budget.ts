@@ -1,4 +1,5 @@
 import type { ToolSet } from "ai";
+import { text_head } from "../shared/shared-utils.ts";
 
 const encoder = new TextEncoder();
 // One tool call's serialized input cap.
@@ -164,18 +165,18 @@ export function ai_chat_tool_budget_apply<T extends ToolSet>(args: {
 					let end = output.length;
 					while (start < end) {
 						const middle = Math.ceil((start + end) / 2);
-						result.output = `${output.slice(0, middle)}\n[Output preview truncated: this reply reached its tool budget.]`;
+						result.output = `${text_head(output, middle)}\n[Output preview truncated: this reply reached its tool budget.]`;
 						if (serialized_bytes(result) <= availableBytes) start = middle;
 						else end = middle - 1;
 					}
-					result.output = `${output.slice(0, start)}\n[Output preview truncated: this reply reached its tool budget.]`;
+					result.output = `${text_head(output, start)}\n[Output preview truncated: this reply reached its tool budget.]`;
 				}
 				budget.remainingBytes += reservedBytes - serialized_bytes(result);
 				return result;
 			} catch (error) {
 				const message = error instanceof Error ? error.message : String(error);
 				const boundedError = new Error(
-					message.length <= 2048 ? message : `${message.slice(0, 2048)}\n[Error truncated.]`,
+					message.length <= 2048 ? message : `${text_head(message, 2048)}\n[Error truncated.]`,
 					{ cause: error },
 				);
 				budget.remainingBytes += reservedBytes - serialized_bytes(boundedError.message);

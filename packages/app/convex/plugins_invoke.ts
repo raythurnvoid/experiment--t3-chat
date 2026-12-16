@@ -19,6 +19,7 @@ import {
 	type finish_event_run_Result,
 } from "./plugins_runtime.ts";
 import { public_api_authorize_request } from "./public_api_http_auth.ts";
+import { text_head } from "../shared/shared-utils.ts";
 import { rate_limiter_limit_by_key } from "./rate_limiter.ts";
 import { crypto_random_hex, crypto_sha256_hex } from "../server/crypto-utils.ts";
 import { server_request_body_issue_message } from "../server/server-utils.ts";
@@ -274,7 +275,7 @@ export async function plugins_invoke_http_invoke(args: {
 				runnerOk: runner._yay.runnerOk,
 				runnerHttpStatus: runner._yay.runnerHttpStatus,
 				bodyStatus: runnerResult._nay ? "errored" : "succeeded",
-				runnerErrorMessage: runnerResult._nay ? runnerResult._nay.message.slice(0, 500) : null,
+				runnerErrorMessage: runnerResult._nay ? text_head(runnerResult._nay.message, 500) : null,
 				pluginStatus: runMetrics?.pluginStatus,
 				runnerElapsedMs: runMetrics?.elapsedMs,
 				runnerOutputBytes: runMetrics?.outputBytes,

@@ -16,6 +16,7 @@ import {
 	type QueryCtx,
 } from "./_generated/server.js";
 import { internalMutation } from "./functions.ts";
+import { text_head } from "../shared/shared-utils.ts";
 import app_schema, {
 	ai_chat_workspaces_source_validator,
 	ai_chat_browser_source_validator,
@@ -472,7 +473,7 @@ export const commit_runtime = internalMutation({
 			targetId: target.targetId,
 			handle:
 				connection.targets.find((existing) => existing.targetId === target.targetId)?.handle ?? crypto.randomUUID(),
-			title: target.title.slice(0, 256),
+			title: text_head(target.title, 256),
 			url: target_url(target.url),
 		}));
 		const confirmed = targets.find((target) => target.targetId === args.runtime.confirmedTargetId);

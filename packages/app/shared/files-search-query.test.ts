@@ -11,6 +11,7 @@ import {
 	files_search_query_serialize,
 	files_search_query_to_plans,
 	files_search_query_typing_token,
+	search_content_snippet,
 	type files_search_query_Filter,
 } from "./files-search-query.ts";
 
@@ -614,5 +615,14 @@ describe("files_search_query_to_plans", () => {
 	test("an invalid filter and a file filter give no plans", () => {
 		expect(files_search_query_to_plans(parse_one("metadata.priority:>high"))).toEqual([]);
 		expect(files_search_query_to_plans(parse_one("file.path:/tasks"))).toEqual([]);
+	});
+});
+
+describe("search_content_snippet", () => {
+	test("never starts or ends on half of an emoji", () => {
+		// The "a" puts both cuts of the window inside an emoji.
+		const snippet = search_content_snippet(`a${"🍏".repeat(40)} needle ${"🍏".repeat(80)}`, "needle");
+		expect(snippet).toContain("needle");
+		expect(snippet.isWellFormed(), "The snippet holds no half emoji").toBe(true);
 	});
 });

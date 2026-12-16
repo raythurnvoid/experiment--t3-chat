@@ -151,6 +151,13 @@ describe("bounded read line helpers", () => {
 		expect(files_line_range_from_text({ content, startLine: 1, maxLines: 1 }).content).toBe("short\n");
 	});
 
+	test("files_line_range_from_text never cuts an emoji in half in a long line", () => {
+		// The odd start puts the 8000-unit cut inside an emoji.
+		const result = files_line_range_from_text({ content: `x${"🍏".repeat(5000)}\n`, startLine: 1, maxLines: 1 });
+		expect(result.content).toContain("[line truncated to 8000 chars");
+		expect(result.content.isWellFormed(), "The cut line holds no half emoji").toBe(true);
+	});
+
 	test("files_tail_lines_from_text returns the last lines and truncates long ones", () => {
 		expect(files_tail_lines_from_text("a\nb\nc\nd\n", 2)).toMatchObject({ content: "c\nd\n" });
 		const out = files_tail_lines_from_text(`p\n${"Q".repeat(20000)}\n`, 1);

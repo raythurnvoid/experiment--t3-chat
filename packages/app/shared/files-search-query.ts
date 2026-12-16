@@ -31,6 +31,7 @@ import {
 	files_metadata_parse_maybe_date,
 	type files_metadata_SearchPlan,
 } from "./files-metadata.ts";
+import { text_head } from "./shared-utils.ts";
 
 /**
  * Longest qualified field path (`metadata.<key>`, `frontmatter.<path>`) the search and sort doors
@@ -53,9 +54,13 @@ export function search_content_snippet(textChunk: string, query: string) {
 	const flatText = textChunk.replace(/\s+/gu, " ").trim();
 	const firstTerm = query.trim().split(/\s+/u)[0] ?? "";
 	const hitIndex = firstTerm ? flatText.toLowerCase().indexOf(firstTerm.toLowerCase()) : -1;
-	const start = hitIndex < 0 ? 0 : Math.max(0, hitIndex - SNIPPET_RADIUS);
+	let start = hitIndex < 0 ? 0 : Math.max(0, hitIndex - SNIPPET_RADIUS);
+	// Never start on the second half of an emoji. The public search route returns this text, and
+	// half a character is not valid Unicode.
+	const firstCodeUnit = flatText.charCodeAt(start);
+	if (firstCodeUnit >= 0xdc00 && firstCodeUnit <= 0xdfff) start++;
 	const end = Math.min(flatText.length, start + SNIPPET_RADIUS * 2);
-	return `${start > 0 ? "…" : ""}${flatText.slice(start, end)}${end < flatText.length ? "…" : ""}`;
+	return `${start > 0 ? "…" : ""}${text_head(flatText.slice(start), end - start)}${end < flatText.length ? "…" : ""}`;
 }
 
 export const files_search_query_FILE_FIELDS = ["path", "content", "link"] as const;

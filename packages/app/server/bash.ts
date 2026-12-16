@@ -75,7 +75,7 @@ import {
 	organizations_GLOBAL_ORGANIZATION_ID,
 	organizations_GLOBAL_PLUGINS_WORKSPACE_ID,
 } from "../shared/organizations.ts";
-import { should_never_happen } from "../shared/shared-utils.ts";
+import { should_never_happen, text_head } from "../shared/shared-utils.ts";
 import { ai_chat_tool_output_keep } from "./ai-chat-tool-output.ts";
 import { ai_chat_builtin_skills_FILES } from "./ai-chat-builtin-skills.ts";
 import { r2, r2_fetch_object_range_from_bucket } from "../convex/r2_client.ts";
@@ -145,7 +145,6 @@ import {
 	bash_JOB_NUMBERS_MAX_COUNT,
 	bash_TERMINAL_LINE_ENDING_REGEX,
 	bash_WHITESPACE_RUN_REGEX,
-	bash_text_head,
 	bash_text_well_formed,
 	bash_value_well_formed,
 	bash_well_formed_ctx,
@@ -539,7 +538,7 @@ function truncate_output(value: string) {
 		};
 	}
 
-	const truncated = `${bash_text_head(value, OUTPUT_LIMIT)}\n\n[truncated after ${OUTPUT_LIMIT} characters]`;
+	const truncated = `${text_head(value, OUTPUT_LIMIT)}\n\n[truncated after ${OUTPUT_LIMIT} characters]`;
 	const trimmed = value.trimEnd();
 	const lastLineStart = trimmed.lastIndexOf("\n") + 1;
 	const lastLine = trimmed.slice(lastLineStart);
@@ -2588,7 +2587,7 @@ export async function bash_run_job(
 		// the first half and leave the head with a broken character.
 		const kept = liveOutput[stream] + text;
 		if (kept.length > bash_JOB_OUTPUT_READ_MAX_CHARS) {
-			liveOutput[stream] = bash_text_head(kept, bash_JOB_OUTPUT_READ_MAX_CHARS);
+			liveOutput[stream] = text_head(kept, bash_JOB_OUTPUT_READ_MAX_CHARS);
 			liveOutput[truncatedKey] = true;
 		} else {
 			liveOutput[stream] = kept;
@@ -3003,7 +3002,7 @@ export async function bash_run_job(
 			};
 			for (const stream of ["stdout", "stderr"] as const) {
 				const full = (carried?.[stream] ?? "") + suspended[stream];
-				liveOutput[stream] = bash_text_head(full, bash_JOB_OUTPUT_READ_MAX_CHARS);
+				liveOutput[stream] = text_head(full, bash_JOB_OUTPUT_READ_MAX_CHARS);
 				liveOutput[`${stream}Truncated`] =
 					Boolean(carried?.[`${stream}Truncated`]) || full.length > bash_JOB_OUTPUT_READ_MAX_CHARS;
 			}

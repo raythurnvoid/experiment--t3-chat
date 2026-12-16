@@ -81,7 +81,6 @@ import {
 	bash_COMMAND_EXIT_TIMED_OUT,
 	bash_JOB_NUMBERS_MAX_COUNT,
 	bash_job_exit_code,
-	bash_text_head,
 } from "../server/bash-utils.ts";
 import { convex_error, v_result } from "../server/convex-utils.ts";
 import { crypto_sha256_hex } from "../server/crypto-utils.ts";
@@ -90,7 +89,7 @@ import { files_type_query_request_matches } from "../server/files-type-query.ts"
 import { files_db_get_path_access } from "../server/files.ts";
 import { ai_chat_GENERATED_IMAGE_FORMAT } from "../shared/ai-chat.ts";
 import { files_TRANSFER_SELECTION_PAGE_SIZE } from "../shared/files.ts";
-import { should_never_happen } from "../shared/shared-utils.ts";
+import { should_never_happen, text_head } from "../shared/shared-utils.ts";
 
 // Make Convex reuse the loaded module between calls, so warm calls skip the module load cost.
 // Does NOT work for http actions (see http.ts). No mutable module-level state allowed here.
@@ -135,7 +134,7 @@ const BASH_JOB_COPY_ADMISSION_MS = 10 * 60 * 1000;
 // Copy input pages each cleanup pass deletes. A page can be 64 KiB, so keep the pass small.
 const BASH_JOB_COPY_CLEANUP_BATCH_COUNT = 8;
 // The wakeup message carries this much of each output stream; `jobs -o N` has the rest. The count is
-// in UTF-16 code units, so `bash_text_head` keeps the cut off the middle of a character.
+// in UTF-16 code units, so `text_head` keeps the cut off the middle of a character.
 const BASH_JOB_WAKEUP_HEAD_CHARS = 4 * 1024;
 
 // The fixed head of the finish message, split around the job number.
@@ -252,18 +251,18 @@ export async function ai_chat_files_db_append_shell_transcript(args: {
  */
 function bash_result_bounded(result: NonNullable<Doc<"ai_chat_bash_invocations">["result"]>) {
 	if (new TextEncoder().encode(JSON.stringify(result)).byteLength <= BASH_RESULT_MAX_BYTES) return result;
-	const stdout = bash_text_head(result.stdout, 16_384);
-	const stderr = bash_text_head(result.stderr, 16_384);
+	const stdout = text_head(result.stdout, 16_384);
+	const stderr = text_head(result.stderr, 16_384);
 	return {
-		title: bash_text_head(result.title, 256),
+		title: text_head(result.title, 256),
 		output: `${stdout}${stderr ? `\n${stderr}` : ""}\n[Saved Bash result was truncated.]`,
 		stdout,
 		stderr,
 		metadata: {
 			...result.metadata,
-			command: bash_text_head(result.metadata.command, 8192),
-			cwd: bash_text_head(result.metadata.cwd, 1024),
-			nextCwd: bash_text_head(result.metadata.nextCwd, 1024),
+			command: text_head(result.metadata.command, 8192),
+			cwd: text_head(result.metadata.cwd, 1024),
+			nextCwd: text_head(result.metadata.nextCwd, 1024),
 			stdoutTruncated: true,
 			stderrTruncated: true,
 			observedPaths: result.metadata.observedPaths.filter(({ path }) => path.length <= 256).slice(0, 20),
@@ -2317,9 +2316,7 @@ async function db_wake_agent_for_job(args: {
 	if (!shell) throw should_never_happen("Job shell not found", { shellId: invocation.job.shellId });
 
 	const head = (text: string) =>
-		text.length > BASH_JOB_WAKEUP_HEAD_CHARS
-			? `${bash_text_head(text, BASH_JOB_WAKEUP_HEAD_CHARS)}\n[truncated]`
-			: text;
+		text.length > BASH_JOB_WAKEUP_HEAD_CHARS ? `${text_head(text, BASH_JOB_WAKEUP_HEAD_CHARS)}\n[truncated]` : text;
 	const jobNumber = invocation.job.jobNumber;
 	// Mark the message before anything can try again: the settle and a late worker result both call
 	// this, and only one of them may write.
@@ -2533,7 +2530,7 @@ export const start_bash_job = internalMutation({
 
 		const now = Date.now();
 		const deadlineAt = now + BASH_JOB_PLACEHOLDER_MS;
-		const scriptPreview = bash_text_head(args.script.replace(/\s+/g, " ").trim(), 80);
+		const scriptPreview = text_head(args.script.replace(/\s+/g, " ").trim(), 80);
 		const invocationId = await ctx.db.insert("ai_chat_bash_invocations", {
 			organizationId: parent.organizationId,
 			workspaceId: parent.workspaceId,

@@ -2,6 +2,7 @@ import { parse, printParseErrorCode, type ParseError } from "jsonc-parser";
 
 import { Result } from "common/errors-as-values-utils.ts";
 import { files_get_utf8_byte_size } from "./files.ts";
+import { text_head } from "./shared-utils.ts";
 import {
 	plugins_HTTP_HEADER_NAME_REGEX,
 	plugins_MCP_SERVER_URL_SECRET_WORDS,
@@ -344,7 +345,7 @@ function parse_mcp_remote(tokens: string[]) {
 function parse_entry(args: { key: string; value: unknown; inputHints: Map<string, string> }): mcp_custom_config_Draft {
 	const { key, value, inputHints } = args;
 
-	const name = key.trim().slice(0, MAX_NAME_LENGTH);
+	const name = text_head(key.trim(), MAX_NAME_LENGTH);
 	let convertedFromMcpRemote = false;
 	let ignoredKeys: string[] = [];
 

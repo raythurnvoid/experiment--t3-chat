@@ -14,6 +14,7 @@ import {
 	files_normalize_content_type,
 } from "../shared/files.ts";
 import { crypto_sha256_hex } from "./crypto-utils.ts";
+import { text_head } from "../shared/shared-utils.ts";
 import {
 	files_browser_refresh_session,
 	files_browser_runner_call,
@@ -192,7 +193,7 @@ const run_unknown_schema = z.object({
 function refuse(reason: BrowserReason, cause: string | null = null) {
 	return {
 		stdout: "",
-		stderr: `browser: ${REFUSAL_TEXT[reason]}\n${cause ? `Cause: ${redact(cause).slice(0, 1000)}\n` : ""}`,
+		stderr: `browser: ${REFUSAL_TEXT[reason]}\n${cause ? `Cause: ${text_head(redact(cause), 1000)}\n` : ""}`,
 		exitCode: bash_COMMAND_EXIT_FAILURE,
 	};
 }
@@ -239,7 +240,7 @@ function redact(text: string) {
 }
 
 function cap(text: string, max: number) {
-	return text.length <= max ? text : `${text.slice(0, max)}\n[output truncated]\n`;
+	return text.length <= max ? text : `${text_head(text, max)}\n[output truncated]\n`;
 }
 
 function short_tab_id(tabId: string) {
@@ -275,10 +276,10 @@ function print_run(run: {
 	if (run.resultTruncated) stdout += "[result truncated]\n";
 
 	let stderr = "";
-	for (const entry of run.consoleEntries.slice(0, 50)) stderr += `[console] ${entry.slice(0, 2000)}\n`;
-	for (const entry of run.pageErrors.slice(0, 50)) stderr += `[page error] ${entry.slice(0, 2000)}\n`;
+	for (const entry of run.consoleEntries.slice(0, 50)) stderr += `[console] ${text_head(entry, 2000)}\n`;
+	for (const entry of run.pageErrors.slice(0, 50)) stderr += `[page error] ${text_head(entry, 2000)}\n`;
 	for (const entry of run.stateWarnings.slice(0, 20)) stderr += `[state] ${entry}\n`;
-	if (run.errorText) stderr += `Error: ${run.errorText.slice(0, 1000)}\n`;
+	if (run.errorText) stderr += `Error: ${text_head(run.errorText, 1000)}\n`;
 	for (const note of run.notes) stderr += `browser: ${note}\n`;
 
 	return { stdout: cap(redact(stdout), STDOUT_MAX_CHARS), stderr: cap(redact(stderr), STDERR_MAX_CHARS) };

@@ -1,6 +1,6 @@
 import { ConvexError } from "convex/values";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { composite_id, composite_key, should_never_happen } from "./shared-utils.ts";
+import { composite_id, composite_key, should_never_happen, text_head } from "./shared-utils.ts";
 
 const convex_runtime_env_keys = ["CONVEX_CLOUD_URL", "CONVEX_SITE_URL", "CONVEX_URL", "VITE_CONVEX_HTTP_URL"] as const;
 
@@ -135,5 +135,26 @@ describe("should_never_happen", () => {
 		}
 
 		expect(consoleErrorSpy).toHaveBeenCalledWith("[should_never_happen]", "Convex error", expect.any(Object));
+	});
+});
+
+describe("text_head", () => {
+	const emoji = "\u{1f389}";
+
+	test("keeps the whole text when it is not longer than the cap", () => {
+		expect(text_head(`a${emoji}`, 3)).toBe(`a${emoji}`);
+		expect(text_head("abc", 10)).toBe("abc");
+	});
+
+	test("drops the first half of a character instead of keeping it", () => {
+		const cut = text_head(`ab${emoji}cd`, 3);
+		expect(cut).toBe("ab");
+		expect(cut.isWellFormed()).toBe(true);
+	});
+
+	test("keeps a whole character that ends at the cap", () => {
+		// The last kept unit is the second half of the pair here, so backing off would drop a whole
+		// character the cap has room for.
+		expect(text_head(`a${emoji}b`, 3)).toBe(`a${emoji}`);
 	});
 });

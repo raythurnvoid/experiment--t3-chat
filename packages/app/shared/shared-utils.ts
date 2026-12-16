@@ -43,6 +43,22 @@ export function math_clamp(args: { value: number; min: number; max: number }) {
 	return Math.min(Math.max(value, min), max);
 }
 
+/**
+ * Keep the first `maxChars` UTF-16 code units of `text`, and never cut a character in half. A
+ * character outside the basic range takes two code units, so a cut at a fixed count can land between
+ * them, and Convex refuses a string that holds half a character (`.agents/skills/convex/SKILL.md`:
+ * strings "must be valid Unicode sequences"). Every app cut of user, model or command text by length
+ * goes through here. Same rule as the chunk cut in server/files-plain-text-chunking.ts. A cut is not
+ * the only way to get half a character, so `bash_text_well_formed` repairs what a script printed.
+ */
+export function text_head(text: string, maxChars: number) {
+	if (text.length <= maxChars) return text;
+	const codeUnit = text.charCodeAt(maxChars - 1);
+	// A high surrogate at the last kept position is the first half of a character. Drop it.
+	const end = codeUnit >= 0xd800 && codeUnit <= 0xdbff ? maxChars - 1 : maxChars;
+	return text.slice(0, end);
+}
+
 function is_convex_runtime() {
 	if (is_browser()) {
 		return false;

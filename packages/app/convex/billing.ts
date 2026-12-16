@@ -33,7 +33,7 @@ import {
 	billing_get_recurring_credits_cents,
 } from "../shared/billing.ts";
 import { date_get_day_start_timestamp, date_MS_DAYS_30 } from "../shared/date.ts";
-import { composite_id } from "../shared/shared-utils.ts";
+import { composite_id, text_head } from "../shared/shared-utils.ts";
 import { billing_POLAR_METER_EVENT, billing_event, billing_polar_client } from "../server/billing.ts";
 import { convex_error, v_result } from "../server/convex-utils.ts";
 import {
@@ -1806,7 +1806,7 @@ export const ingest_events = internalAction({
 					});
 					await ctx.runMutation(internal.billing.save_rejected_usage_event, {
 						event: args.events[0],
-						error: ingestResult.error.message.slice(0, 1000),
+						error: text_head(ingestResult.error.message, 1000),
 					});
 					return "rejected";
 				}

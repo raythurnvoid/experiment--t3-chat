@@ -265,6 +265,10 @@ Boundary-specific return style:
 - Internal queries may return `Result({ _nay: ... })` when they are serving an action/mutation that needs to preserve expected failure details across the Convex runtime boundary.
 - Internal queries should log with `console.error(errorMessage, errorData)` and throw `should_never_happen(errorMessage, errorData)` for impossible linked-doc corruption after the expected auth/resource checks succeed.
 
+## Cut text with `text_head`
+
+Convex strings must be valid Unicode. An emoji takes two UTF-16 code units, so a fixed `.slice(0, N)` can keep only its first half, and Convex then refuses the whole write or result. Cut user, model, plugin or command text by length with `text_head` from `packages/app/shared/shared-utils.ts`. A cut that starts in the middle of a text must also skip the second half of a pair (see `search_content_snippet` in `packages/app/shared/files-search-query.ts`).
+
 ## Membership-scoped Convex handlers
 
 When a Convex handler is scoped by a membership doc (for example `membershipId: v.id("organizations_workspaces_users")`), keep the validation flow and error contract consistent:

@@ -19,6 +19,7 @@ import { internal } from "./_generated/api.js";
 import type { Doc } from "./_generated/dataModel.js";
 import { internalQuery, query } from "./_generated/server.js";
 import { internalMutation, mutation } from "./functions.ts";
+import { text_head } from "../shared/shared-utils.ts";
 import { organizations_db_get_membership } from "./organizations_memberships_db.ts";
 import app_convex_schema from "./schema.ts";
 import { convex_error, v_result } from "../server/convex-utils.ts";
@@ -323,7 +324,7 @@ function bound_result(
 	}
 
 	if (!result.ok) {
-		return { ok: false, error: result.error.slice(0, 2000) };
+		return { ok: false, error: text_head(result.error, 2000) };
 	}
 
 	if (kind === "page_tool") {
@@ -341,7 +342,7 @@ function bound_result(
 	// The tab names the plugin frames it asked. Keep that list short too.
 	const snapshot = {
 		...result.snapshot,
-		plugins: result.snapshot.plugins.slice(0, 20).map((plugin) => ({ ...plugin, name: plugin.name.slice(0, 64) })),
+		plugins: result.snapshot.plugins.slice(0, 20).map((plugin) => ({ ...plugin, name: text_head(plugin.name, 64) })),
 	};
 	if (files_get_utf8_byte_size(result.output) <= ai_chat_ui_calls_MAX_OUTPUT_BYTES) {
 		return { ok: true, output: result.output, snapshot };

@@ -29,6 +29,7 @@ import type { prepare_file_pending_update_for_agent_Result } from "../convex/fil
 import { server_path_normalize } from "./server-utils.ts";
 import { crypto_random_hex, crypto_sha256_hex } from "./crypto-utils.ts";
 import type { browser_Intent } from "../shared/browser-intent.ts";
+import { text_head } from "../shared/shared-utils.ts";
 import {
 	ai_chat_execute_code_result_schema,
 	ai_chat_file_result_schema,
@@ -809,7 +810,7 @@ function ai_chat_tool_edit_file_create_diff(args: { path: string; before: string
 	const lines = patch.slice(firstHunkIndex).split("\n");
 	lines.shift();
 	const diff = lines.map((line) => (line.startsWith("@@") ? "" : line)).join("\n");
-	return diff.length <= 4096 ? diff : `${diff.slice(0, 4096)}\n[Diff preview truncated.]`;
+	return diff.length <= 4096 ? diff : `${text_head(diff, 4096)}\n[Diff preview truncated.]`;
 }
 
 /**
@@ -1277,7 +1278,7 @@ function ai_chat_tool_web_search_format_output(results: ai_chat_tool_web_search_
 		}
 
 		for (const h of r.highlights.slice(0, 3)) {
-			const snippet = h.replace(/\s+/g, " ").trim().slice(0, 500);
+			const snippet = text_head(h.replace(/\s+/g, " ").trim(), 500);
 			if (snippet) {
 				blocks.push(`   — ${snippet}`);
 			}

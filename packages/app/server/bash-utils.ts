@@ -309,23 +309,6 @@ export function bash_clamp_listing_page_limit(limit: number) {
 }
 
 /**
- * Keep the first `maxChars` UTF-16 code units of `text`, and never cut a character in half. A
- * character outside the basic range takes two code units, so a cut at a fixed count can land between
- * them, and Convex refuses a string that holds half a character (`.agents/skills/convex/SKILL.md`:
- * strings "must be valid Unicode sequences"). Every Bash cut that carries command output or a script
- * into a document goes through here. Same rule as the chunk cut in
- * server/files-plain-text-chunking.ts. A cut is not the only way to get half a character, so
- * `bash_text_well_formed` repairs what the script itself printed.
- */
-export function bash_text_head(text: string, maxChars: number) {
-	if (text.length <= maxChars) return text;
-	const codeUnit = text.charCodeAt(maxChars - 1);
-	// A high surrogate at the last kept position is the first half of a character. Drop it.
-	const end = codeUnit >= 0xd800 && codeUnit <= 0xdbff ? maxChars - 1 : maxChars;
-	return text.slice(0, end);
-}
-
-/**
  * Replace every half of a character with U+FFFD. The shell can produce one half on its own, with no
  * cut involved: `printf '\ud83c'` is a valid command. Convex refuses a string that holds one, and it
  * refuses the whole call: we ran `printf 'A\ud83cB'` against the dev deployment and the Bash call

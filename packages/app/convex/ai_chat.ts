@@ -1,4 +1,4 @@
-import { should_never_happen } from "../shared/shared-utils.ts";
+import { should_never_happen, text_head } from "../shared/shared-utils.ts";
 import {
 	ai_chat_GENERATED_IMAGE_FORMAT,
 	ai_chat_GENERATED_IMAGE_MEDIA_TYPE,
@@ -2458,7 +2458,7 @@ function clear_tool_outputs(messages: ModelMessage[], clearedIds: ReadonlySet<st
  */
 function compaction_transcript(messages: ModelMessage[]) {
 	const cut = (text: string) =>
-		text.length > COMPACTION_PART_MAX_CHARS ? `${text.slice(0, COMPACTION_PART_MAX_CHARS)}\n[cut]` : text;
+		text.length > COMPACTION_PART_MAX_CHARS ? `${text_head(text, COMPACTION_PART_MAX_CHARS)}\n[cut]` : text;
 
 	return messages
 		.map((message) => {

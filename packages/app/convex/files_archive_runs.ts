@@ -132,7 +132,7 @@ import {
 	files_NAME_MAX_LENGTH,
 	files_PATH_MAX_LENGTH,
 } from "../shared/files.ts";
-import { should_never_happen } from "../shared/shared-utils.ts";
+import { should_never_happen, text_head } from "../shared/shared-utils.ts";
 
 // Make Convex reuse the loaded module between calls, so warm calls skip the module load cost.
 // Does NOT work for http actions (see http.ts). No mutable module-level state allowed here.
@@ -1941,7 +1941,7 @@ async function db_find_free_name(args: {
 		const suffix = `${counterSuffix}${dot < 0 ? "" : node.name.slice(dot)}`;
 		// Cut the base, so a long name still gets a free name inside the limit. Keep at least one character.
 		if (args.maxLength - suffix.length < 1) return null;
-		const name = `${base.slice(0, args.maxLength - suffix.length)}${suffix}`;
+		const name = `${text_head(base, args.maxLength - suffix.length)}${suffix}`;
 		const occupant = await ctx.db
 			.query("files_nodes")
 			.withIndex("by_organization_workspace_parent_name_archiveOperation", (q) =>

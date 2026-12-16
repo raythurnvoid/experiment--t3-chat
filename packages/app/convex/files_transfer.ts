@@ -6,6 +6,7 @@ import { components, internal } from "./_generated/api.js";
 import type { Doc, Id } from "./_generated/dataModel.js";
 import { internalQuery, type MutationCtx, type QueryCtx } from "./_generated/server.js";
 import { internalMutation, mutation } from "./functions.ts";
+import { text_head } from "../shared/shared-utils.ts";
 import {
 	files_transfer_status_db_require_activity,
 	files_transfer_status_db_get_current_activity,
@@ -927,7 +928,7 @@ function copy_candidate_name(args: { kind: "file" | "folder"; name: string; coun
 	const base = dot < 0 ? name : name.slice(0, dot);
 	const suffix = `${counterSuffix}${dot < 0 ? "" : name.slice(dot)}`;
 	// Cut the base, so a long name still gets a copy name inside the limit.
-	const candidate = `${base.slice(0, Math.max(1, files_NAME_MAX_LENGTH - suffix.length))}${suffix}`;
+	const candidate = `${text_head(base, Math.max(1, files_NAME_MAX_LENGTH - suffix.length))}${suffix}`;
 	return kind === "folder" ? files_normalize_name("folder", candidate) : files_normalize_file_rename_name(candidate);
 }
 

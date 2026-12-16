@@ -27,6 +27,7 @@ import { z } from "zod";
 import { Result } from "common/errors-as-values-utils.ts";
 import { crypto_sha256_hex } from "./crypto-utils.ts";
 import { mcp_guarded_fetch_create } from "./mcp-guarded-fetch.ts";
+import { text_head } from "../shared/shared-utils.ts";
 
 // The 2025 versions Bonobo Senate accepts on the legacy era. The SDK also accepts 2024 versions.
 const LEGACY_PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26"];
@@ -474,7 +475,7 @@ function normalize_tools(rawTools: unknown[]) {
 		if (parsed.issues) {
 			const rawName =
 				typeof rawTool === "object" && rawTool !== null && "name" in rawTool && typeof rawTool.name === "string"
-					? rawTool.name.slice(0, TOOL_NAME_MAX_LENGTH)
+					? text_head(rawTool.name, TOOL_NAME_MAX_LENGTH)
 					: "";
 			dropped.push({ name: rawName, reason: "invalid tool definition" });
 			continue;
@@ -488,7 +489,7 @@ function normalize_tools(rawTools: unknown[]) {
 		seen.add(tool.name);
 
 		if (tool.name.length > TOOL_NAME_MAX_LENGTH) {
-			dropped.push({ name: tool.name.slice(0, TOOL_NAME_MAX_LENGTH), reason: "name too long" });
+			dropped.push({ name: text_head(tool.name, TOOL_NAME_MAX_LENGTH), reason: "name too long" });
 			continue;
 		}
 
@@ -513,8 +514,8 @@ function normalize_tools(rawTools: unknown[]) {
 
 		kept.push({
 			name: tool.name,
-			title: tool.title?.slice(0, TOOL_TITLE_MAX_LENGTH) ?? null,
-			description: (tool.description ?? "").slice(0, TOOL_DESCRIPTION_MAX_LENGTH),
+			title: tool.title === undefined ? null : text_head(tool.title, TOOL_TITLE_MAX_LENGTH),
+			description: text_head(tool.description ?? "", TOOL_DESCRIPTION_MAX_LENGTH),
 			inputSchema: tool.inputSchema,
 			outputSchema,
 			annotations: tool.annotations ?? null,
@@ -819,7 +820,7 @@ export async function mcp_client_call_tool(args: {
 						blocks: [
 							{
 								kind: "text",
-								text: `${prefix}: ${result.protocolError.message.slice(0, SERVER_ERROR_MESSAGE_MAX_LENGTH)}`,
+								text: `${prefix}: ${text_head(result.protocolError.message, SERVER_ERROR_MESSAGE_MAX_LENGTH)}`,
 							},
 						],
 						structured: null,

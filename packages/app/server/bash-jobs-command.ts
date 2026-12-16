@@ -12,13 +12,13 @@ import type {
 import type { files_transfer_status_get_activity_for_agent_Result } from "../convex/files_transfer_status.ts";
 import { activities_is_active } from "../convex/activities_db.ts";
 import type { ai_chat_ModelId } from "../shared/ai-chat.ts";
+import { text_head } from "../shared/shared-utils.ts";
 import {
 	bash_COMMAND_EXIT_FAILURE,
 	bash_COMMAND_EXIT_STILL_RUNNING,
 	bash_COMMAND_EXIT_USAGE,
 	bash_JOB_NUMBERS_MAX_COUNT,
 	bash_job_exit_code,
-	bash_text_head,
 	bash_cursor_id_create,
 	bash_cursor_id_resolve,
 	bash_shell_arg_quote,
@@ -323,7 +323,7 @@ async function print_job_output(args: { ctx: ActionCtx; job: bash_JobContext; jo
 
 	const bounded = (text: string, truncated: boolean) => {
 		const cut = text.length > bash_JOB_OUTPUT_READ_MAX_CHARS;
-		const kept = cut ? bash_text_head(text, bash_JOB_OUTPUT_READ_MAX_CHARS) : text;
+		const kept = cut ? text_head(text, bash_JOB_OUTPUT_READ_MAX_CHARS) : text;
 		if (!truncated && !cut) return kept;
 		return `${kept}${kept.endsWith("\n") || kept === "" ? "" : "\n"}[truncated]\n`;
 	};

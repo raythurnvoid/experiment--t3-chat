@@ -23,7 +23,7 @@ import type { Doc, Id } from "./_generated/dataModel.js";
 import app_convex_schema from "./schema.ts";
 import { type pluginRunnerApiSchema } from "common/api-schemas.ts";
 import { Result } from "common/errors-as-values-utils.ts";
-import { composite_id, should_never_happen } from "../shared/shared-utils.ts";
+import { composite_id, should_never_happen, text_head } from "../shared/shared-utils.ts";
 import { v_result } from "../server/convex-utils.ts";
 import { files_get_utf8_byte_size, files_node_has_editable_text_content } from "../server/files.ts";
 import { server_request_json_parse_and_validate } from "../server/server-utils.ts";
@@ -1880,7 +1880,7 @@ export const execute_upload_completed_event_run = internalAction({
 					bodyStatus: runnerResult._nay ? "errored" : "succeeded",
 					// The outer runner bounds and masks error text before it reaches run history.
 					runnerErrorMessage: runnerResult._nay
-						? runnerResult._nay.message.slice(0, RUNNER_ERROR_MESSAGE_MAX_CHARS)
+						? text_head(runnerResult._nay.message, RUNNER_ERROR_MESSAGE_MAX_CHARS)
 						: null,
 					pluginStatus: runMetrics?.pluginStatus,
 					runnerElapsedMs: runMetrics?.elapsedMs,

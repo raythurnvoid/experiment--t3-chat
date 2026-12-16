@@ -8,6 +8,7 @@ import app_convex_schema, { channels_inbox_kind_validator } from "./schema.ts";
 import { convex_error } from "../server/convex-utils.ts";
 import { server_convex_get_user_fallback_to_anonymous } from "../server/server-utils.ts";
 import { organizations_db_get_membership } from "./organizations_memberships_db.ts";
+import { text_head } from "../shared/shared-utils.ts";
 import { channels_db_get_access } from "./channels.ts";
 import { access_control_db_authorize_node } from "./access_control.ts";
 import { channels_LIMITS } from "../shared/channels.ts";
@@ -252,7 +253,7 @@ export async function channels_inbox_db_shape_message(
 			const quote = message.replyTo.quote;
 			replyPreview = {
 				authorName: await get_name(ctx, target.authorUserId),
-				excerpt: plain?._yay ? (quote && plain._yay.includes(quote) ? quote : plain._yay.slice(0, 140)) : "",
+				excerpt: plain?._yay ? (quote && plain._yay.includes(quote) ? quote : text_head(plain._yay, 140)) : "",
 				targetDeleted: target.deletedAt !== null,
 				targetThreadRootId: target.threadRootId,
 			};

@@ -71,7 +71,7 @@ import { files_metadata_SEARCH_VALUE_MAX_LENGTH } from "../shared/files-metadata
 import { files_sort_text_key } from "../shared/files-sort.ts";
 import { path_name_of } from "../shared/paths.ts";
 import { Result, Result_all } from "common/errors-as-values-utils.ts";
-import { composite_id, should_never_happen } from "../shared/shared-utils.ts";
+import { composite_id, should_never_happen, text_head } from "../shared/shared-utils.ts";
 import { organizations_is_global_organization_id } from "../shared/organizations.ts";
 import app_convex_schema, {
 	ai_chat_workspaces_source_validator,
@@ -4858,7 +4858,7 @@ function files_truncate_long_display_line(line: string) {
 	if (line.length <= files_READ_MAX_LINE_CHARS) {
 		return line;
 	}
-	return `${line.slice(0, files_READ_MAX_LINE_CHARS)} …[line truncated to ${files_READ_MAX_LINE_CHARS} chars — the full line is ${line.length}+ chars]`;
+	return `${text_head(line, files_READ_MAX_LINE_CHARS)} …[line truncated to ${files_READ_MAX_LINE_CHARS} chars — the full line is ${line.length}+ chars]`;
 }
 
 /**
