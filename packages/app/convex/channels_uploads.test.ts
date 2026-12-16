@@ -9,8 +9,10 @@ import { channels_db_purge_workspace_batch } from "./channels.ts";
 import { quotas_db_ensure } from "./quotas.ts";
 import { r2_create_asset_key, r2_PUT_MAY_ARRIVE_MARGIN_MS, r2_UNFINALIZED_ASSET_TTL_MS } from "./r2_assets.ts";
 import { files_UPLOAD_URL_TTL_MS } from "./files_nodes.ts";
+import { mock_nodes_content_storage } from "./files_nodes_content.setup.test.ts";
 import {
 	test_convex,
+	test_create_saved_text_file,
 	test_drain_billing_usage_event_outbox,
 	test_mocks,
 	test_mocks_fill_db_with,
@@ -757,21 +759,12 @@ describe("get_upload_url", () => {
 	});
 
 	test("file channel ACL loss hides attached bytes and shaped message metadata", async () => {
+		mock_nodes_content_storage();
 		const f = await fixture();
-		const fileNodeId = await test_run_with_flush(f.t, (ctx) =>
-			ctx.db.insert("files_nodes", {
-				...test_mocks.files.base(),
-				organizationId: f.organizationId,
-				workspaceId: f.workspaceId,
-				kind: "file",
-				name: "secret.md",
-				path: "/secret.md",
-				treePath: "/secret.md",
-				textKind: "rich_text",
-				createdBy: f.userId,
-				updatedBy: f.userId,
-			}),
-		);
+		const fileNodeId = await test_create_saved_text_file(f.t, {
+			membershipId: f.membershipId,
+			path: "/locked/secret.md",
+		});
 		const result = await f.as().mutation(api.channels_uploads.create_upload_target, {
 			membershipId: f.membershipId,
 			target: { kind: "file", fileNodeId },
@@ -796,12 +789,11 @@ describe("get_upload_url", () => {
 					.action(api.channels_uploads.get_upload_url, { membershipId: f.member.membershipId, uploadId: upload._id })
 			)._nay,
 		).toBeUndefined();
-		await f.t.run((ctx) =>
-			ctx.db.patch("files_nodes", fileNodeId, {
-				restrictedScopeNodeId: fileNodeId,
-				isRestrictedScopeRoot: true,
-			}),
-		);
+		expect(downloadUrlSpy).toHaveBeenCalled();
+		const folderId = (await f.t.run((ctx) => ctx.db.get("files_nodes", fileNodeId)))!.parentId as Id<"files_nodes">;
+		expect(
+			await f.as().mutation(api.files_sharing.restrict_node, { membershipId: f.membershipId, nodeId: folderId }),
+		).toEqual({ _yay: null });
 		downloadUrlSpy.mockClear();
 		expect(
 			(

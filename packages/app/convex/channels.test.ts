@@ -1,9 +1,10 @@
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 import type { FunctionArgs, FunctionReturnType, PaginationOptions } from "convex/server";
 import { api, internal } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
 import {
 	test_convex,
+	test_create_saved_text_file,
 	test_mocks,
 	test_mocks_fill_db_with,
 	test_mocks_cancel_pending_home_file_seeds,
@@ -14,6 +15,7 @@ import {
 	organizations_db_ensure_default_organization_and_workspace_for_user,
 } from "./organizations.ts";
 import { access_control_db_ensure_role_assignment } from "./access_control.ts";
+import { mock_nodes_content_storage } from "./files_nodes_content.setup.test.ts";
 import { quotas_db_ensure } from "./quotas.ts";
 import {
 	channels_db_add_member,
@@ -80,6 +82,31 @@ async function fixture() {
 			email: "channels@test.local",
 		});
 	return { t, ...data, as };
+}
+
+async function file_in_folder(f: Awaited<ReturnType<typeof fixture>>, name: string, creator = f.owner) {
+	mock_nodes_content_storage();
+	onTestFinished(() => {
+		vi.restoreAllMocks();
+		vi.unstubAllGlobals();
+	});
+	const path = `/locked/${name}`;
+	if (creator !== f.owner)
+		await f.t.run((ctx) => test_mocks_fill_db_with.plan(ctx, { userId: creator.userId, plan: "Pay As You Go" }));
+	const fileNodeId = await test_create_saved_text_file(f.t, { membershipId: creator.membershipId, path });
+	const folderId = (await f.t.run((ctx) => ctx.db.get("files_nodes", fileNodeId)))!.parentId as Id<"files_nodes">;
+	return {
+		fileNodeId,
+		path,
+		restrict: async () => {
+			expect(
+				await f.as(f.owner).mutation(api.files_sharing.restrict_node, {
+					membershipId: f.owner.membershipId,
+					nodeId: folderId,
+				}),
+			).toEqual({ _yay: null });
+		},
+	};
 }
 
 async function create(f: Awaited<ReturnType<typeof fixture>>, kind: "public" | "private", person = f.member) {
@@ -193,35 +220,24 @@ describe("get_channel", () => {
 
 	test("file access follows the live file ACL and ignores its write policy", async () => {
 		const f = await fixture();
-		const { channelId, fileNodeId } = await test_run_with_flush(f.t, async (ctx) => {
-			const fileNodeId = await ctx.db.insert("files_nodes", {
-				...test_mocks.files.base(),
-				organizationId: f.organizationId,
-				workspaceId: f.workspaceId,
-				kind: "file",
-				name: "plan.md",
-				path: "/plan.md",
-				treePath: "/plan.md",
-				textKind: "rich_text",
+		const { fileNodeId, restrict } = await file_in_folder(f, "plan.md");
+		const channelId = await test_run_with_flush(f.t, async (ctx) => {
+			await ctx.db.patch("files_nodes", fileNodeId, {
 				readOnly: true,
 				readOnlyDecisionId: crypto.randomUUID(),
-				createdBy: f.owner.userId,
-				updatedBy: f.owner.userId,
 			});
 			const channel = await channels_db_ensure_file_channel(ctx, {
 				membership: (await ctx.db.get("organizations_workspaces_users", f.owner.membershipId))!,
 				userId: f.owner.userId,
 				fileNodeId,
 			});
-			return { fileNodeId, channelId: channel._id };
+			return channel._id;
 		});
 		expect(
 			(await f.as(f.member).query(api.channels.get_channel, { membershipId: f.member.membershipId, channelId }))
 				?.canPost,
 		).toBe(true);
-		await f.t.run((ctx) =>
-			ctx.db.patch("files_nodes", fileNodeId, { restrictedScopeNodeId: fileNodeId, isRestrictedScopeRoot: true }),
-		);
+		await restrict();
 		expect(
 			await f.as(f.member).query(api.channels.get_channel, { membershipId: f.member.membershipId, channelId }),
 			"lost file access must hide its channel",
@@ -788,29 +804,14 @@ describe("get_mentionable_users", () => {
 	});
 	test("file candidates require current file read access before a channel exists", async () => {
 		const f = await fixture();
-		const fileNodeId = await test_run_with_flush(f.t, (ctx) =>
-			ctx.db.insert("files_nodes", {
-				...test_mocks.files.base(),
-				organizationId: f.organizationId,
-				workspaceId: f.workspaceId,
-				kind: "file",
-				name: "mentions.md",
-				path: "/mentions.md",
-				treePath: "/mentions.md",
-				textKind: "rich_text",
-				createdBy: f.owner.userId,
-				updatedBy: f.owner.userId,
-			}),
-		);
+		const { fileNodeId, restrict } = await file_in_folder(f, "mentions.md");
 		const args = {
 			membershipId: f.member.membershipId,
 			target: { fileNodeId },
 			userIds: [f.member.userId, f.other.userId],
 		};
 		expect(await f.as(f.member).query(api.channels_messages_view.get_mentionable_users, args)).toEqual(args.userIds);
-		await f.t.run((ctx) =>
-			ctx.db.patch("files_nodes", fileNodeId, { restrictedScopeNodeId: fileNodeId, isRestrictedScopeRoot: true }),
-		);
+		await restrict();
 		expect(
 			await f.as(f.owner).query(api.channels_messages_view.get_mentionable_users, {
 				...args,
@@ -1413,6 +1414,8 @@ describe("delete_unconfirmed_comments", () => {
 describe("get_attachable_files", () => {
 	test("only returns readable saved files with finished uploads in a bounded batch", async () => {
 		const f = await fixture();
+		const { fileNodeId, restrict } = await file_in_folder(f, "hidden.md", f.member);
+		await restrict();
 		const files = await test_run_with_flush(f.t, async (ctx) => {
 			const assetId = await ctx.db.insert("files_r2_assets", {
 				organizationId: f.organizationId,
@@ -1424,7 +1427,7 @@ describe("get_attachable_files", () => {
 				updatedAt: Date.now(),
 			});
 			const ids: Id<"files_nodes">[] = [];
-			for (const name of ["ready.md", "upload.png", "hidden.md"]) {
+			for (const name of ["ready.md", "upload.png"]) {
 				const id = await ctx.db.insert("files_nodes", {
 					...test_mocks.files.base(),
 					organizationId: f.organizationId,
@@ -1439,8 +1442,7 @@ describe("get_attachable_files", () => {
 				});
 				ids.push(id);
 			}
-			await ctx.db.patch("files_nodes", ids[2]!, { restrictedScopeNodeId: ids[2]!, isRestrictedScopeRoot: true });
-			return { ids, assetId };
+			return { ids: [...ids, fileNodeId], assetId };
 		});
 		const read = (fileNodeIds = files.ids) =>
 			f.as(f.other).query(api.channels_messages_view.get_attachable_files, {
@@ -1458,19 +1460,7 @@ describe("message shaping", () => {
 	test("lost file access removes every file id, name, and path from messages and reply previews", async () => {
 		const f = await fixture();
 		const channelId = await create(f, "public");
-		const fileNodeId = await test_run_with_flush(f.t, (ctx) =>
-			ctx.db.insert("files_nodes", {
-				...test_mocks.files.base(),
-				organizationId: f.organizationId,
-				workspaceId: f.workspaceId,
-				kind: "file",
-				name: "protected-notes.md",
-				path: "/protected-notes.md",
-				treePath: "/protected-notes.md",
-				createdBy: f.member.userId,
-				updatedBy: f.member.userId,
-			}),
-		);
+		const { fileNodeId, restrict } = await file_in_folder(f, "protected-notes.md", f.member);
 		const reference = {
 			body: 'See [@ id="file:0"] [file-quote id="0"]',
 			fileMentionIds: [fileNodeId],
@@ -1486,9 +1476,7 @@ describe("message shaping", () => {
 			{ replyTo: { messageId, quote: "@protected-notes.md" } },
 		);
 		expect(reply._nay).toBeUndefined();
-		await f.t.run((ctx) =>
-			ctx.db.patch("files_nodes", fileNodeId, { restrictedScopeNodeId: fileNodeId, isRestrictedScopeRoot: true }),
-		);
+		await restrict();
 		const message = await f
 			.as(f.other)
 			.query(api.channels_messages.get_message, { membershipId: f.other.membershipId, messageId });
@@ -1547,10 +1535,12 @@ describe("message shaping", () => {
 	test("file references reject unreadable, cross-workspace, archived, and missing files before message writes", async () => {
 		const f = await fixture();
 		const channelId = await create(f, "public");
+		const { fileNodeId: hiddenId, restrict } = await file_in_folder(f, "hidden.md");
+		await restrict();
 		const ids = await test_run_with_flush(f.t, async (ctx) => {
 			const foreign = await test_mocks_fill_db_with.membership(ctx, { userId: f.owner.userId });
-			const ids: Id<"files_nodes">[] = [];
-			for (const name of ["hidden", "foreign", "archived", "missing", "folder"]) {
+			const ids = [hiddenId];
+			for (const name of ["foreign", "archived", "missing", "folder"]) {
 				const id = await ctx.db.insert("files_nodes", {
 					...test_mocks.files.base(),
 					organizationId: name === "foreign" ? foreign.organizationId : f.organizationId,
@@ -1563,8 +1553,6 @@ describe("message shaping", () => {
 					updatedBy: f.owner.userId,
 				});
 				ids.push(id);
-				if (name === "hidden")
-					await ctx.db.patch("files_nodes", id, { restrictedScopeNodeId: id, isRestrictedScopeRoot: true });
 				if (name === "archived") await ctx.db.patch("files_nodes", id, { archiveOperationId: id });
 				if (name === "missing") await ctx.db.delete("files_nodes", id);
 			}
@@ -1620,24 +1608,10 @@ describe("message shaping", () => {
 	test("unreadable and archived attachments expose no raw id, filename, or path", async () => {
 		const f = await fixture();
 		const channelId = await create(f, "public");
-		const [hiddenId, archivedId] = await test_run_with_flush(f.t, async (ctx) => {
-			const ids: Id<"files_nodes">[] = [];
-			for (const name of ["hidden-report.md", "archived-report.md"])
-				ids.push(
-					await ctx.db.insert("files_nodes", {
-						...test_mocks.files.base(),
-						organizationId: f.organizationId,
-						workspaceId: f.workspaceId,
-						kind: "file",
-						name,
-						path: `/${name}`,
-						treePath: `/${name}`,
-						textKind: "rich_text",
-						createdBy: f.member.userId,
-						updatedBy: f.member.userId,
-					}),
-				);
-			return ids;
+		const { fileNodeId: hiddenId, restrict } = await file_in_folder(f, "hidden-report.md", f.member);
+		const archivedId = await test_create_saved_text_file(f.t, {
+			membershipId: f.member.membershipId,
+			path: "/archived-report.md",
 		});
 		const sent = await send(
 			f,
@@ -1645,22 +1619,20 @@ describe("message shaping", () => {
 			{ kind: "channel", channelId },
 			{
 				attachments: [
-					{ kind: "file", fileNodeId: hiddenId! },
-					{ kind: "file", fileNodeId: archivedId! },
+					{ kind: "file", fileNodeId: hiddenId },
+					{ kind: "file", fileNodeId: archivedId },
 				],
 			},
 		);
 		expect(sent._nay).toBeUndefined();
-		await f.t.run(async (ctx) => {
-			await ctx.db.patch("files_nodes", hiddenId!, { restrictedScopeNodeId: hiddenId!, isRestrictedScopeRoot: true });
-			await ctx.db.patch("files_nodes", archivedId!, { archiveOperationId: archivedId! });
-		});
+		await restrict();
+		await f.t.run((ctx) => ctx.db.patch("files_nodes", archivedId, { archiveOperationId: archivedId }));
 		const message = await f.as(f.other).query(api.channels_messages.get_message, {
 			membershipId: f.other.membershipId,
 			messageId: sent._yay!.messageId,
 		});
 		expect(message?.attachments).toEqual([{ kind: "unavailable" }, { kind: "unavailable" }]);
-		for (const hidden of [hiddenId!, archivedId!, "hidden-report.md", "archived-report.md"])
+		for (const hidden of [hiddenId, archivedId, "hidden-report.md", "archived-report.md"])
 			expect(JSON.stringify(message)).not.toContain(hidden);
 	});
 });
@@ -2004,32 +1976,21 @@ describe("agent_read", () => {
 	test("file references use live file access and members use current pins", async () => {
 		const f = await fixture();
 		const context = await agent_context(f);
-		const { fileNodeId, channelId } = await test_run_with_flush(f.t, async (ctx) => {
-			const fileNodeId = await ctx.db.insert("files_nodes", {
-				...test_mocks.files.base(),
-				organizationId: f.organizationId,
-				workspaceId: f.workspaceId,
-				kind: "file",
-				name: "agent.md",
-				path: "/agent.md",
-				treePath: "/agent.md",
-				textKind: "rich_text",
-				createdBy: f.owner.userId,
-				updatedBy: f.owner.userId,
-			});
+		const { fileNodeId, path, restrict } = await file_in_folder(f, "agent.md");
+		const channelId = await test_run_with_flush(f.t, async (ctx) => {
 			const channel = await channels_db_ensure_file_channel(ctx, {
 				membership: (await ctx.db.get("organizations_workspaces_users", f.member.membershipId))!,
 				userId: f.member.userId,
 				fileNodeId,
 			});
-			return { fileNodeId, channelId: channel._id };
+			return channel._id;
 		});
 		await send(f, f.member, { kind: "channel", channelId }, { body: "File discussion" });
 		// A comment does not follow the file, so the member joins to appear in the member list.
 		await f.as(f.member).mutation(api.channels.join_channel, { membershipId: f.member.membershipId, channelId });
 		for (const reference of [
 			{ kind: "file_id" as const, value: fileNodeId },
-			{ kind: "file_path" as const, value: "/agent.md" },
+			{ kind: "file_path" as const, value: path },
 		]) {
 			expect(
 				(
@@ -2047,12 +2008,10 @@ describe("agent_read", () => {
 			paginationOpts: { numItems: 50, cursor: null },
 		});
 		expect(members._yay!.page.map((row) => row.userId)).toEqual([f.member.userId]);
-		await f.t.run((ctx) =>
-			ctx.db.patch("files_nodes", fileNodeId, { restrictedScopeNodeId: fileNodeId, isRestrictedScopeRoot: true }),
-		);
+		await restrict();
 		const result = await f.t.query(internal.channels_messages.agent_read, {
 			...context,
-			reference: { kind: "file_path", value: "/agent.md" },
+			reference: { kind: "file_path", value: path },
 			paginationOpts: { numItems: 50, cursor: null },
 		});
 		expect(result._nay?.message, "agent file read must not reveal a path after access is lost").toBe("Not found");
@@ -2267,20 +2226,7 @@ describe("search_messages", () => {
 	test("uses live file access and shapes references in public hits", async () => {
 		const f = await fixture();
 		const channelId = await create(f, "public");
-		const fileNodeId = await test_run_with_flush(f.t, (ctx) =>
-			ctx.db.insert("files_nodes", {
-				...test_mocks.files.base(),
-				organizationId: f.organizationId,
-				workspaceId: f.workspaceId,
-				kind: "file",
-				name: "search-private.md",
-				path: "/search-private.md",
-				treePath: "/search-private.md",
-				textKind: "rich_text",
-				createdBy: f.owner.userId,
-				updatedBy: f.owner.userId,
-			}),
-		);
+		const { fileNodeId, restrict } = await file_in_folder(f, "search-private.md");
 		await send(f, f.owner, { kind: "file_comment", fileNodeId, anchorExcerpt: null }, { body: "Fileneedle comment" });
 		await send(
 			f,
@@ -2300,9 +2246,7 @@ describe("search_messages", () => {
 				paginationOpts: { numItems: 50, cursor: null },
 			});
 		expect((await read()).page).toHaveLength(2);
-		await f.t.run((ctx) =>
-			ctx.db.patch("files_nodes", fileNodeId, { restrictedScopeNodeId: fileNodeId, isRestrictedScopeRoot: true }),
-		);
+		await restrict();
 		const page = (await read()).page;
 		expect(
 			page.map((doc) => doc.message.channelId),
