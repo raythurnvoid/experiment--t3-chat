@@ -847,6 +847,8 @@ const { nodeId } = await client.send("DOM.querySelector", { nodeId: root.nodeId,
 const { nodes } = await client.send("Accessibility.queryAXTree", { nodeId });
 ```
 
+The `textContent` fallback can also hide a missing name. It reads text inside `inert` or `aria-hidden` children too, which assistive tech skips. So whether the audit flags a role-less focusable div can depend on what it holds right now. On 2026-12-16 the file view presence div (`.FileEditorPresence`, a tooltip anchor with `tabIndex 0`) passed the audit with its role and label removed, because its avatar showed the inert fallback initials `M5`. The browser's tree read a focusable `generic` with an empty name. To prove a name fix, read the node with `Accessibility.getPartialAXTree` (role, name, `focusable`) with the fix on and off.
+
 ## A per-row action button is named after its row, so its visible text alone finds nothing
 
 On `/api-keys` the row buttons read `Rotate` and `Revoke`, but their accessible names are `Rotate <key name>` and `Revoke <key name>`. That is correct — several key rows would otherwise offer several identically named buttons — but `getByRole("button", { name: "Revoke", exact: true })` matches **zero** elements. Playwright's `.click()` then waits for actionability on a locator that will never resolve and the whole execute call dies on the CLI timeout, which reads like a covered or disabled button rather than a locator miss (verified 2026-08-15).
