@@ -20,6 +20,7 @@ import {
 	test_create_saved_text_file,
 	test_finish_file_index,
 	test_get_file_yjs_pointers,
+	test_mocks,
 	test_mocks_fill_db_with,
 } from "./setup.test.ts";
 import {
@@ -1534,6 +1535,46 @@ describe("non-collaborative files", () => {
 		});
 	}
 
+	/**
+	 * Move root files into a new folder `/private` and restrict the folder, so workspace-wide access
+	 * no longer reaches them. Only a folder can be restricted.
+	 */
+	async function move_into_restricted_folder(
+		t: ReturnType<typeof test_convex>,
+		db: Awaited<ReturnType<typeof test_mocks_fill_db_with.membership>>,
+		nodeIds: Array<Id<"files_nodes">>,
+	) {
+		await t.run(async (ctx) => {
+			const folderId = await ctx.db.insert("files_nodes", {
+				...test_mocks.files.base(),
+				organizationId: db.organizationId,
+				workspaceId: db.workspaceId,
+				createdBy: db.userId,
+				updatedBy: db.userId,
+				parentId: files_ROOT_ID,
+				name: "private",
+				sortName: files_sort_text_key("private"),
+				kind: "folder",
+				path: "/private",
+				treePath: "/private/",
+				pathDepth: 1,
+				isRestrictedScopeRoot: true,
+				parentScopeNodeId: null,
+			});
+			await ctx.db.patch("files_nodes", folderId, { restrictedScopeNodeId: folderId });
+			for (const nodeId of nodeIds) {
+				const path = `/private/${(await ctx.db.get("files_nodes", nodeId))!.name}`;
+				await ctx.db.patch("files_nodes", nodeId, {
+					parentId: folderId,
+					path,
+					treePath: path,
+					pathDepth: 2,
+					restrictedScopeNodeId: folderId,
+				});
+			}
+		});
+	}
+
 	test("the create branch writes committed content and frontmatter, and no Yjs docs", async () => {
 		const t = test_convex();
 		const db = await t.run(async (ctx) => test_mocks_fill_db_with.membership(ctx));
@@ -2026,10 +2067,9 @@ describe("non-collaborative files", () => {
 				role: "member",
 				now,
 			});
-			// Restrict the file to its own scope, so workspace-wide access no longer reaches it.
-			await ctx.db.patch("files_nodes", nodeId, { restrictedScopeNodeId: nodeId });
 			return { userId, membershipId };
 		});
+		await move_into_restricted_folder(t, db, [nodeId]);
 
 		const asMember = t.withIdentity({
 			issuer: "https://clerk.test",
@@ -2056,7 +2096,7 @@ describe("non-collaborative files", () => {
 			workspaceId: db.workspaceId,
 			userId: db.userId,
 			subject: { kind: "user", userId: db.userId, plugin: null },
-			path: "/restricted.md",
+			path: "/private/restricted.md",
 			mode: { kind: "full", maxBytes: 100_000 },
 		});
 		expect(stillOriginal?.content).toBe(original);
@@ -2076,17 +2116,20 @@ describe("non-collaborative files", () => {
 		// shape would look exactly like a permission refusal.
 		await t.run(async (ctx) => {
 			const now = Date.now();
-			await ctx.db.insert("access_control_permission_grants", {
-				organizationId: db.organizationId,
-				workspaceId: db.workspaceId,
-				resourceKind: "file",
-				resourceId: nodeId,
-				principalKind: "user",
-				userId: member.userId,
-				permission: "content.write",
-				createdAt: now,
-				updatedAt: now,
-			});
+			// Add the member on the file with Can edit.
+			await ctx.db.patch("files_nodes", nodeId, { extendedScopeNodeId: nodeId, parentExtendedScopeNodeId: null });
+			for (const permission of ["content.read", "content.write"] as const)
+				await ctx.db.insert("access_control_permission_grants", {
+					organizationId: db.organizationId,
+					workspaceId: db.workspaceId,
+					resourceKind: "file",
+					resourceId: nodeId,
+					principalKind: "user",
+					userId: member.userId,
+					permission,
+					createdAt: now,
+					updatedAt: now,
+				});
 		});
 
 		// With the permission granted, the credit gate is the next thing that stops the save. This is
@@ -2841,11 +2884,9 @@ describe("non-collaborative files", () => {
 				role: "member",
 				now,
 			});
-			// Restrict both files to their own scope, so workspace-wide access no longer reaches them.
-			await ctx.db.patch("files_nodes", collaborativeNodeId, { restrictedScopeNodeId: collaborativeNodeId });
-			await ctx.db.patch("files_nodes", nonCollaborativeNodeId, { restrictedScopeNodeId: nonCollaborativeNodeId });
 			return { userId, membershipId };
 		});
+		await move_into_restricted_folder(t, db, [collaborativeNodeId, nonCollaborativeNodeId]);
 		await t.run(async (ctx) => seed_billing_snapshot_for_user(ctx, member.userId));
 
 		const asMember = t.withIdentity({
@@ -2888,17 +2929,20 @@ describe("non-collaborative files", () => {
 		await t.run(async (ctx) => {
 			const now = Date.now();
 			for (const nodeId of [collaborativeNodeId, nonCollaborativeNodeId]) {
-				await ctx.db.insert("access_control_permission_grants", {
-					organizationId: db.organizationId,
-					workspaceId: db.workspaceId,
-					resourceKind: "file",
-					resourceId: nodeId,
-					principalKind: "user",
-					userId: member.userId,
-					permission: "content.write",
-					createdAt: now,
-					updatedAt: now,
-				});
+				// Add the member on the file with Can edit.
+				await ctx.db.patch("files_nodes", nodeId, { extendedScopeNodeId: nodeId, parentExtendedScopeNodeId: null });
+				for (const permission of ["content.read", "content.write"] as const)
+					await ctx.db.insert("access_control_permission_grants", {
+						organizationId: db.organizationId,
+						workspaceId: db.workspaceId,
+						resourceKind: "file",
+						resourceId: nodeId,
+						principalKind: "user",
+						userId: member.userId,
+						permission,
+						createdAt: now,
+						updatedAt: now,
+					});
 			}
 		});
 

@@ -380,14 +380,15 @@ describe("locked rows in folder lists", () => {
 		const member = await seeded.add_member("clerk_locked_deep", "member");
 		// `/table` is restricted to the owner. The member was added on `/table/d`, and 62 folders nested
 		// under it each have added people who are not the member, so a check walks the whole chain.
-		const chain = await seed_deep_chain(seeded, member);
-		const { tableId, template, parent } = chain;
+		const { template, parent } = await seed_deep_chain(seeded, member);
 		const deepestId = parent._id;
 		await test_run_with_flush(seeded.t, async (ctx) => {
-			// Open children of the deepest folder, and restricted ones: one the member can open, one not.
+			// Open children of the deepest folder, and two the scope job has not reached yet. One still
+			// points at the folder above, which the member can open through the chain. The other still
+			// has no added people, so only `/table` people can open it.
 			for (const [index, scope] of (["open", "open", "open", "shared", "locked"] as const).entries()) {
 				const path = `${parent.path}/f-${index}.md`;
-				const nodeId = await ctx.db.insert("files_nodes", {
+				await ctx.db.insert("files_nodes", {
 					...template,
 					parentId: parent._id,
 					name: `f-${index}.md`,
@@ -396,13 +397,11 @@ describe("locked rows in folder lists", () => {
 					path,
 					treePath: path,
 					pathDepth: 65,
-					isRestrictedScopeRoot: scope !== "open",
-					parentScopeNodeId: scope === "open" ? undefined : tableId,
-					extendedScopeNodeId: scope === "open" ? parent._id : null,
+					isRestrictedScopeRoot: false,
+					parentScopeNodeId: undefined,
+					extendedScopeNodeId:
+						scope === "open" ? parent._id : scope === "shared" ? parent.parentExtendedScopeNodeId : null,
 				});
-				if (scope !== "open") await ctx.db.patch("files_nodes", nodeId, { restrictedScopeNodeId: nodeId });
-				if (scope === "shared")
-					await chain.grant(ctx, nodeId, { principalKind: "user", userId: member.userId }, "content.read");
 			}
 		});
 
@@ -420,16 +419,16 @@ describe("locked rows in folder lists", () => {
 				return { page: result.page, cost: transaction_cost(before, await ctx.meta.getTransactionMetrics()) };
 			});
 			console.info("Folder list under 64 levels", { restricted, cost });
+			// A file is never its own restricted root, so the restricted file stream is empty.
 			expect(page.map((row) => [row.name, row.locked])).toEqual(
 				restricted
-					? [
-							["f-3.md", false],
-							["f-4.md", true],
-						]
+					? []
 					: [
 							["f-0.md", false],
 							["f-1.md", false],
 							["f-2.md", false],
+							["f-3.md", false],
+							["f-4.md", true],
 						],
 			);
 			expect_under_convex_limits(cost);

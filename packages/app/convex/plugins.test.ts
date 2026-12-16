@@ -5313,10 +5313,26 @@ describe("plugins Phase 0", () => {
 		expect(readerRuns[0]!.file).toMatchObject({ name: "expired.png" });
 
 		// Workspace `content.read` is not the whole answer: the run's file can sit in a restricted folder,
-		// and the same reader holds nothing on it. Patched straight into the doc, because this test is
-		// about the query and not about the sharing mutations.
+		// and the same reader holds nothing on it. Patched straight into the docs, because this test is
+		// about the query and not about the sharing or move mutations.
+		const locked = await t
+			.withIdentity(user_identity(fixture.membership.userId))
+			.mutation(api.files_nodes.create_folder_node, {
+				membershipId: fixture.membership.membershipId,
+				parentId: "root",
+				path: "/locked",
+			});
+		if (locked._nay) throw new Error(locked._nay.message);
+		const lockedId = locked._yay.nodeId;
 		await t.run(async (ctx) => {
-			await ctx.db.patch("files_nodes", fixture.upload.nodeId, { restrictedScopeNodeId: fixture.upload.nodeId });
+			await ctx.db.patch("files_nodes", lockedId, { restrictedScopeNodeId: lockedId, isRestrictedScopeRoot: true });
+			await ctx.db.patch("files_nodes", fixture.upload.nodeId, {
+				parentId: lockedId,
+				path: "/locked/expired.png",
+				treePath: "/locked/expired.png",
+				pathDepth: 2,
+				restrictedScopeNodeId: lockedId,
+			});
 		});
 
 		const restrictedRuns = await t.withIdentity(user_identity(reader.userId)).query(api.plugins.list_recent_runs, {
@@ -5326,7 +5342,7 @@ describe("plugins Phase 0", () => {
 		expect(restrictedRuns).toHaveLength(1);
 		expect(restrictedRuns[0]!.file).toBeNull();
 
-		// And a grant on that one file brings it back, so the line above is the restriction and not the
+		// And a grant on that folder brings it back, so the line above is the restriction and not the
 		// query having quietly stopped returning files at all.
 		await t.run(async (ctx) => {
 			const now = Date.now();
@@ -5334,7 +5350,7 @@ describe("plugins Phase 0", () => {
 				organizationId: fixture.membership.organizationId,
 				workspaceId: fixture.membership.workspaceId,
 				resourceKind: "file",
-				resourceId: String(fixture.upload.nodeId),
+				resourceId: String(lockedId),
 				principalKind: "user",
 				userId: reader.userId,
 				permission: "content.read",

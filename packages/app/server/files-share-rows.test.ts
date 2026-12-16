@@ -29,7 +29,7 @@ afterEach(() => {
 });
 
 async function shared_fixture() {
-	const f = await fixture();
+	const f = await fixture({ folder: true });
 	const member = await f.t.run(async (ctx) => {
 		const userId = await ctx.db.insert("users", { clerkUserId: null });
 		const membershipId = await ctx.db.insert("organizations_workspaces_users", {
@@ -82,8 +82,8 @@ describe("share rows during a Move", () => {
 				.collect(),
 		);
 		expect(rows.map((row) => [row.moveView?.view, row.name]).sort()).toEqual([
-			["after", "new.txt"],
-			["before", "old.txt"],
+			["after", "new"],
+			["before", "old"],
 		]);
 		const read = async (view: "before" | "after") =>
 			f.asMember.query(api.files_tree.list_tree_shared_roots, {
@@ -92,7 +92,7 @@ describe("share rows during a Move", () => {
 				savedStream: { kind: "cohort", cohortId: f.cohortId, view, generation: await f.generation() },
 				paginationOpts: { cursor: null, numItems: 20 },
 			});
-		expect((await read("before")).page.map((row) => row.name)).toEqual(["old.txt"]);
+		expect((await read("before")).page.map((row) => row.name)).toEqual(["old"]);
 		expect(
 			(
 				await f.asMember.query(api.files_tree.list_tree_shared_roots, {
@@ -104,7 +104,7 @@ describe("share rows during a Move", () => {
 			).page,
 		).toEqual([]);
 		await f.publish();
-		expect((await read("after")).page.map((row) => row.name)).toEqual(["new.txt"]);
+		expect((await read("after")).page.map((row) => row.name)).toEqual(["new"]);
 		await expect(read("before")).rejects.toThrow("InvalidCursor");
 	});
 

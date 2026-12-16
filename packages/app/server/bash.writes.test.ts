@@ -3,7 +3,12 @@
 import { describe, expect, test } from "vitest";
 import { internal } from "../convex/_generated/api.js";
 import { access_control_db_ensure_role_assignment } from "../convex/access_control.ts";
-import { test_apply_file_pending_move, test_convex, test_mocks_fill_db_with } from "../convex/setup.test.ts";
+import {
+	test_add_people_before_scope_job,
+	test_apply_file_pending_move,
+	test_convex,
+	test_mocks_fill_db_with,
+} from "../convex/setup.test.ts";
 import {
 	test_db_files_mount,
 	function_name_of,
@@ -348,15 +353,16 @@ describe("bash_run_command", () => {
 				shared: { t, seeded },
 				extraFiles: [
 					{ path: "/templates/skill.md", content: "Source text\n", withRealYjsSnapshot: true },
-					{ path: "/destination/skill.md", content: "Hidden legacy text\n", withRealYjsSnapshot: true },
-					{ path: "/destination/SKILL.md", content: "Visible sibling\n", withRealYjsSnapshot: true },
+					{ path: "/area/destination/skill.md", content: "Hidden legacy text\n", withRealYjsSnapshot: true },
+					{ path: "/area/destination/SKILL.md", content: "Visible sibling\n", withRealYjsSnapshot: true },
 					...(door === "mkdir" ? [{ path: "/.agents", kind: "folder" as const }] : []),
 				],
 			});
-			const literalId = await get_seeded_node_id(owner, "/destination/skill.md");
-			const canonicalId = await get_seeded_node_id(owner, "/destination/SKILL.md");
-			const hiddenPath = door === "mkdir" ? "/.agents" : "/destination/skill.md";
+			const literalId = await get_seeded_node_id(owner, "/area/destination/skill.md");
+			const canonicalId = await get_seeded_node_id(owner, "/area/destination/SKILL.md");
+			const hiddenPath = door === "mkdir" ? "/.agents" : "/area/destination/skill.md";
 			const hiddenId = await get_seeded_node_id(owner, hiddenPath);
+			const areaId = await get_seeded_node_id(owner, "/area");
 			const member = await owner.t.run(async (ctx) => {
 				const userId = await ctx.db.insert("users", { clerkUserId: "literal-member" });
 				await test_mocks_fill_db_with.membership(ctx, { userId, organizationName: "personal", workspaceName: "home" });
@@ -377,8 +383,31 @@ describe("bash_run_command", () => {
 					role: "member",
 					now: Date.now(),
 				});
-				await ctx.db.patch("files_nodes", hiddenId, { restrictedScopeNodeId: hiddenId });
+				// `/area` is restricted, and the member is not in it.
+				for (const node of await ctx.db.query("files_nodes").collect())
+					if (node.path.startsWith("/area/"))
+						await ctx.db.patch("files_nodes", node._id, { restrictedScopeNodeId: areaId });
+				await ctx.db.patch("files_nodes", areaId, {
+					restrictedScopeNodeId: areaId,
+					isRestrictedScopeRoot: true,
+					parentScopeNodeId: null,
+				});
+				if (door === "mkdir") {
+					await ctx.db.patch("files_nodes", hiddenId, {
+						restrictedScopeNodeId: hiddenId,
+						isRestrictedScopeRoot: true,
+						parentScopeNodeId: null,
+					});
+				}
 				return { userId, membershipId };
+			});
+			// The member was added on the folder, but the scope job has reached only `SKILL.md`. So the
+			// member sees `skill.md` as locked.
+			await test_add_people_before_scope_job(owner.t, {
+				folderId: await get_seeded_node_id(owner, "/area/destination"),
+				principal: { principalKind: "user", userId: member.userId },
+				level: "write",
+				reachedIds: [canonicalId],
 			});
 			const runner = await create_bash_runner({ shared: { t: owner.t, seeded: { ...owner.seeded, ...member } } });
 			expect(
@@ -394,8 +423,8 @@ describe("bash_run_command", () => {
 				door === "mkdir"
 					? `mkdir -p ${test_db_files_mount}/.AGENTS`
 					: door === "write"
-						? `printf changed > ${test_db_files_mount}/destination/skill.md`
-						: `cp ${test_db_files_mount}/templates/skill.md ${test_db_files_mount}/destination${door === "cp file" ? "/skill.md" : ""}`;
+						? `printf changed > ${test_db_files_mount}/area/destination/skill.md`
+						: `cp ${test_db_files_mount}/templates/skill.md ${test_db_files_mount}/area/destination${door === "cp file" ? "/skill.md" : ""}`;
 			const refused = await runner.run({ command });
 			// The locked folder exists, so `mkdir -p` has nothing to do, like on any existing folder.
 			if (door === "mkdir") expect(refused.metadata.exitCode).toBe(0);

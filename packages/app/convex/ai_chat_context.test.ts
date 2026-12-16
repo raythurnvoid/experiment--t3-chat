@@ -551,7 +551,16 @@ describe("ai_chat_context_discover_sources", () => {
 			const path = "/.agents/skills/secret/SKILL.md";
 			return await ctx.db.insert("files_nodes", { ...file, parentId, path, treePath: path });
 		});
-		await f.t.run((ctx) => ctx.db.patch("files_nodes", secret, { restrictedScopeNodeId: secret }));
+		// Restrict the `secret` folder. The second member is not in it.
+		await f.t.run(async (ctx) => {
+			const folderId = (await ctx.db.get("files_nodes", secret))!.parentId as Id<"files_nodes">;
+			await ctx.db.patch("files_nodes", folderId, {
+				restrictedScopeNodeId: folderId,
+				isRestrictedScopeRoot: true,
+				parentScopeNodeId: null,
+			});
+			await ctx.db.patch("files_nodes", secret, { restrictedScopeNodeId: folderId });
+		});
 		const second = await f.member(true);
 		const found = await f.discover(second);
 		expect(found._yay?.skills).toEqual([{ workspace: "current", path: "/.agents/skills/example/SKILL.md" }]);

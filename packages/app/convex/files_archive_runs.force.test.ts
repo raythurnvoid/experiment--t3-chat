@@ -86,13 +86,20 @@ describe("archive parent child list", () => {
 				await lock({ f, nodeId: parentId, locked: true });
 				return;
 			}
+			// The parent is restricted, and the member may view it. The member was added on the file with
+			// edit.
 			await f.t.run(async (ctx) => {
+				await ctx.db.patch("files_nodes", parentId, {
+					restrictedScopeNodeId: parentId,
+					isRestrictedScopeRoot: true,
+					parentScopeNodeId: null,
+				});
+				await ctx.db.patch("files_nodes", fileId, {
+					restrictedScopeNodeId: parentId,
+					extendedScopeNodeId: fileId,
+					parentExtendedScopeNodeId: null,
+				});
 				for (const nodeId of [parentId, fileId]) {
-					await ctx.db.patch("files_nodes", nodeId, {
-						restrictedScopeNodeId: nodeId,
-						isRestrictedScopeRoot: true,
-						parentScopeNodeId: nodeId === parentId ? null : parentId,
-					});
 					for (const permission of nodeId === parentId
 						? (["content.read"] as const)
 						: (["content.read", "content.write"] as const))

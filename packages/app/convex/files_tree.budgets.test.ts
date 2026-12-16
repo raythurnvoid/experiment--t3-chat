@@ -50,7 +50,8 @@ describe("tree page read budgets", () => {
 		expect(busy.documents).toBeLessThanOrEqual(baseline.documents + 2);
 	});
 
-	test.each([false, true])("file page guards cover saved views (restricted %s)", async (restricted) => {
+	// Only folders can be restricted, so the restricted case lists folders.
+	test.each([false, true])("page guards cover saved views (restricted %s)", async (restricted) => {
 		const t = test_convex();
 		const f = await seed_tree_access_fixture(t);
 		const installationId = await insert_installation({ t, db: f.owner });
@@ -129,8 +130,8 @@ describe("tree page read budgets", () => {
 					ctx,
 					owner: f.owner,
 					parentId,
-					path: `/open/budget/d/f/a-${index}.md`,
-					kind: "file",
+					path: restricted ? `/open/budget/d/f/a-${index}` : `/open/budget/d/f/a-${index}.md`,
+					kind: restricted ? "folder" : "file",
 					scope: restricted ? "self" : areaId,
 				});
 				if (restricted) {
@@ -188,7 +189,7 @@ describe("tree page read budgets", () => {
 					const common = {
 						membershipId: member.membershipId,
 						parentId,
-						kind: "file" as const,
+						kind: restricted ? ("folder" as const) : ("file" as const),
 						stream,
 						paginationOpts: { numItems, cursor: null },
 					};

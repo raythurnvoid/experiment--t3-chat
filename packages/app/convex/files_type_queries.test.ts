@@ -64,15 +64,27 @@ describe("file type query pages", () => {
 	test("saved-only search hides denied files and refuses a page after access is removed", async () => {
 		const runner = await create_bash_runner();
 		const userId = await member(runner);
-		const hiddenId = await get_seeded_node_id(runner, "/docs/readme.md");
-		await write(runner, (ctx) => ctx.db.patch("files_nodes", hiddenId, { restrictedScopeNodeId: hiddenId }));
+		// Restrict a folder the member is not in, with every node below it, like after its scope job.
+		const restrict = async (path: string) => {
+			const folderId = await get_seeded_node_id(runner, path);
+			await write(runner, async (ctx) => {
+				for (const node of await ctx.db.query("files_nodes").collect())
+					if (node.path.startsWith(`${path}/`))
+						await ctx.db.patch("files_nodes", node._id, { restrictedScopeNodeId: folderId });
+				await ctx.db.patch("files_nodes", folderId, {
+					restrictedScopeNodeId: folderId,
+					isRestrictedScopeRoot: true,
+					parentScopeNodeId: null,
+				});
+			});
+		};
+		await restrict("/docs/nested");
 		const input = request(runner, { userId });
 		const page = await files_type_query_page(runner.ctx, input, null);
 		expect(page._nay).toBeUndefined();
-		expect(page._yay?.items.map((item) => item.path)).toEqual(["/docs/nested/deep.md", "/docs/tutorial.md"]);
+		expect(page._yay?.items.map((item) => item.path)).toEqual(["/docs/readme.md", "/docs/tutorial.md"]);
 		expect(page._yay?.isDone).toBe(true);
-		const visibleId = await get_seeded_node_id(runner, "/docs/tutorial.md");
-		await write(runner, (ctx) => ctx.db.patch("files_nodes", visibleId, { restrictedScopeNodeId: visibleId }));
+		await restrict("/docs");
 		const replay = await files_type_query_page(
 			runner.ctx,
 			input,

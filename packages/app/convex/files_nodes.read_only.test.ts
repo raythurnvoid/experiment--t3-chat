@@ -2535,13 +2535,15 @@ describe("files_nodes destination conflict privacy", () => {
 				treePath: "/rename-source.md",
 				pathDepth: 1,
 			});
+			// The occupants are restricted folders the member is not in. Only a folder can be restricted.
+			const occupant = { ...commonFile, kind: "folder" as const, lowercaseExtension: null, contentType: null };
 			const renameConflictId = await ctx.db.insert("files_nodes", {
-				...commonFile,
+				...occupant,
 				parentId: files_ROOT_ID,
 				name: "rename-hidden.md",
 				sortName: files_sort_text_key("rename-hidden.md"),
 				path: "/rename-hidden.md",
-				treePath: "/rename-hidden.md",
+				treePath: "/rename-hidden.md/",
 				pathDepth: 1,
 			});
 			const moveTargetId = await ctx.db.insert("files_nodes", {
@@ -2569,16 +2571,20 @@ describe("files_nodes destination conflict privacy", () => {
 				pathDepth: 1,
 			});
 			const moveConflictId = await ctx.db.insert("files_nodes", {
-				...commonFile,
+				...occupant,
 				parentId: moveTargetId,
 				name: "move-source.md",
 				sortName: files_sort_text_key("move-source.md"),
 				path: "/move-target/move-source.md",
-				treePath: "/move-target/move-source.md",
+				treePath: "/move-target/move-source.md/",
 				pathDepth: 2,
 			});
-			await ctx.db.patch("files_nodes", renameConflictId, { restrictedScopeNodeId: renameConflictId });
-			await ctx.db.patch("files_nodes", moveConflictId, { restrictedScopeNodeId: moveConflictId });
+			for (const nodeId of [renameConflictId, moveConflictId])
+				await ctx.db.patch("files_nodes", nodeId, {
+					restrictedScopeNodeId: nodeId,
+					isRestrictedScopeRoot: true,
+					parentScopeNodeId: null,
+				});
 
 			return {
 				memberUserId,
@@ -2617,8 +2623,12 @@ describe("files_nodes destination conflict privacy", () => {
 
 		// Once both conflicting nodes are visible, rename and move return the normal path conflict.
 		await t.run(async (ctx) => {
-			await ctx.db.patch("files_nodes", fixture.renameConflictId, { restrictedScopeNodeId: null });
-			await ctx.db.patch("files_nodes", fixture.moveConflictId, { restrictedScopeNodeId: null });
+			for (const nodeId of [fixture.renameConflictId, fixture.moveConflictId])
+				await ctx.db.patch("files_nodes", nodeId, {
+					restrictedScopeNodeId: null,
+					isRestrictedScopeRoot: false,
+					parentScopeNodeId: undefined,
+				});
 		});
 		const visibleRename = await test_rename_node(t, asMember, {
 			membershipId: fixture.memberMembershipId,

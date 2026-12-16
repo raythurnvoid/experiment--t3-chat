@@ -6,6 +6,7 @@ import { getFunctionName, type FunctionArgs } from "convex/server";
 import type { Id, TableNames } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server.js";
 import {
+	test_add_people_before_scope_job,
 	test_convex,
 	test_db_hold_move_source,
 	test_drain_billing_usage_event_outbox,
@@ -3562,23 +3563,36 @@ describe("public files API", () => {
 		// Every node in the subtree carries the scope, the way `restrict_node` stamps it.
 		await t.run(async (ctx) => await ctx.db.patch("files_nodes", notesId, { restrictedScopeNodeId: sharedId }));
 
-		const legacyId = await test_run_with_flush(t, async (ctx) => {
+		const { boxId, legacyId } = await test_run_with_flush(t, async (ctx) => {
 			const now = Date.now();
+			const shared = (await ctx.db.get("files_nodes", sharedId))!;
+			const { _id, _creationTime, ...folderFields } = shared;
+			const boxId = await ctx.db.insert("files_nodes", {
+				...folderFields,
+				parentId: sharedId,
+				name: "box",
+				sortName: files_sort_text_key("box"),
+				path: "/shared/box",
+				treePath: "/shared/box/",
+				pathDepth: 2,
+				isRestrictedScopeRoot: false,
+				parentScopeNodeId: undefined,
+			});
 			// No Yjs pointers: a stored upload rather than an editable doc, which is what sends /write
-			// down the archive-and-recreate path instead of the fill-in-place one. Restricted on itself
-			// and sitting at the root, so its own check is the only gate — inside a restricted folder
-			// the ancestor walk refuses the write before that check is ever reached.
+			// down the archive-and-recreate path instead of the fill-in-place one. The reader is added
+			// on `/shared/box` with edit below, so the ancestor walk lets the write through and the
+			// file's own check is the only gate.
 			const nodeId = await ctx.db.insert("files_nodes", {
 				readOnly: false,
 				readOnlyDecisionId: null,
 				organizationId: owner.organizationId,
 				workspaceId: owner.workspaceId,
-				parentId: files_ROOT_ID,
+				parentId: boxId,
 				name: "legacy.md",
 				sortName: files_sort_text_key("legacy.md"),
-				path: "/legacy.md",
-				treePath: "/legacy.md",
-				pathDepth: 1,
+				path: "/shared/box/legacy.md",
+				treePath: "/shared/box/legacy.md",
+				pathDepth: 3,
 				kind: "file",
 				lowercaseExtension: "md",
 				contentType: "text/markdown;charset=utf-8",
@@ -3601,8 +3615,8 @@ describe("public files API", () => {
 				isRestrictedScopeRoot: false,
 				archiveOperationId: null,
 			});
-			await ctx.db.patch("files_nodes", nodeId, { restrictedScopeNodeId: nodeId });
-			return nodeId;
+			await ctx.db.patch("files_nodes", nodeId, { restrictedScopeNodeId: sharedId });
+			return { boxId, legacyId: nodeId };
 		});
 
 		const seed_member_key = async (args: {
@@ -3679,13 +3693,21 @@ describe("public files API", () => {
 					scopes: ["files:read", "files:write"],
 				});
 			expect(created._nay).toBeUndefined();
-			return created._yay!.credential;
+			return { credential: created._yay!.credential, userId: member.userId };
 		};
 
-		const readerKey = await seed_member_key({
+		const { credential: readerKey, userId: readerUserId } = await seed_member_key({
 			clerkUserId: "clerk-public-api-sharee-reader",
 			subject: "public-api-sharee-reader",
-			readGrantNodeIds: [sharedId, legacyId],
+			readGrantNodeIds: [sharedId],
+		});
+		// The scope job has not reached `legacy.md` yet. It keeps the area's view only, so the reader
+		// may read it but not write it.
+		await test_add_people_before_scope_job(t, {
+			folderId: boxId,
+			principal: { principalKind: "user", userId: readerUserId },
+			level: "write",
+			reachedIds: [],
 		});
 
 		// Control: outside the restricted folder this same key creates files. Without it every 403
@@ -3738,13 +3760,13 @@ describe("public files API", () => {
 		const replaced = await t.fetch("/api/v1/files/write", {
 			method: "POST",
 			headers: auth_headers(readerKey),
-			body: JSON.stringify({ path: "/legacy.md", content: "# Mine now\n", overwrite: "replace" }),
+			body: JSON.stringify({ path: "/shared/box/legacy.md", content: "# Mine now\n", overwrite: "replace" }),
 		});
 		expect(replaced.status).toBe(403);
 
 		// Somebody with no grant cannot even see the file, so the route stages a create and
 		// publish_file_touch is the one that finds the node and refuses.
-		const outsiderKey = await seed_member_key({
+		const { credential: outsiderKey } = await seed_member_key({
 			clerkUserId: "clerk-public-api-sharee-outsider",
 			subject: "public-api-sharee-outsider",
 			readGrantNodeIds: [],
@@ -5356,9 +5378,11 @@ describe("public files API", () => {
 
 describe("locked and missing paths", () => {
 	/**
-	 * `/secret` is a restricted folder with 12 files the member cannot read, and `/hidden.md` is a
-	 * restricted file. The member can read `/b.md`, the empty `/notes`, and `/secret/shared`, which
-	 * has its own grant. The owner passes every node check, so only the member proves a refusal.
+	 * `/secret` is a restricted folder with 12 files the member cannot read. `/box` is a restricted
+	 * folder too, and the member was added on `/box/team` with edit. The scope job has not reached
+	 * `/box/team/hidden.md` yet, so it is a locked file in a folder the member can open. The member can
+	 * read `/b.md`, the empty `/notes`, and `/secret/shared`, which has its own grant. The owner
+	 * passes every node check, so only the member proves a refusal.
 	 */
 	async function seed_hidden_folder(t: ReturnType<typeof test_convex>) {
 		vi.spyOn(Workpool.prototype, "enqueueAction").mockResolvedValue("work_list_hidden" as never);
@@ -5383,8 +5407,10 @@ describe("locked and missing paths", () => {
 		const sharedId = await create_folder("/secret/shared");
 		await create_folder("/notes");
 		await create_file("/b.md");
-		const hiddenFileId = await create_file("/hidden.md");
-		const hiddenIds = [secretId, hiddenFileId];
+		const boxId = await create_folder("/box");
+		const teamId = await create_folder("/box/team");
+		const hiddenFileId = await create_file("/box/team/hidden.md");
+		const hiddenIds = [secretId, boxId, hiddenFileId];
 		for (let index = 1; index <= 12; index++) {
 			hiddenIds.push(await create_file(`/secret/h${String(index).padStart(2, "0")}.md`));
 		}
@@ -5394,16 +5420,17 @@ describe("locked and missing paths", () => {
 			const now = Date.now();
 			// Every node in a subtree carries the scope, the way `restrict_node` stamps it.
 			for (const nodeId of hiddenIds) {
-				const scopeId = nodeId === hiddenFileId ? hiddenFileId : secretId;
+				const scopeId = nodeId === boxId || nodeId === hiddenFileId ? boxId : secretId;
 				await ctx.db.patch("files_nodes", nodeId, { restrictedScopeNodeId: scopeId });
 			}
+			await ctx.db.patch("files_nodes", teamId, { restrictedScopeNodeId: boxId });
 			for (const nodeId of [sharedId, sharedFileId]) {
 				await ctx.db.patch("files_nodes", nodeId, { restrictedScopeNodeId: sharedId });
 			}
 			// The roots, with the area of their parent, so a recursive list meets them as boundaries.
 			for (const [nodeId, parentScopeNodeId] of [
 				[secretId, null],
-				[hiddenFileId, null],
+				[boxId, null],
 				[sharedId, secretId],
 			] as const)
 				await ctx.db.patch("files_nodes", nodeId, { isRestrictedScopeRoot: true, parentScopeNodeId });
@@ -5448,6 +5475,12 @@ describe("locked and missing paths", () => {
 			});
 			return { userId, membershipId };
 		});
+		await test_add_people_before_scope_job(t, {
+			folderId: teamId,
+			principal: { principalKind: "user", userId: member.userId },
+			level: "write",
+			reachedIds: [],
+		});
 
 		const create_key = async (asUser: typeof asOwner, membershipId: Id<"organizations_workspaces_users">) => {
 			const created = await asUser.mutation(api.public_api.api_credential_create, {
@@ -5469,6 +5502,8 @@ describe("locked and missing paths", () => {
 			db,
 			secretId,
 			sharedId,
+			boxId,
+			teamId,
 			hiddenFileId,
 			hiddenIds,
 			memberUserId: member.userId,
@@ -5498,11 +5533,11 @@ describe("locked and missing paths", () => {
 	test("seals the cursor, so it never shows a hidden path or id", async () => {
 		const t = test_convex();
 		const f = await seed_hidden_folder(t);
-		const walk = async (credential: string) => {
+		const walk = async (credential: string, limit: number) => {
 			const paths: string[] = [];
 			const cursors: string[] = [];
 			for (let cursor: string | null = null; ;) {
-				const page = await list(t, credential, { path: "/", recursive: true, limit: 1, cursor });
+				const page = await list(t, credential, { path: "/", recursive: true, limit, cursor });
 				expect(page.status).toBe(200);
 				paths.push(...page.body.items.map((item) => item.path));
 				if (page.body.isDone) return { paths, cursors };
@@ -5513,16 +5548,17 @@ describe("locked and missing paths", () => {
 			}
 		};
 
-		const member = await walk(f.memberCredential);
-		// Locked items are listed, and the walk does not enter the locked folder, so the share inside it
-		// is not listed (it opens by path).
-		expect(member.paths).toEqual(["/b.md", "/hidden.md", "/notes", "/secret"]);
+		const member = await walk(f.memberCredential, 1);
+		// Locked items are listed, and the walk does not enter a locked folder, so the shares inside
+		// `/box` and `/secret` are not listed (they open by path).
+		expect(member.paths).toEqual(["/b.md", "/box", "/notes", "/secret"]);
 		const cursors = member.cursors.join("\n");
 		expect(cursors, "no cursor shows a hidden path").not.toContain("/secret/h");
 		for (const id of f.hiddenIds) expect(cursors, "no cursor shows a hidden id").not.toContain(id);
 		for (const cursor of member.cursors) expect(() => JSON.parse(cursor)).toThrow();
-		// Control: the owner walks the same tree and reads every doc.
-		expect((await walk(f.ownerCredential)).paths).toHaveLength(18);
+		// Control: the owner walks the same tree and reads every doc. Use big pages to stay under the
+		// list rate limit.
+		expect((await walk(f.ownerCredential, 100)).paths).toHaveLength(20);
 
 		const cursor = member.cursors[0]!;
 		const edited = `${cursor.slice(0, 10)}${cursor[10] === "A" ? "B" : "A"}${cursor.slice(11)}`;
@@ -5620,7 +5656,7 @@ describe("locked and missing paths", () => {
 				body: { message: "Folder not found: /C:/Program Files/Git", errorCode: "not_found" },
 			});
 			// A locked folder or file, and any path below a locked folder, is 403 with only a message and a code.
-			for (const path of ["/secret", "/hidden.md", "/secret/h01.md", "/secret/nope"]) {
+			for (const path of ["/secret", "/box/team/hidden.md", "/secret/h01.md", "/secret/nope"]) {
 				expect(await list(t, f.memberCredential, { path, recursive })).toEqual({
 					status: 403,
 					body: { message: `Permission denied: ${path}`, errorCode: "permission_denied" },
@@ -5670,21 +5706,33 @@ describe("locked and missing paths", () => {
 		// A locked item keeps its name and kind, with no asset state.
 		expect.soft(listed.body.items).toMatchObject([
 			{ path: "/b.md", locked: false, readOnly: false },
-			{ path: "/hidden.md", kind: "file", nodeId: f.hiddenFileId, locked: true, status: null, readOnly: null },
+			{ path: "/box", kind: "folder", nodeId: f.boxId, locked: true, readOnly: null },
 			{ path: "/notes", locked: false, readOnly: false },
 			{ path: "/secret", kind: "folder", nodeId: f.secretId, locked: true, readOnly: null },
 		]);
-		expect(await post(t, "/api/v1/files/stat", f.memberCredential, { paths: ["/hidden.md", "/secret"] })).toMatchObject(
+		// The member was added on `/box/team`, so its list shows the locked file.
+		const team = await list(t, f.memberCredential, { path: "/box/team" });
+		expect.soft(team.body.items).toMatchObject([
 			{
-				status: 200,
-				body: {
-					items: [
-						{ path: "/hidden.md", item: { locked: true, readOnly: null } },
-						{ path: "/secret", item: { locked: true, readOnly: null } },
-					],
-				},
+				path: "/box/team/hidden.md",
+				kind: "file",
+				nodeId: f.hiddenFileId,
+				locked: true,
+				status: null,
+				readOnly: null,
 			},
-		);
+		]);
+		expect(
+			await post(t, "/api/v1/files/stat", f.memberCredential, { paths: ["/box/team/hidden.md", "/secret"] }),
+		).toMatchObject({
+			status: 200,
+			body: {
+				items: [
+					{ path: "/box/team/hidden.md", item: { locked: true, readOnly: null } },
+					{ path: "/secret", item: { locked: true, readOnly: null } },
+				],
+			},
+		});
 	});
 
 	test("path policy calls preserve denied and missing answers", async () => {
@@ -5701,7 +5749,7 @@ describe("locked and missing paths", () => {
 		for (const action of ["get", "set"]) {
 			const route = `/api/v1/files/read-only/${action}`;
 			const flag = action === "set" ? { readOnly: true } : {};
-			for (const path of ["/hidden.md", "/secret", "/secret/h01.md", "/secret/missing.md"]) {
+			for (const path of ["/box/team/hidden.md", "/secret", "/secret/h01.md", "/secret/missing.md"]) {
 				expect(await post(t, route, key._yay.credential, { path, ...flag }), path).toEqual({
 					status: 403,
 					body: { message: "Permission denied", errorCode: "permission_denied" },
@@ -5755,8 +5803,8 @@ describe("locked and missing paths", () => {
 			firstCursor ??= page.body.cursor;
 			cursor = page.body.cursor;
 		}
-		expect(paths).toEqual(["/secret", "/notes", "/hidden.md", "/b.md"]);
-		expect(locked).toEqual(["/secret", "/hidden.md"]);
+		expect(paths).toEqual(["/secret", "/notes", "/box", "/b.md"]);
+		expect(locked).toEqual(["/secret", "/box"]);
 
 		// The cursor holds its order. "asc" and no order are the same order.
 		expect(await list(t, f.memberCredential, { path: "/", limit: 1, cursor: firstCursor })).toEqual({
@@ -5767,7 +5815,7 @@ describe("locked and missing paths", () => {
 		expect(
 			(await list(t, f.memberCredential, { path: "/", order: "asc", limit: 1, cursor: ascFirst.body.cursor })).body
 				.items,
-		).toMatchObject([{ path: "/hidden.md" }]);
+		).toMatchObject([{ path: "/box" }]);
 		expect(await list(t, f.memberCredential, { path: "/", order: "desc", recursive: true })).toEqual({
 			status: 400,
 			body: { message: 'order: "desc" needs a list without recursive.', errorCode: "invalid_input" },
@@ -5778,12 +5826,12 @@ describe("locked and missing paths", () => {
 		const t = test_convex();
 		const f = await seed_hidden_folder(t);
 
-		// The locked items show like in a folder list. Nothing under the locked folder is listed, not
-		// even the folder shared with the member inside it.
+		// The locked items show like in a folder list. Nothing under a locked folder is listed, not
+		// even the folders shared with the member inside it.
 		const recursive = await list(t, f.memberCredential, { path: "/", recursive: true });
 		expect(recursive.body.items).toMatchObject([
 			{ path: "/b.md", locked: false },
-			{ path: "/hidden.md", kind: "file", nodeId: f.hiddenFileId, locked: true },
+			{ path: "/box", kind: "folder", nodeId: f.boxId, locked: true },
 			{ path: "/notes", locked: false },
 			{ path: "/secret", kind: "folder", nodeId: f.secretId, locked: true },
 		]);
@@ -5793,14 +5841,16 @@ describe("locked and missing paths", () => {
 		expect(shared.body.items.map((item) => item.path)).toEqual(["/secret/shared/ok.md"]);
 		// A filter lists only the locked items that match it.
 		const files = await list(t, f.memberCredential, { path: "/", recursive: true, kind: "file" });
-		expect(files.body.items.map((item) => item.path)).toEqual(["/b.md", "/hidden.md"]);
+		expect(files.body.items.map((item) => item.path)).toEqual(["/b.md"]);
+		const team = await list(t, f.memberCredential, { path: "/box/team", recursive: true, kind: "file" });
+		expect(team.body.items).toMatchObject([{ path: "/box/team/hidden.md", nodeId: f.hiddenFileId, locked: true }]);
 	});
 
 	test("a list of the root a caller cannot open answers 403, like Bash ls /", async () => {
 		const t = test_convex();
 		const f = await seed_hidden_folder(t);
 		// A service account has no workspace role, so it cannot open the root, even with a grant on
-		// `/hidden.md`.
+		// `/box/team/hidden.md`.
 		const account = await f.asOwner.mutation(api.access_control.create_service_account, {
 			membershipId: f.db.membershipId,
 			name: "Root reader",
@@ -5899,7 +5949,7 @@ describe("locked and missing paths", () => {
 		install_r2_object_reads();
 		const f = await seed_hidden_folder(t);
 
-		for (const path of ["/hidden.md", "/secret/h01.md", "/secret/nope.md"]) {
+		for (const path of ["/box/team/hidden.md", "/secret/h01.md", "/secret/nope.md"]) {
 			const read = await post(t, "/api/v1/files/read", f.memberCredential, { path });
 			expect(read.status, path).toBe(403);
 			expect(read.body).toEqual({ message: `Permission denied: ${path}`, errorCode: "permission_denied" });
@@ -5909,7 +5959,7 @@ describe("locked and missing paths", () => {
 			body: { message: "File unavailable", errorCode: "not_found" },
 		});
 		// Control: the owner reads the locked file.
-		expect((await post(t, "/api/v1/files/read", f.ownerCredential, { path: "/hidden.md" })).status).toBe(200);
+		expect((await post(t, "/api/v1/files/read", f.ownerCredential, { path: "/box/team/hidden.md" })).status).toBe(200);
 	});
 
 	test("download-urls reports a locked file with the permission text", async () => {
@@ -5939,7 +5989,7 @@ describe("locked and missing paths", () => {
 
 		expect(
 			await post(t, "/api/v1/files/write", f.memberCredential, {
-				path: "/hidden.md",
+				path: "/box/team/hidden.md",
 				content: "# Mine",
 				overwrite: "replace",
 			}),
@@ -5953,19 +6003,19 @@ describe("locked and missing paths", () => {
 
 		expect(
 			await post(t, "/api/v1/files/write", f.memberCredential, {
-				path: "/hidden.md",
+				path: "/box/team/hidden.md",
 				content: "# Mine",
 				overwrite: "fail",
 			}),
 		).toEqual({ status: 409, body: { message: "A file already exists at this path", errorCode: "file_exists" } });
 		expect(
 			await post(t, "/api/v1/files/upload-urls", f.memberCredential, {
-				files: [{ path: "/hidden.md", contentType: "text/markdown;charset=utf-8", size: 6 }],
+				files: [{ path: "/box/team/hidden.md", contentType: "text/markdown;charset=utf-8", size: 6 }],
 				overwrite: "fail",
 			}),
 		).toEqual({
 			status: 409,
-			body: { message: "A file already exists at this path", errorCode: "file_exists", path: "/hidden.md" },
+			body: { message: "A file already exists at this path", errorCode: "file_exists", path: "/box/team/hidden.md" },
 		});
 		// Below a locked folder no name shows, so a create there stays Permission denied.
 		expect(
@@ -6070,7 +6120,7 @@ describe("locked and missing paths", () => {
 		);
 
 		// An open file, a locked file and a missing name at the root all get the same answer.
-		for (const path of ["/b.md", "/hidden.md", "/nope.md"]) {
+		for (const path of ["/b.md", "/box/team/hidden.md", "/nope.md"]) {
 			expect(await post(t, "/api/v1/files/read", guestCredential, { path }), path).toEqual({
 				status: 403,
 				body: { message: `Permission denied: ${path}`, errorCode: "permission_denied" },
@@ -6164,7 +6214,7 @@ describe("locked and missing paths", () => {
 		const f = await seed_hidden_folder(t);
 		const paths = [
 			"/b.md",
-			"/hidden.md",
+			"/box/team/hidden.md",
 			"/secret",
 			"/secret/h01.md",
 			"/secret/nope.md",
@@ -6178,7 +6228,7 @@ describe("locked and missing paths", () => {
 			body: {
 				items: [
 					{ path: "/b.md", status: "found", item: { kind: "file", locked: false } },
-					{ path: "/hidden.md", status: "found", item: { kind: "file", locked: true, status: null } },
+					{ path: "/box/team/hidden.md", status: "found", item: { kind: "file", locked: true, status: null } },
 					{ path: "/secret", status: "found", item: { kind: "folder", locked: true } },
 					// Inside a locked folder, a file that exists and one that does not answer the same.
 					{ path: "/secret/h01.md", status: "denied" },
@@ -6402,7 +6452,7 @@ describe("locked and missing paths", () => {
 		);
 
 		const body = {
-			paths: ["/b.md", "/hidden.md", "/secret/h01.md", "/secret/nope.md", "/missing.md", "/ro.md"],
+			paths: ["/b.md", "/box/team/hidden.md", "/secret/h01.md", "/secret/nope.md", "/missing.md", "/ro.md"],
 			requestId: "mixed",
 		};
 		const first = await post(t, "/api/v1/files/delete", f.memberCredential, body);
@@ -6414,7 +6464,7 @@ describe("locked and missing paths", () => {
 				isDone: true,
 				refused: [
 					// A locked file, and a file that exists or not inside a locked folder, answer the same.
-					{ path: "/hidden.md", message: "Permission denied", errorCode: "permission_denied" },
+					{ path: "/box/team/hidden.md", message: "Permission denied", errorCode: "permission_denied" },
 					{ path: "/secret/h01.md", message: "Permission denied", errorCode: "permission_denied" },
 					{ path: "/secret/nope.md", message: "Permission denied", errorCode: "permission_denied" },
 					{ path: "/missing.md", message: "Not found", errorCode: "not_found" },
@@ -6432,7 +6482,9 @@ describe("locked and missing paths", () => {
 			status: 200,
 			body: { refused: deleted.refused },
 		});
-		expect(await post(t, "/api/v1/files/stat", f.ownerCredential, { paths: ["/b.md", "/hidden.md"] })).toMatchObject({
+		expect(
+			await post(t, "/api/v1/files/stat", f.ownerCredential, { paths: ["/b.md", "/box/team/hidden.md"] }),
+		).toMatchObject({
 			body: { items: [{ status: "missing" }, { status: "found" }] },
 		});
 
@@ -6582,9 +6634,13 @@ describe("locked and missing paths", () => {
 			});
 			expect((await post(t, "/api/v1/files/mkdir", f.memberCredential, { paths: ["/dest"] })).status).toBe(200);
 			// A folder may end with "/", like in `mv`.
-			const body = { from: ["/b.md", "/notes/", "/hidden.md", "/missing.md"], to: "/dest", requestId: "move-1" };
+			const body = {
+				from: ["/b.md", "/notes/", "/box/team/hidden.md", "/missing.md"],
+				to: "/dest",
+				requestId: "move-1",
+			};
 			const refused = [
-				{ path: "/hidden.md", message: "Permission denied", errorCode: "permission_denied" },
+				{ path: "/box/team/hidden.md", message: "Permission denied", errorCode: "permission_denied" },
 				{ path: "/missing.md", message: "Not found", errorCode: "not_found" },
 			];
 
@@ -6809,19 +6865,12 @@ describe("locked and missing paths", () => {
 		test("files copy skips the items the key cannot open and pages them", async () => {
 			const t = test_convex();
 			const f = await seed_hidden_folder(t);
-			const lockedId = await seed_markdown_file({ t, ...f.db, path: "/mix/locked.md", committedMarkdown: "# no" });
-			await t.run((ctx) =>
-				ctx.db.patch("files_nodes", lockedId, {
-					restrictedScopeNodeId: lockedId,
-					isRestrictedScopeRoot: true,
-					parentScopeNodeId: null,
-				}),
-			);
+			// The member can open `/box/team`, but not `hidden.md` in it.
 			// A folder child copies with no file bytes, which this test does not need.
-			expect((await post(t, "/api/v1/files/mkdir", f.memberCredential, { paths: ["/mix/sub"] })).status).toBe(200);
+			expect((await post(t, "/api/v1/files/mkdir", f.memberCredential, { paths: ["/box/team/sub"] })).status).toBe(200);
 
 			const started = await post(t, "/api/v1/files/copy", f.memberCredential, {
-				from: ["/mix"],
+				from: ["/box/team"],
 				to: "/notes/mix-copy",
 				requestId: "copy-1",
 			});
@@ -6838,12 +6887,12 @@ describe("locked and missing paths", () => {
 			expect(await post(t, "/api/v1/files/jobs/get", f.memberCredential, { jobId, cursor: "denied:-1" })).toMatchObject(
 				{
 					status: 200,
-					body: { refused: [{ path: "/mix/locked.md", message: "Permission denied" }], refusedCursor: null },
+					body: { refused: [{ path: "/box/team/hidden.md", message: "Permission denied" }], refusedCursor: null },
 				},
 			);
 			expect(
 				await post(t, "/api/v1/files/stat", f.memberCredential, {
-					paths: ["/notes/mix-copy/sub", "/notes/mix-copy/locked.md", "/mix/sub"],
+					paths: ["/notes/mix-copy/sub", "/notes/mix-copy/hidden.md", "/box/team/sub"],
 				}),
 			).toMatchObject({ body: { items: [{ status: "found" }, { status: "missing" }, { status: "found" }] } });
 
@@ -7218,23 +7267,21 @@ describe("locked and missing paths", () => {
 			test("files copy skips the items the account cannot open", async () => {
 				const t = test_convex();
 				const f = await seed_hidden_folder(t);
-				const lockedId = await seed_markdown_file({ t, ...f.db, path: "/mix/locked.md", committedMarkdown: "# no" });
-				await t.run((ctx) =>
-					ctx.db.patch("files_nodes", lockedId, {
-						restrictedScopeNodeId: lockedId,
-						isRestrictedScopeRoot: true,
-						parentScopeNodeId: null,
-					}),
+				expect((await post(t, "/api/v1/files/mkdir", f.ownerCredential, { paths: ["/box/team/sub"] })).status).toBe(
+					200,
 				);
-				expect((await post(t, "/api/v1/files/mkdir", f.ownerCredential, { paths: ["/mix/sub"] })).status).toBe(200);
+				// The account is added on `/box/team` too, so it can open the folder, but not `hidden.md` in it.
 				const key = await create_account_key({
 					f,
-					grants: [{ resource: { kind: "workspace" }, level: "write" }],
+					grants: [
+						{ resource: { kind: "workspace" }, level: "write" },
+						{ resource: { kind: "file", nodeId: f.teamId }, level: "read" },
+					],
 					scopes: ["files:list", "files:read", "files:download", "files:write"],
 				});
 
 				const copy = async (credential: string, to: string) => {
-					const started = await post(t, "/api/v1/files/copy", credential, { from: ["/mix"], to, requestId: to });
+					const started = await post(t, "/api/v1/files/copy", credential, { from: ["/box/team"], to, requestId: to });
 					expect(started.status, to).toBe(200);
 					const { jobId } = started.body as { jobId: string };
 					await finish_copy(t, jobId);
@@ -7243,7 +7290,7 @@ describe("locked and missing paths", () => {
 				};
 				expect(await copy(key.credential, "/notes/bot-copy")).toMatchObject({
 					progress: { skipped: 1 },
-					refused: [{ path: "/mix/locked.md", message: "Permission denied" }],
+					refused: [{ path: "/box/team/hidden.md", message: "Permission denied" }],
 				});
 				// Control: the person behind the key may open the locked file, so the copy does not skip it.
 				// It copies no file bytes here, like the tests above.
@@ -8282,7 +8329,24 @@ describe("files upload-urls", () => {
 				archiveOperationId: null,
 			});
 			await ctx.db.patch("files_nodes", outerId, { restrictedScopeNodeId: outerId });
-			await ctx.db.patch("files_nodes", hiddenFileId, { restrictedScopeNodeId: hiddenFileId });
+			// `/outer/team` is a folder in `/outer`. The writer is added on it below.
+			const { _id, _creationTime, ...outerFields } = (await ctx.db.get("files_nodes", outerId))!;
+			const teamId = await ctx.db.insert("files_nodes", {
+				...outerFields,
+				parentId: outerId,
+				name: "team",
+				sortName: files_sort_text_key("team"),
+				path: "/outer/team",
+				treePath: "/outer/team/",
+				pathDepth: 2,
+			});
+			await ctx.db.patch("files_nodes", hiddenFileId, {
+				parentId: teamId,
+				path: "/outer/team/hidden-file.md",
+				treePath: "/outer/team/hidden-file.md",
+				pathDepth: 3,
+				restrictedScopeNodeId: outerId,
+			});
 
 			const userId = await ctx.db.insert("users", { clerkUserId: "clerk-upload-urls-restricted-writer" });
 			// The key owner pays for this workspace, and uploads are closed to `Free`. This test wants
@@ -8312,7 +8376,15 @@ describe("files upload-urls", () => {
 				workspaceId: db.workspaceId,
 				now,
 			});
-			return { userId, membershipId };
+			return { userId, membershipId, teamId };
+		});
+		// The scope job has not reached `hidden-file.md`, so the writer can open `/outer/team` but not
+		// the file in it.
+		await test_add_people_before_scope_job(t, {
+			folderId: writer.teamId,
+			principal: { principalKind: "user", userId: writer.userId },
+			level: "write",
+			reachedIds: [],
 		});
 
 		const asWriter = t.withIdentity({
@@ -8349,14 +8421,14 @@ describe("files upload-urls", () => {
 			method: "POST",
 			headers: auth_headers(credential),
 			body: JSON.stringify({
-				files: [{ path: "/hidden-file.md/photo.png", contentType: "image/png", size: 64 }],
+				files: [{ path: "/outer/team/hidden-file.md/photo.png", contentType: "image/png", size: 64 }],
 			}),
 		});
 		expect(hiddenFileRefused.status).toBe(403);
 		expect(await hiddenFileRefused.json()).toEqual({
 			message: "Permission denied",
 			errorCode: "permission_denied",
-			path: "/hidden-file.md/photo.png",
+			path: "/outer/team/hidden-file.md/photo.png",
 		});
 
 		// Control: an intermediate file the key owner may write still reports the structural
@@ -10565,8 +10637,19 @@ describe("files read-only locks", () => {
 			const t = test_convex();
 			install_r2_object_reads();
 			const writer = await seed_locks_member_writer({ t, clerkUserId: `clerk-hidden-literal-${door}` });
-			const literalPath = door === "upload-urls" ? "/readme" : "/agents.md";
-			const canonicalPath = door === "upload-urls" ? "/README.md" : "/AGENTS.md";
+			const folderIds: Array<Id<"files_nodes">> = [];
+			for (const path of ["area", "area/team"]) {
+				const created = await writer.owner.mutation(api.files_nodes.create_folder_node, {
+					membershipId: writer.db.membershipId,
+					parentId: "root",
+					path,
+				});
+				if (created._nay) throw new Error(created._nay.message);
+				folderIds.push(created._yay.nodeId);
+			}
+			const [areaId, teamId] = folderIds as [Id<"files_nodes">, Id<"files_nodes">];
+			const literalPath = door === "upload-urls" ? "/area/team/readme" : "/area/team/agents.md";
+			const canonicalPath = door === "upload-urls" ? "/area/team/README.md" : "/area/team/AGENTS.md";
 			const literalId = await seed_markdown_file({
 				t,
 				...writer.db,
@@ -10579,7 +10662,23 @@ describe("files read-only locks", () => {
 				path: canonicalPath,
 				committedMarkdown: "Visible canonical text\n",
 			});
-			await t.run((ctx) => ctx.db.patch("files_nodes", literalId, { restrictedScopeNodeId: literalId }));
+			// `/area` is restricted, and the writer is not in it.
+			await t.run(async (ctx) => {
+				await ctx.db.patch("files_nodes", areaId, {
+					restrictedScopeNodeId: areaId,
+					isRestrictedScopeRoot: true,
+					parentScopeNodeId: null,
+				});
+				for (const nodeId of [teamId, literalId, canonicalId])
+					await ctx.db.patch("files_nodes", nodeId, { restrictedScopeNodeId: areaId });
+			});
+			// The writer was added on `/area/team`, but the scope job has reached only the canonical file.
+			await test_add_people_before_scope_job(t, {
+				folderId: teamId,
+				principal: { principalKind: "user", userId: writer.userId },
+				level: "write",
+				reachedIds: [canonicalId],
+			});
 			expect(
 				await t.query(internal.files_nodes.get_by_path, {
 					organizationId: writer.db.organizationId,

@@ -2092,10 +2092,10 @@ describe("plugin ui file view sessions", () => {
 		});
 	});
 
-	test("refuses to mint for a restricted file the user cannot read", async () => {
+	test("refuses to mint for a file in a restricted folder the user cannot read", async () => {
 		const t = test_convex();
 		const fixture = await install_gallery_plugin(t, { fileViews: [video_file_view] });
-		const seeded = await seed_upload_node({ t, fixture, filename: "clip.mp4", contentType: "video/mp4" });
+		const seeded = await seed_upload_node({ t, fixture, filename: "media/clip.mp4", contentType: "video/mp4" });
 		const reader = await seed_member_reader(t, fixture);
 		const asReader = t.withIdentity(user_identity(reader.userId));
 		const mint_as_reader = () =>
@@ -2108,15 +2108,19 @@ describe("plugin ui file view sessions", () => {
 
 		expect(await mint_as_reader()).toMatchObject({ _yay: expect.any(Object) });
 
-		// Restricting the node cuts the reader's workspace-wide content.read out of the decision.
-		await t.run((ctx) => ctx.db.patch("files_nodes", seeded.nodeId, { restrictedScopeNodeId: seeded.nodeId }));
+		// Restricting the folder cuts the reader's workspace-wide content.read out of the decision.
+		await t.run(async (ctx) => {
+			const folderId = (await ctx.db.get("files_nodes", seeded.nodeId))!.parentId as Id<"files_nodes">;
+			await ctx.db.patch("files_nodes", folderId, { restrictedScopeNodeId: folderId, isRestrictedScopeRoot: true });
+			await ctx.db.patch("files_nodes", seeded.nodeId, { restrictedScopeNodeId: folderId });
+		});
 		expect(await mint_as_reader()).toMatchObject({ _nay: { message: "Permission denied" } });
 	});
 
 	test("refreshes a file-view session only while the file stays readable", async () => {
 		const t = test_convex();
 		const fixture = await install_gallery_plugin(t, { fileViews: [video_file_view] });
-		const seeded = await seed_upload_node({ t, fixture, filename: "clip.mp4", contentType: "video/mp4" });
+		const seeded = await seed_upload_node({ t, fixture, filename: "media/clip.mp4", contentType: "video/mp4" });
 		const reader = await seed_member_reader(t, fixture);
 		const asReader = t.withIdentity(user_identity(reader.userId));
 		const minted = await asReader.action(api.plugins_ui.mint_file_view_session, {
@@ -2138,7 +2142,11 @@ describe("plugin ui file view sessions", () => {
 
 		// A restriction added after the mint must stop the rotation, because the session carries the
 		// node it was opened for.
-		await t.run((ctx) => ctx.db.patch("files_nodes", seeded.nodeId, { restrictedScopeNodeId: seeded.nodeId }));
+		await t.run(async (ctx) => {
+			const folderId = (await ctx.db.get("files_nodes", seeded.nodeId))!.parentId as Id<"files_nodes">;
+			await ctx.db.patch("files_nodes", folderId, { restrictedScopeNodeId: folderId, isRestrictedScopeRoot: true });
+			await ctx.db.patch("files_nodes", seeded.nodeId, { restrictedScopeNodeId: folderId });
+		});
 		expect(await refresh()).toMatchObject({ _nay: { message: "Permission denied" } });
 	});
 

@@ -3862,7 +3862,7 @@ describe("service upload delete", () => {
 		expect((await read_targets(t))[0]!.deleteRequestedAt).toBeUndefined();
 	});
 
-	test("a restricted file the grant actor cannot write refuses replay, remint, finalize, and delete", async () => {
+	test("a file in a restricted folder the grant actor cannot write refuses replay, remint, finalize, and delete", async () => {
 		const t = test_convex();
 		const fixture = await seed_installation(t);
 		const ownerGrant = await seal_token({ t, fixture });
@@ -3891,7 +3891,15 @@ describe("service upload delete", () => {
 				role: "member",
 				now,
 			});
-			await ctx.db.patch("files_nodes", target.nodeId, { restrictedScopeNodeId: target.nodeId });
+			// Restrict the target's folder. The member is not in it.
+			const { parentId } = (await ctx.db.get("files_nodes", target.nodeId))!;
+			if (parentId === "root") throw new Error("Expected the target inside a folder");
+			await ctx.db.patch("files_nodes", parentId, {
+				restrictedScopeNodeId: parentId,
+				isRestrictedScopeRoot: true,
+				parentScopeNodeId: null,
+			});
+			await ctx.db.patch("files_nodes", target.nodeId, { restrictedScopeNodeId: parentId });
 			return userId;
 		});
 		const memberGrant = await seal_token({ t, fixture, destinationPathPrefix: "/meetings", actorUserId: memberUserId });

@@ -154,6 +154,8 @@ export async function test_create_saved_placement_fixture(args?: {
 		return cohort;
 	});
 	const header = placement_header(saved);
+	const oldName = args?.folder ? "old" : "old.txt";
+	const newName = args?.folder ? "new" : "new.txt";
 	const before = {
 		cohortId,
 		view: "before" as const,
@@ -168,10 +170,10 @@ export async function test_create_saved_placement_fixture(args?: {
 		...before,
 		view: "after" as const,
 		parentId,
-		name: "new.txt",
-		sortName: files_sort_text_key("new.txt"),
-		path: "/target/new.txt",
-		treePath: "/target/new.txt",
+		name: newName,
+		sortName: files_sort_text_key(newName),
+		path: `/target/${newName}`,
+		treePath: args?.folder ? "/target/new/" : "/target/new.txt",
 		pathDepth: 2,
 		ancestor1: parentId,
 		updatedAt: saved.updatedAt + 10,
@@ -201,7 +203,7 @@ export async function test_create_saved_placement_fixture(args?: {
 			organizationId: db.organizationId,
 			workspaceId: db.workspaceId,
 			parentId: "root",
-			name: "old.txt",
+			name: oldName,
 			beforeNodeId: nodeId,
 			afterNodeId: null,
 		});
@@ -210,7 +212,7 @@ export async function test_create_saved_placement_fixture(args?: {
 			organizationId: db.organizationId,
 			workspaceId: db.workspaceId,
 			parentId,
-			name: "new.txt",
+			name: newName,
 			beforeNodeId: null,
 			afterNodeId: nodeId,
 		});

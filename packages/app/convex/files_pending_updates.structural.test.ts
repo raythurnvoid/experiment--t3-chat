@@ -9206,11 +9206,27 @@ describe("pending update read-only checks", () => {
 		});
 		expect(proposed._nay).toBeUndefined();
 
-		// After the proposal, the folder becomes Read-only and the file inside is closed to the member.
+		// After the proposal, the folder becomes Read-only and a folder inside is closed to the member.
 		await set_pending_test_read_only({ asUser, membershipId: seeded.membershipId, nodeId: seeded.folderId });
-		await t.run((ctx) =>
-			ctx.db.patch("files_nodes", seeded.childNodeId, { restrictedScopeNodeId: seeded.childNodeId }),
-		);
+		await t.run(async (ctx) => {
+			const closedId = await seed_folder_node({
+				ctx,
+				organizationId: seeded.organizationId,
+				workspaceId: seeded.workspaceId,
+				userId: seeded.userId,
+				parentId: seeded.folderId,
+				path: "/ro-parent/target/closed",
+				name: "closed",
+			});
+			await ctx.db.patch("files_nodes", closedId, { restrictedScopeNodeId: closedId, isRestrictedScopeRoot: true });
+			await ctx.db.patch("files_nodes", seeded.childNodeId, {
+				parentId: closedId,
+				path: "/ro-parent/target/closed/child.md",
+				treePath: "/ro-parent/target/closed/child.md",
+				pathDepth: 4,
+				restrictedScopeNodeId: closedId,
+			});
+		});
 
 		const asMember = t.withIdentity({ issuer: "https://clerk.test", external_id: member.userId, name: "Member" });
 		const refused = await test_apply_file_pending_move(asMember, {

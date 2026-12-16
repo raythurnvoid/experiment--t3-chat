@@ -389,34 +389,6 @@ describe("advance", () => {
 		expect(await read_only(f, after)).toBe(true);
 	});
 
-	test("a hidden file never hides siblings whose names start with its name", async () => {
-		const f = await fixture();
-		const box = await folder(f, "/box");
-		await folder(f, "/box/b");
-		const siblings = [await folder(f, "/box/b-x"), await folder(f, "/box/bc"), await folder(f, "/box/b0")];
-		const hiddenFile = await test_run_with_flush(f.t, (ctx) =>
-			ctx.db.insert("files_nodes", {
-				...test_mocks.files.base(),
-				organizationId: f.db.organizationId,
-				workspaceId: f.db.workspaceId,
-				createdBy: f.db.userId,
-				updatedBy: f.db.userId,
-				parentId: box,
-				name: "b",
-				kind: "file",
-				path: "/box/b",
-				treePath: "/box/b",
-				pathDepth: 2,
-			}),
-		);
-		await hide(f, hiddenFile);
-
-		const finished = await run_to_end(f, await start_as_member(f, box));
-		expect(finished.status).toBe("succeeded");
-		for (const id of siblings) expect(await read_only(f, id)).toBe(true);
-		expect(await read_only(f, hiddenFile)).toBe(false);
-	});
-
 	test("updates a file whose path is the first path after a hidden folder's contents", async () => {
 		const f = await fixture();
 		const box = await folder(f, "/box");

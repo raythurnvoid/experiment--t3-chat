@@ -1372,13 +1372,19 @@ describe("agent_open_browser", () => {
 		await t.run((ctx) => ctx.db.patch("users", member.userId, { clerkUserId: "user_browser_locked" }));
 		const lockedId = await test_create_saved_text_file(t, {
 			membershipId: owner.membershipId,
-			path: "/locked.html",
+			path: "/locked/locked.html",
 			textContent: HTML_TEXT,
 		});
-		// A restricted root with no grant for the member.
-		await t.run((ctx) =>
-			ctx.db.patch("files_nodes", lockedId, { restrictedScopeNodeId: lockedId, parentScopeNodeId: null }),
-		);
+		// A file in a restricted folder with no grant for the member.
+		await t.run(async (ctx) => {
+			const folderId = (await ctx.db.get("files_nodes", lockedId))!.parentId as Id<"files_nodes">;
+			await ctx.db.patch("files_nodes", folderId, {
+				restrictedScopeNodeId: folderId,
+				isRestrictedScopeRoot: true,
+				parentScopeNodeId: null,
+			});
+			await ctx.db.patch("files_nodes", lockedId, { restrictedScopeNodeId: folderId });
+		});
 		const source = await seed_browser_chat_source(t, member);
 		const browserIntent = { policyRevision: 0 };
 		const open = async (path: string) => {
@@ -1403,7 +1409,7 @@ describe("agent_open_browser", () => {
 			});
 		};
 
-		expect(await open("/locked.html")).toEqual({
+		expect(await open("/locked/locked.html")).toEqual({
 			_nay: { name: "permission_denied", message: "Permission denied" },
 		});
 		expect(await open("/nope.html")).toEqual({ _nay: { message: "Not found" } });

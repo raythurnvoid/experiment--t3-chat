@@ -18,6 +18,8 @@ import {
 } from "../server/files-pending-overlay.ts";
 import { files_move_reservations_db_wrap } from "../server/files-move-reservations.ts";
 import { files_content_heads_db_wrap } from "../server/files-content-heads.ts";
+import { files_nodes_db_set_extended_scope } from "./files_sharing_db.ts";
+import { access_control_FILE_SHARE_LEVELS } from "../shared/access-control.ts";
 import type { ActionCtx, MutationCtx } from "./_generated/server";
 import {
 	organizations_db_create,
@@ -51,6 +53,57 @@ import { files_saved_placement_db_bump_search_generation } from "../server/files
 // #region helpers
 
 export { test_convex };
+
+/**
+ * Add people to a folder, and stop before the scope job reaches the items in it. This is the only
+ * state where a reader can open a folder but sees a file in it as locked. Only a folder can be
+ * restricted, so a file is locked only while it still has the access it had before.
+ *
+ * Put the folder inside a restricted area the reader is not in (or use a guest, who reads no open
+ * item). The reader gets `level` on the folder through Add people. Each item in `reachedIds` already
+ * has the folder's new pair, so the reader can open it. Every other item in the folder keeps its old
+ * pair, so it stays locked for the reader. Add people refuses manage, so `level` is never "manage".
+ */
+export async function test_add_people_before_scope_job(
+	t: TestConvexRoot<DataModel>,
+	args: {
+		folderId: Id<"files_nodes">;
+		principal:
+			| { principalKind: "user"; userId: Id<"users"> }
+			| { principalKind: "service_account"; serviceAccountId: Id<"access_control_service_accounts"> };
+		level: "read" | "write";
+		reachedIds: Array<Id<"files_nodes">>;
+	},
+) {
+	await test_run_with_flush(t, async (ctx) => {
+		const folder = (await ctx.db.get("files_nodes", args.folderId))!;
+		// An Add people root is never a restricted root (`files_nodes_db_set_extended_scope`).
+		if (folder.kind !== "folder" || folder.restrictedScopeNodeId === folder._id) {
+			throw new Error("test_add_people_before_scope_job needs a folder that is not a restricted root");
+		}
+
+		await files_nodes_db_set_extended_scope(ctx, { nodeId: folder._id, extended: true });
+		const now = Date.now();
+		for (const permission of access_control_FILE_SHARE_LEVELS[args.level].permissions) {
+			await ctx.db.insert("access_control_permission_grants", {
+				// Test folders always live in a workspace.
+				organizationId: folder.organizationId as Id<"organizations">,
+				workspaceId: folder.workspaceId as Id<"organizations_workspaces">,
+				resourceKind: "file",
+				resourceId: String(folder._id),
+				...args.principal,
+				permission,
+				createdAt: now,
+				updatedAt: now,
+			});
+		}
+
+		// An item the job reached takes the folder's pair. The others keep the old one.
+		for (const nodeId of args.reachedIds) {
+			await files_nodes_db_set_extended_scope(ctx, { nodeId, extended: false });
+		}
+	});
+}
 
 export function test_hydrate_text_pages(db: MutationCtx["db"], pages: Doc<"files_text_chunks">[]) {
 	return Promise.all(pages.map((page) => files_saved_content_db_hydrate_text_chunk(db, page)));

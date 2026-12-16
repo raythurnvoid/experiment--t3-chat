@@ -2,6 +2,7 @@ import { describe, expect, test, vi } from "vitest";
 import { api, internal } from "../convex/_generated/api.js";
 import { access_control_db_ensure_role_assignment } from "../convex/access_control.ts";
 import {
+	test_add_people_before_scope_job,
 	test_apply_file_pending_move,
 	test_convex,
 	test_finish_pending_update_run,
@@ -2707,8 +2708,10 @@ describe("locked paths", () => {
 	const mount = "/home/cloud-usr/w/lock-team/home";
 
 	/**
-	 * A member runner in a team workspace where `/Team` and `/open/Sub` (with everything in them), the
-	 * file `/open/locked.md` and each file in `/many` are restricted roots the member has no grant on.
+	 * A member runner in a team workspace. `/Team`, `/area` and `/area/open/Sub` are restricted folders
+	 * the member has no grant on. The member was added on `/area/open` (with edit) and on `/area/many`,
+	 * but the scope job has only reached `/area/open/a.md`. So `/area/open/locked.md` and each file in
+	 * `/area/many` are locked for the member.
 	 */
 	async function create_locked_runner(args: { manyCount?: number } = {}) {
 		const t = test_convex();
@@ -2719,18 +2722,18 @@ describe("locked paths", () => {
 			shared: { t, seeded },
 			extraFiles: [
 				{ path: "/Team/secret.md", content: "team secret\n", withRealYjsSnapshot: true },
-				{ path: "/open/locked.md", content: "locked body\n", withRealYjsSnapshot: true },
-				{ path: "/open/a.md", content: "open body\n", withRealYjsSnapshot: true },
-				{ path: "/open/Sub/hidden.md", content: "hidden body\n" },
+				{ path: "/area/open/locked.md", content: "locked body\n", withRealYjsSnapshot: true },
+				{ path: "/area/open/a.md", content: "open body\n", withRealYjsSnapshot: true },
+				{ path: "/area/open/Sub/hidden.md", content: "hidden body\n" },
 				...Array.from({ length: args.manyCount ?? 0 }, (_, index) => ({
-					path: `/many/f-${String(index).padStart(3, "0")}.md`,
+					path: `/area/many/f-${String(index).padStart(3, "0")}.md`,
 					content: "many\n",
 				})),
 			],
 		});
-		const subId = await get_seeded_node_id(owner, "/open/Sub");
+		const subId = await get_seeded_node_id(owner, "/area/open/Sub");
 		const teamId = await get_seeded_node_id(owner, "/Team");
-		const lockedId = await get_seeded_node_id(owner, "/open/locked.md");
+		const areaId = await get_seeded_node_id(owner, "/area");
 		const member = await t.run(async (ctx) => {
 			const userId = await ctx.db.insert("users", { clerkUserId: "locked-paths-member" });
 			await test_mocks_fill_db_with.membership(ctx, { userId, organizationName: "personal", workspaceName: "home" });
@@ -2751,32 +2754,54 @@ describe("locked paths", () => {
 				role: "member",
 				now: Date.now(),
 			});
-			// A restricted root points at itself and at the open area as its parent area; the nodes inside
-			// point at the root.
+			// A restricted root points at itself and at its parent's area; the nodes inside point at the root.
 			for (const node of await ctx.db.query("files_nodes").collect()) {
 				if (node.path === "/Team" || node.path.startsWith("/Team/"))
 					await ctx.db.patch("files_nodes", node._id, { restrictedScopeNodeId: teamId });
-				if (node.path === "/open/Sub" || node.path.startsWith("/open/Sub/"))
+				if (node.path === "/area" || node.path.startsWith("/area/"))
+					await ctx.db.patch("files_nodes", node._id, { restrictedScopeNodeId: areaId });
+				if (node.path === "/area/open/Sub" || node.path.startsWith("/area/open/Sub/"))
 					await ctx.db.patch("files_nodes", node._id, { restrictedScopeNodeId: subId });
-				if (node.path.startsWith("/many/"))
-					await ctx.db.patch("files_nodes", node._id, { restrictedScopeNodeId: node._id, parentScopeNodeId: null });
 			}
-			for (const rootId of [teamId, subId, lockedId])
-				await ctx.db.patch("files_nodes", rootId, { restrictedScopeNodeId: rootId, parentScopeNodeId: null });
+			for (const [rootId, parentScopeNodeId] of [
+				[teamId, null],
+				[areaId, null],
+				[subId, areaId],
+			] as const)
+				await ctx.db.patch("files_nodes", rootId, {
+					restrictedScopeNodeId: rootId,
+					isRestrictedScopeRoot: true,
+					parentScopeNodeId,
+				});
 			return { userId, membershipId };
 		});
+		const principal = { principalKind: "user" as const, userId: member.userId };
+		await test_add_people_before_scope_job(t, {
+			folderId: await get_seeded_node_id(owner, "/area/open"),
+			principal,
+			level: "write",
+			reachedIds: [await get_seeded_node_id(owner, "/area/open/a.md")],
+		});
+		if (args.manyCount) {
+			await test_add_people_before_scope_job(t, {
+				folderId: await get_seeded_node_id(owner, "/area/many"),
+				principal,
+				level: "read",
+				reachedIds: [],
+			});
+		}
 		return await create_bash_runner({ shared: { t, seeded: { ...seeded, ...member } } });
 	}
 
 	test("cat on a locked file says Permission denied", async () => {
 		const runner = await create_locked_runner();
 
-		const result = await runner.run({ command: `cat ${mount}/open/locked.md` });
+		const result = await runner.run({ command: `cat ${mount}/area/open/locked.md` });
 
 		expect(result.metadata.exitCode).toBe(1);
 		expect(result.stdout).toBe("");
-		expect(result.stderr).toBe(`cat: ${mount}/open/locked.md: Permission denied\n`);
-		expect((await runner.run({ command: `cat ${mount}/open/a.md` })).stdout).toBe("open body\n");
+		expect(result.stderr).toBe(`cat: ${mount}/area/open/locked.md: Permission denied\n`);
+		expect((await runner.run({ command: `cat ${mount}/area/open/a.md` })).stdout).toBe("open body\n");
 	});
 
 	test("cat under a locked folder says Permission denied for a missing name too", async () => {
@@ -2789,21 +2814,21 @@ describe("locked paths", () => {
 			`cat: ${mount}/Team/secret.md: Permission denied\ncat: ${mount}/Team/nope.md: Permission denied\n`,
 		);
 		// A missing name in a readable folder is still missing.
-		expect((await runner.run({ command: `cat ${mount}/open/nope.md` })).stderr).toBe(
-			`cat: ${mount}/open/nope.md: No such file or directory\n`,
+		expect((await runner.run({ command: `cat ${mount}/area/open/nope.md` })).stderr).toBe(
+			`cat: ${mount}/area/open/nope.md: No such file or directory\n`,
 		);
 	});
 
 	test("stat on a locked file shows mode 0000, its size and no owner", async () => {
 		const runner = await create_locked_runner();
 
-		const result = await runner.run({ command: `stat ${mount}/open/locked.md` });
+		const result = await runner.run({ command: `stat ${mount}/area/open/locked.md` });
 
 		expect(result.metadata.exitCode, result.stderr).toBe(0);
 		expect(result.stdout).toContain("Access: (0000/----------)");
 		// A locked row shows its size, so stat does too ("locked body\n" is 12 bytes).
 		expect(result.stdout).toContain("  Size: 12");
-		expect((await runner.run({ command: `ls -l ${mount}/open/locked.md` })).stdout).toContain("updatedBy=-");
+		expect((await runner.run({ command: `ls -l ${mount}/area/open/locked.md` })).stdout).toContain("updatedBy=-");
 		expect((await runner.run({ command: `stat ${mount}/Team/secret.md` })).stderr).toBe(
 			`stat: cannot stat '${mount}/Team/secret.md': Permission denied\n`,
 		);
@@ -2822,7 +2847,9 @@ describe("locked paths", () => {
 		expect(below.stderr).toBe(`ls: cannot access '${mount}/Team/nope': Permission denied\n`);
 
 		// A locked file shows like any file operand.
-		expect((await runner.run({ command: `ls ${mount}/open/locked.md` })).stdout).toBe(`${mount}/open/locked.md\n`);
+		expect((await runner.run({ command: `ls ${mount}/area/open/locked.md` })).stdout).toBe(
+			`${mount}/area/open/locked.md\n`,
+		);
 	});
 
 	test("cd into a locked folder works and ls then says Permission denied", async () => {
@@ -2847,12 +2874,12 @@ describe("locked paths", () => {
 	test("meta get on a locked file says Permission denied", async () => {
 		const runner = await create_locked_runner();
 
-		const locked = await runner.run({ command: `meta get ${mount}/open/locked.md` });
-		const missing = await runner.run({ command: `meta get ${mount}/open/nope.md` });
+		const locked = await runner.run({ command: `meta get ${mount}/area/open/locked.md` });
+		const missing = await runner.run({ command: `meta get ${mount}/area/open/nope.md` });
 
 		expect(locked.metadata.exitCode).toBe(1);
-		expect(locked.stderr).toBe(`meta get: Permission denied: ${mount}/open/locked.md\n`);
-		expect(missing.stderr).toBe(`meta get: Not found: ${mount}/open/nope.md\n`);
+		expect(locked.stderr).toBe(`meta get: Permission denied: ${mount}/area/open/locked.md\n`);
+		expect(missing.stderr).toBe(`meta get: Not found: ${mount}/area/open/nope.md\n`);
 	});
 
 	test("the chat image read answers permission_denied for a locked file", async () => {
@@ -2866,15 +2893,15 @@ describe("locked paths", () => {
 				path,
 			});
 
-		expect(await read("/open/locked.md")).toEqual({
+		expect(await read("/area/open/locked.md")).toEqual({
 			_nay: { name: "permission_denied", message: "Permission denied" },
 		});
-		expect(await read("/open/nope.md")).toEqual({ _nay: { message: "File unavailable" } });
+		expect(await read("/area/open/nope.md")).toEqual({ _nay: { message: "File unavailable" } });
 	});
 
 	test("resolve of a locked node id says Permission denied", async () => {
 		const runner = await create_locked_runner();
-		const lockedId = await get_seeded_node_id(runner, "/open/locked.md");
+		const lockedId = await get_seeded_node_id(runner, "/area/open/locked.md");
 
 		const result = await runner.run({ command: `resolve '${lockedId}'` });
 
@@ -2902,7 +2929,7 @@ describe("locked paths", () => {
 
 	test("head, wc, sed, file and grep on a locked file say Permission denied", async () => {
 		const runner = await create_locked_runner();
-		const file = `${mount}/open/locked.md`;
+		const file = `${mount}/area/open/locked.md`;
 
 		for (const command of [
 			`head -n 1 ${file}`,
@@ -2921,24 +2948,24 @@ describe("locked paths", () => {
 	test("rm of a locked file says Permission denied", async () => {
 		const runner = await create_locked_runner();
 
-		const result = await runner.run({ command: `rm -f ${mount}/open/locked.md` });
+		const result = await runner.run({ command: `rm -f ${mount}/area/open/locked.md` });
 
 		expect(result.metadata.exitCode).toBe(1);
-		expect(result.stderr).toBe(`rm: cannot remove '${mount}/open/locked.md': Permission denied\n`);
+		expect(result.stderr).toBe(`rm: cannot remove '${mount}/area/open/locked.md': Permission denied\n`);
 		expect(await list_pending_updates(runner)).toEqual([]);
 	});
 
 	test("cp of a locked source says cannot open for reading", async () => {
 		const runner = await create_locked_runner();
 
-		const app = await runner.run({ command: `cp ${mount}/open/locked.md ${mount}/open/copy.md` });
+		const app = await runner.run({ command: `cp ${mount}/area/open/locked.md ${mount}/area/open/copy.md` });
 		expect(app.metadata.exitCode).toBe(1);
-		expect(app.stderr).toBe(`cp: cannot open '${mount}/open/locked.md' for reading: Permission denied\n`);
+		expect(app.stderr).toBe(`cp: cannot open '${mount}/area/open/locked.md' for reading: Permission denied\n`);
 
-		const scratch = await runner.run({ command: `cp ${mount}/open/locked.md /tmp/copy.md` });
-		expect(scratch.stderr).toBe(`cp: cannot open '${mount}/open/locked.md' for reading: Permission denied\n`);
+		const scratch = await runner.run({ command: `cp ${mount}/area/open/locked.md /tmp/copy.md` });
+		expect(scratch.stderr).toBe(`cp: cannot open '${mount}/area/open/locked.md' for reading: Permission denied\n`);
 
-		const destination = await runner.run({ command: `cp ${mount}/open/a.md ${mount}/Team/a.md` });
+		const destination = await runner.run({ command: `cp ${mount}/area/open/a.md ${mount}/Team/a.md` });
 		expect(destination.stderr).toBe(`cp: cannot access '${mount}/Team/a.md': Permission denied\n`);
 		expect(await list_pending_updates(runner)).toEqual([]);
 	});
@@ -2946,11 +2973,11 @@ describe("locked paths", () => {
 	test("ls lists a locked child, and ls -l marks it", async () => {
 		const runner = await create_locked_runner();
 
-		const list = await runner.run({ command: `ls ${mount}/open` });
+		const list = await runner.run({ command: `ls ${mount}/area/open` });
 		expect(list.metadata.exitCode, list.stderr).toBe(0);
 		expect(list.stdout.trim().split("\n").toSorted()).toEqual(["Sub/", "a.md", "locked.md"]);
 
-		const long = (await runner.run({ command: `ls -l ${mount}/open` })).stdout.trim().split("\n");
+		const long = (await runner.run({ command: `ls -l ${mount}/area/open` })).stdout.trim().split("\n");
 		const lockedLine = long.find((line) => line.endsWith("\tlocked.md"));
 		// A locked row shows its size ("locked body\n" is 12 bytes), like the Files table.
 		expect(lockedLine).toMatch(/^file\t\S+\tsize=12\tupdatedBy=-\tcontentType=\S+\taccess=locked\tlocked\.md$/);
@@ -2958,7 +2985,7 @@ describe("locked paths", () => {
 		expect(long.find((line) => line.endsWith("\ta.md"))).not.toContain("access=locked");
 		expect(long.find((line) => line.endsWith("\ta.md"))).not.toContain("updatedBy=-");
 		// The file operand form marks it too.
-		expect((await runner.run({ command: `ls -l ${mount}/open/locked.md` })).stdout).toMatch(
+		expect((await runner.run({ command: `ls -l ${mount}/area/open/locked.md` })).stdout).toMatch(
 			/\tsize=12\tupdatedBy=-\t\S+\taccess=locked\t/,
 		);
 	});
@@ -2966,7 +2993,7 @@ describe("locked paths", () => {
 	test("cp -r copies what it can and prints Permission denied for a locked file and folder", async () => {
 		const runner = await create_locked_runner();
 
-		const result = await runner.run({ command: `cp -r ${mount}/open ${mount}/copy` });
+		const result = await runner.run({ command: `cp -r ${mount}/area/open ${mount}/copy` });
 
 		const copied = (await runner.run({ command: `ls ${mount}/copy` })).stdout.trim().split("\n");
 		expect(copied).toContain("a.md");
@@ -2978,13 +3005,13 @@ describe("locked paths", () => {
 		expect(result.stderr.split("\n").toSorted()).toEqual(
 			[
 				"",
-				`cp: cannot access '${mount}/open/Sub': Permission denied`,
-				`cp: cannot open '${mount}/open/locked.md' for reading: Permission denied`,
+				`cp: cannot access '${mount}/area/open/Sub': Permission denied`,
+				`cp: cannot open '${mount}/area/open/locked.md' for reading: Permission denied`,
 			].toSorted(),
 		);
 		const items = await runner.t.run((ctx) => ctx.db.query("files_transfer_items").collect());
 		expect(items.map((item) => item.sourcePath).toSorted()).toEqual(
-			["/open", "/open/Sub", "/open/a.md", "/open/locked.md"].toSorted(),
+			["/area/open", "/area/open/Sub", "/area/open/a.md", "/area/open/locked.md"].toSorted(),
 		);
 		expect(items.filter((item) => item.skipReason === "permission_denied").map((item) => item.state)).toEqual([
 			"skipped",
@@ -2995,49 +3022,52 @@ describe("locked paths", () => {
 	test("cp -r prints a count line past 100 locked items", async () => {
 		const runner = await create_locked_runner({ manyCount: 102 });
 
-		const result = await runner.run({ command: `cp -r ${mount}/many ${mount}/many-copy` });
+		const result = await runner.run({ command: `cp -r ${mount}/area/many ${mount}/many-copy` });
 
 		expect(result.metadata.exitCode).toBe(1);
 		expect(result.stdout).toContain(" 102 skipped, ");
 		const lines = result.stderr.trim().split("\n");
 		expect(lines).toHaveLength(101);
-		expect(lines[0]).toBe(`cp: cannot open '${mount}/many/f-000.md' for reading: Permission denied`);
+		expect(lines[0]).toBe(`cp: cannot open '${mount}/area/many/f-000.md' for reading: Permission denied`);
 		expect(lines.at(-1)).toBe("cp: more items were not copied: Permission denied");
 	});
 
 	test("tree -L marks a locked folder inside the limit and shows nothing under it", async () => {
 		const runner = await create_locked_runner();
 
-		const result = await runner.run({ command: `tree -L 2 ${mount}/open` });
+		const result = await runner.run({ command: `tree -L 2 ${mount}/area/open` });
 
 		expect(result.metadata.exitCode, result.stderr).toBe(0);
-		expect(result.stdout).toBe(`${mount}/open\n|-- Sub/  [error opening dir]\n|-- a.md\n|-- locked.md  [locked]\n`);
+		expect(result.stdout).toBe(
+			`${mount}/area/open\n|-- Sub/  [error opening dir]\n|-- a.md\n|-- locked.md  [locked]\n`,
+		);
 	});
 
 	test("find -name prints a locked file whose folder is readable, and nothing inside a locked folder", async () => {
 		const runner = await create_locked_runner();
 
-		const locked = await runner.run({ command: `find ${mount} -name locked` });
+		// Start in the folder the member was added on: a walk from the root stops at the locked `/area`.
+		const locked = await runner.run({ command: `find ${mount}/area/open -name locked` });
 		expect(locked.metadata.exitCode, locked.stderr).toBe(0);
-		expect(locked.stdout).toContain(`${mount}/open/locked.md`);
+		expect(locked.stdout).toContain(`${mount}/area/open/locked.md`);
 		// Both hits sit inside a locked folder, so they are not shown.
 		for (const name of ["secret", "hidden"]) {
 			const hidden = await runner.run({ command: `find ${mount} -name ${name}` });
 			expect(hidden.stdout, name).not.toContain(`${name}.md`);
 		}
 		// The hit is listed, not readable.
-		expect((await runner.run({ command: `cat ${mount}/open/locked.md` })).stderr).toBe(
-			`cat: ${mount}/open/locked.md: Permission denied\n`,
+		expect((await runner.run({ command: `cat ${mount}/area/open/locked.md` })).stderr).toBe(
+			`cat: ${mount}/area/open/locked.md: Permission denied\n`,
 		);
 	});
 
 	test("writing over a locked file says Permission denied", async () => {
 		const runner = await create_locked_runner();
 
-		const result = await runner.run({ command: `printf changed > ${mount}/open/locked.md` });
+		const result = await runner.run({ command: `printf changed > ${mount}/area/open/locked.md` });
 
 		expect(result.metadata.exitCode).not.toBe(0);
-		expect(result.stderr).toContain(`cannot write '${mount}/open/locked.md': Permission denied`);
+		expect(result.stderr).toContain(`cannot write '${mount}/area/open/locked.md': Permission denied`);
 		expect(await list_pending_updates(runner)).toEqual([]);
 	});
 

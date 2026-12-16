@@ -1494,8 +1494,10 @@ async function seed_deep_chains(
 			}
 			for (let index = 0; index < hits; index++) {
 				const name = `hit-${chain.name}-${index}.md`;
-				const nodeId = await node({ parentId: parent._id, name, path: `${parent.path}/${name}`, kind: "file" });
-				// Its own restricted root with no grant: the member cannot open it.
+				// A restricted folder with no grant: the reader cannot open it. Only a folder can be
+				// restricted, and a plugin's consent covers every file in its folder's area, so a locked
+				// hit for every reader is a folder.
+				const nodeId = await node({ parentId: parent._id, name, path: `${parent.path}/${name}`, kind: "folder" });
 				await ctx.db.patch("files_nodes", nodeId, {
 					isRestrictedScopeRoot: true,
 					restrictedScopeNodeId: nodeId,

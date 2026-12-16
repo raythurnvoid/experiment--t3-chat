@@ -904,12 +904,16 @@ describe("get_folder_readme", () => {
 				scope: f.nodes.boxSecretId,
 			});
 			const openReadmeId = await node({ parentId: f.nodes.boxId, path: "/box/readme.md", kind: "file" });
-			// The admin may read this README, but not the folder that holds it.
+			// The admin was added on this README, but not on the folder that holds it.
 			const grantedReadmeId = await node({
 				parentId: f.nodes.hiddenId,
 				path: "/top/hidden/README.md",
 				kind: "file",
-				scope: "self",
+				scope: f.nodes.hiddenId,
+			});
+			await ctx.db.patch("files_nodes", grantedReadmeId, {
+				extendedScopeNodeId: grantedReadmeId,
+				parentExtendedScopeNodeId: null,
 			});
 			const now = Date.now();
 			await ctx.db.insert("access_control_permission_grants", {

@@ -414,12 +414,15 @@ describe("files/restore", () => {
 		expect((await read_node(f, kept.fileIds[0]!)).archiveOperationId).toBeNull();
 		expect((await read_node(f, soloId)).archiveOperationId).toBeNull();
 
-		// Restricted files that a member cannot open are locked for the member's key. There are two, so a
+		// Restricted folders that a member cannot open are locked for the member's key. There are two, so a
 		// locked path must not tell that several deleted items have it.
 		for (let index = 0; index < 2; index++) {
 			const lockedId = await insert_root_file(f, { name: "hidden.md", archiveOperationId: crypto.randomUUID() });
+			// Only a folder can be restricted.
 			await f.t.run((ctx) =>
 				ctx.db.patch("files_nodes", lockedId, {
+					kind: "folder",
+					treePath: "/hidden.md/",
 					restrictedScopeNodeId: lockedId,
 					isRestrictedScopeRoot: true,
 					parentScopeNodeId: null,
@@ -1239,8 +1242,11 @@ describe("files/restore", () => {
 		const lockedIds = [];
 		for (const name of ["a.md", "b.md"]) {
 			const lockedId = await insert_root_file(f, { name, archiveOperationId });
+			// Only a folder can be restricted.
 			await f.t.run((ctx) =>
 				ctx.db.patch("files_nodes", lockedId, {
+					kind: "folder",
+					treePath: `/${name}/`,
 					restrictedScopeNodeId: lockedId,
 					isRestrictedScopeRoot: true,
 					parentScopeNodeId: null,
