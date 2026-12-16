@@ -159,9 +159,11 @@ Use this file as a quick testing map for `/files`. Keep it short and selector-or
   panel 272 px. Below about 540 px the 60% cap wins (520 px viewport: sidebar 157 px, main 105 px). A
   saved `[5,95]` opens at 170 px after a reload, and the stored value stays `[5,95]` until the next drag.
   Read the width from the panel box, not from `aria-valuemin` on the separator: right after a load it
-  still says 0 and only changes on the next layout change. At 170 px the header `Close` button has its
-  right corners under the `Resize files sidebar` grip, and at the default width the open file's row
-  does (`blockedHitTargets`, same kind as the Trash rows). For a narrow viewport use
+  still says 0 and only changes on the next layout change. Before a later 2026-12-16 fix, the header
+  `Close` button at 170 px and the open file's row at the default width had their right corners under
+  the `Resize files sidebar` handle (`blockedHitTargets`). Now the header title shrinks and clips, and
+  the tree scroll box ends 3 px before the handle. The 24 px grip in the middle of the handle still
+  reaches about 11 px in (see the Trash rows note). For a narrow viewport use
   `getCDPSession({ page: state.page })`; `context.newCDPSession` fails in extension mode.
   Check control hit targets as well as document overflow. The QA profile can carry a narrow saved width (14% on 2026-09-20 hid `More options` under the
   editor). The panel sizes live in `localStorage["app_state::resizable_panel::main_panel"]` as
@@ -1147,7 +1149,7 @@ Use this after changes to `files-sidebar-archive.tsx`, `files-purge-modal.tsx`, 
 - Check R2 with `vp env exec pnpx wrangler r2 object get "bonobo-senate-press-files/<r2Key>" --remote --file <personal folder path>`: a deleted key fails with `The specified key does not exist.` Probe a live key from `convex data files_r2_assets` too, so a broken probe cannot pass. Read deleted keys from `convex data files_r2_object_deletion_jobs` (reason `permanent_delete`) right after the job. Those rows stay after the first delete, until the hourly cron (minute 50, 50 jobs per run) deletes again after the late-upload window, so a row left over does not mean the file is still in R2.
 - Restore Skip, owner run (passed 2026-11-02 in `chitchat-qa/xfer-qa-0914`): write `/trash-skip-check.md`, move it to Trash, write the same path again, then Restore the Trash row. The job waits for a choice: Notifications shows `Restore files`, `Action needed` and `Resolve`. In the dialog, click the `Skip` label in the group named `/trash-skip-check.md`, then `Continue`; it ends with `Restored 0 items.`. The row stays in the view, and `files/trash/list` shows the same node with a new `archiveOperationId` (the time of the Skip). Clean up both test files by id.
 - When clicks on the Trash rows stall at `performing click action`, open the row menu by keyboard: focus `More actions for <name>`, press `Enter`, check `[role=menuitem][data-active-item]` (`Home` moves to `Restore`), and press `Enter`. Call `bringToFront()` before you open a menu, because it closes an open one. A stalled click can still have acted: a second Restore of the same item answers `These items are being restored. Wait for it to finish.` Read `files_archive_runs` before you try again.
-- In a window about 1030px wide, the `Resize files sidebar` grip covers the corners of some Trash row `More actions` buttons. `click()` then waits with `subtree intercepts pointer events`. Use the keyboard path above. The audit lists these as `blockedHitTargets` (seen 2026-12-15, still true 2026-12-16). The sidebar header `More options` button is no longer covered or clipped at that width: since the action row wraps (see "Narrow sidebar" above), it sits on the second line, away from the grip, and a normal click opens its menu (checked 2026-12-16 at 186px).
+- In a window about 1030px wide, the `Resize files sidebar` grip covers the corners of some Trash row `More actions` buttons. This is the 24px `.MyPanelResizeHandleGrip` box in the middle of the handle (about 11px into the sidebar), so only rows at mid-height are hit. `click()` then waits with `subtree intercepts pointer events`. Use the keyboard path above. The audit lists these as `blockedHitTargets` (seen 2026-12-15, still true 2026-12-16). The sidebar header `More options` button is no longer covered or clipped at that width: since the action row wraps (see "Narrow sidebar" above), it sits on the second line, away from the grip, and a normal click opens its menu (checked 2026-12-16 at 186px).
 - Delete permanently cannot be undone. Remove only your own test items by id unless the user asked for a wider cleanup.
 
 ### Agent Trash Requests In Pending

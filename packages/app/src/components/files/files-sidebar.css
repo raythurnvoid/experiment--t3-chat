@@ -27,6 +27,10 @@
 
 		padding: 0;
 
+		/* The resize handle on the right reaches 3px into this panel: an 8px control on a 2px slot.
+		   Tree rows are full width, so end the scroll area at this transparent border, out of that strip. */
+		border-inline-end: 3px solid transparent;
+
 		/* Significantly improves performance
 		   when rendering many items inside the tree */
 		contain: strict;
@@ -363,9 +367,17 @@
 		/* Keep the `.MyButton` base padding (`6px 10px`) on the title link. The highlightable
 		   variant's `8px 12px` would move the word by 2px. */
 		padding: 6px 10px;
+
+		/* In a narrow pane the row is too wide. Let the title shrink and clip, so the Close button keeps
+		   its place 12px from the edge and does not slide under the resize handle. */
+		flex-shrink: 1;
+		min-width: 0;
+		overflow: hidden;
 	}
 
 	.FilesSidebarHeader-top-section-left {
+		min-width: 0;
+
 		display: flex;
 		align-items: center;
 		gap: 8px;
