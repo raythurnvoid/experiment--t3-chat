@@ -92,9 +92,19 @@ export async function r2_put_object(
 			failure = error;
 			continue;
 		}
+		// The object is written now. `syncMetadata` reads it back with one HEAD request, and that request
+		// can also get no answer (seen 2026-12-17: 1 of about 4,000 in a `write-many` burst, and the file
+		// was refused). Read it again instead of failing the upload.
 		if (response.ok) {
-			await r2.syncMetadata(ctx, args.key);
-			return;
+			for (let read = 1; ; read++) {
+				try {
+					await r2.syncMetadata(ctx, args.key);
+					return;
+				} catch (error) {
+					if (read >= PUT_MAX_ATTEMPTS) throw error;
+					await delay(PUT_BACKOFF_BASE_MS * 2 ** (read - 1));
+				}
+			}
 		}
 
 		failure = convex_error({

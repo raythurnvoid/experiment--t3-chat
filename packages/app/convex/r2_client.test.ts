@@ -191,6 +191,24 @@ describe("r2_put_object", () => {
 		expect(syncMetadataSpy).toHaveBeenCalledTimes(1);
 	});
 
+	test("reads the metadata again after a failed read, without a second PUT", async () => {
+		const fetchSpy = vi.fn<typeof fetch>().mockResolvedValue(new Response(null));
+		vi.stubGlobal("fetch", fetchSpy);
+		const syncMetadataSpy = vi
+			.spyOn(R2.prototype, "syncMetadata")
+			.mockRejectedValueOnce(new TypeError("fetch failed"))
+			.mockResolvedValueOnce(undefined);
+
+		const outcome = r2_put_object({} as ActionCtx, { key: "metadata-key", body: "hello" }).then(
+			() => "written",
+			(error: unknown) => `failed: ${String(error)}`,
+		);
+		await vi.runAllTimersAsync();
+		expect(await outcome, "a failed metadata read after the PUT is read again").toBe("written");
+		expect(fetchSpy).toHaveBeenCalledTimes(1);
+		expect(syncMetadataSpy).toHaveBeenCalledTimes(2);
+	});
+
 	test("does not send the PUT again after a 403", async () => {
 		const fetchSpy = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 403 }));
 		vi.stubGlobal("fetch", fetchSpy);
