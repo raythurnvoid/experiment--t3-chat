@@ -271,6 +271,74 @@ export async function files_index_db_release_ticket(
 		)
 		.unique();
 	if (ticket) await ctx.db.delete("files_index_tickets", ticket._id);
+
+	// Hand the queue to the next job here, in the same transaction. Before, every release scheduled a
+	// `wake` job, so a write burst made one extra job per file, and the backlog delayed every other job.
+	//
+	// A waiting Move or Review can give up its ticket while another job holds the slot. That job hands
+	// the queue on when it frees the slot, so do nothing here.
+	const slot = await ctx.db
+		.query("files_move_workspace_slots")
+		.withIndex("by_workspace", (q) => q.eq("organizationId", args.organizationId).eq("workspaceId", args.workspaceId))
+		.unique();
+	if (slot?.cohortId || (slot && "indexRunId" in slot)) return;
+	const first = await ctx.db
+		.query("files_index_tickets")
+		.withIndex("by_organization_workspace", (q) =>
+			q.eq("organizationId", args.organizationId).eq("workspaceId", args.workspaceId),
+		)
+		.first();
+	if (!first) return;
+	if (first.owner.kind === "index") {
+		const run = await ctx.db.get("files_index_runs", first.owner.runId);
+		// A parked run has no job. Give it its next step, like `schedule` in `files_index.ts`. A run that
+		// has a job moves the queue itself. If this job fails, `files_index.recover` retries it.
+		if (run?.phase === "ready" && run.scheduledId === null) {
+			const scheduledId = await ctx.scheduler.runAfter(0, internal.files_index.advance, {
+				runId: run._id,
+				step: run.step,
+				generation: run.generation,
+			});
+			await ctx.db.patch("files_index_runs", run._id, {
+				scheduledId,
+				nextAttemptAt: Date.now() + files_index_RECOVER_MS,
+			});
+		}
+		// A missing run, or a run that is not ready, leaves a stale ticket. `wake` deletes it and wakes the
+		// next job.
+		if (run?.phase === "ready") return;
+	}
+	await ctx.scheduler.runAfter(0, internal.files_index.wake, {
+		organizationId: args.organizationId,
+		workspaceId: args.workspaceId,
+	});
+}
+
+/**
+ * Wake the queue for a job that waits behind the first ticket, only when no other job will.
+ *
+ * The job that holds the slot wakes the queue when it frees the slot. An index run at the front has a
+ * job, or gets one from the release before it (`files_index_db_release_ticket`). Its job gives the
+ * queue to the next job when it ends. So wake only when the slot is free and a Move or Review is first:
+ * that ticket may be stale. If a job or a hand-off is lost, the `files_index.recover` cron wakes every
+ * workspace that has a ticket.
+ *
+ * Before, every parked file woke the queue while the slot was free. During an import of small files
+ * that is almost always, so each file scheduled one more `wake` that did nothing.
+ */
+export async function files_index_db_wake_behind(ctx: MutationCtx, args: Scope) {
+	const slot = await ctx.db
+		.query("files_move_workspace_slots")
+		.withIndex("by_workspace", (q) => q.eq("organizationId", args.organizationId).eq("workspaceId", args.workspaceId))
+		.unique();
+	if (slot?.cohortId || (slot && "indexRunId" in slot)) return;
+	const first = await ctx.db
+		.query("files_index_tickets")
+		.withIndex("by_organization_workspace", (q) =>
+			q.eq("organizationId", args.organizationId).eq("workspaceId", args.workspaceId),
+		)
+		.first();
+	if (!first || first.owner.kind === "index") return;
 	await ctx.scheduler.runAfter(0, internal.files_index.wake, {
 		organizationId: args.organizationId,
 		workspaceId: args.workspaceId,

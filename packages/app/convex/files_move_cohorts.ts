@@ -122,6 +122,7 @@ import {
 	files_index_db_prepare_move,
 	files_index_db_release_ticket,
 	files_index_db_ticket,
+	files_index_db_wake_behind,
 } from "../server/files-index.ts";
 import { files_access_version_messages_route } from "../server/files-access-version.ts";
 import {
@@ -276,16 +277,9 @@ async function db_begin(
 		owner: { ...args.origin, fence: args.fence, attemptFence: args.attemptFence },
 	});
 	if (!ticket.first || slot?.cohortId || (slot && "indexRunId" in slot)) {
-		// The job at the front wakes the queue when it ends: a job that holds the slot when it frees it,
-		// and a small index run that publishes in one step (it never takes the slot) when it gives up
-		// its ticket. Wake here only when the slot is free: then the first ticket may be stale, or a
-		// wake before this one failed. Behind small index runs the slot is almost always free, so each
-		// poll of a waiting Move schedules a wake, which does nothing while the first run's job is pending.
-		if (!slot?.cohortId && !(slot && "indexRunId" in slot))
-			await ctx.scheduler.runAfter(0, internal.files_index.wake, {
-				organizationId: args.organizationId,
-				workspaceId: args.workspaceId,
-			});
+		// The job at the front gives the queue to the next job when it ends. Wake only in the rare case
+		// that `files_index_db_wake_behind` explains.
+		await files_index_db_wake_behind(ctx, args);
 		return Result({ _nay: { name: "move_busy", message: "Another file update is finishing. This Move will wait." } });
 	}
 	const pins = await files_media_validation_db_capture_versions(ctx, { userId: args.userId, scopes: [args] });

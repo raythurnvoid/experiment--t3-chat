@@ -10,6 +10,7 @@ import app_convex_schema, { files_metadata_entries_validator } from "./schema.ts
 import {
 	files_index_db_release_ticket,
 	files_index_db_ticket,
+	files_index_db_wake_behind,
 	files_index_RECOVER_MS as RECOVER_MS,
 } from "../server/files-index.ts";
 import { files_content_heads_db_for_head, files_content_heads_db_flush } from "../server/files-content-heads.ts";
@@ -47,8 +48,8 @@ export const experimental_reuseContext = true;
 const PAGE_SIZE = 32;
 /**
  * The `nextAttemptAt` of a ready run that waits for its turn in the workspace queue. Recovery reads
- * runs by `nextAttemptAt`, so it never visits a parked run. The run that releases the queue wakes the
- * next one, and `recover_workspaces` wakes a workspace whose wake job failed.
+ * runs by `nextAttemptAt`, so it never visits a parked run. The job that releases the queue gives the
+ * next run its job, and `recover_workspaces` wakes a workspace whose hand-off was lost.
  */
 const PARKED_AT = Number.MAX_SAFE_INTEGER;
 const PAGE_BYTES = 512 * 1024;
@@ -409,27 +410,15 @@ export const prepare_candidates = internalAction({
  * Park a ready run until the queue reaches it. Before, recovery woke every waiting run every 10
  * minutes, and thousands of waiting runs fought over the same first run and workspace slot.
  *
- * The job at the front wakes the queue when it ends: a job that holds the slot when it frees it, and
- * a small run that publishes in one step (it never takes the slot) when it gives up its ticket. So
- * wake the queue here only when the slot is free: then the first ticket may be stale, or a wake
- * before this one failed.
- *
- * During an import of small files the slot is free almost all the time, so almost every parked run
- * schedules a wake here. That wake does nothing while the first run's job is still pending.
+ * The job at the front gives the queue to the next job when it ends, so a parked run wakes the queue
+ * only in the rare case that `files_index_db_wake_behind` explains.
  *
  * Clear `scheduledId`. A run parked by `stage_candidates` still points to its running
- * `prepare_candidates` action, and a wake skips a run whose job is still running.
+ * `prepare_candidates` action. A null `scheduledId` tells the release before this run that the run
+ * has no job and needs one.
  */
 async function park(ctx: MutationCtx, run: Run, patch: Partial<WithoutSystemFields<Run>>) {
-	const slot = await ctx.db
-		.query("files_move_workspace_slots")
-		.withIndex("by_workspace", (q) => q.eq("organizationId", run.organizationId).eq("workspaceId", run.workspaceId))
-		.unique();
-	if (!slot?.cohortId && !(slot && "indexRunId" in slot))
-		await ctx.scheduler.runAfter(0, internal.files_index.wake, {
-			organizationId: run.organizationId,
-			workspaceId: run.workspaceId,
-		});
+	await files_index_db_wake_behind(ctx, run);
 	return await progress(ctx, run, { ...patch, nextAttemptAt: PARKED_AT, scheduledId: null }, { schedule: false });
 }
 

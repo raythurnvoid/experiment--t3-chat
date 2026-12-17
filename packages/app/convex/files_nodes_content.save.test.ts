@@ -1101,11 +1101,10 @@ test("a file that parks while its preparation still runs is woken when the slot 
 		generation: preparing.generation,
 	});
 	await test_finish_file_index(f.t, f.first._id);
-	await f.t.mutation(internal.files_index.wake, { organizationId: f.u.organizationId, workspaceId: f.u.workspaceId });
 	const parked = await index_run(f.waiting);
 	expect(
 		await f.t.run((ctx) => ctx.db.system.get(parked.scheduledId!)),
-		"the wake schedules the parked file",
+		"the first file schedules the parked file when it gives up its ticket",
 	).toMatchObject({ name: "files_index:advance", state: { kind: "pending" } });
 });
 
@@ -1118,11 +1117,42 @@ test("repeated wakes schedule only one job for the first waiting index run", asy
 	expect(pending, "the first waiting run has one pending job").toHaveLength(1);
 });
 
-test("index recovery repairs a lost wake without retrying parked runs", async () => {
+test("a burst of small files moves through the queue without wake jobs", async () => {
+	const f = await fixture(true);
+	const files = [];
+	for (const name of ["a.md", "b.md", "c.md", "d.md"]) {
+		const node = await f.saved(null, name);
+		files.push({ ...f, nodeId: node._id, path: node.path });
+	}
+	const jobs = () => f.t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect());
+	const before = new Set((await jobs()).map((job) => job._id));
+	// Prepare every file before the first one publishes, like a write burst.
+	for (const file of files) {
+		await f.t.run((ctx) => files_index_db_request(ctx, { nodeId: file.nodeId }));
+		await index_until(file, "ready");
+	}
+	expect(
+		(await Promise.all(files.map(index_run))).map((run) => run.scheduledId === null),
+		"each file after the first parks behind it",
+	).toEqual([false, true, true, true]);
+	await f.t.finishAllScheduledFunctions(vi.runAllTimers);
+
+	const states = await f.t.run((ctx) => ctx.db.query("files_index_states").collect());
+	expect(
+		states.map((state) => state.publishedRevision === state.requestedRevision && state.activeRunId === null),
+	).toEqual([true, true, true, true]);
+	expect(
+		(await jobs()).filter((job) => !before.has(job._id) && job.name === "files_index:wake"),
+		"no file schedules a wake: each publish gives the queue to the next file",
+	).toEqual([]);
+});
+
+test("index recovery repairs a lost hand-off without retrying parked runs", async () => {
 	const { t, waiting } = await parked_index_queue();
+	// Lose the job that the first file gave the next file when it gave up its ticket.
 	await t.run(async (ctx) => {
 		for (const job of await ctx.db.system.query("_scheduled_functions").collect())
-			if (job.name === "files_index:wake" && job.state.kind === "pending") await ctx.scheduler.cancel(job._id);
+			if (job.state.kind === "pending" && job.name.startsWith("files_index:")) await ctx.scheduler.cancel(job._id);
 	});
 	vi.setSystemTime(Date.now() + files_index_RECOVER_MS + 1);
 	await t.mutation(internal.files_index.recover, {});
@@ -1136,12 +1166,14 @@ test("index recovery repairs a lost wake without retrying parked runs", async ()
 				.withIndex("by_fileNode", (q) => q.eq("fileNodeId", run.fileNodeId))
 				.unique(),
 		);
-		expect(state, "the queue publishes each waiting file after a lost wake").toMatchObject({
+		expect(state, "the queue publishes each waiting file after a lost hand-off").toMatchObject({
 			publishedRevision: run.indexRevision,
 			activeRunId: null,
 		});
 		// A retry by recover_page changes the generation. A queue wake keeps it.
-		const steps = jobs.filter((job) => job.args[0]?.runId === run._id && job.args[0].step === run.step);
+		const steps = jobs.filter(
+			(job) => job.state.kind !== "canceled" && job.args[0]?.runId === run._id && job.args[0].step === run.step,
+		);
 		expect(
 			steps.map((job) => job.args[0].generation),
 			"only the queue wakes the parked step",
