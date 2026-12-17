@@ -2430,7 +2430,8 @@ test("create_text_node cleans up R2 objects when initial metadata sync fails", a
 		name: "Initial R2 Sync Failure User",
 	});
 	const r2Writes = test_setup_r2_capture();
-	vi.spyOn(R2.prototype, "syncMetadata").mockRejectedValueOnce(new Error("sync failed"));
+	// `r2_put_object` reads the metadata up to 3 times, so fail every read.
+	vi.spyOn(R2.prototype, "syncMetadata").mockRejectedValue(new Error("sync failed"));
 	const deleteObjectSpy = vi.spyOn(R2.prototype, "deleteObject").mockResolvedValue(undefined);
 
 	const createdFile = await asUser.action(api.files_nodes_content.create_text_node, {
