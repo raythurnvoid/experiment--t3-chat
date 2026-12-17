@@ -7084,7 +7084,10 @@ export const FileNodeView = memo(function FileNodeView(props: FileNodeView_Props
 	// When the window gets narrow, the library makes the sidebar bigger to meet the new minimum. It never
 	// makes it smaller again when the window gets wide. So set it to the user's saved width, or the
 	// minimum when that is bigger. Only a drag end saves a width, so the forced minimum is never saved.
+	// Before the first measure there is no minimum, and the sidebar already opens at its saved width.
 	useEffect(() => {
+		if (sidebarMinSize === 0) return;
+
 		sidebarPanelRef.current?.resize(Math.max(savedPanelLayout?.[0] ?? DEFAULT_PANEL_LAYOUT[0], sidebarMinSize));
 	}, [savedPanelLayout, sidebarMinSize]);
 
