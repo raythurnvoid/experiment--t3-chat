@@ -857,6 +857,29 @@ async function db_stop_run(args: {
 	await db_cancel_items({ ctx, run, now });
 }
 
+/**
+ * Let a Move that waits in the workspace queue check its passed deadline in its own poll. Returns
+ * false when the Move does not wait there.
+ *
+ * The check reads the queue's first ticket, which every index step deletes. The Activity expiry job
+ * handles the expired Activities of all workspaces in one transaction. If it ran the check, it would
+ * lose write conflicts to a busy index queue, and every other expired Activity would wait too.
+ */
+export async function files_transfer_db_poll_queue_wait(
+	ctx: MutationCtx,
+	args: { runId: Id<"files_transfer_runs">; activity: Doc<"activities"> },
+) {
+	const run = await ctx.db.get("files_transfer_runs", args.runId);
+	if (
+		!run?.queueWait ||
+		run.fixedDeadline ||
+		(args.activity.status !== "queued" && args.activity.status !== "running")
+	)
+		return false;
+	await db_schedule_wait_poll(ctx, run);
+	return true;
+}
+
 export async function files_transfer_db_request_stop(
 	ctx: MutationCtx,
 	args: { runId: Id<"files_transfer_runs">; reason: "user" | "timeout"; now: number },
@@ -885,8 +908,8 @@ export async function files_transfer_db_request_stop(
 	const activity = await files_transfer_status_db_require_activity(ctx, run._id);
 
 	// A Move that waits for its turn in the workspace queue checks the queue once more before it times
-	// out. Its own poll and the Activity expiry job both come here, and either can run late, just after
-	// the queue moved. This check also asks, once per deadline, whether the queue's first ticket changed
+	// out. Its own poll comes here, and it can run late, just after the queue moved. The Activity
+	// expiry job does not: it schedules the poll instead (`files_transfer_db_poll_queue_wait`). This check also asks, once per deadline, whether the queue's first ticket changed
 	// or the job that holds the queue did work: an index run took a step, or a Move or Review group took
 	// a step that did not fail.
 	//

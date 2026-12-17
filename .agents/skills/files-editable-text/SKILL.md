@@ -498,7 +498,7 @@ Measured on the local backend with 2,000 small files written by 6 writers in abo
   its turn in the queue (first in, first out).
 
 Accepted costs of this design:
-- `start` reads the ticket just before its own, not the first ticket (since 2026-12-17). Before,
+- `start` reads the ticket just before its own, not the first ticket. Before,
   when an `advance` removed the first ticket, each `start` running at that moment retried (about
   0.4-0.5 retries per `start` during a burst, none after it). Now a `start` conflicts only when the
   ticket just before it is deleted at that moment. These are retries, not failures. Not measured

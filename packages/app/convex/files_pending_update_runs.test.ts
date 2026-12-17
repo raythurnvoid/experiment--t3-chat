@@ -204,11 +204,15 @@ describe("Review in the index queue", () => {
 	});
 
 	test("a Review behind a stuck index queue times out after measuring the first step", async () => {
-		const { t, activity, runId } = await start_review_behind_index();
+		const { t, activity, runId, advance } = await start_review_behind_index();
+		// Both crons schedule the Review's own advance. Run it here.
 		vi.setSystemTime((await activity()).deadlineAt);
 		await t.mutation(internal.files_pending_update_runs.recover, {});
+		await advance();
 		expect((await activity()).status).toBe("running");
-		await t.mutation(internal.activities.recover_expired, { _test_now: (await activity()).deadlineAt });
+		vi.setSystemTime((await activity()).deadlineAt);
+		await t.mutation(internal.activities.recover_expired, { _test_now: Date.now() });
+		await advance();
 		expect(await activity()).toMatchObject({
 			status: "timed_out",
 			errorMessage: "Search indexing in this workspace stopped making progress. Try again later.",
@@ -218,11 +222,14 @@ describe("Review in the index queue", () => {
 	});
 
 	test("a Review sees the queue move just before expiry", async () => {
-		const { t, nodeIds, activity, unit } = await start_review_behind_index(2);
+		const { t, nodeIds, activity, unit, advance } = await start_review_behind_index(2);
 		const deadline = (await activity()).deadlineAt;
 		vi.setSystemTime(deadline - 1_000);
 		await test_finish_file_index(t, nodeIds[0]!);
-		await t.mutation(internal.activities.recover_expired, { _test_now: deadline + 1_000 });
+		vi.setSystemTime(deadline + 1_000);
+		await t.mutation(internal.activities.recover_expired, { _test_now: Date.now() });
+		expect((await activity()).deadlineAt, "the expiry job leaves the check to the Review's advance").toBe(deadline);
+		await advance();
 		expect((await activity()).status).toBe("running");
 		expect((await unit()).attemptDeadlineAt).toBe(deadline + 1_000 + 30 * 60_000);
 	});

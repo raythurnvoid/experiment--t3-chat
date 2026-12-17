@@ -45,7 +45,11 @@ export const recover = internalMutation({
 						await files_pending_update_runs_db_resume_parked(ctx, { runId: run._id, fence: run.fence });
 					continue;
 				}
-				if (activity.deadlineAt <= now || !(await db_get_run_membership(ctx, run))) {
+				// A Review that waits in the index queue checks the queue in its own advance. That check reads
+				// docs that every index step writes, so here it would make this whole batch lose write conflicts.
+				if (activity.deadlineAt <= now && run.queueWait && step === "running")
+					await ctx.scheduler.runAfter(0, internal.files_pending_update_runs.advance, { runId: run._id });
+				else if (activity.deadlineAt <= now || !(await db_get_run_membership(ctx, run))) {
 					await ctx.runMutation(internal.files_pending_update_runs.stop_recovered_run, {
 						runId: run._id,
 						reason: activity.deadlineAt <= now ? "timeout" : "permission",

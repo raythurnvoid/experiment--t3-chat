@@ -6595,12 +6595,17 @@ export async function public_api_http_write_file(args: {
 		} as const;
 	}
 	const literalPath = server_path_normalize(body._yay.path);
-	const requestedPath = await ctx.runQuery(internal.files_nodes.resolve_new_node_path, {
-		organizationId: principal.organizationId,
-		workspaceId: principal.workspaceId,
-		path: literalPath,
-		normalizedPath: files_normalize_special_node_path("file", literalPath),
-	});
+	const normalizedPath = files_normalize_special_node_path("file", literalPath);
+	// Skip the lookup for a plain path. Each query call costs time on a busy server.
+	const requestedPath =
+		normalizedPath === literalPath
+			? literalPath
+			: await ctx.runQuery(internal.files_nodes.resolve_new_node_path, {
+					organizationId: principal.organizationId,
+					workspaceId: principal.workspaceId,
+					path: literalPath,
+					normalizedPath,
+				});
 	if (requestedPath === "/") {
 		return {
 			status: 400,
@@ -7234,11 +7239,17 @@ export async function public_api_http_write_many(args: {
 				return null;
 			}
 			const literalPath = server_path_normalize(file.path);
+			const normalizedPath = files_normalize_special_node_path("file", literalPath);
+			// Skip the lookup for a plain path. A big batch would otherwise make one query call per file
+			// before any write starts.
+			if (normalizedPath === literalPath) {
+				return literalPath;
+			}
 			return await ctx.runQuery(internal.files_nodes.resolve_new_node_path, {
 				organizationId: principal.organizationId,
 				workspaceId: principal.workspaceId,
 				path: literalPath,
-				normalizedPath: files_normalize_special_node_path("file", literalPath),
+				normalizedPath,
 			});
 		}),
 	);
@@ -7368,7 +7379,9 @@ export async function public_api_http_write_many(args: {
 	};
 
 	// Write new files in two waves. Wave 1 writes the first file of each parent folder, so two files
-	// never race to create the same parent. Wave 2 writes the rest, once their parents exist.
+	// never race to create the same direct parent. Wave 2 writes the rest, once their parents exist.
+	// Two wave 1 files can still share a missing higher folder, such as /a for /a/x.md and /a/b/y.md.
+	// Then one publish loses a write conflict, Convex runs it again, and it finds the folder.
 	// Overwrites go last. A fill stages its Yjs update without a storage hold, so it does not write the
 	// user's and the workspace's private storage counters. This lookup only picks the wave: the
 	// per-file write still decides create or fill on its own.
@@ -7622,12 +7635,17 @@ export async function public_api_http_touch_files(args: {
 			} as const;
 		}
 		const literalPath = server_path_normalize(rawPath);
-		const requestedPath = await ctx.runQuery(internal.files_nodes.resolve_new_node_path, {
-			organizationId: principal.organizationId,
-			workspaceId: principal.workspaceId,
-			path: literalPath,
-			normalizedPath: files_normalize_special_node_path("file", literalPath),
-		});
+		const normalizedPath = files_normalize_special_node_path("file", literalPath);
+		// Skip the lookup for a plain path. Each query call costs time on a busy server.
+		const requestedPath =
+			normalizedPath === literalPath
+				? literalPath
+				: await ctx.runQuery(internal.files_nodes.resolve_new_node_path, {
+						organizationId: principal.organizationId,
+						workspaceId: principal.workspaceId,
+						path: literalPath,
+						normalizedPath,
+					});
 		if (requestedPath === "/") {
 			return {
 				status: 400,

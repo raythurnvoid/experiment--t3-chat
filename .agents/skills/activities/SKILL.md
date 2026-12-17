@@ -254,6 +254,11 @@ See the [plugin runtime spec](../plugin-system/SKILL.md).
 - `activities.recover_expired` scans at most 50 expired jobs and dispatches to each producer.
   It reads its page before changing statuses. Stopping-only pages wait for the next cron, so an
   upload lease cannot cause an immediate retry loop.
+- A Move or Review that waits in the index queue (`queueWait`) checks the queue at its deadline in
+  its own step. `recover_expired` and the review recovery cron only schedule that step (the Move's
+  poll or the Review's `advance`) and do not count it as processed. Why: the check reads the first
+  ticket, which every index step deletes. In a shared batch it would lose write conflicts to one busy
+  workspace, and every other expired job would wait too.
 - A protection job (`files_write_policy_runs`) has no worker. Stop and the deadline finish its Activity
   at once, and a step that was already scheduled then does nothing. Its progress, `updatedAt`, and `deadlineAt`
   move only when 50 more items are counted or the job ends, so the deadline works as an idle limit. See the

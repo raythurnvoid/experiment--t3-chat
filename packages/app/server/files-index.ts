@@ -392,12 +392,12 @@ export async function files_index_db_release_ticket(
  * job, or gets one from the release before it (`files_index_db_release_ticket`). Its job gives the
  * queue to the next job when it ends. So wake only when the slot is free and the ticket just before the
  * caller's own ticket (`before`) is a Move or Review: that ticket may be stale. Do not read the first
- * ticket here (`ticket_before` says why). A stale ticket further ahead is woken by the job right behind
- * it. If a job or a hand-off is lost, the `files_index.recover` cron wakes every workspace that has a
- * ticket.
+ * ticket here (`ticket_before` says why). A stale ticket further ahead is woken when a Move right
+ * behind it polls. A parked index run or Review looks only once, when it parks. Otherwise, or if a job
+ * or a hand-off is lost, the `files_index.recover` cron wakes every workspace that has a ticket.
  *
- * Before, every parked file woke the queue while the slot was free. During an import of small files
- * that is almost always, so each file scheduled one more `wake` that did nothing.
+ * Do not wake on every park while the slot is free. During an import of small files the slot is almost
+ * always free, so each file would schedule one more `wake` that does nothing.
  */
 export async function files_index_db_wake_behind(
 	ctx: MutationCtx,

@@ -1100,7 +1100,8 @@ Backend rules, limits, billing, cleanup, and Activity privacy are in
   or the first index run while the slot is free. A new job there counts as work. An index run took
   a step, or a Move or Review group took a step that did not fail. One file or one group takes many
   steps, and a busy scheduler can run each step minutes late. A failed repair retry is not work.
-  The Move's own poll and the Activity expiry job both run this check. The rule is the same for
+  Only the Move's own poll runs this check. The Activity expiry job and its shared batch only
+  schedule the poll, so a busy queue cannot make that batch lose its write conflicts. The rule is the same for
   every job at the front, also when it holds the slot. A long queue that keeps moving never stops a
   Move, and a long healthy Move ahead does not either. A first job that does no work for a whole
   deadline (30 minutes) stops it as timed out, after one or two deadlines: the first deadline check
@@ -1112,16 +1113,17 @@ Backend rules, limits, billing, cleanup, and Activity privacy are in
   deadline check reads the job at the front. A saved Move's poll still reads the workspace slot and
   the active Move group first, to see whether its own group runs.
   The start and the poll of a waiting Move never read the first ticket either. Each small file's
-  one-step publish deletes the first ticket, so during a write burst a Move start that read it lost
-  its write conflicts for minutes and never started (seen 2026-12-17). A Move reads only its own
-  ticket and the one just before it. That ticket changes only when its own job ends, so the Move
-  sees a move a little later than before. Late is fine; the Move still never passes a job ahead.
+  one-step publish deletes the first ticket, so during a write burst a Move start that read it would
+  lose its write conflicts again and again and never start. A Move reads only its own ticket and the
+  one just before it. That ticket changes only when its own job ends. So in a long queue the poll
+  sees no progress until the queue reaches the Move, and only the deadline check (once per 30
+  minutes) sees the queue move. Late is fine; the Move still never passes a job ahead.
   The deadline check still reads the first ticket once per deadline. It can lose a conflict and
   retry, which only makes it late.
   A later root takes its new ticket at the Move's old place, ahead of index tickets that came
   later. That root commits its ticket alone and starts at the next poll. If it tried to start in the
   same transaction, index steps would not see the uncommitted ticket and would keep writing the
-  search number that the start writes too, so the start lost every conflict (seen 2026-12-17).
+  search number that the start writes too, so the start would lose every conflict.
   A Paste that has not joined the queue yet (no ticket) and waits for another Move keeps the older
   rule: its deadline moves on every poll, because that Move has its own deadline.
   Stop, failure, timeout and an automatic Skip of the item that holds the ticket give up the Move's

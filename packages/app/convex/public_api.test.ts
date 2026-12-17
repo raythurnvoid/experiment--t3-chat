@@ -35,7 +35,12 @@ import { r2_confirmed_object_delete, r2_server_side_copy } from "./r2_client.ts"
 import { r2_create_asset_key, r2_PUT_MAY_ARRIVE_MARGIN_MS } from "./r2_assets.ts";
 import { access_control_db_ensure_role_assignment } from "./access_control.ts";
 import { create_file_upload_targets, prepare_file_write } from "./public_api.ts";
-import { get_by_path, get_file_content_materialization_state, read_file_content_from_chunks } from "./files_nodes.ts";
+import {
+	get_by_path,
+	get_file_content_materialization_state,
+	read_file_content_from_chunks,
+	resolve_new_node_path,
+} from "./files_nodes.ts";
 import { db_insert_file_text_content } from "./files_nodes_create.ts";
 import { stage_trusted_yjs_update } from "./files_pending_updates.ts";
 import { delete_paths, get_paths, transfer_paths } from "./public_api_files_organize.ts";
@@ -8954,6 +8959,11 @@ describe("files write-many", () => {
 			}
 			return await handler(ctx, args);
 		});
+		let pathLookups = 0;
+		test_spy_handler(resolve_new_node_path, async (handler, ctx, args) => {
+			pathLookups += 1;
+			return await handler(ctx, args);
+		});
 
 		const response = await t.fetch("/api/v1/files/write-many", {
 			method: "POST",
@@ -8973,6 +8983,7 @@ describe("files write-many", () => {
 		expect(body.written.map((item) => item.path)).toEqual(["/thrown/a.md"]);
 		expect(body.errors).toEqual([{ path: "/thrown/s/b.md", message: expect.any(String), errorCode: "storage_failure" }]);
 		expect(await find_active_node({ t, db, path: "/thrown/a.md" })).not.toBeNull();
+		expect(pathLookups, "plain paths skip the path lookup query").toBe(0);
 	});
 
 	test("overwrites existing files in parallel", async () => {

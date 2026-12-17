@@ -2189,8 +2189,9 @@ async function db_refresh_queue_wait(
 		seen: run.queueWait ?? {},
 		readStep: args.readStep,
 	});
-	// The first look always records the wait. `queueWait` marks a unit that holds a ticket, and only a
-	// unit with it can be resumed by a wake.
+	// The first look always records the wait. `queueWait` marks a unit that holds a ticket. Stop and
+	// timeout release the ticket only when `queueWait` is set, so without it a stop would leave a stale
+	// ticket.
 	if (run.queueWait && !queue.moved) return false;
 	const deadlineAt = now + RUN_TIMEOUT_MS;
 	await ctx.db.patch("files_pending_update_runs", run._id, {
@@ -2311,7 +2312,8 @@ export async function files_pending_update_runs_db_request_stop(
 		.query("files_pending_update_run_units")
 		.withIndex("by_run_status_deleteLast_order", (q) => q.eq("runId", run._id).eq("status", "preparing"))
 		.first();
-	// Activity expiry, review recovery and a late advance all check progress here.
+	// The Review's own advance checks progress here. Activity expiry and review recovery schedule that
+	// advance instead of checking in their shared batch.
 	if (run.queueWait && preparing) {
 		if (
 			args.reason === "timeout" &&

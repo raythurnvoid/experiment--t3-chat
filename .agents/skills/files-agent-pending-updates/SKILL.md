@@ -403,8 +403,8 @@ Bulk review (`packages/app/convex/files_pending_update_runs.ts`):
 - A Review group waiting in the workspace publication queue stores the ticket just before its own
   in `queueWait`, and its first look always records the wait. It never reads the first ticket on a
   poll, because each index publish deletes that ticket (see the Move queue rule in
-  `files-explorer-tree`). Before timing out, it reads the first ticket and asks whether the job that
-  holds the queue did work: the
+  `files-explorer-tree`). Before timing out, its own `advance` reads the first ticket (the expiry
+  crons only schedule that `advance`) and asks whether the job that holds the queue did work: the
   job in the workspace slot, or the first index run while the slot is free. An index run took a
   step, or a Move or Review group took a step that did not fail (a failed repair retry is not
   work). A new ticket, a new job in the slot, or such work renews both the Activity and unit

@@ -12,7 +12,11 @@ import {
 } from "./activities_feed.ts";
 import { activities_db_delete, activities_get_controls, activities_is_active } from "./activities_db.ts";
 import { ai_chat_files_db_delete_job_batch, ai_chat_files_db_request_job_stop } from "./ai_chat_files.ts";
-import { files_transfer_db_delete_run_batch, files_transfer_db_request_stop } from "./files_transfer.ts";
+import {
+	files_transfer_db_delete_run_batch,
+	files_transfer_db_poll_queue_wait,
+	files_transfer_db_request_stop,
+} from "./files_transfer.ts";
 import {
 	files_pending_update_runs_db_delete_run_batch,
 	files_pending_update_runs_db_request_stop,
@@ -347,6 +351,14 @@ export const recover_expired = internalMutation({
 			switch (activity.source.kind) {
 				case "files_pending_update_run": {
 					if (await db_keep_move_waiter(ctx, activity, { kind: "review", id: activity.source.id }, now)) break;
+					// A Review that waits in the index queue checks the queue in its own step, like a waiting Move
+					// (see `files_transfer_db_poll_queue_wait`). Do not count a handed-off job. Its Activity stays
+					// expired until its step runs, so a full page of them would make this batch run again at once.
+					const run = await ctx.db.get("files_pending_update_runs", activity.source.id);
+					if (run?.queueWait && run.step === "running") {
+						await ctx.scheduler.runAfter(0, internal.files_pending_update_runs.advance, { runId: run._id });
+						continue;
+					}
 					await files_pending_update_runs_db_request_stop(ctx, { runId: activity.source.id, reason: "timeout", now });
 					break;
 				}
@@ -355,6 +367,8 @@ export const recover_expired = internalMutation({
 					break;
 				}
 				case "files_transfer_run": {
+					// A Move that waits in the index queue checks the queue in its own poll. Do not count it either.
+					if (await files_transfer_db_poll_queue_wait(ctx, { runId: activity.source.id, activity })) continue;
 					await files_transfer_db_request_stop(ctx, { runId: activity.source.id, reason: "timeout", now });
 					break;
 				}

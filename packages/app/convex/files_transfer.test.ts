@@ -3018,9 +3018,14 @@ describe("move", () => {
 		const { fixture, nodeIds, runId, status } = await start_move_behind_index();
 		const { t } = fixture;
 		const check = async () => {
-			if (via === "poll") await t.mutation(internal.files_transfer.advance, { runId });
-			else
+			if (via === "expiry") {
+				const deadlineAt = (await status())?.activity.deadlineAt;
 				await t.mutation(internal.activities.recover_expired, { _test_now: Date.now(), _test_disableReschedule: true });
+				expect((await status())?.activity.deadlineAt, "the expiry job leaves the check to the Move's poll").toBe(
+					deadlineAt,
+				);
+			}
+			await t.mutation(internal.files_transfer.advance, { runId });
 		};
 		// The queue moves one second before the deadline. The Move sees it only after the deadline.
 		vi.setSystemTime(Date.now() + 30 * 60_000 - 1000);
