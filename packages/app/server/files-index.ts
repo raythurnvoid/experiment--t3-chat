@@ -291,9 +291,11 @@ export async function files_index_db_release_ticket(
 	if (!first) return;
 	if (first.owner.kind === "index") {
 		const run = await ctx.db.get("files_index_runs", first.owner.runId);
-		// A parked run has no job. Give it its next step, like `schedule` in `files_index.ts`. A run that
-		// has a job moves the queue itself. If this job fails, `files_index.recover` retries it.
-		if (run?.phase === "ready" && run.scheduledId === null) {
+		const job = run?.phase === "ready" && run.scheduledId ? await ctx.db.system.get(run.scheduledId) : null;
+		// A parked run has no job, and a run whose job failed needs a new one. Give it its next step, like
+		// `schedule` in `files_index.ts`. A run whose job is pending or running moves the queue itself. If
+		// the new job fails, `files_index.recover` retries it.
+		if (run?.phase === "ready" && job?.state.kind !== "pending" && job?.state.kind !== "inProgress") {
 			const scheduledId = await ctx.scheduler.runAfter(0, internal.files_index.advance, {
 				runId: run._id,
 				step: run.step,

@@ -19,7 +19,11 @@ import {
 import { search_saved_metadata_all, seed_billing_snapshot_for_user } from "./files_nodes.setup.test.ts";
 import { upsert_file_pending_update_public_for_test } from "./files_pending_updates.setup.test.ts";
 import { files_get_utf8_byte_size } from "../shared/files.ts";
-import { files_index_db_request, files_index_RECOVER_MS } from "../server/files-index.ts";
+import {
+	files_index_db_release_ticket,
+	files_index_db_request,
+	files_index_RECOVER_MS,
+} from "../server/files-index.ts";
 import { files_move_reservations_db_find_blocker } from "../server/files-move-reservations.ts";
 import { files_ROOT_ID } from "../server/files.ts";
 import * as pending_overlay from "../server/files-pending-overlay.ts";
@@ -1102,6 +1106,7 @@ test("a file that parks while its preparation still runs is woken when the slot 
 	});
 	await test_finish_file_index(f.t, f.first._id);
 	const parked = await index_run(f.waiting);
+	expect(parked.scheduledId, "the first file gives the parked file a job").not.toBeNull();
 	expect(
 		await f.t.run((ctx) => ctx.db.system.get(parked.scheduledId!)),
 		"the first file schedules the parked file when it gives up its ticket",
@@ -1159,7 +1164,7 @@ test("index recovery repairs a lost hand-off without retrying parked runs", asyn
 	await t.finishAllScheduledFunctions(vi.runAllTimers);
 
 	const jobs = await t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect());
-	for (const run of waiting) {
+	for (const [index, run] of waiting.entries()) {
 		const state = await t.run((ctx) =>
 			ctx.db
 				.query("files_index_states")
@@ -1170,7 +1175,9 @@ test("index recovery repairs a lost hand-off without retrying parked runs", asyn
 			publishedRevision: run.indexRevision,
 			activeRunId: null,
 		});
-		// A retry by recover_page changes the generation. A queue wake keeps it.
+		// The first file gave its lost job to the first waiting run, so `recover_page` may retry that run.
+		// A run that was still parked must never be retried: a retry changes the generation.
+		if (index === 0) continue;
 		const steps = jobs.filter(
 			(job) => job.state.kind !== "canceled" && job.args[0]?.runId === run._id && job.args[0].step === run.step,
 		);
@@ -1179,6 +1186,68 @@ test("index recovery repairs a lost hand-off without retrying parked runs", asyn
 			"only the queue wakes the parked step",
 		).toEqual([run.generation]);
 	}
+});
+
+test("index recovery repairs a lost wake after a stale first ticket", async () => {
+	const f = await fixture(true);
+	const stale = await f.saved(null, "stale.md");
+	const parked = await f.saved(null, "parked.md");
+	const staleFile = { ...f, nodeId: stale._id, path: stale.path };
+	const parkedFile = { ...f, nodeId: parked._id, path: parked.path };
+	await f.t.run((ctx) => files_index_db_request(ctx, { nodeId: stale._id }));
+	const staleRun = await index_until(staleFile, "ready");
+	await f.t.run((ctx) => files_index_db_request(ctx, { nodeId: parked._id }));
+	const parkedRun = await index_until(parkedFile, "ready");
+	expect(parkedRun.scheduledId, "the second file parks behind the first").toBeNull();
+	// Leave a stale first ticket: its run is gone. A wake deletes it and schedules one more wake, which is lost.
+	await f.t.run(async (ctx) => {
+		await ctx.db.delete("files_index_runs", staleRun._id);
+		const state = await ctx.db
+			.query("files_index_states")
+			.withIndex("by_fileNode", (q) => q.eq("fileNodeId", stale._id))
+			.unique();
+		await ctx.db.patch("files_index_states", state!._id, { activeRunId: null, needsRun: false });
+	});
+	await f.t.mutation(internal.files_index.wake, { organizationId: f.u.organizationId, workspaceId: f.u.workspaceId });
+	await f.t.run(async (ctx) => {
+		for (const job of await ctx.db.system.query("_scheduled_functions").collect())
+			if (job.state.kind === "pending") await ctx.scheduler.cancel(job._id);
+	});
+
+	// The parked run has no job and recovery never retries a parked run, so only the cron's wake helps.
+	vi.setSystemTime(Date.now() + files_index_RECOVER_MS + 1);
+	await f.t.mutation(internal.files_index.recover, {});
+	await f.t.finishAllScheduledFunctions(vi.runAllTimers);
+	const state = await f.t.run((ctx) =>
+		ctx.db
+			.query("files_index_states")
+			.withIndex("by_fileNode", (q) => q.eq("fileNodeId", parked._id))
+			.unique(),
+	);
+	expect(state, "the cron wake publishes the parked file after a lost wake").toMatchObject({
+		publishedRevision: parkedRun.indexRevision,
+		activeRunId: null,
+	});
+});
+
+test("a ticket release gives a new job to the first run whose job failed", async () => {
+	const { t, u, waiting } = await parked_index_queue();
+	const first = await t.run((ctx) => ctx.db.get("files_index_runs", waiting[0]!._id));
+	// Lose the job that the first file gave this run, like a job that failed.
+	await t.run((ctx) => ctx.scheduler.cancel(first!.scheduledId!));
+	// A later ticket leaves the queue, for example a Review that gives up.
+	await t.run((ctx) =>
+		files_index_db_release_ticket(ctx, {
+			organizationId: u.organizationId,
+			workspaceId: u.workspaceId,
+			owner: { kind: "index", runId: waiting[1]!._id },
+		}),
+	);
+	const after = await t.run((ctx) => ctx.db.get("files_index_runs", waiting[0]!._id));
+	expect(
+		after?.scheduledId && (await t.run((ctx) => ctx.db.system.get(after.scheduledId!)))?.state.kind,
+		"the release schedules the first run again",
+	).toBe("pending");
 });
 
 test("index recovery wakes a parked run when the first upload was canceled before publication", async () => {

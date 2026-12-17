@@ -428,8 +428,9 @@ file or an older run publishes nothing.
 A ready run that is not first in the queue parks: it has no scheduled step and recovery skips it.
 It parks as soon as its preparation ends, with no extra step. The job at the front gives the queue
 to the next job when it ends, in the same transaction that gives up its ticket. If the next ticket
-is a parked index run, it schedules that run's next step. If it is a Move or a Review, or a stale
-ticket, it schedules a `wake`. A ticket given up while another job holds the slot hands off nothing:
+is a parked index run, or a ready run whose job failed, it schedules that run's next step. A ready
+run whose job is still pending or running moves the queue itself. If the next ticket is a Move or a
+Review, or a stale ticket, it schedules a `wake`. A ticket given up while another job holds the slot hands off nothing:
 that job hands off when it frees the slot. A parked run or a waiting Move wakes the queue only when
 the slot is free and a Move or Review is first, because that ticket may be stale. So a burst of
 small files schedules no `wake` at all. A wake does not schedule an index run again while its step

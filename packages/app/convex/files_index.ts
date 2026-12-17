@@ -858,7 +858,7 @@ export const wake = internalMutation({
 			const run = await ctx.db.get("files_index_runs", owner.runId);
 			valid = run?.phase === "ready";
 			// Many wakes can reach the same first run. Schedule it once: a call that has not finished
-			// yet admits it or parks it again, and parking wakes the workspace again.
+			// yet admits it, or parks it again and gets its next job from the release before it.
 			const job = valid && run?.scheduledId ? await ctx.db.system.get(run.scheduledId) : null;
 			if (valid && run && job?.state.kind !== "pending" && job?.state.kind !== "inProgress") await schedule(ctx, run);
 		} else if (owner.kind === "transfer") {
@@ -942,8 +942,8 @@ export const recover_requests = internalMutation({
 
 /**
  * Wake each workspace that has a ticket in its queue. Parked runs wait for the job before them to
- * wake the queue, and this repairs a wake job that failed. `wake` does nothing while the slot is
- * busy: the recovery of that run or cohort resumes the queue.
+ * hand off the queue, and this repairs a lost hand-off or a failed wake job. `wake` does nothing
+ * while the slot is busy: the recovery of that run or cohort resumes the queue.
  *
  * Start from the tickets, not from the slot rows. A workspace gets its slot row only when its first
  * run is admitted, so a queue whose first run was canceled before that has no slot row yet.
