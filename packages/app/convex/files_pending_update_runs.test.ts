@@ -206,8 +206,10 @@ describe("Review in the index queue", () => {
 	test("a Review behind a stuck index queue times out after measuring the first step", async () => {
 		const { t, activity, runId, advance } = await start_review_behind_index();
 		// Both crons schedule the Review's own advance. Run it here.
-		vi.setSystemTime((await activity()).deadlineAt);
+		const deadline = (await activity()).deadlineAt;
+		vi.setSystemTime(deadline);
 		await t.mutation(internal.files_pending_update_runs.recover, {});
+		expect((await activity()).deadlineAt, "review recovery leaves the check to the Review's advance").toBe(deadline);
 		await advance();
 		expect((await activity()).status).toBe("running");
 		vi.setSystemTime((await activity()).deadlineAt);
