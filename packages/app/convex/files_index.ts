@@ -307,7 +307,7 @@ async function queue_ready(ctx: MutationCtx, run: Run) {
 		owner: { kind: "index", runId: run._id },
 		order: Date.now(),
 	});
-	if (!ticket.first) return await park(ctx, run, { phase: "ready", nextPosition: 0 });
+	if (!ticket.first) return await park(ctx, run, ticket.before, { phase: "ready", nextPosition: 0 });
 	return await progress(ctx, run, { phase: "ready", nextPosition: 0 });
 }
 
@@ -480,14 +480,20 @@ async function build_candidates(run: Run, entries: Doc<"files_index_inputs">["en
  * minutes, and thousands of waiting runs fought over the same first run and workspace slot.
  *
  * The job at the front gives the queue to the next job when it ends, so a parked run wakes the queue
- * only in the rare case that `files_index_db_wake_behind` explains.
+ * only in the rare case that `files_index_db_wake_behind` explains. `before` is the ticket just before
+ * this run's own ticket.
  *
  * Clear `scheduledId`. A run parked by `stage_candidates` still points to its running
  * `prepare_candidates` action. A null `scheduledId` tells the release before this run that the run
  * has no job and needs one.
  */
-async function park(ctx: MutationCtx, run: Run, patch: Partial<WithoutSystemFields<Run>>) {
-	await files_index_db_wake_behind(ctx, run);
+async function park(
+	ctx: MutationCtx,
+	run: Run,
+	before: Doc<"files_index_tickets"> | null,
+	patch: Partial<WithoutSystemFields<Run>>,
+) {
+	await files_index_db_wake_behind(ctx, { ...run, before });
 	return await progress(ctx, run, { ...patch, nextAttemptAt: PARKED_AT, scheduledId: null }, { schedule: false });
 }
 
@@ -504,7 +510,8 @@ async function admit(ctx: MutationCtx, run: Run) {
 		.query("files_move_workspace_slots")
 		.withIndex("by_workspace", (q) => q.eq("organizationId", run.organizationId).eq("workspaceId", run.workspaceId))
 		.unique();
-	if (!ticket.first || (slot && (slot.cohortId !== null || "indexRunId" in slot))) return await park(ctx, run, {});
+	if (!ticket.first || (slot && (slot.cohortId !== null || "indexRunId" in slot)))
+		return await park(ctx, run, ticket.before, {});
 	const node = await files_saved_placement_db_get_node(ctx.db, run.fileNodeId);
 	const state = await ctx.db
 		.query("files_index_states")

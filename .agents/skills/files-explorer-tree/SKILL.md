@@ -1094,8 +1094,9 @@ Backend rules, limits, billing, cleanup, and Activity privacy are in
   their repair still finishes. A later name conflict pauses the remaining roots.
   A root waits for its turn in the workspace publication queue (index runs, Moves and Reviews,
   `move_busy`). The wait keeps the Move's deadline alive while the queue moves. Each poll checks
-  the first ticket, and the deadline moves when it changed. At the deadline the Move checks once
-  more, and also asks whether the job that holds the queue did work: the job in the workspace slot,
+  the ticket just before the Move's own ticket, and the deadline moves when it changed. At the
+  deadline the Move also reads the first ticket, and asks whether the job that holds the queue did
+  work: the job in the workspace slot,
   or the first index run while the slot is free. A new job there counts as work. An index run took
   a step, or a Move or Review group took a step that did not fail. One file or one group takes many
   steps, and a busy scheduler can run each step minutes late. A failed repair retry is not work.
@@ -1110,6 +1111,17 @@ Backend rules, limits, billing, cleanup, and Activity privacy are in
   conflicts again and again under a busy queue and stopped polling (seen 2026-12-14). Only the
   deadline check reads the job at the front. A saved Move's poll still reads the workspace slot and
   the active Move group first, to see whether its own group runs.
+  The start and the poll of a waiting Move never read the first ticket either. Each small file's
+  one-step publish deletes the first ticket, so during a write burst a Move start that read it lost
+  its write conflicts for minutes and never started (seen 2026-12-17). A Move reads only its own
+  ticket and the one just before it. That ticket changes only when its own job ends, so the Move
+  sees a move a little later than before. Late is fine; the Move still never passes a job ahead.
+  The deadline check still reads the first ticket once per deadline. It can lose a conflict and
+  retry, which only makes it late.
+  A later root takes its new ticket at the Move's old place, ahead of index tickets that came
+  later. That root commits its ticket alone and starts at the next poll. If it tried to start in the
+  same transaction, index steps would not see the uncommitted ticket and would keep writing the
+  search number that the start writes too, so the start lost every conflict (seen 2026-12-17).
   A Paste that has not joined the queue yet (no ticket) and waits for another Move keeps the older
   rule: its deadline moves on every poll, because that Move has its own deadline.
   Stop, failure, timeout and an automatic Skip of the item that holds the ticket give up the Move's

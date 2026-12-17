@@ -2154,8 +2154,23 @@ export const settle_cohort = internalMutation({
 	},
 });
 
-// A retry checks the first ticket. Only a deadline check reads the job that holds it, which
-// changes on every step. A retry alone must never keep a stuck queue alive.
+/**
+ * The owner of a Review unit's ticket in the workspace queue.
+ */
+function queue_owner(run: Doc<"files_pending_update_runs">, unit: Doc<"files_pending_update_run_units">) {
+	return {
+		kind: "review" as const,
+		runId: run._id,
+		unitId: unit._id,
+		planEpoch: run.planEpoch,
+		fence: run.fence,
+		attemptFence: unit.attemptFence,
+	};
+}
+
+// A retry checks the ticket just before this unit's own ticket. Only a deadline check reads the
+// queue's first ticket and the job that holds the queue, which change on every step. A retry alone
+// must never keep a stuck queue alive.
 async function db_refresh_queue_wait(
 	ctx: MutationCtx,
 	args: {
@@ -2170,11 +2185,13 @@ async function db_refresh_queue_wait(
 	const queue = await files_index_db_queue_moved(ctx, {
 		organizationId: run.organizationId,
 		workspaceId: run.workspaceId,
-		ownerRunId: run._id,
+		owner: queue_owner(run, unit),
 		seen: run.queueWait ?? {},
 		readStep: args.readStep,
 	});
-	if (!queue.moved) return false;
+	// The first look always records the wait. `queueWait` marks a unit that holds a ticket, and only a
+	// unit with it can be resumed by a wake.
+	if (run.queueWait && !queue.moved) return false;
 	const deadlineAt = now + RUN_TIMEOUT_MS;
 	await ctx.db.patch("files_pending_update_runs", run._id, {
 		queueWait: { ...queue.seen, advanceId: run.queueWait?.advanceId },
@@ -2202,14 +2219,7 @@ async function db_release_queue_ticket(
 	await files_index_db_release_ticket(ctx, {
 		organizationId: run.organizationId,
 		workspaceId: run.workspaceId,
-		owner: {
-			kind: "review",
-			runId: run._id,
-			unitId: unit._id,
-			planEpoch: run.planEpoch,
-			fence: run.fence,
-			attemptFence: unit.attemptFence,
-		},
+		owner: queue_owner(run, unit),
 	});
 }
 

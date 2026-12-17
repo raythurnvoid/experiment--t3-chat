@@ -400,8 +400,11 @@ Bulk review (`packages/app/convex/files_pending_update_runs.ts`):
   longer than the deadline. Other waits do not. Repair after the switch and abort repair also keep
   the Activity alive, but never move an agent's fixed deadline. A deadline that already passed is
   never moved, except while waiting for a Move or a moving publication queue.
-- A Review group waiting in the workspace publication queue stores the first ticket in
-  `queueWait`. Before timing out, it also asks whether the job that holds the queue did work: the
+- A Review group waiting in the workspace publication queue stores the ticket just before its own
+  in `queueWait`, and its first look always records the wait. It never reads the first ticket on a
+  poll, because each index publish deletes that ticket (see the Move queue rule in
+  `files-explorer-tree`). Before timing out, it reads the first ticket and asks whether the job that
+  holds the queue did work: the
   job in the workspace slot, or the first index run while the slot is free. An index run took a
   step, or a Move or Review group took a step that did not fail (a failed repair retry is not
   work). A new ticket, a new job in the slot, or such work renews both the Activity and unit
@@ -409,8 +412,8 @@ Bulk review (`packages/app/convex/files_pending_update_runs.ts`):
   `files-explorer-tree`). The first check on the same ticket records its step. If the job that holds
   the queue does no work for another 30 minutes, the Review times out. The notice says
   `waiting_for_index` for an index run and `waiting_for_move` for a Move or Review: the job in the
-  slot, or else the job of the first ticket. When the Review's own ticket is first and the slot is
-  free, it shows no wait notice. Queue wakes, Move releases and recovery share one scheduled advance.
+  slot, or else the job of the ticket just before its own. When the Review's own ticket is first
+  and the slot is free, it shows no wait notice. Queue wakes, Move releases and recovery share one scheduled advance.
   Every unit of one Review takes its ticket at the place of the first unit (`queueOrder` on the
   run), so a Review with many units waits behind the queue once, not once per unit. Index work for
   files saved during a long Review waits for the whole Review.

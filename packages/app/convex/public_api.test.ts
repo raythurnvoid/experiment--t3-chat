@@ -8942,6 +8942,39 @@ describe("files write-many", () => {
 		expect(folders.map((folder) => folder.path).sort()).toEqual(["/a", "/b"]);
 	});
 
+	test("a file whose write throws fails alone and the batch still lists the written file", async () => {
+		const t = test_convex();
+		install_r2_object_reads();
+		const db = await seed_signed_in_membership({ t, clerkUserId: "clerk-write-many-throw" });
+		const { credential } = await seed_bulk_writer_credential({ t, db, clerkSubject: "write-many-throw" });
+		// A busy server can time out one call of one file. Here the stage step of the nested file throws.
+		test_spy_handler(prepare_file_write, async (handler, ctx, args) => {
+			if ((args as { path: string }).path === "/thrown/s/b.md") {
+				throw new Error("Function execution timed out (maximum duration: 2s)");
+			}
+			return await handler(ctx, args);
+		});
+
+		const response = await t.fetch("/api/v1/files/write-many", {
+			method: "POST",
+			headers: auth_headers(credential),
+			body: JSON.stringify({
+				files: [
+					{ path: "/thrown/a.md", content: "# a\n" },
+					{ path: "/thrown/s/b.md", content: "# b\n" },
+				],
+			}),
+		});
+		expect(response.status).toBe(200);
+		const body = (await response.json()) as {
+			written: Array<{ path: string }>;
+			errors: Array<{ path: string; errorCode: string }>;
+		};
+		expect(body.written.map((item) => item.path)).toEqual(["/thrown/a.md"]);
+		expect(body.errors).toEqual([{ path: "/thrown/s/b.md", message: expect.any(String), errorCode: "storage_failure" }]);
+		expect(await find_active_node({ t, db, path: "/thrown/a.md" })).not.toBeNull();
+	});
+
 	test("overwrites existing files in parallel", async () => {
 		const t = test_convex();
 		install_r2_object_reads();

@@ -3712,13 +3712,15 @@ const app_convex_schema = defineSchema({
 		fence: v.number(),
 		planningAttempts: v.number(),
 		/**
-		 * Set while a Review unit waits for its turn in the workspace queue. Keep the first ticket, the
-		 * job that holds the queue and its step last seen, and the scheduled advance while a wake resumes
-		 * this unit.
+		 * Set while a Review unit waits for its turn in the workspace queue. Keep the ticket just before
+		 * the unit's own ticket (`ticketId`), and from the last deadline check the queue's first ticket
+		 * (`headId`) and the job that holds the queue and its step. Keep the scheduled advance while a
+		 * wake resumes this unit.
 		 */
 		queueWait: v.optional(
 			v.object({
 				ticketId: v.optional(v.id("files_index_tickets")),
+				headId: v.optional(v.id("files_index_tickets")),
 				holderId: v.optional(v.union(v.id("files_move_cohorts"), v.id("files_index_runs"))),
 				step: v.optional(v.number()),
 				advanceId: v.optional(v.id("_scheduled_functions")),
@@ -6598,12 +6600,14 @@ const app_convex_schema = defineSchema({
 		fixedDeadline: v.boolean(),
 		/**
 		 * Set only while this Move holds a ticket in the workspace publication queue and waits for its
-		 * turn. It keeps the first ticket, the job that holds the queue and its step, from the last time
-		 * the Move saw that queue move. The Move clears it when it gets its turn or gives up its ticket.
+		 * turn. It keeps the ticket just before the Move's own ticket (`ticketId`), and from the last
+		 * deadline check the queue's first ticket (`headId`) and the job that holds the queue and its
+		 * step. The Move clears it when it gets its turn or gives up its ticket.
 		 */
 		queueWait: v.optional(
 			v.object({
 				ticketId: v.optional(v.id("files_index_tickets")),
+				headId: v.optional(v.id("files_index_tickets")),
 				holderId: v.optional(v.union(v.id("files_move_cohorts"), v.id("files_index_runs"))),
 				step: v.optional(v.number()),
 			}),

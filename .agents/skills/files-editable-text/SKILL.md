@@ -466,7 +466,7 @@ and 500,000 files after about 7.7 days. With the one-step publish the same works
 ended (local backend, 2026-12-16). Until a file is
 indexed, search, custom-field sort and filter, and suggestions miss or show old values for the
 newest files. Opening and reading files is not affected. A Move or Review keeps waiting while the
-first ticket changes or the job at the front does work. It can time out if that job stops making
+queue ahead of it changes or the job at the front does work. It can time out if that job stops making
 progress (see "waiting_for_index" in the activities skill).
 
 Known limit: a write burst still delays other background work a little (U2). Since small files are
@@ -498,10 +498,11 @@ Measured on the local backend with 2,000 small files written by 6 writers in abo
   its turn in the queue (first in, first out).
 
 Accepted costs of this design:
-- `start` reads the first ticket of the queue. When an `advance` removes that ticket, each `start`
-  running at that moment retries (about 0.4-0.5 retries per `start` during a burst, none after it).
-  These are retries, not failures. Removing them needs a per-workspace "queue busy" record or one
-  more job per file.
+- `start` reads the ticket just before its own, not the first ticket (since 2026-12-17). Before,
+  when an `advance` removed the first ticket, each `start` running at that moment retried (about
+  0.4-0.5 retries per `start` during a burst, none after it). Now a `start` conflicts only when the
+  ticket just before it is deleted at that moment. These are retries, not failures. Not measured
+  again yet.
 - For the first 800-1,000 files of a burst each queue step took about 0.5 seconds, then about 0.1
   seconds. The tiny `retire` jobs waited the same 0.5 seconds while the scheduler was mostly idle,
   so the delay is likely the local backend's scheduler starting "run now" jobs, not our code. Only

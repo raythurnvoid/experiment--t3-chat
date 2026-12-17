@@ -7405,7 +7405,7 @@ export async function public_api_http_write_many(args: {
 		[secondWave, FILES_WRITE_MANY_CONCURRENCY],
 		[fillWave, FILES_WRITE_MANY_CONCURRENCY],
 	] as const) {
-		const settled = await async_all_settled_with_limit({
+		await async_all_settled_with_limit({
 			items: wave,
 			limit,
 			run: async (index) => {
@@ -7440,16 +7440,19 @@ export async function public_api_http_write_many(args: {
 					}
 					results[index] = result;
 				} catch (error) {
-					stopped = true;
-					throw error;
+					// Other files of the batch may be written already, so a 500 would hide them. Report the
+					// thrown file as failed and keep going. On a busy server a call can time out (2026-12-17).
+					console.error("Failed to write a write-many file", { error, path: file.path });
+					results[index] = Result({
+						_nay: {
+							name: "nay",
+							message: "The write did not finish. Send this file again.",
+							data: { status: 500, errorCode: "storage_failure" },
+						},
+					});
 				}
 			},
 		});
-		for (const outcome of settled) {
-			if (outcome.status === "rejected") {
-				throw outcome.reason;
-			}
-		}
 		if (stopped) {
 			break;
 		}

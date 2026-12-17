@@ -2,7 +2,7 @@ import { Workpool } from "@convex-dev/workpool";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api.js";
 import type { Doc, Id } from "./_generated/dataModel.js";
-import { files_transfer_db_delete_run_batch } from "./files_transfer.ts";
+import { advance as advance_transfer, files_transfer_db_delete_run_batch } from "./files_transfer.ts";
 import { files_subtree_ops_db_delete, files_subtree_ops_db_insert } from "./files_subtree_ops_db.ts";
 import {
 	test_save_file_pending_update,
@@ -17,6 +17,7 @@ import {
 	test_mocks,
 	test_mocks_fill_db_with,
 	test_paged_index_text,
+	test_spy_handler,
 } from "./setup.test.ts";
 import { files_sort_text_key } from "../shared/files-sort.ts";
 import { files_ROOT_ID } from "../shared/files.ts";
@@ -2929,6 +2930,67 @@ describe("move", () => {
 			status: "timed_out",
 			errorMessage: "Search indexing in this workspace stopped making progress. Nothing was moved. Try again later.",
 		});
+	});
+
+	test("a waiting Move never reads the first ticket, which every index step deletes", async () => {
+		const { fixture, runId, status } = await start_move_behind_index();
+		const { t, db } = fixture;
+		const head = await t.run((ctx) =>
+			ctx.db
+				.query("files_index_tickets")
+				.withIndex("by_organization_workspace_order", (q) =>
+					q.eq("organizationId", db.organizationId).eq("workspaceId", db.workspaceId),
+				)
+				.first(),
+		);
+		if (!head) throw new Error("Expected index tickets before the Move");
+
+		// Record every ticket the poll reads. A read of the first ticket would make the Move lose a
+		// write conflict each time an index step publishes and deletes that ticket.
+		const readTicketIds = new Set<string>();
+		const record = (result: unknown) => {
+			for (const row of Array.isArray(result) ? result : [result])
+				if (row && typeof row === "object" && "_id" in row) readTicketIds.add(String(row._id));
+			return result;
+		};
+		const track = <T extends object>(query: T): T =>
+			new Proxy(query, {
+				get(target, key) {
+					const member: unknown = Reflect.get(target, key);
+					if (typeof member !== "function") return member;
+					return (...args: unknown[]) => {
+						const result: unknown = Reflect.apply(member, target, args);
+						if (["first", "unique", "collect", "take"].includes(String(key)))
+							return (result as Promise<unknown>).then(record);
+						return result && typeof result === "object" ? track(result) : result;
+					};
+				},
+			});
+		test_spy_handler(advance_transfer, async (handler, ctx, args) => {
+			const trackedDb = new Proxy(ctx.db, {
+				get(target, key) {
+					const member: unknown = Reflect.get(target, key);
+					if (typeof member !== "function") return member;
+					if (key === "query")
+						return (...queryArgs: unknown[]) => {
+							const query = Reflect.apply(member, target, queryArgs) as object;
+							return queryArgs[0] === "files_index_tickets" ? track(query) : query;
+						};
+					if (key === "get")
+						return async (...getArgs: unknown[]) => {
+							const result: unknown = await Reflect.apply(member, target, getArgs);
+							return getArgs[0] === "files_index_tickets" ? record(result) : result;
+						};
+					return member.bind(target);
+				},
+			});
+			return await handler({ ...ctx, db: trackedDb }, args);
+		});
+
+		await t.mutation(internal.files_transfer.advance, { runId });
+		expect((await status())?.activity.errorCode).toBe("waiting_for_index");
+		expect(readTicketIds.size, "the poll reads its own ticket and the one just before").toBeGreaterThan(0);
+		expect(readTicketIds.has(head._id), "the poll never reads the first ticket").toBe(false);
 	});
 
 	test("a Move behind a slow first index file outlives its deadline", async () => {

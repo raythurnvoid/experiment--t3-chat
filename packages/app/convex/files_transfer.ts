@@ -742,6 +742,26 @@ async function db_schedule_wait_poll(ctx: MutationCtx, run: Doc<"files_transfer_
 }
 
 /**
+ * The owner of this Move's ticket in the workspace queue. The ticket belongs to the first pending item,
+ * like in `db_commit_move`.
+ */
+async function db_get_queue_owner(ctx: MutationCtx, run: Doc<"files_transfer_runs">) {
+	const item = await ctx.db
+		.query("files_transfer_items")
+		.withIndex("by_run_state_order", (q) => q.eq("runId", run._id).eq("state", "pending"))
+		.first();
+	return item
+		? {
+				kind: "transfer" as const,
+				runId: run._id,
+				itemId: item._id,
+				fence: run.revision,
+				attemptFence: item.attempt,
+			}
+		: null;
+}
+
+/**
  * Give up this Move's ticket in the workspace queue while it waits for something else: a Rename, a
  * Copy, a path repair or a name choice. A kept ticket blocks every later file, Move and Review in the
  * workspace, and a Rename behind it would wait for this Move forever. The Move takes a new ticket when
@@ -749,16 +769,12 @@ async function db_schedule_wait_poll(ctx: MutationCtx, run: Doc<"files_transfer_
  */
 async function db_leave_queue(ctx: MutationCtx, run: Doc<"files_transfer_runs">, activity: Doc<"activities">) {
 	if (!run.queueWait) return;
-	const item = await ctx.db
-		.query("files_transfer_items")
-		.withIndex("by_run_state_order", (q) => q.eq("runId", run._id).eq("state", "pending"))
-		.first();
-	// The ticket belongs to the first pending item, like in `db_commit_move`.
-	if (item)
+	const owner = await db_get_queue_owner(ctx, run);
+	if (owner)
 		await files_index_db_release_ticket(ctx, {
 			organizationId: run.organizationId,
 			workspaceId: run.workspaceId,
-			owner: { kind: "transfer", runId: run._id, itemId: item._id, fence: run.revision, attemptFence: item.attempt },
+			owner,
 		});
 	await ctx.db.patch("files_transfer_runs", run._id, { queueWait: undefined });
 	if (activity.errorCode === files_INDEX_WAIT_CODE || activity.errorCode === files_MOVE_WAIT_CODE)
@@ -768,15 +784,16 @@ async function db_leave_queue(ctx: MutationCtx, run: Doc<"files_transfer_runs">,
 /**
  * Wait for this Move's turn in the workspace queue, and poll again in one second.
  *
- * Each poll checks only the first ticket, and moves the deadline when it changed. The commit already
- * read that ticket, so this read adds no new write conflicts. The deadline check in
- * `files_transfer_db_request_stop` also asks whether the job that holds the first ticket did work.
+ * Each poll checks only the ticket just before this Move's own ticket, and moves the deadline when it
+ * changed. The commit already read that range, so this read adds no new write conflicts. The deadline
+ * check in `files_transfer_db_request_stop` also asks whether the queue's first ticket changed, or the
+ * job that holds the queue did work.
  */
 async function db_wait_in_queue(ctx: MutationCtx, run: Doc<"files_transfer_runs">, activity: Doc<"activities">) {
 	const queue = await files_index_db_queue_moved(ctx, {
 		organizationId: run.organizationId,
 		workspaceId: run.workspaceId,
-		ownerRunId: run._id,
+		owner: await db_get_queue_owner(ctx, run),
 		seen: run.queueWait ?? {},
 		readStep: false,
 	});
@@ -869,11 +886,12 @@ export async function files_transfer_db_request_stop(
 
 	// A Move that waits for its turn in the workspace queue checks the queue once more before it times
 	// out. Its own poll and the Activity expiry job both come here, and either can run late, just after
-	// the queue moved. This check also asks whether the job that holds the first ticket did work, once
-	// per deadline: an index run took a step, or a Move or Review group took a step that did not fail.
+	// the queue moved. This check also asks, once per deadline, whether the queue's first ticket changed
+	// or the job that holds the queue did work: an index run took a step, or a Move or Review group took
+	// a step that did not fail.
 	//
-	// A first job that does no work for a whole deadline stops the Move. The first check only records
-	// the step, so a stuck queue stops the Move after one or two deadlines.
+	// A holder that does no work for a whole deadline stops the Move. The first check only records what
+	// it saw, so a stuck queue stops the Move after one or two deadlines.
 	if (
 		args.reason === "timeout" &&
 		run.queueWait &&
@@ -883,7 +901,7 @@ export async function files_transfer_db_request_stop(
 		const queue = await files_index_db_queue_moved(ctx, {
 			organizationId: run.organizationId,
 			workspaceId: run.workspaceId,
-			ownerRunId: run._id,
+			owner: await db_get_queue_owner(ctx, run),
 			seen: run.queueWait,
 			readStep: true,
 		});
@@ -3708,9 +3726,15 @@ async function db_commit_move(args: {
 	});
 	if (started._nay) {
 		// The workspace publication queue is busy. Keep the deadline alive while the queue moves, and
-		// show a wait notice. A long queue that keeps moving never stops this Move. A queue whose first
-		// job does no work for a whole deadline does: the deadline check stops it.
+		// show a wait notice. A long queue that keeps moving never stops this Move. A queue whose holder
+		// does no work for a whole deadline does: the deadline check stops it.
 		if (started._nay.name === "move_busy") {
+			// Put the name back as it was before this try. The next try picks the name again, and a Keep
+			// both name such as "notes-copy-1.md" would get a second copy number.
+			await ctx.db.patch("files_transfer_items", item._id, {
+				targetName: item.targetName,
+				plannedPath: item.plannedPath,
+			});
 			await db_wait_in_queue(ctx, run, activity);
 			return;
 		}
