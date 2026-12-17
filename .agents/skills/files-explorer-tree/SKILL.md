@@ -1096,8 +1096,8 @@ Backend rules, limits, billing, cleanup, and Activity privacy are in
   `move_busy`). The wait keeps the Move's deadline alive while the queue moves. Each poll checks
   the first ticket, and the deadline moves when it changed. At the deadline the Move checks once
   more, and also asks whether the job that holds the queue did work: the job in the workspace slot,
-  or the first index run while the slot is free. An index run took a step, or a Move or Review
-  group took a step that did not fail. One file or one group takes many
+  or the first index run while the slot is free. A new job there counts as work. An index run took
+  a step, or a Move or Review group took a step that did not fail. One file or one group takes many
   steps, and a busy scheduler can run each step minutes late. A failed repair retry is not work.
   The Move's own poll and the Activity expiry job both run this check. The rule is the same for
   every job at the front, also when it holds the slot. A long queue that keeps moving never stops a
@@ -1123,11 +1123,18 @@ Backend rules, limits, billing, cleanup, and Activity privacy are in
   Each root takes its own ticket, but every ticket of one Move takes the place of its first root
   (`files_index_tickets.order`, kept in `files_transfer_runs.queueOrder`). So a Move with many
   roots waits behind the queue once, not once per root (O9, 2026-12-17). The Move keeps only its
-  place, never a held ticket, so the rule above still holds. Between two roots the Move holds no
-  ticket, so a job behind it can take its turn. If that job takes the slot, the next root waits for
-  it: its own ticket is first, and the wait notice and the deadline check follow the job in the
-  slot. Product effect: index work for files saved during a long Move waits for the whole Move. A
-  retried Move is a new run and takes a new place.
+  place, never a held ticket, so the rule above still holds. It keeps the place also over a long
+  pause (a name choice, a Rename, a path repair), and then comes back ahead of the work queued in
+  that time. That is by design: it goes ahead of waiting tickets, never of the job in the slot.
+  Between two roots the Move holds no ticket, so jobs behind it can take their turn. Jobs that
+  publish in one step never take the slot, so they do not delay the next root. When the next root
+  comes back, it is ahead of every ticket that came after the Move, so it waits for one job at
+  most: the one in the slot at that moment. Its own ticket is then first, and the wait notice and
+  the deadline check follow the job in the slot. The check also remembers which job that is, and a
+  new job in the slot counts as a move: the steps of two different jobs say nothing about each
+  other. Product effect: index work for files saved during a long Move waits for the whole Move. A
+  retried Move is a new run and takes a new place. A Review with many units keeps one place the
+  same way (see `files-agent-pending-updates`).
   The dialog pages conflicts and completed receipts with `list_items`.
   The parent joins exact selection and planning work under the existing flushed transaction
   budget. Access is checked once per transaction, and joined steps share that check. Stop and

@@ -2525,8 +2525,9 @@ const app_convex_schema = defineSchema({
 		workspaceId: v.id("organizations_workspaces"),
 		key: v.string(),
 		/**
-		 * The ticket's place in the queue: the time it was taken. Later roots of one Move copy the place of
-		 * the first root (`files_transfer_runs.queueOrder`). Tickets with the same place keep creation order.
+		 * The ticket's place in the queue: the time it was taken. Later roots of one Move, and later units of
+		 * one Review, copy the place of the first one (`queueOrder` on their run). Tickets with the same
+		 * place keep creation order.
 		 */
 		order: v.number(),
 		owner: v.union(
@@ -3711,16 +3712,24 @@ const app_convex_schema = defineSchema({
 		fence: v.number(),
 		planningAttempts: v.number(),
 		/**
-		 * Set while a Review unit waits for its turn in the workspace queue. Keep the first ticket
-		 * and index step last seen, and the scheduled advance while a wake resumes this unit.
+		 * Set while a Review unit waits for its turn in the workspace queue. Keep the first ticket, the
+		 * job that holds the queue and its step last seen, and the scheduled advance while a wake resumes
+		 * this unit.
 		 */
 		queueWait: v.optional(
 			v.object({
 				ticketId: v.optional(v.id("files_index_tickets")),
+				holderId: v.optional(v.union(v.id("files_move_cohorts"), v.id("files_index_runs"))),
 				step: v.optional(v.number()),
 				advanceId: v.optional(v.id("_scheduled_functions")),
 			}),
 		),
+		/**
+		 * The place this Review took in the workspace publication queue. The first unit that takes a
+		 * ticket sets it. Every later unit takes its ticket at the same place, so the Review waits behind
+		 * the queue once, not once per unit. Unset until the first unit takes a ticket.
+		 */
+		queueOrder: v.optional(v.number()),
 		outputReviewUntil: v.optional(v.number()),
 		needsReviewIds: v.array(v.id("files_pending_updates")),
 		updatedAt: v.number(),
@@ -6589,12 +6598,13 @@ const app_convex_schema = defineSchema({
 		fixedDeadline: v.boolean(),
 		/**
 		 * Set only while this Move holds a ticket in the workspace publication queue and waits for its
-		 * turn. It keeps the first ticket, and the step of the job that holds the queue, from the last time
+		 * turn. It keeps the first ticket, the job that holds the queue and its step, from the last time
 		 * the Move saw that queue move. The Move clears it when it gets its turn or gives up its ticket.
 		 */
 		queueWait: v.optional(
 			v.object({
 				ticketId: v.optional(v.id("files_index_tickets")),
+				holderId: v.optional(v.union(v.id("files_move_cohorts"), v.id("files_index_runs"))),
 				step: v.optional(v.number()),
 			}),
 		),

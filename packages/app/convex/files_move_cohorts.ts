@@ -382,6 +382,10 @@ export async function files_move_cohorts_db_begin_review_unit(
 	const plan = await ctx.db.get("files_pending_update_plans", run.graphPlanId);
 	if (!plan || plan.phase !== "ready" || plan.epoch !== args.planEpoch || plan.runId !== run._id)
 		throw should_never_happen("Review unit graph is not ready", args);
+
+	// Like the roots of a Move, every unit of a Review takes its ticket at the place of the first unit.
+	const order = run.queueOrder ?? Date.now();
+	if (run.queueOrder === undefined) await ctx.db.patch("files_pending_update_runs", run._id, { queueOrder: order });
 	const started = await db_begin(
 		ctx,
 		{
@@ -395,7 +399,7 @@ export async function files_move_cohorts_db_begin_review_unit(
 			attemptFence: args.attemptFence,
 			itemCount: unit.itemCount,
 		},
-		Date.now(),
+		order,
 	);
 	if (started._yay) await ctx.db.patch("files_pending_update_run_units", unit._id, { cohortId: started._yay });
 	return started;

@@ -415,10 +415,11 @@ the view switch and cleanup. Source Save does not wait for that queue. Readers u
 index until the next complete one is selected. See [metadata](../file-metadata/SKILL.md).
 
 The queue runs by each ticket's place (`order`, index `by_organization_workspace_order`), then by
-creation order. A new ticket takes `Date.now()`, the start time of its transaction, which is the
-same clock as `_creationTime`, so different jobs keep first in, first out. Every root of one Move
-takes the place of the Move's first root (see [files-explorer-tree](../files-explorer-tree/SKILL.md)). So index work
-for files saved during a long Move waits for the whole Move, not only for the root that runs now.
+creation order. A new ticket takes `Date.now()`, which is close to the start of its transaction,
+like `_creationTime`, so different jobs keep first in, first out as before. Every root of one Move
+takes the place of the Move's first root (see [files-explorer-tree](../files-explorer-tree/SKILL.md)),
+and every unit of one Review the place of its first unit. So index work for files saved during a
+long Move or Review waits for the whole job, not only for the part that runs now.
 
 A small file publishes in one step. When its run is first in the queue and the slot is free, one
 mutation deletes the old index docs, inserts the new ones, marks them published and gives up the

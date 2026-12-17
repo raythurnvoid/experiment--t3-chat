@@ -401,17 +401,21 @@ Bulk review (`packages/app/convex/files_pending_update_runs.ts`):
   the Activity alive, but never move an agent's fixed deadline. A deadline that already passed is
   never moved, except while waiting for a Move or a moving publication queue.
 - A Review group waiting in the workspace publication queue stores the first ticket in
-  `queueWait`. Before timing out, it also asks whether the job that holds the first ticket did
-  work: an index run took a step, or a Move or Review group took a step that did not fail (a
-  failed repair retry is not work). A new ticket or such work renews both the Activity and unit
+  `queueWait`. Before timing out, it also asks whether the job that holds the queue did work: the
+  job in the workspace slot, or the first index run while the slot is free. An index run took a
+  step, or a Move or Review group took a step that did not fail (a failed repair retry is not
+  work). A new ticket, a new job in the slot, or such work renews both the Activity and unit
   deadlines. The rule is the same for every job at the front, as for a waiting Move (see
-  `files-explorer-tree`). The first check on the same ticket records its step. If the job at the
-  front does no work for another 30 minutes, the Review times out. The notice says
-  `waiting_for_index` for an index run at the front and `waiting_for_move` for a Move or Review.
-  When the Review's own ticket is first, it shows no wait notice. Queue wakes, Move releases and
-  recovery share one scheduled advance.
-  A Review gives up its ticket while a folder repair runs and takes a new one afterward. Once
-  admitted, the group keeps its ticket through its own repair.
+  `files-explorer-tree`). The first check on the same ticket records its step. If the job that holds
+  the queue does no work for another 30 minutes, the Review times out. The notice says
+  `waiting_for_index` for an index run and `waiting_for_move` for a Move or Review: the job in the
+  slot, or else the job of the first ticket. When the Review's own ticket is first and the slot is
+  free, it shows no wait notice. Queue wakes, Move releases and recovery share one scheduled advance.
+  Every unit of one Review takes its ticket at the place of the first unit (`queueOrder` on the
+  run), so a Review with many units waits behind the queue once, not once per unit. Index work for
+  files saved during a long Review waits for the whole Review.
+  A Review gives up its ticket while a folder repair runs and takes a new one afterward, at its old
+  place. Once admitted, the group keeps its ticket through its own repair.
 - A review that waits for another Move does not poll. It parks in `files_move_waiters` with its
   fence, and the Move's release wakes it once. For a Review without a ticket, the Activity sweep
   moves its deadline while it is parked instead of stopping it, review recover neither restarts it

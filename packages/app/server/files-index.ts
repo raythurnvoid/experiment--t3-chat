@@ -179,9 +179,9 @@ function ticket_key(owner: Doc<"files_index_tickets">["owner"]) {
 
 /**
  * Take a ticket at place `order`, or keep the ticket this owner already has. The queue runs by
- * `order`, then by creation time. Most callers pass `Date.now()`, which is the start time of the
- * transaction, the same clock as `_creationTime`. So the queue keeps the ready order. A later root of a
- * Move passes the place of the Move's first root. Retries keep the same ticket and place in the queue.
+ * `order`, then by creation time. Most callers pass `Date.now()`, which is close to the start of the
+ * transaction, like `_creationTime`. So the queue keeps the ready order. A later root of a Move, or a
+ * later unit of a Review, passes the place of the first one. Retries keep the same ticket and place.
  */
 export async function files_index_db_ticket(
 	ctx: MutationCtx,
@@ -215,19 +215,26 @@ export async function files_index_db_ticket(
  * late. So a first ticket that stays the same can still be a queue that moves. A holder that keeps
  * failing does not move the queue, so its waiters time out after a whole deadline.
  *
- * A later root of a Move takes its ticket at the Move's old place (`files_transfer_runs.queueOrder`).
- * So its own ticket can be first while a job that came later still holds the slot. Then it waits for
- * that job.
+ * A later root of a Move, or a later unit of a Review, takes its ticket at its run's old place
+ * (`queueOrder`). So that ticket can be first while a job that came later still holds the slot. Then
+ * the holder can change while the first ticket stays the same. So remember the holder too, and count a
+ * new holder as a move: the steps of two different jobs say nothing about each other.
  *
- * Read the slot and its job only when `readStep` is set (the deadline check does this once per
- * deadline), or when the caller's own ticket is first. Every step writes the job, so a poll that reads
- * it each second would lose its write conflicts again and again and stop polling.
+ * Each poll already read the slot in the same transaction (the Move and Review begin, and the Move's
+ * check for its own group), so reading it here adds no write conflicts. Read the holder itself only
+ * when `readStep` is set: the deadline check does this once per deadline. Every step writes the
+ * holder, so a poll that reads it each second would lose its write conflicts again and again and stop
+ * polling.
  */
 export async function files_index_db_queue_moved(
 	ctx: MutationCtx,
 	args: Scope & {
 		ownerRunId: string;
-		seen: { ticketId?: Id<"files_index_tickets">; step?: number };
+		seen: {
+			ticketId?: Id<"files_index_tickets">;
+			holderId?: Id<"files_move_cohorts"> | Id<"files_index_runs">;
+			step?: number;
+		};
 		readStep: boolean;
 	},
 ) {
@@ -237,48 +244,48 @@ export async function files_index_db_queue_moved(
 			q.eq("organizationId", args.organizationId).eq("workspaceId", args.workspaceId),
 		)
 		.first();
+	const slot = await ctx.db
+		.query("files_move_workspace_slots")
+		.withIndex("by_workspace", (q) => q.eq("organizationId", args.organizationId).eq("workspaceId", args.workspaceId))
+		.unique();
 	const ticketChanged = first?._id !== args.seen.ticketId;
-	const ownFirst = first !== null && first.owner.kind !== "index" && first.owner.runId === args.ownerRunId;
-	const slot =
-		args.readStep || ownFirst
-			? await ctx.db
-					.query("files_move_workspace_slots")
-					.withIndex("by_workspace", (q) =>
-						q.eq("organizationId", args.organizationId).eq("workspaceId", args.workspaceId),
-					)
-					.unique()
-			: null;
 
+	// The job that holds the queue: the job in the slot, or the first index run while the slot is free.
+	// A Move or Review that is first without the slot has done no work yet, so it is no holder.
+	const indexRunId =
+		slot && "indexRunId" in slot
+			? (slot as Extract<Doc<"files_move_workspace_slots">, { indexRunId: Id<"files_index_runs"> }>).indexRunId
+			: !slot?.cohortId && first?.owner.kind === "index"
+				? first.owner.runId
+				: undefined;
+	const holderId = slot?.cohortId ?? indexRunId;
+
+	let seenHolderId = ticketChanged ? undefined : args.seen.holderId;
 	let step = ticketChanged ? undefined : args.seen.step;
 	if (args.readStep && first && !ticketChanged) {
-		// A Move or Review that is first without the slot has done no work yet.
+		seenHolderId = holderId;
 		if (slot?.cohortId) {
 			const cohort = await ctx.db.get("files_move_cohorts", slot.cohortId);
-			if (cohort) step = cohort.step - (cohort.repairFailureCount ?? 0);
-		} else if (slot && "indexRunId" in slot) {
-			const indexSlot = slot as Extract<Doc<"files_move_workspace_slots">, { indexRunId: Id<"files_index_runs"> }>;
-			step = (await ctx.db.get("files_index_runs", indexSlot.indexRunId))?.step;
-		} else if (first.owner.kind === "index") {
-			step = (await ctx.db.get("files_index_runs", first.owner.runId))?.step;
+			step = cohort ? cohort.step - (cohort.repairFailureCount ?? 0) : undefined;
+		} else {
+			step = indexRunId ? (await ctx.db.get("files_index_runs", indexRunId))?.step : undefined;
 		}
 	}
 
 	return {
-		moved: ticketChanged || (step !== undefined && step !== args.seen.step),
-		// The notice names what the job waits for. With its own ticket first, it waits only for the job in
-		// the slot, or for nothing.
-		waitingFor: ownFirst
-			? slot?.cohortId
-				? ("job" as const)
-				: slot && "indexRunId" in slot
-					? ("index" as const)
-					: null
-			: first === null
-				? null
-				: first.owner.kind === "index"
-					? ("index" as const)
-					: ("job" as const),
-		seen: { ticketId: first?._id, step },
+		moved: ticketChanged || seenHolderId !== args.seen.holderId || (step !== undefined && step !== args.seen.step),
+		// The notice names the job it waits for: the job in the slot, or else the job of the first ticket.
+		// Its own ticket first and a free slot means it waits for nothing.
+		waitingFor: slot?.cohortId
+			? ("job" as const)
+			: slot && "indexRunId" in slot
+				? ("index" as const)
+				: first === null || (first.owner.kind !== "index" && first.owner.runId === args.ownerRunId)
+					? null
+					: first.owner.kind === "index"
+						? ("index" as const)
+						: ("job" as const),
+		seen: { ticketId: first?._id, holderId: seenHolderId, step },
 	};
 }
 

@@ -14,6 +14,7 @@ import {
 	test_paged_index_text,
 	test_run_with_flush,
 	test_spy_handler,
+	test_wake_move_cohort,
 } from "./setup.test.ts";
 import { advance as advance_cohort } from "./files_move_cohorts.ts";
 import { files_sort_text_key } from "../shared/files-sort.ts";
@@ -256,6 +257,59 @@ describe("Review in the index queue", () => {
 		const advances = pending.filter((job) => job.name.endsWith("files_pending_update_runs:advance"));
 		expect(advances.map((job) => job.args[0])).toEqual([{ runId }]);
 		expect(pending.filter((job) => job.name.endsWith("files_index:wake"))).toHaveLength(0);
+	});
+
+	test("a Review with many units keeps its place in the queue for every unit", async () => {
+		const f = await fixture();
+		const { t } = f;
+		const laterId = await test_create_saved_text_file(t, { membershipId: f.db.membershipId, path: "/later.md" });
+		const first = await private_folder(f, "/first");
+		const second = await private_folder(f, "/second");
+		const { runId, activityId } = await start_review({ f, kind: "accept", proposals: [first, second] });
+		const units = () =>
+			t.run((ctx) =>
+				ctx.db
+					.query("files_pending_update_run_units")
+					.withIndex("by_run_order", (q) => q.eq("runId", runId))
+					.collect(),
+			);
+		await t.mutation(internal.files_pending_update_runs.advance, { runId });
+		const cohortId = (await units()).find((unit) => unit.cohortId)?.cohortId;
+		if (!cohortId) throw new Error("Expected the first unit to hold the slot");
+
+		// A file saved while the first unit runs queues behind the Review. Fake timers stop the clock.
+		// Move it, so the file's place is later than the Review's.
+		vi.setSystemTime(Date.now() + 1000);
+		await t.run((ctx) => files_index_db_request(ctx, { nodeId: laterId }));
+		await t.mutation(internal.files_index.start, { nodeId: laterId });
+
+		// Finish only the first unit. The second unit takes a new ticket at its next step.
+		for (let pass = 0; pass < 100; pass++) {
+			const cohort = (await t.run((ctx) => ctx.db.get("files_move_cohorts", cohortId)))!;
+			const result = await f.asUser.action(internal.files_move_run.run, {
+				cohortId,
+				step: cohort.step,
+				runGeneration: cohort.runJob?.generation ?? null,
+				mode: "chain",
+			});
+			if (result === "complete") break;
+		}
+		await test_wake_move_cohort(f.asUser, cohortId);
+		await f.asUser.mutation(internal.files_pending_update_runs.settle_cohort, { cohortId });
+		for (let pass = 0; pass < 10; pass++) {
+			const next = (await units()).find((unit) => unit.cohortId !== cohortId);
+			const activity = await t.run((ctx) => ctx.db.get("activities", activityId));
+			if (next?.cohortId || activity?.errorCode) break;
+			await t.mutation(internal.files_pending_update_runs.advance, { runId });
+		}
+		expect(
+			(await units()).find((unit) => unit.cohortId !== cohortId)?.cohortId,
+			"the second unit keeps the Review's place before the later file",
+		).toBeTruthy();
+
+		expect((await finish_review(f, runId))?.activity.status).toBe("succeeded");
+		await test_finish_file_index(t, laterId);
+		expect(await t.run((ctx) => ctx.db.query("files_index_tickets").collect())).toEqual([]);
 	});
 
 	test("a Review gives up its ticket during a folder repair and rejoins afterward", async () => {

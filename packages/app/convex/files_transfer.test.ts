@@ -2773,7 +2773,7 @@ describe("move", () => {
 	 * only the first root: it gives up its ticket, and the second root takes a new one at its next step.
 	 */
 	async function finish_first_of_two_roots(textContent?: string) {
-		const fixture = await create_folder_fixture(["/first", "/second"]);
+		const fixture = await create_folder_fixture(["/first", "/second", "/third"]);
 		const { t, db, asUser, folders } = fixture;
 		const laterId = await test_create_saved_text_file(t, {
 			membershipId: db.membershipId,
@@ -2850,6 +2850,54 @@ describe("move", () => {
 		await test_finish_transfer_run(asUser, runId);
 		expect((await status()).status).toBe("succeeded");
 		expect(await t.run((ctx) => ctx.db.query("files_index_tickets").collect())).toEqual([]);
+	});
+
+	test("a Move behind a later root counts a new job in the slot as a move", async () => {
+		const { fixture, laterId, runId } = await finish_first_of_two_roots(test_paged_index_text());
+		const { t, db, folders } = fixture;
+		// The later file holds the slot, and the second root of the first Move is first in the queue.
+		await step_index(t, laterId);
+		await t.mutation(internal.files_transfer.advance, { runId });
+
+		// A second person's Move waits behind that root.
+		const member = await add_member(fixture);
+		const asMember = { ...fixture, asUser: member.asUser, db: { ...db, membershipId: member.membershipId } };
+		const other = await start_transfer(member.asUser, {
+			membershipId: member.membershipId,
+			requestId: "move-behind-root",
+			kind: "move",
+			sourceIds: [folders.get("/third")!],
+			targetParentId: folders.get("/target")!,
+		});
+		if (other._nay) throw new Error(other._nay.message);
+		const otherId = other._yay.runId;
+		await finish_discovery(asMember, otherId);
+		await t.mutation(internal.files_transfer.advance, { runId: otherId });
+		const otherStatus = async () =>
+			(await member.asUser.query(api.files_transfer_status.get, { membershipId: member.membershipId, runId: otherId }))!
+				.activity;
+		expect((await otherStatus()).errorCode, "the notice names the file in the slot").toBe("waiting_for_index");
+
+		// The first deadline check of each Move records the step of the file in the slot.
+		vi.setSystemTime(Date.now() + 35 * 60_000);
+		await t.mutation(internal.files_transfer.advance, { runId });
+		await t.mutation(internal.files_transfer.advance, { runId: otherId });
+		expect((await t.run((ctx) => ctx.db.get("files_transfer_runs", otherId)))?.queueWait?.step).toBeDefined();
+
+		// The file ends, and the second root takes the slot. The steps of two jobs can match by chance.
+		// Make the recorded step match the new group's step.
+		await test_finish_file_index(t, laterId);
+		await t.mutation(internal.files_transfer.advance, { runId });
+		const cohort = await t.run((ctx) => test_db_get_slot_cohort(ctx, db));
+		if (!cohort) throw new Error("Expected the second root to hold the slot");
+		await t.run(async (ctx) => {
+			const run = (await ctx.db.get("files_transfer_runs", otherId))!;
+			await ctx.db.patch("files_transfer_runs", otherId, { queueWait: { ...run.queueWait, step: cohort.step } });
+		});
+
+		vi.setSystemTime(Date.now() + 35 * 60_000);
+		await t.mutation(internal.files_transfer.advance, { runId: otherId });
+		expect((await otherStatus()).status, "a new job in the slot is a move, even at the same step").toBe("running");
 	});
 
 	test("a Move behind a moving index queue outlives its deadline", async () => {
