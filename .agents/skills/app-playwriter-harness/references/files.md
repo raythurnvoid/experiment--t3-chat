@@ -165,7 +165,18 @@ Use this file as a quick testing map for `/files`. Keep it short and selector-or
   `Close` button at 170 px and the open file's row at the default width had their right corners under
   the `Resize files sidebar` handle (`blockedHitTargets`). Now the header title shrinks and clips, and
   the tree scroll box ends 3 px before the handle. The 24 px grip in the middle of the handle is a
-  visual mark only (`pointer-events: none`), so it takes no clicks. For a narrow viewport use
+  visual mark only (`pointer-events: none`), so it takes no clicks.
+  Live check 2026-12-17 (frontend `969c21101`): drag to 29% at 1920 px, 520 px (60% cap), 1920 px again
+  gives 29% back. A saved `[5,95]` paints 170 px from the first frame (an init-script rAF recorder saw no
+  5% frame). The dev console then warns `Panel "..." has an invalid configuration: default size should
+  not be less than min size`; that is the library's dev check on the saved size, not a bug. At 170 px
+  the audit still lists the header `Files` title link with its right corners under `Close`: the
+  shrink rule sits on the `.FilesSidebarHeader-title` span, but the flex item is the `<a>` around it,
+  so the link's right padding runs about 5 px under Close. The text does not overlap and Close stays
+  clear of the handle. The open file's `.FilesSidebarTreeItemPrimaryAction` box is wider than the pane
+  (the scroll box clips it), so hit-test its sticky `More actions` button or the scroll box
+  `clientWidth` edge, not the row's right edge. A Trash row `More actions` button 3 px under the grip
+  box opened its menu on a real click there. For a narrow viewport use
   `getCDPSession({ page: state.page })`; `context.newCDPSession` fails in extension mode.
   Check control hit targets as well as document overflow. The QA profile can carry a narrow saved width (14% on 2026-09-20 hid `More options` under the
   editor). The panel sizes live in `localStorage["app_state::resizable_panel::main_panel"]` as
