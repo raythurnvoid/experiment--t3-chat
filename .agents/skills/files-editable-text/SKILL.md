@@ -426,46 +426,60 @@ publish, cleanup) unchanged. Both paths check the same run, file and placement f
 file or an older run publishes nothing.
 
 A ready run that is not first in the queue parks: it has no scheduled step and recovery skips it.
-It parks as soon as its preparation ends, with no extra step. It wakes the queue only when the slot
-is free (then the first ticket may be stale). The job at the front wakes the queue when it ends: a
-job that holds the slot when it frees it, and a small run that publishes in one step (it never takes
-the slot) when it gives up its ticket. So during an import of small files the slot is free almost
-all the time, and almost every parked run, and every poll of a waiting Move, schedules a wake that
-does nothing. When the queue moves, the releasing run, Move or Review wakes only the first ticket. A
-wake does not schedule an index run again while its step is still pending or running, and it does
-not start a second poll for a Move that already polls. The `files_index.recover` cron retries
-failed steps and wakes each workspace that has a ticket. It skips from one workspace to the next in
-the ticket index, so idle workspaces cost nothing. Parking and admission do not schedule a wake
-while the slot is busy. The cron, a ticket release and a Review expiry can still schedule one;
-`wake` then does nothing. So if a wake job fails, the next cron run schedules another try. When
-that try runs depends on the scheduler. This keeps queue work per step
-about constant, also when thousands of files wait after a large import.
+It parks as soon as its preparation ends, with no extra step. The job at the front gives the queue
+to the next job when it ends, in the same transaction that gives up its ticket. If the next ticket
+is a parked index run, it schedules that run's next step. If it is a Move or a Review, or a stale
+ticket, it schedules a `wake`. A ticket given up while another job holds the slot hands off nothing:
+that job hands off when it frees the slot. A parked run or a waiting Move wakes the queue only when
+the slot is free and a Move or Review is first, because that ticket may be stale. So a burst of
+small files schedules no `wake` at all. A wake does not schedule an index run again while its step
+is still pending or running, and it does not start a second poll for a Move that already polls. The
+`files_index.recover` cron retries failed steps, a lost hand-off step too, and wakes each workspace
+that has a ticket. It skips from one workspace to the next in the ticket index, so idle workspaces
+cost nothing. So if a hand-off or a wake job fails, the next cron run repairs the queue. When that
+runs depends on the scheduler. This keeps queue work per step about constant, also when thousands
+of files wait after a large import.
 
 Known limit: index queue speed (accepted 2026-12-14, review before any big-import feature).
 Each workspace has one publisher. A small file now takes one publish step at its turn; a bigger
 change holds the publication slot for about 8 small serial steps. Before the one-step publish, one
 workspace indexed about 45-75 files per minute (measured on the local backend with 4 CPUs; it was
 5-10 before the parked queue), so a 10,000-file import was fully searchable after about 3.7 hours,
-and 500,000 files after about 7.7 days. The one-step publish is not measured yet. Until a file is
+and 500,000 files after about 7.7 days. With the one-step publish the same workspace indexed
+105-127 files per minute for a burst of 2,000 small files, and 300-390 per minute after the writes
+ended (local backend, 2026-12-16). Until a file is
 indexed, search, custom-field sort and filter, and suggestions miss or show old values for the
 newest files. Opening and reading files is not affected. A Move or Review keeps waiting while the
 first ticket changes or the job at the front does work. It can time out if that job stops making
 progress (see "waiting_for_index" in the activities skill).
 
-A write burst also delays other background work. A small file that waits in the queue schedules
-about 5 index jobs: `start`, `prepare_candidates`, a `wake` when it parks, one `advance`, and a
-`wake` when it gives up its ticket (the ticket release always wakes). A bigger change schedules
-about 12 (about 9 `advance` steps). They all run in the deployment's one scheduler, which runs due
-jobs in time order. A file that ends its preparation behind a busy slot parks without a job, and a
-wake runs only when the slot is free. Before the one-step publish, 1,000 small files written by 6
-writers in about 4 minutes left at most 260 jobs waiting, and other scheduled jobs started at most
-24 seconds late (95% within 15 seconds). Before parking at preparation end, the same burst made
-about 14 jobs per file, up to 759 waiting jobs, and up to 2 minutes of delay (local backend,
-2026-12-14).
+Known limit: a write burst delays other background work (U2, review after the next measurement).
+All index jobs run in the deployment's one scheduler, which runs due jobs in time order. The local
+backend runs at most 8 of them at a time, and an action keeps its place while it waits for its own
+queries and mutations. So every job a write schedules can make other jobs late, in every workspace.
+A small file now schedules 3 index jobs: `start`, `prepare_candidates` (an action), and one
+`advance` for its one-step publish, scheduled by the job before it in the queue. A bigger change
+schedules about 9 `advance` steps. While the writes run, `start` and `prepare_candidates` are the
+jobs that pile up.
+
+Measured on the local backend with 2,000 small files written by 6 writers in about 4.5 minutes:
+- Before the one-step publish (12 index jobs per file): up to 420-586 jobs waited. Due jobs ran
+  23-36 seconds late (95%), at most 47-55 seconds, and the workspace indexed about 70 files per
+  minute.
+- With the one-step publish, before the queue hand-off (2026-12-16): about 5 index jobs per file
+  (`start`, `prepare_candidates`, a `wake` when the file parked, `advance`, a `wake` when it gave
+  up its ticket). Up to 1,050-1,231 jobs waited. Due jobs ran 95-106 seconds late (95%), at most
+  105-280 seconds. While the writes ran, the scheduler ran almost only `start`,
+  `prepare_candidates` and `wake`.
+- The queue hand-off (no `wake` jobs) is not measured yet.
 
 Next steps:
-- Measure the one-step publish (files per minute, jobs per file, scheduler delay) and update the
-  numbers above.
+- Measure the queue hand-off with the same burst (jobs waiting, scheduler delay, files per minute)
+  and update the numbers above.
+- If the delay is still too high: fewer jobs at write time. Proposal, not built: prepare a small
+  file inside `start`, so it needs no `prepare_candidates` action. Then a small run takes its queue
+  ticket inside `start`, earlier than today, and tests and flows that expect a starting run to stay
+  out of the queue must be checked first.
 - q4: change the reader design (partitioned search ranges with their own versions, or a search
   engine with atomic publish). Weeks. It is the only option that removes the one-publisher limit.
 
