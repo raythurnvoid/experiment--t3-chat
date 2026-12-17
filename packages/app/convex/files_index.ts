@@ -305,6 +305,7 @@ async function queue_ready(ctx: MutationCtx, run: Run) {
 		organizationId: run.organizationId,
 		workspaceId: run.workspaceId,
 		owner: { kind: "index", runId: run._id },
+		order: Date.now(),
 	});
 	if (!ticket.first) return await park(ctx, run, { phase: "ready", nextPosition: 0 });
 	return await progress(ctx, run, { phase: "ready", nextPosition: 0 });
@@ -497,6 +498,7 @@ async function admit(ctx: MutationCtx, run: Run) {
 		organizationId: run.organizationId,
 		workspaceId: run.workspaceId,
 		owner: { kind: "index", runId: run._id },
+		order: Date.now(),
 	});
 	const slot = await ctx.db
 		.query("files_move_workspace_slots")
@@ -915,7 +917,7 @@ export const wake = internalMutation({
 		if (slot?.cohortId || (slot && "indexRunId" in slot)) return null;
 		const ticket = await ctx.db
 			.query("files_index_tickets")
-			.withIndex("by_organization_workspace", (q) =>
+			.withIndex("by_organization_workspace_order", (q) =>
 				q.eq("organizationId", args.organizationId).eq("workspaceId", args.workspaceId),
 			)
 			.first();

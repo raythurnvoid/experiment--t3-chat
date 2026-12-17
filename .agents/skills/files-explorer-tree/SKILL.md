@@ -1095,8 +1095,9 @@ Backend rules, limits, billing, cleanup, and Activity privacy are in
   A root waits for its turn in the workspace publication queue (index runs, Moves and Reviews,
   `move_busy`). The wait keeps the Move's deadline alive while the queue moves. Each poll checks
   the first ticket, and the deadline moves when it changed. At the deadline the Move checks once
-  more, and also asks whether the job that holds the first ticket did work: an index run took a
-  step, or a Move or Review group took a step that did not fail. One file or one group takes many
+  more, and also asks whether the job that holds the queue did work: the job in the workspace slot,
+  or the first index run while the slot is free. An index run took a step, or a Move or Review
+  group took a step that did not fail. One file or one group takes many
   steps, and a busy scheduler can run each step minutes late. A failed repair retry is not work.
   The Move's own poll and the Activity expiry job both run this check. The rule is the same for
   every job at the front, also when it holds the slot. A long queue that keeps moving never stops a
@@ -1116,11 +1117,17 @@ Backend rules, limits, billing, cleanup, and Activity privacy are in
   A waiting Move has one poll chain (`waitPollId`). A wake starts a poll only when none is pending
   or running.
   A Move that gives way to another job (a Rename or Copy of the same person, a path repair, or a
-  name choice) gives up its ticket and takes a new one at the end of the queue when it can run
-  again. With a kept ticket, a Move and a later Rename waited for each other forever (found in
-  review, 2026-12-14). A Move that already holds the slot finishes its root first.
-  Known limit: each root takes a new ticket at the end of the queue. So during an import, a Move
-  with many roots waits behind the whole queue once per root.
+  name choice) gives up its ticket, and takes a new one when it can run again. With a kept ticket,
+  a Move and a later Rename waited for each other forever (found in review, 2026-12-14). A Move
+  that already holds the slot finishes its root first.
+  Each root takes its own ticket, but every ticket of one Move takes the place of its first root
+  (`files_index_tickets.order`, kept in `files_transfer_runs.queueOrder`). So a Move with many
+  roots waits behind the queue once, not once per root (O9, 2026-12-17). The Move keeps only its
+  place, never a held ticket, so the rule above still holds. Between two roots the Move holds no
+  ticket, so a job behind it can take its turn. If that job takes the slot, the next root waits for
+  it: its own ticket is first, and the wait notice and the deadline check follow the job in the
+  slot. Product effect: index work for files saved during a long Move waits for the whole Move. A
+  retried Move is a new run and takes a new place.
   The dialog pages conflicts and completed receipts with `list_items`.
   The parent joins exact selection and planning work under the existing flushed transaction
   budget. Access is checked once per transaction, and joined steps share that check. Stop and

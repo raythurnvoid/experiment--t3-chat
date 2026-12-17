@@ -2524,6 +2524,11 @@ const app_convex_schema = defineSchema({
 		organizationId: v.id("organizations"),
 		workspaceId: v.id("organizations_workspaces"),
 		key: v.string(),
+		/**
+		 * The ticket's place in the queue: the time it was taken. Later roots of one Move copy the place of
+		 * the first root (`files_transfer_runs.queueOrder`). Tickets with the same place keep creation order.
+		 */
+		order: v.number(),
 		owner: v.union(
 			v.object({ kind: v.literal("index"), runId: v.id("files_index_runs") }),
 			v.object({
@@ -2544,6 +2549,7 @@ const app_convex_schema = defineSchema({
 		),
 	})
 		.index("by_organization_workspace", ["organizationId", "workspaceId"])
+		.index("by_organization_workspace_order", ["organizationId", "workspaceId", "order"])
 		.index("by_organization_workspace_key", ["organizationId", "workspaceId", "key"]),
 
 	files_move_workspace_slots: defineTable(
@@ -6583,8 +6589,8 @@ const app_convex_schema = defineSchema({
 		fixedDeadline: v.boolean(),
 		/**
 		 * Set only while this Move holds a ticket in the workspace publication queue and waits for its
-		 * turn. It keeps the first ticket, and the step of the first index run, from the last time the
-		 * Move saw that queue move. The Move clears it when it gets its turn or gives up its ticket.
+		 * turn. It keeps the first ticket, and the step of the job that holds the queue, from the last time
+		 * the Move saw that queue move. The Move clears it when it gets its turn or gives up its ticket.
 		 */
 		queueWait: v.optional(
 			v.object({
@@ -6592,6 +6598,12 @@ const app_convex_schema = defineSchema({
 				step: v.optional(v.number()),
 			}),
 		),
+		/**
+		 * The place this Move took in the workspace publication queue. The first root that takes a ticket
+		 * sets it. Every later root takes its ticket at the same place, so the Move waits behind the queue
+		 * once, not once per root. Unset until the first root takes a ticket.
+		 */
+		queueOrder: v.optional(v.number()),
 		/**
 		 * The scheduled `advance` that polls while this run waits. A wake or a repeated call schedules
 		 * no second poll while this one is pending, so a waiting run has one poll chain.

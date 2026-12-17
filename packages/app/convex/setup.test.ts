@@ -205,7 +205,7 @@ export async function test_finish_file_index(
 export async function test_finish_index_queue(t: TestConvexRoot<DataModel>) {
 	for (let pass = 0; pass < 1000; pass++) {
 		const nodeId = await t.run(async (ctx) => {
-			const ticket = await ctx.db.query("files_index_tickets").first();
+			const ticket = await ctx.db.query("files_index_tickets").withIndex("by_organization_workspace_order").first();
 			if (ticket?.owner.kind === "index")
 				return (await ctx.db.get("files_index_runs", ticket.owner.runId))?.fileNodeId ?? null;
 			if (ticket) return null;

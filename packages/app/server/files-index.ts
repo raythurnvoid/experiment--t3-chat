@@ -178,11 +178,14 @@ function ticket_key(owner: Doc<"files_index_tickets">["owner"]) {
 }
 
 /**
- * Creation order is the ready order. Retries keep the same ticket and place in the queue.
+ * Take a ticket at place `order`, or keep the ticket this owner already has. The queue runs by
+ * `order`, then by creation time. Most callers pass `Date.now()`, which is the start time of the
+ * transaction, the same clock as `_creationTime`. So the queue keeps the ready order. A later root of a
+ * Move passes the place of the Move's first root. Retries keep the same ticket and place in the queue.
  */
 export async function files_index_db_ticket(
 	ctx: MutationCtx,
-	args: Scope & { owner: Doc<"files_index_tickets">["owner"] },
+	args: Scope & { owner: Doc<"files_index_tickets">["owner"]; order: number },
 ) {
 	const key = ticket_key(args.owner);
 	const existing = await ctx.db
@@ -194,7 +197,7 @@ export async function files_index_db_ticket(
 	const ticketId = existing?._id ?? (await ctx.db.insert("files_index_tickets", { ...args, key }));
 	const first = await ctx.db
 		.query("files_index_tickets")
-		.withIndex("by_organization_workspace", (q) =>
+		.withIndex("by_organization_workspace_order", (q) =>
 			q.eq("organizationId", args.organizationId).eq("workspaceId", args.workspaceId),
 		)
 		.first();
@@ -204,16 +207,21 @@ export async function files_index_db_ticket(
 /**
  * Tell a job that waits in the workspace queue whether the queue moved since it last looked.
  *
- * The queue moved when its first ticket changed, or when the job that holds the first ticket did real
- * work. For an index run that is a new step. For a Move or Review group it is a new step that did not
- * fail: a failed repair also adds a step, so count steps minus failed repairs in a row. One file or one
- * group can need many steps, and a busy scheduler can run each step minutes late. So a first ticket
- * that stays the same can still be a queue that moves. A holder that keeps failing does not move the
- * queue, so its waiters time out after a whole deadline.
+ * The queue moved when its first ticket changed, or when the job that holds the queue did real work.
+ * That job is the one in the workspace slot. When the slot is free, it is the first index run, which
+ * takes its turn next. For an index run, real work is a new step. For a Move or Review group it is a
+ * new step that did not fail: a failed repair also adds a step, so count steps minus failed repairs in
+ * a row. One file or one group can need many steps, and a busy scheduler can run each step minutes
+ * late. So a first ticket that stays the same can still be a queue that moves. A holder that keeps
+ * failing does not move the queue, so its waiters time out after a whole deadline.
  *
- * Read the holder only when `readStep` is set: the deadline check does this once per deadline. Every
- * step writes the holder, so a poll that reads it each second would lose its write conflicts again and
- * again and stop polling.
+ * A later root of a Move takes its ticket at the Move's old place (`files_transfer_runs.queueOrder`).
+ * So its own ticket can be first while a job that came later still holds the slot. Then it waits for
+ * that job.
+ *
+ * Read the slot and its job only when `readStep` is set (the deadline check does this once per
+ * deadline), or when the caller's own ticket is first. Every step writes the job, so a poll that reads
+ * it each second would lose its write conflicts again and again and stop polling.
  */
 export async function files_index_db_queue_moved(
 	ctx: MutationCtx,
@@ -225,32 +233,47 @@ export async function files_index_db_queue_moved(
 ) {
 	const first = await ctx.db
 		.query("files_index_tickets")
-		.withIndex("by_organization_workspace", (q) =>
+		.withIndex("by_organization_workspace_order", (q) =>
 			q.eq("organizationId", args.organizationId).eq("workspaceId", args.workspaceId),
 		)
 		.first();
 	const ticketChanged = first?._id !== args.seen.ticketId;
+	const ownFirst = first !== null && first.owner.kind !== "index" && first.owner.runId === args.ownerRunId;
+	const slot =
+		args.readStep || ownFirst
+			? await ctx.db
+					.query("files_move_workspace_slots")
+					.withIndex("by_workspace", (q) =>
+						q.eq("organizationId", args.organizationId).eq("workspaceId", args.workspaceId),
+					)
+					.unique()
+			: null;
+
 	let step = ticketChanged ? undefined : args.seen.step;
 	if (args.readStep && first && !ticketChanged) {
-		if (first.owner.kind === "index") {
+		// A Move or Review that is first without the slot has done no work yet.
+		if (slot?.cohortId) {
+			const cohort = await ctx.db.get("files_move_cohorts", slot.cohortId);
+			if (cohort) step = cohort.step - (cohort.repairFailureCount ?? 0);
+		} else if (slot && "indexRunId" in slot) {
+			const indexSlot = slot as Extract<Doc<"files_move_workspace_slots">, { indexRunId: Id<"files_index_runs"> }>;
+			step = (await ctx.db.get("files_index_runs", indexSlot.indexRunId))?.step;
+		} else if (first.owner.kind === "index") {
 			step = (await ctx.db.get("files_index_runs", first.owner.runId))?.step;
-		} else {
-			// A Move or Review holds the slot only after it was admitted. Before that it has done no work.
-			const slot = await ctx.db
-				.query("files_move_workspace_slots")
-				.withIndex("by_workspace", (q) =>
-					q.eq("organizationId", args.organizationId).eq("workspaceId", args.workspaceId),
-				)
-				.unique();
-			const cohort = slot?.cohortId ? await ctx.db.get("files_move_cohorts", slot.cohortId) : null;
-			if (cohort?.origin.runId === first.owner.runId) step = cohort.step - (cohort.repairFailureCount ?? 0);
 		}
 	}
+
 	return {
 		moved: ticketChanged || (step !== undefined && step !== args.seen.step),
-		// The notice names what the job waits for. Its own ticket first means it waits for nothing.
-		waitingFor:
-			first === null || (first.owner.kind !== "index" && first.owner.runId === args.ownerRunId)
+		// The notice names what the job waits for. With its own ticket first, it waits only for the job in
+		// the slot, or for nothing.
+		waitingFor: ownFirst
+			? slot?.cohortId
+				? ("job" as const)
+				: slot && "indexRunId" in slot
+					? ("index" as const)
+					: null
+			: first === null
 				? null
 				: first.owner.kind === "index"
 					? ("index" as const)
@@ -284,7 +307,7 @@ export async function files_index_db_release_ticket(
 	if (slot?.cohortId || (slot && "indexRunId" in slot)) return;
 	const first = await ctx.db
 		.query("files_index_tickets")
-		.withIndex("by_organization_workspace", (q) =>
+		.withIndex("by_organization_workspace_order", (q) =>
 			q.eq("organizationId", args.organizationId).eq("workspaceId", args.workspaceId),
 		)
 		.first();
@@ -336,7 +359,7 @@ export async function files_index_db_wake_behind(ctx: MutationCtx, args: Scope) 
 	if (slot?.cohortId || (slot && "indexRunId" in slot)) return;
 	const first = await ctx.db
 		.query("files_index_tickets")
-		.withIndex("by_organization_workspace", (q) =>
+		.withIndex("by_organization_workspace_order", (q) =>
 			q.eq("organizationId", args.organizationId).eq("workspaceId", args.workspaceId),
 		)
 		.first();

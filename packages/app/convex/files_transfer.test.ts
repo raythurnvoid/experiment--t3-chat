@@ -13,6 +13,7 @@ import {
 	test_finish_archive_jobs,
 	test_finish_file_index,
 	test_finish_transfer_run,
+	test_wake_move_cohort,
 	test_mocks,
 	test_mocks_fill_db_with,
 	test_paged_index_text,
@@ -2764,6 +2765,90 @@ describe("move", () => {
 		expect((await status())?.activity.status).toBe("succeeded");
 		await test_finish_file_index(t, laterId);
 		expect(await run_of(laterId)).toBeNull();
+		expect(await t.run((ctx) => ctx.db.query("files_index_tickets").collect())).toEqual([]);
+	});
+
+	/**
+	 * Start a Move of two roots, and queue one file behind it while the first root runs. Then finish
+	 * only the first root: it gives up its ticket, and the second root takes a new one at its next step.
+	 */
+	async function finish_first_of_two_roots(textContent?: string) {
+		const fixture = await create_folder_fixture(["/first", "/second"]);
+		const { t, db, asUser, folders } = fixture;
+		const laterId = await test_create_saved_text_file(t, {
+			membershipId: db.membershipId,
+			path: "/later.md",
+			textContent,
+		});
+		const started = await start_transfer(asUser, {
+			membershipId: db.membershipId,
+			requestId: "move-many-roots",
+			kind: "move",
+			sourceIds: [folders.get("/first")!, folders.get("/second")!],
+			targetParentId: folders.get("/target")!,
+		});
+		if (started._nay) throw new Error(started._nay.message);
+		const { runId } = started._yay;
+		const status = async () =>
+			(await asUser.query(api.files_transfer_status.get, { membershipId: db.membershipId, runId }))!.activity;
+		await finish_discovery(fixture, runId);
+		await t.mutation(internal.files_transfer.advance, { runId });
+		const cohort = await t.run((ctx) => test_db_get_slot_cohort(ctx, db));
+		if (!cohort) throw new Error("Expected the first root to hold the slot");
+
+		// Fake timers stop the clock. Move it, so the file's place is later than the Move's.
+		vi.setSystemTime(Date.now() + 1000);
+		await t.run((ctx) => files_index_db_request(ctx, { nodeId: laterId }));
+		await t.mutation(internal.files_index.start, { nodeId: laterId });
+		for (let step = 0; step < 100; step++) if ((await step_index(t, laterId)) === "ready") break;
+
+		for (let pass = 0; pass < 100; pass++) {
+			const current = (await t.run((ctx) => ctx.db.get("files_move_cohorts", cohort._id)))!;
+			const result = await asUser.action(internal.files_move_run.run, {
+				cohortId: cohort._id,
+				step: current.step,
+				runGeneration: current.runJob?.generation ?? null,
+				mode: "chain",
+			});
+			if (result === "complete") break;
+		}
+		await test_wake_move_cohort(asUser, cohort._id);
+		await asUser.mutation(internal.files_transfer.settle_cohort, { cohortId: cohort._id });
+		return { fixture, laterId, runId, status };
+	}
+
+	test("a Move with many roots keeps its place in the queue for every root", async () => {
+		const { fixture, laterId, runId, status } = await finish_first_of_two_roots();
+		const { t, asUser } = fixture;
+		await t.mutation(internal.files_transfer.advance, { runId });
+		expect((await status()).errorCode, "the second root keeps the Move's place before the later file").toBeUndefined();
+
+		await test_finish_transfer_run(asUser, runId);
+		expect((await status()).status).toBe("succeeded");
+		await test_finish_file_index(t, laterId);
+		expect(await t.run((ctx) => ctx.db.query("files_index_tickets").collect())).toEqual([]);
+	});
+
+	test("a later root whose place is first waits for the file that holds the slot", async () => {
+		const { fixture, laterId, runId, status } = await finish_first_of_two_roots(test_paged_index_text());
+		const { t, asUser } = fixture;
+		// The later file takes its turn between the roots, and holds the slot for its paged steps.
+		await step_index(t, laterId);
+		expect(await t.run((ctx) => ctx.db.query("files_move_workspace_slots").unique())).toHaveProperty("indexRunId");
+		await t.mutation(internal.files_transfer.advance, { runId });
+		expect((await status()).errorCode, "the second root names the file it waits for").toBe("waiting_for_index");
+
+		// The file takes one step per deadline. Its steps keep the Move alive.
+		for (let deadline = 0; deadline < 3; deadline++) {
+			vi.setSystemTime(Date.now() + 35 * 60_000);
+			await t.mutation(internal.files_transfer.advance, { runId });
+			await step_index(t, laterId);
+		}
+		expect((await status()).status, "the steps of the file in the slot keep the Move alive").toBe("running");
+
+		await test_finish_file_index(t, laterId);
+		await test_finish_transfer_run(asUser, runId);
+		expect((await status()).status).toBe("succeeded");
 		expect(await t.run((ctx) => ctx.db.query("files_index_tickets").collect())).toEqual([]);
 	});
 

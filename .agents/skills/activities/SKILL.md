@@ -199,7 +199,8 @@ progress (transfer, review, protection, moving to Trash, and restore) the same w
   finish in time.` when that job does no work for a whole deadline. A Paste without a ticket waits
   for the other Move with no such limit.
 - A Move or Paste that waits for search indexing in its workspace (an index run is first in the
-  publication queue) has `errorCode: "waiting_for_index"`. The card line and the dialog say
+  publication queue, or holds the publication slot while the Move's own ticket is first) has
+  `errorCode: "waiting_for_index"`. The card line and the dialog say
   `Waiting for search indexing in this workspace to finish.` It is a pause, not an error: the deadline
   moves while the queue moves (its first ticket changes, or the job at the front does work: an index
   step, or a Move or Review step that did not fail). Only a queue whose first job does no work for a

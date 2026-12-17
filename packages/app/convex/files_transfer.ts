@@ -744,8 +744,8 @@ async function db_schedule_wait_poll(ctx: MutationCtx, run: Doc<"files_transfer_
 /**
  * Give up this Move's ticket in the workspace queue while it waits for something else: a Rename, a
  * Copy, a path repair or a name choice. A kept ticket blocks every later file, Move and Review in the
- * workspace, and a Rename behind it would wait for this Move forever. The Move takes a new ticket at
- * the end of the queue when it can run again.
+ * workspace, and a Rename behind it would wait for this Move forever. The Move takes a new ticket when
+ * it can run again, at the place it had in the queue (`queueOrder`).
  */
 async function db_leave_queue(ctx: MutationCtx, run: Doc<"files_transfer_runs">, activity: Doc<"activities">) {
 	if (!run.queueWait) return;
@@ -2942,8 +2942,9 @@ export const retry_remaining = mutation({
 			retryCursor: null,
 			step: "retry",
 			repairOpId: undefined,
-			// These describe the old run's wait. The new run takes its own ticket.
+			// These describe the old run's wait. The new run takes its own ticket, at a new place.
 			queueWait: undefined,
+			queueOrder: undefined,
 			waitPollId: undefined,
 			planCursor: null,
 			reserveCursor: null,

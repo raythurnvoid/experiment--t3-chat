@@ -1365,8 +1365,8 @@ export type BonoboConvexApi = {
 			ownership: "shared" | "owned";
 		}>, string | undefined>;
 		watch_recent: import("convex/server").FunctionReference<"query", "public", {
-			before?: number | undefined;
 			order?: "asc" | "desc" | undefined;
+			before?: number | undefined;
 			scopeId?: string | undefined;
 			since?: number | undefined;
 			limit: number;

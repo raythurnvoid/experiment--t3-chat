@@ -245,6 +245,10 @@ async function db_begin(
 		| "attemptFence"
 		| "itemCount"
 	>,
+	/**
+	 * The place of a new ticket in the workspace queue. See `files_index_db_ticket`.
+	 */
+	order: number,
 ) {
 	const authorized = await db_get_membership(ctx, args);
 	if (authorized._nay) return authorized;
@@ -275,6 +279,7 @@ async function db_begin(
 		organizationId: args.organizationId,
 		workspaceId: args.workspaceId,
 		owner: { ...args.origin, fence: args.fence, attemptFence: args.attemptFence },
+		order,
 	});
 	if (!ticket.first || slot?.cohortId || (slot && "indexRunId" in slot)) {
 		// The job at the front gives the queue to the next job when it ends. Wake only in the rare case
@@ -377,17 +382,21 @@ export async function files_move_cohorts_db_begin_review_unit(
 	const plan = await ctx.db.get("files_pending_update_plans", run.graphPlanId);
 	if (!plan || plan.phase !== "ready" || plan.epoch !== args.planEpoch || plan.runId !== run._id)
 		throw should_never_happen("Review unit graph is not ready", args);
-	const started = await db_begin(ctx, {
-		organizationId: run.organizationId,
-		workspaceId: run.workspaceId,
-		userId: run.userId,
-		membershipId: activity.membershipId,
-		membershipLifetime: activity.membershipLifetime,
-		origin: { kind: "review", runId: run._id, unitId: unit._id, planEpoch: args.planEpoch },
-		fence: args.fence,
-		attemptFence: args.attemptFence,
-		itemCount: unit.itemCount,
-	});
+	const started = await db_begin(
+		ctx,
+		{
+			organizationId: run.organizationId,
+			workspaceId: run.workspaceId,
+			userId: run.userId,
+			membershipId: activity.membershipId,
+			membershipLifetime: activity.membershipLifetime,
+			origin: { kind: "review", runId: run._id, unitId: unit._id, planEpoch: args.planEpoch },
+			fence: args.fence,
+			attemptFence: args.attemptFence,
+			itemCount: unit.itemCount,
+		},
+		Date.now(),
+	);
 	if (started._yay) await ctx.db.patch("files_pending_update_run_units", unit._id, { cohortId: started._yay });
 	return started;
 }
@@ -757,17 +766,27 @@ export async function files_move_cohorts_db_begin_transfer_item(
 	const activity = await activities_db_require_by_source_id(ctx, run._id);
 	if (!activities_is_active(activity.status) || activity.deadlineAt <= Date.now())
 		return Result({ _nay: { name: "stopped", message: "This Move has stopped." } });
-	return await db_begin(ctx, {
-		organizationId: run.organizationId,
-		workspaceId: run.workspaceId,
-		userId: run.userId,
-		membershipId: run.sourceScope.membershipId,
-		membershipLifetime: run.sourceScope.membershipLifetime,
-		origin: { kind: "transfer", runId: run._id, itemId: item._id },
-		fence: args.fence,
-		attemptFence: args.attemptFence,
-		itemCount: 1,
-	});
+
+	// Each root takes its own ticket, but every root takes it at the place of the first root. So a Move
+	// with many roots waits behind the queue once, not once per root. A root still gives up its ticket
+	// while it waits for a repair, Rename or Copy: it keeps only its place, never a held ticket.
+	const order = run.queueOrder ?? Date.now();
+	if (run.queueOrder === undefined) await ctx.db.patch("files_transfer_runs", run._id, { queueOrder: order });
+	return await db_begin(
+		ctx,
+		{
+			organizationId: run.organizationId,
+			workspaceId: run.workspaceId,
+			userId: run.userId,
+			membershipId: run.sourceScope.membershipId,
+			membershipLifetime: run.sourceScope.membershipLifetime,
+			origin: { kind: "transfer", runId: run._id, itemId: item._id },
+			fence: args.fence,
+			attemptFence: args.attemptFence,
+			itemCount: 1,
+		},
+		order,
+	);
 }
 
 async function db_parent_id(

@@ -414,6 +414,12 @@ publication queue serves ready index, Move and Review work in order. It stays he
 the view switch and cleanup. Source Save does not wait for that queue. Readers use the last complete
 index until the next complete one is selected. See [metadata](../file-metadata/SKILL.md).
 
+The queue runs by each ticket's place (`order`, index `by_organization_workspace_order`), then by
+creation order. A new ticket takes `Date.now()`, the start time of its transaction, which is the
+same clock as `_creationTime`, so different jobs keep first in, first out. Every root of one Move
+takes the place of the Move's first root (see [files-explorer-tree](../files-explorer-tree/SKILL.md)). So index work
+for files saved during a long Move waits for the whole Move, not only for the root that runs now.
+
 A small file publishes in one step. When its run is first in the queue and the slot is free, one
 mutation deletes the old index docs, inserts the new ones, marks them published and gives up the
 ticket. It never takes the slot and writes no view marks: readers see the old docs before that
