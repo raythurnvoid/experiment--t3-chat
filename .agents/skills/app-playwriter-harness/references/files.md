@@ -470,6 +470,16 @@ items), `copy-3` (208 items), and `copy-4` (416 items). Check the QA catalog bef
   2026-10-10, depending on machine load. To move it back without a browser, run
   `files_transfer:accept_input` with `convex run --identity` (the identity needs `email`, see
   `snippets.md`).
+- A Move started while the index queue is busy (a write burst in the same workspace) can fail to
+  start. Seen 2026-12-17 on `f897ed22d` at high machine load: `files_transfer:accept_input` lost
+  every write-conflict retry to `files_index:advance` on `files_index_tickets`. The page then logs
+  `WebSocket closed with code 1013: OptimisticConcurrencyControlFailure`, shows a `Loading…` toast,
+  keeps the cut marks and disables `Paste`. After a reload, a `role=alert` says `A Move selection is
+  saved in this browser. Resume only if you still want to move these items.` with `Resume Move` and
+  `Discard saved Move`. The dev-only `Open TanStack Router Devtools` button covers these buttons, so
+  focus `Resume Move` and press Enter. Read `convex data activities` to see whether a Move started.
+  A Move that did start can also sit for minutes between roots: its next `files_transfer:advance`
+  stays `pending` in `_scheduled_functions` until the index queue is empty, with no wait notice.
 - A plain Move from page context, when the UI or a `press-api` key cannot do it: call
   `files_transfer.accept_input` with `{ membershipId, requestId: crypto.randomUUID(), kind: "move",
   expectedSourceCount: sourceIds.length, sourceIds, targetParentId }`. `_yay.runId` names the run;
