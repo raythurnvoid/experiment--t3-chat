@@ -2820,9 +2820,13 @@ describe("move", () => {
 
 	test("a Move with many roots keeps its place in the queue for every root", async () => {
 		const { fixture, laterId, runId, status } = await finish_first_of_two_roots();
-		const { t, asUser } = fixture;
+		const { t, db, asUser } = fixture;
 		await t.mutation(internal.files_transfer.advance, { runId });
 		expect((await status()).errorCode, "the second root keeps the Move's place before the later file").toBeUndefined();
+		// Index steps cannot see a ticket before it commits, so the root's new ticket commits alone.
+		expect(await t.run((ctx) => test_db_get_slot_cohort(ctx, db)), "the root starts at the next poll").toBeNull();
+		await t.mutation(internal.files_transfer.advance, { runId });
+		expect(await t.run((ctx) => test_db_get_slot_cohort(ctx, db))).not.toBeNull();
 
 		await test_finish_transfer_run(asUser, runId);
 		expect((await status()).status).toBe("succeeded");
