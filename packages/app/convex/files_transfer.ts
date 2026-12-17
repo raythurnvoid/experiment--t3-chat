@@ -870,11 +870,7 @@ export async function files_transfer_db_poll_queue_wait(
 	args: { runId: Id<"files_transfer_runs">; activity: Doc<"activities"> },
 ) {
 	const run = await ctx.db.get("files_transfer_runs", args.runId);
-	if (
-		!run?.queueWait ||
-		run.fixedDeadline ||
-		(args.activity.status !== "queued" && args.activity.status !== "running")
-	)
+	if (!run?.queueWait || run.fixedDeadline || (args.activity.status !== "queued" && args.activity.status !== "running"))
 		return false;
 	await db_schedule_wait_poll(ctx, run);
 	return true;

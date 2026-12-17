@@ -8981,7 +8981,9 @@ describe("files write-many", () => {
 			errors: Array<{ path: string; errorCode: string }>;
 		};
 		expect(body.written.map((item) => item.path)).toEqual(["/thrown/a.md"]);
-		expect(body.errors).toEqual([{ path: "/thrown/s/b.md", message: expect.any(String), errorCode: "storage_failure" }]);
+		expect(body.errors).toEqual([
+			{ path: "/thrown/s/b.md", message: expect.any(String), errorCode: "storage_failure" },
+		]);
 		expect(await find_active_node({ t, db, path: "/thrown/a.md" })).not.toBeNull();
 		expect(pathLookups, "plain paths skip the path lookup query").toBe(0);
 	});
