@@ -169,11 +169,10 @@ Use this file as a quick testing map for `/files`. Keep it short and selector-or
   Live check 2026-12-17 (frontend `969c21101`): drag to 29% at 1920 px, 520 px (60% cap), 1920 px again
   gives 29% back. A saved `[5,95]` paints 170 px from the first frame (an init-script rAF recorder saw no
   5% frame). The dev console then warns `Panel "..." has an invalid configuration: default size should
-  not be less than min size`; that is the library's dev check on the saved size, not a bug. At 170 px
-  the audit still lists the header `Files` title link with its right corners under `Close`: the
-  shrink rule sits on the `.FilesSidebarHeader-title` span, but the flex item is the `<a>` around it,
-  so the link's right padding runs about 5 px under Close. The text does not overlap and Close stays
-  clear of the handle. The open file's `.FilesSidebarTreeItemPrimaryAction` box is wider than the pane
+  not be less than min size`; that is the library's dev check on the saved size, not a bug. Since
+  `ca30e9262` the `<a>` around the header title shrinks too: at 170 px the `Files` link ends 8 px before
+  `Close`, its text clips, and the sidebar audit lists 0 blocked targets (checked live 2026-12-17; with
+  the rule turned off in the page the link ran 5 px under Close again). The open file's `.FilesSidebarTreeItemPrimaryAction` box is wider than the pane
   (the scroll box clips it), so hit-test its sticky `More actions` button or the scroll box
   `clientWidth` edge, not the row's right edge. A Trash row `More actions` button 3 px under the grip
   box opened its menu on a real click there. For a narrow viewport use
