@@ -47,6 +47,11 @@ export const experimental_reuseContext = true;
 
 const PAGE_SIZE = 32;
 /**
+ * The most characters of text a small file has. The text chunkers in `server/files-*-chunking.ts` cut
+ * chunks of at most 1,200 characters, so longer text always gives more than `2 * PAGE_SIZE` chunks.
+ */
+const SMALL_TEXT_CHARS = 2 * PAGE_SIZE * 1_200;
+/**
  * The `nextAttemptAt` of a ready run that waits for its turn in the workspace queue. Recovery reads
  * runs by `nextAttemptAt`, so it never visits a parked run. The job that releases the queue gives the
  * next run its job, and `recover_workspaces` wakes a workspace whose hand-off was lost.
@@ -210,7 +215,7 @@ export const start = internalMutation({
 
 		// Prepare a small file here. Before, each file also scheduled a `prepare_candidates` action. During
 		// a write burst those actions filled the scheduler, and every other job ran late.
-		const candidates = await small_candidates(ctx, run, entries);
+		const candidates = await small_candidates(ctx, run, entries, lastChunk?.endIndex ?? 0);
 		if (!candidates) {
 			await schedule(ctx, run);
 			return null;
@@ -308,14 +313,20 @@ async function queue_ready(ctx: MutationCtx, run: Run) {
 /**
  * Build the candidates of a small file in a mutation, or return null for a bigger file.
  *
- * A small file has at most `2 * PAGE_SIZE` saved text chunks and at most `2 * PAGE_SIZE` candidates:
- * one step of `publish_at_once`. A saved chunk has at most 1,200 characters, so this reads less than
- * 400 KB. Chunking that much text takes about 15 ms, far below the mutation time limit. A bigger file
- * reads its text in pages in the `prepare_candidates` action.
+ * A small file has at most `SMALL_TEXT_CHARS` characters of text and at most `2 * PAGE_SIZE`
+ * candidates: one step of `publish_at_once`. `textLength` comes from the last saved chunk, so a longer
+ * file returns null before any text is read or chunked. Chunking 76,800 characters stays far below
+ * the mutation time limit. A bigger file reads its text in pages in the `prepare_candidates` action.
  */
-async function small_candidates(ctx: MutationCtx, run: Run, entries: Doc<"files_index_inputs">["entries"]) {
+async function small_candidates(
+	ctx: MutationCtx,
+	run: Run,
+	entries: Doc<"files_index_inputs">["entries"],
+	textLength: number,
+) {
 	let source: string | null = null;
 	if (run.rebuildText && run.textKind && run.contentHeadId) {
+		if (textLength > SMALL_TEXT_CHARS) return null;
 		const headId = run.contentHeadId;
 		const headers = await ctx.db
 			.query("files_text_chunks")

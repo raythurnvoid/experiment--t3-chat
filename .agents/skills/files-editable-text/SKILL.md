@@ -425,7 +425,9 @@ import of small files takes this step. A bigger change takes the paged steps (ta
 publish, cleanup) unchanged. Both paths check the same run, file and placement first, so a deleted
 file or an older run publishes nothing.
 
-`start` prepares a small file itself: at most 64 saved text chunks and at most 64 new index docs.
+`start` prepares a small file itself: at most 76,800 characters of text (64 index chunks of 1,200)
+and at most 64 new index docs. It reads the text length from the last saved chunk first, so a
+longer file reads and chunks no text in `start`.
 So a small run takes its queue ticket inside `start`, and a bigger file prepares in the
 `prepare_candidates` action and takes its ticket when that ends. A test that drives a Move,
 Transfer or Review by hand first finishes the index runs ahead of it (`test_finish_index_queue`),
