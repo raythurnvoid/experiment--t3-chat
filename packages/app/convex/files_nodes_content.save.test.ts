@@ -745,7 +745,8 @@ test("a busy file publishes its captured source before catching up to the latest
 
 test("old index callbacks cannot write after a step or recovery generation changes", async () => {
 	const f = await create_file();
-	const text = "---\ntopic: current\n---\nBody\n";
+	// A small file prepares inside `start`. Use a bigger file, which prepares in the action.
+	const text = `---\ntopic: current\n---\n${test_paged_index_text()}`;
 	expect(
 		await f.asU.action(api.files_nodes_content.replace_file_content, {
 			membershipId: f.db.membershipId,
@@ -1073,10 +1074,19 @@ async function parked_index_queue() {
 async function busy_index_slot() {
 	const f = await fixture(true);
 	const first = await paged_first_file(f);
+	// A small file prepares inside `start`. Use a bigger file, which prepares in the action. Save it
+	// before the first file takes the slot: its Save waits in the same queue.
+	const node = {
+		_id: await test_create_saved_text_file(f.t, {
+			membershipId: f.db.membershipId,
+			path: "/second.md",
+			textContent: test_paged_index_text(),
+		}),
+		path: "/second.md",
+	};
 	await f.t.run((ctx) => files_index_db_request(ctx, { nodeId: first._id }));
 	const publisher = await index_until({ ...f, nodeId: first._id, path: first.path }, "tag_text");
 	await f.t.run((ctx) => ctx.scheduler.cancel(publisher.scheduledId!));
-	const node = await f.saved(null, "second.md");
 	return { ...f, first, node, waiting: { ...f, nodeId: node._id, path: node.path } };
 }
 
@@ -1122,7 +1132,7 @@ test("repeated wakes schedule only one job for the first waiting index run", asy
 	expect(pending, "the first waiting run has one pending job").toHaveLength(1);
 });
 
-test("a burst of small files moves through the queue without wake jobs", async () => {
+test("a burst of small files moves through the queue without preparation actions or wake jobs", async () => {
 	const f = await fixture(true);
 	const files = [];
 	for (const name of ["a.md", "b.md", "c.md", "d.md"]) {
@@ -1146,8 +1156,13 @@ test("a burst of small files moves through the queue without wake jobs", async (
 	expect(
 		states.map((state) => state.publishedRevision === state.requestedRevision && state.activeRunId === null),
 	).toEqual([true, true, true, true]);
+	const names = (await jobs()).filter((job) => !before.has(job._id)).map((job) => job.name);
 	expect(
-		(await jobs()).filter((job) => !before.has(job._id) && job.name === "files_index:wake"),
+		names.filter((name) => name === "files_index:prepare_candidates"),
+		"each small file prepares inside its start",
+	).toEqual([]);
+	expect(
+		names.filter((name) => name === "files_index:wake"),
 		"no file schedules a wake: each publish gives the queue to the next file",
 	).toEqual([]);
 });

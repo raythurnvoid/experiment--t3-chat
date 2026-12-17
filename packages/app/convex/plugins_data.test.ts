@@ -22,6 +22,7 @@ import { rate_limiter_limit_by_key } from "./rate_limiter.ts";
 import {
 	test_convex,
 	test_finish_archive_jobs,
+	test_finish_index_queue,
 	test_rename_node,
 	test_move_nodes,
 	test_mocks,
@@ -2306,6 +2307,7 @@ describe("invoke file write preconditions", () => {
 					(await t.run((ctx) => ctx.db.get("public_api_file_write_stages", prepared._yay.stageId)))
 						?.expectedParentNodeId,
 				).toBe(fixture.parentId);
+				await test_finish_index_queue(t);
 				if (change === "rename") {
 					expect(
 						(

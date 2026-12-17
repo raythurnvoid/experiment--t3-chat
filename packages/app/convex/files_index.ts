@@ -198,14 +198,26 @@ export const start = internalMutation({
 			aborting: false,
 			error: null,
 		});
+		const entries = rebuildProperties ? (map?.entries ?? []) : [];
 		await ctx.db.insert("files_index_inputs", {
 			runId,
 			metadataMapId: map?._id ?? null,
 			metadataRevision: map?.revision ?? null,
-			entries: rebuildProperties ? (map?.entries ?? []) : [],
+			entries,
 		});
 		await ctx.db.patch("files_index_states", state._id, { activeRunId: runId, needsRun: false });
-		await schedule(ctx, (await ctx.db.get("files_index_runs", runId))!);
+		const run = (await ctx.db.get("files_index_runs", runId))!;
+
+		// Prepare a small file here. Before, each file also scheduled a `prepare_candidates` action. During
+		// a write burst those actions filled the scheduler, and every other job ran late.
+		const candidates = await small_candidates(ctx, run, entries);
+		if (!candidates) {
+			await schedule(ctx, run);
+			return null;
+		}
+		for (const [position, value] of candidates.entries())
+			await ctx.db.insert("files_index_candidates", { runId, position, ...value });
+		await queue_ready(ctx, run);
 		return null;
 	},
 });
@@ -274,17 +286,50 @@ export const stage_candidates = internalMutation({
 			});
 		if (!args.done)
 			return await progress(ctx, run, { nextPosition: args.position + args.values.length }, { schedule: false });
-		const ticket = await files_index_db_ticket(ctx, {
-			organizationId: run.organizationId,
-			workspaceId: run.workspaceId,
-			owner: { kind: "index", runId: run._id },
-		});
-		// A run behind other tickets parks right here. Before, each waiting file scheduled one more
-		// `advance` only to learn that it must park. That doubled the scheduler backlog of a write burst.
-		if (!ticket.first) return await park(ctx, run, { phase: "ready", nextPosition: 0 });
-		return await progress(ctx, run, { phase: "ready", nextPosition: 0 });
+		return await queue_ready(ctx, run);
 	},
 });
+
+/**
+ * Put a run whose candidates are all staged in the workspace queue. A run behind other tickets parks
+ * right here. Before, each waiting file scheduled one more `advance` only to learn that it must park.
+ * That doubled the scheduler backlog of a write burst.
+ */
+async function queue_ready(ctx: MutationCtx, run: Run) {
+	const ticket = await files_index_db_ticket(ctx, {
+		organizationId: run.organizationId,
+		workspaceId: run.workspaceId,
+		owner: { kind: "index", runId: run._id },
+	});
+	if (!ticket.first) return await park(ctx, run, { phase: "ready", nextPosition: 0 });
+	return await progress(ctx, run, { phase: "ready", nextPosition: 0 });
+}
+
+/**
+ * Build the candidates of a small file in a mutation, or return null for a bigger file.
+ *
+ * A small file has at most `2 * PAGE_SIZE` saved text chunks and at most `2 * PAGE_SIZE` candidates:
+ * one step of `publish_at_once`. A saved chunk has at most 1,200 characters, so this reads less than
+ * 400 KB. Chunking that much text takes about 15 ms, far below the mutation time limit. A bigger file
+ * reads its text in pages in the `prepare_candidates` action.
+ */
+async function small_candidates(ctx: MutationCtx, run: Run, entries: Doc<"files_index_inputs">["entries"]) {
+	let source: string | null = null;
+	if (run.rebuildText && run.textKind && run.contentHeadId) {
+		const headId = run.contentHeadId;
+		const headers = await ctx.db
+			.query("files_text_chunks")
+			.withIndex("by_contentHead_yjsSeq_chunk", (q) => q.eq("contentHeadId", headId))
+			.take(2 * PAGE_SIZE + 1);
+		if (headers.length > 2 * PAGE_SIZE) return null;
+		const chunks = await Promise.all(
+			headers.map((header) => files_saved_content_db_hydrate_text_chunk(ctx.db, header)),
+		);
+		source = chunks.map((chunk) => chunk.textChunk).join("");
+	}
+	const candidates = await build_candidates(run, entries, source);
+	return candidates.length > 2 * PAGE_SIZE ? null : candidates;
+}
 
 export const prepare_candidates = internalAction({
 	args: guard_args,
@@ -296,10 +341,7 @@ export const prepare_candidates = internalAction({
 			return null;
 		}
 		const { run, entries } = input;
-		const full = files_metadata_extract_entries(entries);
-		const values = files_metadata_search_values(full);
-		const entryIndexes = new Map(values.fields.map((field, index) => [field, index]));
-		const candidates: Candidate[] = [];
+		let source: string | null = null;
 		if (run.rebuildText && run.textKind && run.contentHeadId) {
 			let cursor: string | null = null;
 			const text: string[] = [];
@@ -316,75 +358,9 @@ export const prepare_candidates = internalAction({
 				if (page.isDone) break;
 				cursor = page.continueCursor;
 			}
-			const source = text.join("");
-			const markdown = run.textKind === "rich_text" ? await files_chunk_markdown(source) : null;
-			if (markdown?._nay) throw should_never_happen("Saved Markdown could not be indexed", { runId: run._id });
-			const chunks = markdown?._yay ?? files_chunk_plain_text(source);
-			for (const { textChunk: _raw, ...chunk } of chunks) {
-				candidates.push({
-					kind: "text",
-					value: {
-						...chunk,
-						archiveOperationId: run.placement.archiveOperationId ?? undefined,
-						hasChunkBelow: chunk.chunkIndex < chunks.length - 1,
-					},
-				});
-			}
-			const frontmatter = run.textKind === "rich_text" ? files_metadata_preflight_frontmatter(source) : null;
-			if (frontmatter?._yay) {
-				full.fields.push(...frontmatter._yay.fullMetadata.fields);
-				full.values.push(...frontmatter._yay.fullMetadata.values);
-				values.fields.push(...frontmatter._yay.metadata.fields);
-				values.values.push(...frontmatter._yay.metadata.values);
-			} else if (frontmatter?._nay)
-				console.warn("Skipped invalid frontmatter while indexing", { runId: run._id, error: frontmatter._nay });
+			source = text.join("");
 		}
-		const grouped = new Map<string, files_metadata_Value[]>();
-		const groupedFull = new Map<string, files_metadata_Value[]>();
-		for (const [source, target] of [
-			[values.values, grouped],
-			[full.values, groupedFull],
-		] as const)
-			for (const value of source) {
-				const group = target.get(value.fieldPath) ?? [];
-				group.push(value);
-				target.set(value.fieldPath, group);
-			}
-		const scope = {
-			treePath: run.placement.treePath,
-			archiveOperationId: run.placement.archiveOperationId ?? undefined,
-		};
-		const docs: MetadataValue[] = [];
-		for (const fieldPath of values.fields) {
-			const sort = files_sort_value_of(grouped.get(fieldPath) ?? []);
-			const plain = (groupedFull.get(fieldPath) ?? []).filter((value) => value.valueKind !== "maybe_date");
-			const preview = plain[0] ? files_metadata_scalar_preview(plain[0].value) : null;
-			docs.push({
-				...scope,
-				fieldPath,
-				docKind: "field",
-				parentId: run.placement.parentId,
-				nodeKind: run.placement.kind,
-				isRestrictedScopeRoot: run.placement.isRestrictedScopeRoot,
-				name: run.placement.name,
-				sortName: run.placement.sortName,
-				...(sort && preview
-					? {
-							sortValue: sort.sortValue,
-							sortDisplayValue: preview.value,
-							sortDisplayValueIsPreview: preview.isPreview || plain.length > 1,
-						}
-					: {}),
-			});
-		}
-		for (const value of values.values)
-			docs.push({
-				...scope,
-				fieldPath: value.fieldPath,
-				entryIndex: entryIndexes.get(value.fieldPath),
-				...files_metadata_value_doc_payload(value),
-			});
-		for (const value of docs) candidates.push({ kind: "metadata", value });
+		const candidates = await build_candidates(run, entries, source);
 		let guard: Guard | null = args;
 		let position = run.nextPosition;
 		while (guard) {
@@ -405,6 +381,87 @@ export const prepare_candidates = internalAction({
 		return null;
 	},
 });
+
+/**
+ * Build a run's candidates from its saved text and its custom metadata. `source` is null when the run
+ * does not rebuild its text.
+ */
+async function build_candidates(run: Run, entries: Doc<"files_index_inputs">["entries"], source: string | null) {
+	const full = files_metadata_extract_entries(entries);
+	const values = files_metadata_search_values(full);
+	const entryIndexes = new Map(values.fields.map((field, index) => [field, index]));
+	const candidates: Candidate[] = [];
+	if (source !== null) {
+		const markdown = run.textKind === "rich_text" ? await files_chunk_markdown(source) : null;
+		if (markdown?._nay) throw should_never_happen("Saved Markdown could not be indexed", { runId: run._id });
+		const chunks = markdown?._yay ?? files_chunk_plain_text(source);
+		for (const { textChunk: _raw, ...chunk } of chunks) {
+			candidates.push({
+				kind: "text",
+				value: {
+					...chunk,
+					archiveOperationId: run.placement.archiveOperationId ?? undefined,
+					hasChunkBelow: chunk.chunkIndex < chunks.length - 1,
+				},
+			});
+		}
+		const frontmatter = run.textKind === "rich_text" ? files_metadata_preflight_frontmatter(source) : null;
+		if (frontmatter?._yay) {
+			full.fields.push(...frontmatter._yay.fullMetadata.fields);
+			full.values.push(...frontmatter._yay.fullMetadata.values);
+			values.fields.push(...frontmatter._yay.metadata.fields);
+			values.values.push(...frontmatter._yay.metadata.values);
+		} else if (frontmatter?._nay)
+			console.warn("Skipped invalid frontmatter while indexing", { runId: run._id, error: frontmatter._nay });
+	}
+	const grouped = new Map<string, files_metadata_Value[]>();
+	const groupedFull = new Map<string, files_metadata_Value[]>();
+	for (const [source, target] of [
+		[values.values, grouped],
+		[full.values, groupedFull],
+	] as const)
+		for (const value of source) {
+			const group = target.get(value.fieldPath) ?? [];
+			group.push(value);
+			target.set(value.fieldPath, group);
+		}
+	const scope = {
+		treePath: run.placement.treePath,
+		archiveOperationId: run.placement.archiveOperationId ?? undefined,
+	};
+	const docs: MetadataValue[] = [];
+	for (const fieldPath of values.fields) {
+		const sort = files_sort_value_of(grouped.get(fieldPath) ?? []);
+		const plain = (groupedFull.get(fieldPath) ?? []).filter((value) => value.valueKind !== "maybe_date");
+		const preview = plain[0] ? files_metadata_scalar_preview(plain[0].value) : null;
+		docs.push({
+			...scope,
+			fieldPath,
+			docKind: "field",
+			parentId: run.placement.parentId,
+			nodeKind: run.placement.kind,
+			isRestrictedScopeRoot: run.placement.isRestrictedScopeRoot,
+			name: run.placement.name,
+			sortName: run.placement.sortName,
+			...(sort && preview
+				? {
+						sortValue: sort.sortValue,
+						sortDisplayValue: preview.value,
+						sortDisplayValueIsPreview: preview.isPreview || plain.length > 1,
+					}
+				: {}),
+		});
+	}
+	for (const value of values.values)
+		docs.push({
+			...scope,
+			fieldPath: value.fieldPath,
+			entryIndex: entryIndexes.get(value.fieldPath),
+			...files_metadata_value_doc_payload(value),
+		});
+	for (const value of docs) candidates.push({ kind: "metadata", value });
+	return candidates;
+}
 
 /**
  * Park a ready run until the queue reaches it. Before, recovery woke every waiting run every 10

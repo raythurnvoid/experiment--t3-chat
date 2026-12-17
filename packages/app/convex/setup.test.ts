@@ -194,6 +194,33 @@ export async function test_finish_file_index(
 }
 
 /**
+ * Finish the index runs that hold the first tickets of the queue, in queue order, and the index
+ * requests that have not started yet. A small file's run takes its ticket inside `start`, and its
+ * next job would hand the queue on. The harness never runs that job, so a test that drives a Move,
+ * Transfer or Review by hand runs this first.
+ *
+ * Start the waiting requests here too. With real timers, their scheduled `start` could run in the
+ * middle of the hand-driven job and take a ticket before it.
+ */
+export async function test_finish_index_queue(t: TestConvexRoot<DataModel>) {
+	for (let pass = 0; pass < 1000; pass++) {
+		const nodeId = await t.run(async (ctx) => {
+			const ticket = await ctx.db.query("files_index_tickets").first();
+			if (ticket?.owner.kind === "index")
+				return (await ctx.db.get("files_index_runs", ticket.owner.runId))?.fileNodeId ?? null;
+			if (ticket) return null;
+			const waiting = (await ctx.db.query("files_index_states").collect()).find(
+				(state) => !state.activeRunId && state.publishedRevision < state.requestedRevision,
+			);
+			return waiting?.fileNodeId ?? null;
+		});
+		if (!nodeId) return;
+		await test_finish_file_index(t, nodeId);
+	}
+	throw new Error("The index queue did not drain");
+}
+
+/**
  * Run the billing outbox drainer until the outbox is empty, so a test sees every signed-in usage
  * event of its saves as an `ingest_events` job on the usage pool. Only `Date.now` moves past the
  * drainer's cutoff, and only during these runs.

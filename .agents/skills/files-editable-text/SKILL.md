@@ -425,6 +425,12 @@ import of small files takes this step. A bigger change takes the paged steps (ta
 publish, cleanup) unchanged. Both paths check the same run, file and placement first, so a deleted
 file or an older run publishes nothing.
 
+`start` prepares a small file itself: at most 64 saved text chunks and at most 64 new index docs.
+So a small run takes its queue ticket inside `start`, and a bigger file prepares in the
+`prepare_candidates` action and takes its ticket when that ends. A test that drives a Move,
+Transfer or Review by hand first finishes the index runs ahead of it (`test_finish_index_queue`),
+because the test harness does not run their next jobs.
+
 A ready run that is not first in the queue parks: it has no scheduled step and recovery skips it.
 It parks as soon as its preparation ends, with no extra step. The job at the front gives the queue
 to the next job when it ends, in the same transaction that gives up its ticket. If the next ticket
@@ -458,10 +464,9 @@ Known limit: a write burst delays other background work (U2, review after the ne
 All index jobs run in the deployment's one scheduler, which runs due jobs in time order. The local
 backend runs at most 8 of them at a time, and an action keeps its place while it waits for its own
 queries and mutations. So every job a write schedules can make other jobs late, in every workspace.
-A small file now schedules 3 index jobs: `start`, `prepare_candidates` (an action), and one
-`advance` for its one-step publish, scheduled by the job before it in the queue. A bigger change
-schedules about 9 `advance` steps. While the writes run, `start` and `prepare_candidates` are the
-jobs that pile up.
+A small file now schedules 2 index jobs: `start`, which also prepares it, and one `advance` for its
+one-step publish, scheduled by the job before it in the queue. A bigger file also schedules a
+`prepare_candidates` action, and a bigger change about 9 `advance` steps.
 
 Measured on the local backend with 2,000 small files written by 6 writers in about 4.5 minutes:
 - Before the one-step publish (12 index jobs per file): up to 420-586 jobs waited. Due jobs ran
@@ -472,15 +477,15 @@ Measured on the local backend with 2,000 small files written by 6 writers in abo
   up its ticket). Up to 1,050-1,231 jobs waited. Due jobs ran 95-106 seconds late (95%), at most
   105-280 seconds. While the writes ran, the scheduler ran almost only `start`,
   `prepare_candidates` and `wake`.
-- The queue hand-off (no `wake` jobs) is not measured yet.
+- With the queue hand-off (2026-12-17): 3 index jobs per file, no `wake`. Up to 497-633 jobs
+  waited. Due jobs ran 44-55 seconds late (95%), at most 54-64 seconds, and the workspace indexed
+  130-147 files per minute. Almost all waiting jobs were `start` and `prepare_candidates`: one
+  `prepare_candidates` action held a scheduler place for about 1.2 seconds, so the scheduler ran
+  fewer files per minute than the writers added.
+- Preparing small files inside `start` (no `prepare_candidates` action) is not measured yet.
 
 Next steps:
-- Measure the queue hand-off with the same burst (jobs waiting, scheduler delay, files per minute)
-  and update the numbers above.
-- If the delay is still too high: fewer jobs at write time. Proposal, not built: prepare a small
-  file inside `start`, so it needs no `prepare_candidates` action. Then a small run takes its queue
-  ticket inside `start`, earlier than today, and tests and flows that expect a starting run to stay
-  out of the queue must be checked first.
+- Measure small-file preparation inside `start` with the same burst and update the numbers above.
 - q4: change the reader design (partitioned search ranges with their own versions, or a search
   engine with atomic publish). Weeks. It is the only option that removes the one-publisher limit.
 

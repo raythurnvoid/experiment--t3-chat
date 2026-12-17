@@ -14,6 +14,7 @@ import {
 	test_finish_saved_scope_jobs,
 	test_finish_transfer_run,
 	test_mocks_fill_db_with,
+	test_paged_index_text,
 	test_spy_handler,
 } from "./setup.test.ts";
 import { files_content_heads_db_wrap } from "../server/files-content-heads.ts";
@@ -107,7 +108,9 @@ async function ready_content_review(indexBeforeReview = false) {
 				membershipId: db.membershipId,
 				nodeId,
 				requestId: "save-before-review",
-				text,
+				// Save a text too big to prepare inside `start`. Its build then waits in a preparation action
+				// without a queue ticket, so the Review publishes first.
+				text: `${text}${test_paged_index_text()}`,
 			}),
 		).toHaveProperty("_yay");
 		await t.mutation(internal.files_index.start, { nodeId });

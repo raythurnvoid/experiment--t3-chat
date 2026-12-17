@@ -12,6 +12,7 @@ import {
 	test_drain_billing_usage_event_outbox,
 	test_fill_saved_file_with_max_chunks,
 	test_finish_archive_jobs,
+	test_finish_index_queue,
 	test_finish_transfer_run,
 	test_run_with_flush,
 	test_finish_file_index,
@@ -13199,6 +13200,7 @@ describe("service file writes", () => {
 		const path = `${folder}${"a".repeat(files_PATH_MAX_LENGTH - folder.length - 3)}.md`;
 		expect((await service_write({ t, token: service.token, path, content: "# S\n" })).status).toBe(200);
 		const node = await find_active_node({ t, db, path });
+		await test_finish_index_queue(t);
 		expect(await test_fill_saved_file_with_max_chunks(t, node!._id)).toBe(1_493);
 
 		const archived = await t.fetch("/api/v1/files/plugin-archive", {

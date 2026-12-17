@@ -17,6 +17,7 @@ import { rate_limiter_limit_by_key } from "./rate_limiter.ts";
 import {
 	test_convex,
 	test_create_saved_text_file,
+	test_finish_index_queue,
 	test_mocks_fill_db_with,
 	test_push_empty_yjs_update,
 	test_run_with_flush,
@@ -9125,6 +9126,7 @@ describe("plugins metadata file doors", () => {
 				})
 			).status,
 		).toBe(200);
+		await test_finish_index_queue(t);
 		const membershipId = fixture.membership.membershipId;
 		const shared = await test_create_saved_text_file(t, { membershipId, path: "/shared/a.md", textContent: "a" });
 		const sharedOther = await test_create_saved_text_file(t, { membershipId, path: "/shared/b.md", textContent: "b" });
