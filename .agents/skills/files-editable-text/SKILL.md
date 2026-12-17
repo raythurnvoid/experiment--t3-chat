@@ -462,7 +462,8 @@ newest files. Opening and reading files is not affected. A Move or Review keeps 
 first ticket changes or the job at the front does work. It can time out if that job stops making
 progress (see "waiting_for_index" in the activities skill).
 
-Known limit: a write burst delays other background work (U2, review after the next measurement).
+Known limit: a write burst still delays other background work a little (U2). Since small files are
+prepared inside `start`, due jobs run a few seconds late during a burst instead of up to a minute.
 All index jobs run in the deployment's one scheduler, which runs due jobs in time order. The local
 backend runs at most 8 of them at a time, and an action keeps its place while it waits for its own
 queries and mutations. So every job a write schedules can make other jobs late, in every workspace.
@@ -484,10 +485,22 @@ Measured on the local backend with 2,000 small files written by 6 writers in abo
   130-147 files per minute. Almost all waiting jobs were `start` and `prepare_candidates`: one
   `prepare_candidates` action held a scheduler place for about 1.2 seconds, so the scheduler ran
   fewer files per minute than the writers added.
-- Preparing small files inside `start` (no `prepare_candidates` action) is not measured yet.
+- Preparing small files inside `start` (2026-12-17): 2 index jobs per file. Up to 27-33 jobs
+  waited. Due jobs ran 1.5-2.4 seconds late (95%), at most 4.9-6.7 seconds, and the workspace
+  indexed 157-173 files per minute. A Move started during the burst waited about 180 seconds for
+  its turn in the queue (first in, first out).
 
-Next steps:
-- Measure small-file preparation inside `start` with the same burst and update the numbers above.
+Accepted costs of this design:
+- `start` reads the first ticket of the queue. When an `advance` removes that ticket, each `start`
+  running at that moment retries (about 0.4-0.5 retries per `start` during a burst, none after it).
+  These are retries, not failures. Removing them needs a per-workspace "queue busy" record or one
+  more job per file.
+- For the first 800-1,000 files of a burst each queue step took about 0.5 seconds, then about 0.1
+  seconds. The tiny `retire` jobs waited the same 0.5 seconds while the scheduler was mostly idle,
+  so the delay is likely the local backend's scheduler starting "run now" jobs, not our code. Only
+  fewer jobs in a row would cut it.
+
+Next step:
 - q4: change the reader design (partitioned search ranges with their own versions, or a search
   engine with atomic publish). Weeks. It is the only option that removes the one-publisher limit.
 
