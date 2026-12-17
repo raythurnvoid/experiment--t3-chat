@@ -86,7 +86,7 @@ async function read_content(ctx: QueryCtx, nodeId: Id<"files_nodes">) {
 	};
 }
 
-async function ready_content_review(indexBeforeReview = false) {
+async function ready_content_review(indexBeforeReview = false, smallBuildAfterTicket = false) {
 	const t = test_convex({ transactionLimits: true });
 	const db = await t.run((ctx) => test_mocks_fill_db_with.membership(ctx));
 	const asUser = t.withIdentity({ issuer: "https://clerk.test", external_id: db.userId });
@@ -109,11 +109,12 @@ async function ready_content_review(indexBeforeReview = false) {
 				nodeId,
 				requestId: "save-before-review",
 				// Save a text too big to prepare inside `start`. Its build then waits in a preparation action
-				// without a queue ticket, so the Review publishes first.
-				text: `${text}${test_paged_index_text()}`,
+				// without a queue ticket, so the Review publishes first. A small build starts later instead,
+				// after the Review takes its ticket and before it reserves the file's index.
+				text: smallBuildAfterTicket ? text : `${text}${test_paged_index_text()}`,
 			}),
 		).toHaveProperty("_yay");
-		await t.mutation(internal.files_index.start, { nodeId });
+		if (!smallBuildAfterTicket) await t.mutation(internal.files_index.start, { nodeId });
 	}
 	const accepted = text.replace("status: saved", "status: accepted");
 	expect(
@@ -164,6 +165,7 @@ async function ready_content_review(indexBeforeReview = false) {
 		if (pass === 99) throw new Error("Review planning did not finish");
 	}
 	await t.mutation(internal.files_pending_update_runs.advance, { runId });
+	if (smallBuildAfterTicket) await t.mutation(internal.files_index.start, { nodeId });
 	for (let pass = 0; pass < 100; pass++) {
 		const cohort = (await t.run((ctx) =>
 			ctx.db
@@ -386,6 +388,42 @@ test("an index build from before Review cannot replace accepted content or metad
 	expect(final.text, "a stale index run cannot replace the accepted source").toBe(f.accepted);
 	expect(final.values, "a stale index run cannot replace accepted metadata").toEqual(accepted.values);
 	expect(final.headId).toBe(accepted.headId);
+});
+
+test("a small index build that starts behind the Review cannot replace accepted content or metadata", async () => {
+	const f = await ready_content_review(true, true);
+	const parked = await f.t.run(async (ctx) => {
+		const state = await ctx.db
+			.query("files_index_states")
+			.withIndex("by_fileNode", (q) => q.eq("fileNodeId", f.nodeId))
+			.unique();
+		return state?.activeRunId ? await ctx.db.get("files_index_runs", state.activeRunId) : null;
+	});
+	expect([parked?.phase, parked?.scheduledId], "the small build parks behind the Review").toEqual(["ready", null]);
+	await f.t.mutation(internal.files_move_cohorts.advance, f.args);
+	await test_finish_pending_update_run(f.asUser, f.runId, { stepwise: true });
+	const read_published = () =>
+		f.t.run(async (ctx) => {
+			const state = await ctx.db
+				.query("files_index_states")
+				.withIndex("by_fileNode", (q) => q.eq("fileNodeId", f.nodeId))
+				.unique();
+			return [state?.publishedRevision, state?.publishedHeadId];
+		});
+	const accepted = await f.t.run((ctx) => read_content(ctx, f.nodeId));
+	expect(accepted.text).toBe(f.accepted);
+	const acceptedIndex = await read_published();
+
+	// Run only the stale build. A later repair run would rebuild the index and hide what it did.
+	for (let pass = 0; pass < 20; pass++) {
+		const run = await f.t.run((ctx) => ctx.db.get("files_index_runs", parked!._id));
+		if (!run) break;
+		await f.t.mutation(internal.files_index.advance, { runId: run._id, step: run.step, generation: run.generation });
+	}
+	expect(await read_published(), "a stale small index run does not publish over the Review").toEqual(acceptedIndex);
+	const final = await f.t.run((ctx) => read_content(ctx, f.nodeId));
+	expect(final.plain, "a stale small index run cannot replace the accepted search text").toEqual(accepted.plain);
+	expect(final.values, "a stale small index run cannot replace accepted metadata").toEqual(accepted.values);
 });
 
 test("Save after the Review flip survives publication cleanup", async () => {
