@@ -2890,14 +2890,20 @@ describe("move", () => {
 		expect((await t.run((ctx) => ctx.db.get("files_transfer_runs", otherId)))?.queueWait?.step).toBeDefined();
 
 		// The file ends, and the second root takes the slot. The steps of two jobs can match by chance.
-		// Make the recorded step match the new group's step.
+		// Make the recorded step match the new group's step. In a longer queue another ticket sits
+		// between the file and this Move, so the ticket just before stays the same too. Make it match.
 		await test_finish_file_index(t, laterId);
 		await t.mutation(internal.files_transfer.advance, { runId });
 		const cohort = await t.run((ctx) => test_db_get_slot_cohort(ctx, db));
 		if (!cohort) throw new Error("Expected the second root to hold the slot");
 		await t.run(async (ctx) => {
 			const run = (await ctx.db.get("files_transfer_runs", otherId))!;
-			await ctx.db.patch("files_transfer_runs", otherId, { queueWait: { ...run.queueWait, step: cohort.step } });
+			const rootTicket = (await ctx.db.query("files_index_tickets").collect()).find(
+				(ticket) => ticket.owner.kind === "transfer" && ticket.owner.runId === runId,
+			);
+			await ctx.db.patch("files_transfer_runs", otherId, {
+				queueWait: { ...run.queueWait, ticketId: rootTicket?._id, step: cohort.step },
+			});
 		});
 
 		vi.setSystemTime(Date.now() + 35 * 60_000);
