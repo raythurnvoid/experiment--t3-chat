@@ -317,3 +317,29 @@ describe("FileNodeView header breadcrumb layout", () => {
 		await expectTooltipStaysHidden();
 	});
 });
+
+describe("FileNodeView files sidebar width", () => {
+	afterEach(() => {
+		cleanup();
+		document.getElementById("app_main_header_content")?.remove();
+	});
+
+	test("goes back to the saved width after a narrow window", async () => {
+		renderHeader(700);
+		const group = document.getElementById("app_file_node_view_panel_group")!;
+		const sidebar = group.querySelector(".FileNodeView-sidebar-panel")!;
+		const sidebarWidth = () => sidebar.getBoundingClientRect().width;
+
+		// The default is 24% of the 1398px left after the 2px handle.
+		group.parentElement!.style.width = "1400px";
+		await waitFor(() => expect(sidebarWidth()).toBeCloseTo(335.5, 0));
+
+		// In a 400px group the 170px minimum is about 43%, so the sidebar grows to it.
+		group.parentElement!.style.width = "400px";
+		await waitFor(() => expect(sidebarWidth()).toBeCloseTo(170, 0));
+
+		// Back in a wide group, the sidebar must leave the 43% and return to 24%.
+		group.parentElement!.style.width = "1400px";
+		await waitFor(() => expect(sidebarWidth()).toBeCloseTo(335.5, 0));
+	});
+});

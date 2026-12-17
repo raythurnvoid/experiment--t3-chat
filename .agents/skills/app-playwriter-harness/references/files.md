@@ -158,6 +158,8 @@ Use this file as a quick testing map for `/files`. Keep it short and selector-or
   Live check 2026-12-16: a drag stops at 170 px. In a 700 px viewport the sidebar is 170 px and the main
   panel 272 px. Below about 540 px the 60% cap wins (520 px viewport: sidebar 157 px, main 105 px). A
   saved `[5,95]` opens at 170 px after a reload, and the stored value stays `[5,95]` until the next drag.
+  When the window gets wide again, the sidebar goes back to the saved width (or the default 24%), not the
+  raised minimum (since 2026-12-17). A keyboard resize is not saved, so a window resize also undoes it.
   Read the width from the panel box, not from `aria-valuemin` on the separator: right after a load it
   still says 0 and only changes on the next layout change. Before a later 2026-12-16 fix, the header
   `Close` button at 170 px and the open file's row at the default width had their right corners under

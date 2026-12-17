@@ -185,6 +185,7 @@ import {
 import React, { createContext, memo, use, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Dispatch, ReactNode, RefObject, SetStateAction } from "react";
 import { createPortal } from "react-dom";
+import type { ImperativePanelHandle } from "react-resizable-panels";
 import { z } from "zod";
 import { toast } from "sonner";
 import { FilesOpenTrashMenuItem } from "../files-sidebar-archive.tsx";
@@ -6348,6 +6349,7 @@ export const FileNodeView = memo(function FileNodeView(props: FileNodeView_Props
 		"app_state::resizable_panel::file_editor_panel",
 	);
 	const panelLayoutRef = useRef(savedPanelLayout ?? DEFAULT_PANEL_LAYOUT);
+	const sidebarPanelRef = useRef<ImperativePanelHandle>(null);
 	const editorPanelLayoutRef = useRef(savedEditorPanelLayout ?? DEFAULT_EDITOR_PANEL_LAYOUT);
 	const filesSidebarState: FileNodeView_SidebarState = filesSidebarOpen ? "expanded" : "closed";
 	const [commentsPortalHost, setCommentsPortalHost] = useState<HTMLElement | null>(null);
@@ -7062,11 +7064,13 @@ export const FileNodeView = memo(function FileNodeView(props: FileNodeView_Props
 	}, [navigateToNode, queriedNodeAccess, resolvedNode, searchNodeId, setLastOpenTarget]);
 
 	// The panel library takes sizes in percent of the group. Measure the group, so the sidebar's
-	// minimum width in px can become a percent.
-	useEffect(() => {
+	// minimum width in px can become a percent. Read the first width before the first paint, so a
+	// saved narrow width does not show for one frame before it grows to the minimum.
+	useLayoutEffect(() => {
 		const element = document.getElementById("app_file_node_view_panel_group" satisfies AppElementId);
 		if (!element) return;
 
+		setPanelGroupWidth(element.getBoundingClientRect().width);
 		const observer = new ResizeObserver(([entry]) => setPanelGroupWidth(entry!.contentRect.width));
 		observer.observe(element);
 		return () => observer.disconnect();
@@ -7075,7 +7079,14 @@ export const FileNodeView = memo(function FileNodeView(props: FileNodeView_Props
 	// The percent counts the room left after the 2px resize handle. Cap it at 60%, so the main panel
 	// keeps its 40% minimum in a very narrow window. Before the first measure there is no minimum.
 	const sidebarMinSize =
-		panelGroupWidth > 0 ? Math.min(60, (FILES_SIDEBAR_MIN_WIDTH / Math.max(1, panelGroupWidth - 2)) * 100) : 0;
+		panelGroupWidth > 0 ? Math.min(60, (FILES_SIDEBAR_MIN_WIDTH / (panelGroupWidth - 2)) * 100) : 0;
+
+	// When the window gets narrow, the library makes the sidebar bigger to meet the new minimum. It never
+	// makes it smaller again when the window gets wide. So set it to the user's saved width, or the
+	// minimum when that is bigger. Only a drag end saves a width, so the forced minimum is never saved.
+	useEffect(() => {
+		sidebarPanelRef.current?.resize(Math.max(savedPanelLayout?.[0] ?? DEFAULT_PANEL_LAYOUT[0], sidebarMinSize));
+	}, [savedPanelLayout, sidebarMinSize]);
 
 	const contentPanelStyle =
 		isEditorActive && editorUsesRichText
@@ -7192,6 +7203,7 @@ export const FileNodeView = memo(function FileNodeView(props: FileNodeView_Props
 			onLayoutReset={handlePanelReset}
 		>
 			<MyPanel
+				ref={sidebarPanelRef}
 				defaultSize={savedPanelLayout?.[0] ?? DEFAULT_PANEL_LAYOUT[0]}
 				minSize={sidebarMinSize}
 				className={"FileNodeView-sidebar-panel" satisfies FileNodeView_ClassNames}
