@@ -417,6 +417,11 @@ Keep the backend and dashboard images on the same revision. Change both tags in 
 then run `up -d`. Read the Convex self-hosting upgrade notes first; some upgrades need an export and
 import.
 
+The images run revision `a65a9f59bff47b91d0c7e14a9c5c84cf93d7e980` since 2026-12-17. On its first start it
+moved the data volume from database version 135 to 136. That step is one-way: the older image only warns
+about a newer database and is not tested with it. Only an export made before an upgrade can undo it, so
+make one first when the data must be kept.
+
 ## Known gaps
 
 - **Media plugin credentials.** Image descriptions and video summaries use the installation's
