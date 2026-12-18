@@ -734,10 +734,10 @@ export async function files_transfer_db_promote(
  * Poll this waiting run again in one second. Schedule nothing while an earlier poll is still
  * pending, so a wake or a repeated call never starts a second poll chain.
  */
-async function db_schedule_wait_poll(ctx: MutationCtx, run: Doc<"files_transfer_runs">) {
+async function db_schedule_wait_poll(ctx: MutationCtx, run: Doc<"files_transfer_runs">, delayMs = 1000) {
 	const poll = run.waitPollId ? await ctx.db.system.get(run.waitPollId) : null;
 	if (poll?.state.kind === "pending") return;
-	const waitPollId = await ctx.scheduler.runAfter(1000, internal.files_transfer.advance, { runId: run._id });
+	const waitPollId = await ctx.scheduler.runAfter(delayMs, internal.files_transfer.advance, { runId: run._id });
 	await ctx.db.patch("files_transfer_runs", run._id, { waitPollId });
 }
 
@@ -3747,14 +3747,25 @@ async function db_commit_move(args: {
 		// The workspace publication queue is busy. Keep the deadline alive while the queue moves, and
 		// show a wait notice. A long queue that keeps moving never stops this Move. A queue whose holder
 		// does no work for a whole deadline does: the deadline check stops it.
-		if (started._nay.name === "move_busy") {
+		if (started._nay.name === "move_busy" || started._nay.name === "queue_joined") {
 			// Put the name back as it was before this try. The next try picks the name again, and a Keep
 			// both name such as "notes-copy-1.md" would get a second copy number.
 			await ctx.db.patch("files_transfer_items", item._id, {
 				targetName: item.targetName,
 				plannedPath: item.plannedPath,
 			});
-			await db_wait_in_queue(ctx, run, activity);
+			if (started._nay.name === "move_busy") {
+				await db_wait_in_queue(ctx, run, activity);
+				return;
+			}
+			// The new ticket commits alone, so do not look at the queue here. Record the Move's own ticket as
+			// the one seen before it. No ticket before can have that id, so the next try always records
+			// the wait and shows its notice. A recorded wait also lets Stop give the ticket back.
+			//
+			// Poll at once, so a Move in an empty queue does not wait one more second. The next try finds the
+			// ticket, so this does not repeat.
+			await ctx.db.patch("files_transfer_runs", run._id, { queueWait: { ticketId: started._nay.data.ticketId } });
+			await db_schedule_wait_poll(ctx, run, 0);
 			return;
 		}
 		await db_stop_run({ ctx, run, errorMessage: started._nay.message });

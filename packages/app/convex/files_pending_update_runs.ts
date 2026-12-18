@@ -2245,6 +2245,16 @@ async function db_start_cohort_unit(
 		});
 		return;
 	}
+	// The new ticket commits alone, so do not look at the queue here (see the Move in `db_commit_move`).
+	// Record the unit's own ticket as the one seen before it, so the next look always records the wait.
+	// A recorded wait also lets Stop and the timeout give the ticket back.
+	if (started._nay?.name === "queue_joined") {
+		await ctx.db.patch("files_pending_update_runs", run._id, {
+			queueWait: { ticketId: started._nay.data.ticketId },
+		});
+		await files_pending_update_runs_db_resume_parked(ctx, { runId: run._id, fence: run.fence });
+		return;
+	}
 	// A folder repair can start after this unit took a ticket. Give up the ticket until the
 	// repair ends. An admitted group keeps its ticket until it releases the workspace.
 	if (run.queueWait && started._nay) await db_release_queue_ticket(ctx, run, unit);

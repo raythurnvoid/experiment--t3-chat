@@ -401,7 +401,9 @@ Bulk review (`packages/app/convex/files_pending_update_runs.ts`):
   the Activity alive, but never move an agent's fixed deadline. A deadline that already passed is
   never moved, except while waiting for a Move or a moving publication queue.
 - A Review group waiting in the workspace publication queue stores the ticket just before its own
-  in `queueWait`, and its first look always records the wait. It never reads the first ticket on a
+  in `queueWait`, and its first look always records the wait. A unit that takes a new ticket commits
+  it alone, like a Move root (see `files-explorer-tree`): it records its own ticket in `queueWait`
+  and schedules its `advance`, which looks at the queue. It never reads the first ticket on a
   poll, because each index publish deletes that ticket (see the Move queue rule in
   `files-explorer-tree`). Before timing out, its own `advance` reads the first ticket (the expiry
   crons only schedule that `advance`) and asks whether the job that holds the queue did work: the

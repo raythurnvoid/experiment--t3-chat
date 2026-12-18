@@ -2705,6 +2705,8 @@ describe("move", () => {
 		if (started._nay) throw new Error(started._nay.message);
 		const { runId } = started._yay;
 		await finish_discovery(fixture, runId);
+		// The first step takes the Move's ticket. The next step looks at the queue and shows the wait.
+		await t.mutation(internal.files_transfer.advance, { runId });
 		await t.mutation(internal.files_transfer.advance, { runId });
 		const status = () => asUser.query(api.files_transfer_status.get, { membershipId: db.membershipId, runId });
 		return { fixture, nodeIds, laterNodeId, runId, status };
@@ -2793,6 +2795,8 @@ describe("move", () => {
 		const status = async () =>
 			(await asUser.query(api.files_transfer_status.get, { membershipId: db.membershipId, runId }))!.activity;
 		await finish_discovery(fixture, runId);
+		// The first step takes the ticket. The next step starts the first root.
+		await t.mutation(internal.files_transfer.advance, { runId });
 		await t.mutation(internal.files_transfer.advance, { runId });
 		const cohort = await t.run((ctx) => test_db_get_slot_cohort(ctx, db));
 		if (!cohort) throw new Error("Expected the first root to hold the slot");
@@ -2840,6 +2844,8 @@ describe("move", () => {
 		// The later file takes its turn between the roots, and holds the slot for its paged steps.
 		await step_index(t, laterId);
 		expect(await t.run((ctx) => ctx.db.query("files_move_workspace_slots").unique())).toHaveProperty("indexRunId");
+		// The first step takes the second root's ticket. The next step looks at the queue.
+		await t.mutation(internal.files_transfer.advance, { runId });
 		await t.mutation(internal.files_transfer.advance, { runId });
 		expect((await status()).errorCode, "the second root names the file it waits for").toBe("waiting_for_index");
 
@@ -2940,6 +2946,54 @@ describe("move", () => {
 			status: "timed_out",
 			errorMessage: "Search indexing in this workspace stopped making progress. Nothing was moved. Try again later.",
 		});
+	});
+
+	test("a Move takes its ticket in a step that reads no range of the queue", async () => {
+		// During an import every written file adds an index ticket at the end of the queue. A Move that
+		// took its ticket there and read the range just below it lost its write conflict to each new
+		// ticket, so the first click on Move failed.
+		const steps: Array<{ tookTicket: boolean; readRange: boolean }> = [];
+		test_spy_handler(advance_transfer, async (handler, ctx, args) => {
+			const step = { tookTicket: false, readRange: false };
+			steps.push(step);
+			const trackedDb = new Proxy(ctx.db, {
+				get(target, key) {
+					const member: unknown = Reflect.get(target, key);
+					if (typeof member !== "function") return member;
+					if (key === "insert")
+						return (...insertArgs: unknown[]) => {
+							if (insertArgs[0] === "files_index_tickets") step.tookTicket = true;
+							return Reflect.apply(member, target, insertArgs);
+						};
+					if (key === "query")
+						return (...queryArgs: unknown[]) => {
+							const query = Reflect.apply(member, target, queryArgs) as object;
+							if (queryArgs[0] !== "files_index_tickets") return query;
+							return new Proxy(query, {
+								get(queryTarget, queryKey) {
+									const queryMember: unknown = Reflect.get(queryTarget, queryKey);
+									if (typeof queryMember !== "function") return queryMember;
+									return (...indexArgs: unknown[]) => {
+										if (queryKey === "withIndex" && indexArgs[0] === "by_organization_workspace_order")
+											step.readRange = true;
+										return Reflect.apply(queryMember, queryTarget, indexArgs);
+									};
+								},
+							});
+						};
+					return member.bind(target);
+				},
+			});
+			return await handler({ ...ctx, db: trackedDb }, args);
+		});
+
+		const { status } = await start_move_behind_index();
+		expect(steps.some((step) => step.tookTicket), "a Move step took the ticket").toBe(true);
+		expect(
+			steps.filter((step) => step.tookTicket && step.readRange),
+			"the step that takes the ticket reads no range of the queue",
+		).toEqual([]);
+		expect((await status())?.activity.errorCode, "the next step shows the wait").toBe("waiting_for_index");
 	});
 
 	test("a waiting Move never reads the first ticket, which every index step deletes", async () => {

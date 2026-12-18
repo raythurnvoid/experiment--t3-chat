@@ -1120,10 +1120,15 @@ Backend rules, limits, billing, cleanup, and Activity privacy are in
   minutes) sees the queue move. Late is fine; the Move still never passes a job ahead.
   The deadline check still reads the first ticket once per deadline. It can lose a conflict and
   retry, which only makes it late.
-  A later root takes its new ticket at the Move's old place, ahead of index tickets that came
-  later. That root commits its ticket alone and starts at the next poll. If it tried to start in the
-  same transaction, index steps would not see the uncommitted ticket and would keep writing the
-  search number that the start writes too, so the start would lose every conflict.
+  A Move root commits a new ticket alone and reads nothing else of the queue in that transaction.
+  It records its own ticket as the one seen before it, so the next look always records the wait, and
+  polls again at once. That next poll shows the wait notice or starts the root. Why: during an import
+  every written file adds an index ticket at the end of the queue, where a new Move ticket goes too.
+  A Move start that read the range just below its new ticket lost its write conflict to each of those
+  tickets, and the first click on Move failed.
+  A later root takes its new ticket at the Move's old place, ahead of index tickets that came later.
+  Starting it in the same transaction would also fail: index steps would not see the uncommitted
+  ticket and would keep writing the search number that the start writes too.
   A Paste that has not joined the queue yet (no ticket) and waits for another Move keeps the older
   rule: its deadline moves on every poll, because that Move has its own deadline.
   Stop, failure, timeout and an automatic Skip of the item that holds the ticket give up the Move's

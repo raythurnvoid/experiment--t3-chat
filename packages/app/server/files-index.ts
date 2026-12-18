@@ -227,21 +227,37 @@ async function ticket_before(ctx: MutationCtx, ticket: Doc<"files_index_tickets"
  * later unit of a Review, passes the place of the first one. Retries keep the same ticket and place.
  *
  * `before` is the ticket just before this one (see `ticket_before`). The ticket is first when it is null.
- * `created` is true when this call took the ticket.
  */
 export async function files_index_db_ticket(
 	ctx: MutationCtx,
 	args: Scope & { owner: Doc<"files_index_tickets">["owner"]; order: number },
 ) {
-	const existing = await get_ticket(ctx, args);
 	const ticket =
-		existing ??
+		(await get_ticket(ctx, args)) ??
 		(await ctx.db.get(
 			"files_index_tickets",
 			await ctx.db.insert("files_index_tickets", { ...args, key: ticket_key(args.owner) }),
 		))!;
 	const before = await ticket_before(ctx, ticket);
-	return { ticketId: ticket._id, first: before === null, before, created: existing === null };
+	return { ticketId: ticket._id, first: before === null, before };
+}
+
+/**
+ * Take a ticket for a Move or Review at place `order`, and read nothing else of the queue. Returns the
+ * new ticket, or null when this owner already has one.
+ *
+ * During an import, every written file takes an index ticket at the end of the queue. A new Move ticket
+ * also goes to the end. If the Move start then read the ticket just before its own, every index ticket
+ * that joined at the same moment landed in that read and broke it. A Move start is a long transaction,
+ * so it lost all its retries, and the first click on Move failed. So the caller commits the new ticket
+ * alone and looks at the queue in its next transaction. By then the new index tickets come after it.
+ */
+export async function files_index_db_join_queue(
+	ctx: MutationCtx,
+	args: Scope & { owner: Doc<"files_index_tickets">["owner"]; order: number },
+) {
+	if (await get_ticket(ctx, args)) return null;
+	return await ctx.db.insert("files_index_tickets", { ...args, key: ticket_key(args.owner) });
 }
 
 /**

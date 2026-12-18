@@ -120,6 +120,7 @@ import { should_never_happen } from "../shared/shared-utils.ts";
 import {
 	files_index_db_finish_move,
 	files_index_db_prepare_move,
+	files_index_db_join_queue,
 	files_index_db_release_ticket,
 	files_index_db_ticket,
 	files_index_db_wake_behind,
@@ -275,33 +276,29 @@ async function db_begin(
 	// A repair may start after Review planning. Its paths must settle before a view is selected.
 	if (args.origin.kind === "review" && (await files_subtree_ops_db_find_repair(ctx, args)))
 		return Result({ _nay: { name: "repair_busy", message: "Files are still being updated. This review will wait." } });
-	const ticket = await files_index_db_ticket(ctx, {
+	const queue = {
 		organizationId: args.organizationId,
 		workspaceId: args.workspaceId,
 		owner: { ...args.origin, fence: args.fence, attemptFence: args.attemptFence },
 		order,
-	});
+	};
+	// A new ticket commits alone. The caller looks at the queue in its next transaction
+	// (`files_index_db_join_queue` says why).
+	//
+	// This also covers a later root of a Move, or a later unit of a Review. It takes its ticket at its
+	// run's old place, ahead of index runs that came later. Those runs do not see the ticket before it
+	// commits, so they keep publishing files, and each publish bumps the search number. The group's
+	// first steps bump that number too, so a start in the same transaction lost every write conflict.
+	const joinedId = await files_index_db_join_queue(ctx, queue);
+	if (joinedId)
+		return Result({
+			_nay: { name: "queue_joined", message: "This Move joined the workspace queue.", data: { ticketId: joinedId } },
+		});
+	const ticket = await files_index_db_ticket(ctx, queue);
 	if (!ticket.first || slot?.cohortId || (slot && "indexRunId" in slot)) {
 		// The job at the front gives the queue to the next job when it ends. Wake only in the rare case
 		// that `files_index_db_wake_behind` explains.
 		await files_index_db_wake_behind(ctx, { ...args, before: ticket.before });
-		return Result({ _nay: { name: "move_busy", message: "Another file update is finishing. This Move will wait." } });
-	}
-	// A later root of a Move, or a later unit of a Review, takes a new ticket at its run's old place,
-	// ahead of index runs that came later. Those runs do not see the ticket before it commits, so they
-	// keep publishing files, and each publish bumps the search number. The group's first steps run in
-	// this same transaction and bump that number too. So this start lost its write conflict to every
-	// publish, and the root waited until the queue was empty.
-	//
-	// So let the new ticket commit alone, and start the group in the next transaction. Then every later
-	// index run waits behind the ticket. `Date.now()` is fixed for one transaction, so a place before it
-	// came from an earlier transaction. The wake starts a parked Review unit. A Move starts at its next
-	// poll, one second later.
-	if (ticket.created && order < Date.now()) {
-		await ctx.scheduler.runAfter(0, internal.files_index.wake, {
-			organizationId: args.organizationId,
-			workspaceId: args.workspaceId,
-		});
 		return Result({ _nay: { name: "move_busy", message: "Another file update is finishing. This Move will wait." } });
 	}
 	const pins = await files_media_validation_db_capture_versions(ctx, { userId: args.userId, scopes: [args] });
