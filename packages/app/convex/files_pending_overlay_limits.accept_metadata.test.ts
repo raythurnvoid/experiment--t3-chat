@@ -183,6 +183,8 @@ describe("cohort Accept transaction budgets", () => {
 				if (pass === 999) throw new Error("Metadata Review planning did not finish");
 			}
 			await t.mutation(internal.files_pending_update_runs.advance, { runId });
+			// The first step only takes the Review's ticket. The next step starts its group.
+			await t.mutation(internal.files_pending_update_runs.advance, { runId });
 			const unit = await t.run((ctx) =>
 				ctx.db
 					.query("files_pending_update_run_units")

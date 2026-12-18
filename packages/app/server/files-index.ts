@@ -221,23 +221,16 @@ async function ticket_before(ctx: MutationCtx, ticket: Doc<"files_index_tickets"
 }
 
 /**
- * Take a ticket at place `order`, or keep the ticket this owner already has. The queue runs by
- * `order`, then by creation time. Most callers pass `Date.now()`, which is close to the start of the
- * transaction, like `_creationTime`. So the queue keeps the ready order. A later root of a Move, or a
- * later unit of a Review, passes the place of the first one. Retries keep the same ticket and place.
+ * Read the ticket of a Move or Review that already joined the queue (`files_index_db_join_queue` in an
+ * earlier transaction), and tell whether it is first.
  *
  * `before` is the ticket just before this one (see `ticket_before`). The ticket is first when it is null.
  */
 export async function files_index_db_ticket(
 	ctx: MutationCtx,
-	args: Scope & { owner: Doc<"files_index_tickets">["owner"]; order: number },
+	args: Scope & { owner: Doc<"files_index_tickets">["owner"] },
 ) {
-	const ticket =
-		(await get_ticket(ctx, args)) ??
-		(await ctx.db.get(
-			"files_index_tickets",
-			await ctx.db.insert("files_index_tickets", { ...args, key: ticket_key(args.owner) }),
-		))!;
+	const ticket = (await get_ticket(ctx, args))!;
 	const before = await ticket_before(ctx, ticket);
 	return { ticketId: ticket._id, first: before === null, before };
 }
@@ -245,6 +238,10 @@ export async function files_index_db_ticket(
 /**
  * Take a ticket for a Move or Review at place `order`, and read nothing else of the queue. Returns the
  * new ticket, or null when this owner already has one.
+ *
+ * The queue runs by `order`, then by creation time. A first root or unit passes `Date.now()`, which is
+ * close to the start of the transaction, like `_creationTime`. A later root of a Move, or a later unit
+ * of a Review, passes the place of the first one. Retries keep the same ticket and place.
  *
  * During an import, every written file takes an index ticket at the end of the queue. A new Move ticket
  * also goes to the end. If the Move start then read the ticket just before its own, every index ticket
@@ -270,10 +267,7 @@ export async function files_index_db_join_queue(
  * retried again and again, and their jobs piled up in the scheduler. The first ticket changes only when
  * the job at the front ends. An index step is short, so that read seldom breaks.
  */
-export async function files_index_db_index_ticket(
-	ctx: MutationCtx,
-	args: Scope & { runId: Id<"files_index_runs"> },
-) {
+export async function files_index_db_index_ticket(ctx: MutationCtx, args: Scope & { runId: Id<"files_index_runs"> }) {
 	const owner = { kind: "index" as const, runId: args.runId };
 	const scope = { organizationId: args.organizationId, workspaceId: args.workspaceId };
 	const ticketId =

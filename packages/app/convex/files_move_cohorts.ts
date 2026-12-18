@@ -247,7 +247,7 @@ async function db_begin(
 		| "itemCount"
 	>,
 	/**
-	 * The place of a new ticket in the workspace queue. See `files_index_db_ticket`.
+	 * The place of a new ticket in the workspace queue. See `files_index_db_join_queue`.
 	 */
 	order: number,
 ) {

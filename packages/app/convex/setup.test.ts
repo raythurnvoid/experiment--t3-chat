@@ -508,6 +508,9 @@ export async function test_finish_transfer_run(
 		let cohort = activity.status === "running" && ownedCohort?.phase !== "complete" ? ownedCohort : null;
 		if (!cohort) {
 			await asUser.mutation(internal.files_transfer.advance, { runId });
+			// A new Move group starts in this step, not in acceptance. Let `onStep` look at the Move before
+			// the group's first job.
+			if (onStep && !ownedCohort) continue;
 			cohort = await asUser.run(async (ctx) => {
 				const slot = await ctx.db
 					.query("files_move_workspace_slots")

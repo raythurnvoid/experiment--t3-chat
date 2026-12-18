@@ -165,6 +165,8 @@ async function ready_content_review(indexBeforeReview = false, smallBuildAfterTi
 		if (pass === 99) throw new Error("Review planning did not finish");
 	}
 	await t.mutation(internal.files_pending_update_runs.advance, { runId });
+	// The first step only takes the Review's ticket. The next step starts its group.
+	await t.mutation(internal.files_pending_update_runs.advance, { runId });
 	if (smallBuildAfterTicket) await t.mutation(internal.files_index.start, { nodeId });
 	for (let pass = 0; pass < 100; pass++) {
 		const cohort = (await t.run((ctx) =>

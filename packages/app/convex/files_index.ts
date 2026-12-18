@@ -479,8 +479,8 @@ async function build_candidates(run: Run, entries: Doc<"files_index_inputs">["en
  * minutes, and thousands of waiting runs fought over the same first run and workspace slot.
  *
  * The job at the front gives the queue to the next job when it ends, so a parked run wakes the queue
- * only in the rare case that `files_index_db_wake_behind` explains. `before` is the ticket just before
- * this run's own ticket.
+ * only in the rare case that `files_index_db_wake_behind` explains. `head` is the first ticket of the
+ * queue.
  *
  * Clear `scheduledId`. A run parked by `stage_candidates` still points to its running
  * `prepare_candidates` action. A null `scheduledId` tells the release before this run that the run

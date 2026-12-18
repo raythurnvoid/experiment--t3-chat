@@ -66,7 +66,7 @@ test("new Move groups schedule the leaf action", async () => {
 	expect(await f.t.run((ctx) => ctx.db.get("activities", f.activityId))).toMatchObject({ status: "succeeded" });
 });
 
-test("a selected folder reads its child range during acceptance", async () => {
+test("a selected folder reads its child range in the first Move step", async () => {
 	const f = await fixture(2, 33);
 	const ranges = await f.t.run((ctx) =>
 		ctx.db
@@ -74,7 +74,7 @@ test("a selected folder reads its child range during acceptance", async () => {
 			.withIndex("by_cohort_key", (q) => q.eq("cohortId", f.cohort._id).eq("key", `saved-children:${f.sourceId}`))
 			.unique(),
 	);
-	expect(ranges, "acceptance reads both pages of the selected saved subtree").toMatchObject({
+	expect(ranges, "the first step reads both pages of the selected saved subtree").toMatchObject({
 		key: `saved-children:${f.sourceId}`,
 		range: { kind: "node", nodeId: f.sourceId },
 		status: "complete",
@@ -85,7 +85,7 @@ test("a selected folder reads its child range during acceptance", async () => {
 			.withIndex("by_cohort_order", (q) => q.eq("cohortId", f.cohort._id))
 			.collect(),
 	);
-	expect(nodes.map((node) => node.nodeId).sort(), "acceptance reserves every exact child once").toEqual(
+	expect(nodes.map((node) => node.nodeId).sort(), "the first step reserves every exact child once").toEqual(
 		[f.sourceId, ...f.childIds].sort(),
 	);
 	await test_finish_transfer_run(f.asUser, f.runId);
@@ -158,7 +158,7 @@ test.each([2, 3])("an empty folder at depth %i publishes before its repair actio
 	expect(await f.t.run((ctx) => ctx.db.get("activities", f.activityId))).toMatchObject({
 		status: "succeeded",
 	});
-	expect(throughPublication, "small Move publishes in the acceptance transaction").toBe(0);
+	expect(throughPublication, "small Move publishes in the first Transfer step").toBe(0);
 	expect(transactions, "small Move joins exact cleanup work too").toBeLessThanOrEqual(5);
 	expect(actions, "one action carries the committed Move steps").toBe(1);
 	expect(stageCalls, "ordinary saved Move adds no content-stage RPC").toBe(0);
