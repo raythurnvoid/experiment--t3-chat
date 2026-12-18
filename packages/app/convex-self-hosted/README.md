@@ -400,6 +400,13 @@ heaps stayed near 0 during the burst and during 15 minutes idle, against about 1
 Writes took 241 s, against 289 s with glibc. Writes then hit the API limit of 600 files per minute,
 so the backend was not the slow part.
 
+After a burst, the total memory (RSS) comes back down when the function workers recycle their JS isolates,
+after about 60 minutes idle. It stops at about 1.6 GB, not at the level of a fresh start. The cause is the
+64 workers (`MAX_ISOLATE_WORKERS=64`): a recycle gives each worker a fresh isolate of about 20 MB but keeps the
+worker. So the floor has a cap and does not grow. On 2026-12-18 a 2,000-file burst took the backend to 2.97 GB.
+After 55 minutes idle it was at 2.43 GB. At the recycle it dropped to 1.47 GB in one minute, and after 85 minutes
+idle it was at 1.66 GB: 1.26 GB of JS isolates and about 0.13 GB outside them.
+
 To check it on the running backend, both commands must print a number above 0:
 `docker exec bonobo-senate-convex-backend-1 sh -c 'grep -c jemalloc /proc/1/maps'` and
 `docker exec bonobo-senate-convex-backend-1 sh -c 'tr "\0" "\n" < /proc/1/environ | grep -c ^MALLOC_CONF=background_thread'`.
