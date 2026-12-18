@@ -8,8 +8,8 @@ import { internalAction, internalQuery, type MutationCtx, type QueryCtx } from "
 import { internalMutation } from "./functions.ts";
 import app_convex_schema, { files_metadata_entries_validator } from "./schema.ts";
 import {
+	files_index_db_index_ticket,
 	files_index_db_release_ticket,
-	files_index_db_ticket,
 	files_index_db_wake_behind,
 	files_index_RECOVER_MS as RECOVER_MS,
 } from "../server/files-index.ts";
@@ -301,13 +301,12 @@ export const stage_candidates = internalMutation({
  * That doubled the scheduler backlog of a write burst.
  */
 async function queue_ready(ctx: MutationCtx, run: Run) {
-	const ticket = await files_index_db_ticket(ctx, {
+	const ticket = await files_index_db_index_ticket(ctx, {
 		organizationId: run.organizationId,
 		workspaceId: run.workspaceId,
-		owner: { kind: "index", runId: run._id },
-		order: Date.now(),
+		runId: run._id,
 	});
-	if (!ticket.first) return await park(ctx, run, ticket.before, { phase: "ready", nextPosition: 0 });
+	if (!ticket.first) return await park(ctx, run, ticket.head, { phase: "ready", nextPosition: 0 });
 	return await progress(ctx, run, { phase: "ready", nextPosition: 0 });
 }
 
@@ -490,28 +489,27 @@ async function build_candidates(run: Run, entries: Doc<"files_index_inputs">["en
 async function park(
 	ctx: MutationCtx,
 	run: Run,
-	before: Doc<"files_index_tickets"> | null,
+	head: Doc<"files_index_tickets"> | null,
 	patch: Partial<WithoutSystemFields<Run>>,
 ) {
-	await files_index_db_wake_behind(ctx, { ...run, before });
+	await files_index_db_wake_behind(ctx, { ...run, ahead: head });
 	return await progress(ctx, run, { ...patch, nextAttemptAt: PARKED_AT, scheduledId: null }, { schedule: false });
 }
 
 async function admit(ctx: MutationCtx, run: Run) {
 	if (!(await workspace_live(ctx, run)))
 		return await progress(ctx, run, { phase: "cleanup_candidates", aborting: true });
-	const ticket = await files_index_db_ticket(ctx, {
+	const ticket = await files_index_db_index_ticket(ctx, {
 		organizationId: run.organizationId,
 		workspaceId: run.workspaceId,
-		owner: { kind: "index", runId: run._id },
-		order: Date.now(),
+		runId: run._id,
 	});
 	const slot = await ctx.db
 		.query("files_move_workspace_slots")
 		.withIndex("by_workspace", (q) => q.eq("organizationId", run.organizationId).eq("workspaceId", run.workspaceId))
 		.unique();
 	if (!ticket.first || (slot && (slot.cohortId !== null || "indexRunId" in slot)))
-		return await park(ctx, run, ticket.before, {});
+		return await park(ctx, run, ticket.head, {});
 	const node = await files_saved_placement_db_get_node(ctx.db, run.fileNodeId);
 	const state = await ctx.db
 		.query("files_index_states")

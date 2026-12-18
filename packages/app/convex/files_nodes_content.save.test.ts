@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { R2 } from "@convex-dev/r2";
 import { replace_file_content } from "./files_nodes_content.ts";
+import { start as start_index } from "./files_index.ts";
 import { api, internal } from "./_generated/api.js";
 import type { Doc, Id } from "./_generated/dataModel.js";
 import { fixture } from "./files_pending_overlay.setup.test.ts";
@@ -1165,6 +1166,59 @@ test("a burst of small files moves through the queue without preparation actions
 		names.filter((name) => name === "files_index:wake"),
 		"no file schedules a wake: each publish gives the queue to the next file",
 	).toEqual([]);
+});
+
+test("an index start reads no ticket range that another start can write", async () => {
+	// Every file of a write burst starts an index run, and each run takes its ticket at the end of the
+	// queue at the same moment. A start that read the range just before its own ticket broke on each of
+	// those tickets. It retried again and again, and the start jobs piled up in the scheduler.
+	const f = await fixture(true);
+	const boundedReads: string[] = [];
+	let starts = 0;
+	// Run each range callback once more on a recorder that notes every bound below or above a key.
+	const recorder: object = new Proxy(
+		{},
+		{
+			get: (_target, key) => () => {
+				if (["lt", "lte", "gt", "gte"].includes(String(key))) boundedReads.push(String(key));
+				return recorder;
+			},
+		},
+	);
+	test_spy_handler(start_index, async (handler, ctx, args) => {
+		starts += 1;
+		const trackedDb = new Proxy(ctx.db, {
+			get(target, key) {
+				const member: unknown = Reflect.get(target, key);
+				if (typeof member !== "function") return member;
+				if (key !== "query") return member.bind(target);
+				return (...queryArgs: unknown[]) => {
+					const query = Reflect.apply(member, target, queryArgs) as object;
+					if (queryArgs[0] !== "files_index_tickets") return query;
+					return new Proxy(query, {
+						get(queryTarget, queryKey) {
+							const queryMember: unknown = Reflect.get(queryTarget, queryKey);
+							if (typeof queryMember !== "function") return queryMember;
+							if (queryKey !== "withIndex") return queryMember.bind(queryTarget);
+							return (indexName: string, range: (q: object) => object) => {
+								if (indexName === "by_organization_workspace_order") range(recorder);
+								return Reflect.apply(queryMember, queryTarget, [indexName, range]);
+							};
+						},
+					});
+				};
+			},
+		});
+		return await handler({ ...ctx, db: trackedDb }, args);
+	});
+
+	for (const name of ["a.md", "b.md", "c.md"]) {
+		const node = await f.saved(null, name);
+		await f.t.run((ctx) => files_index_db_request(ctx, { nodeId: node._id }));
+		await index_until({ ...f, nodeId: node._id, path: node.path }, "ready");
+	}
+	expect(starts, "each file ran its start").toBe(3);
+	expect(boundedReads, "a start reads only the first ticket of the queue").toEqual([]);
 });
 
 test("index recovery repairs a lost hand-off without retrying parked runs", async () => {

@@ -261,6 +261,34 @@ export async function files_index_db_join_queue(
 }
 
 /**
+ * Take the ticket of an index run, or keep the one it has, and tell whether it is first. `head` is the
+ * first ticket of the queue.
+ *
+ * Read the first ticket, never the ticket just before (`ticket_before`). During an import every written
+ * file starts an index run, and each run takes its ticket at the end of the queue. A read of the range
+ * just before a new ticket broke on every ticket that another start added at that moment. The starts
+ * retried again and again, and their jobs piled up in the scheduler. The first ticket changes only when
+ * the job at the front ends. An index step is short, so that read seldom breaks.
+ */
+export async function files_index_db_index_ticket(
+	ctx: MutationCtx,
+	args: Scope & { runId: Id<"files_index_runs"> },
+) {
+	const owner = { kind: "index" as const, runId: args.runId };
+	const scope = { organizationId: args.organizationId, workspaceId: args.workspaceId };
+	const ticketId =
+		(await get_ticket(ctx, { ...scope, owner }))?._id ??
+		(await ctx.db.insert("files_index_tickets", { ...scope, owner, order: Date.now(), key: ticket_key(owner) }));
+	const head = await ctx.db
+		.query("files_index_tickets")
+		.withIndex("by_organization_workspace_order", (q) =>
+			q.eq("organizationId", scope.organizationId).eq("workspaceId", scope.workspaceId),
+		)
+		.first();
+	return { first: head?._id === ticketId, head };
+}
+
+/**
  * Tell a job that waits in the workspace queue whether the queue moved since it last looked.
  *
  * Each poll looks only at the ticket just before the caller's own ticket (`ticket_before` says why it
@@ -406,25 +434,27 @@ export async function files_index_db_release_ticket(
  *
  * The job that holds the slot wakes the queue when it frees the slot. An index run at the front has a
  * job, or gets one from the release before it (`files_index_db_release_ticket`). Its job gives the
- * queue to the next job when it ends. So wake only when the slot is free and the ticket just before the
- * caller's own ticket (`before`) is a Move or Review: that ticket may be stale. Do not read the first
- * ticket here (`ticket_before` says why). A stale ticket further ahead is woken when a Move right
- * behind it polls. A parked index run or Review looks only once, when it parks. Otherwise, or if a job
- * or a hand-off is lost, the `files_index.recover` cron wakes every workspace that has a ticket.
+ * queue to the next job when it ends. So wake only when the slot is free and the ticket `ahead` of the
+ * caller is a Move or Review: that ticket may be stale. For a Move or Review, `ahead` is the ticket just
+ * before its own (`ticket_before` says why it never reads the first ticket). For an index run, it is
+ * the first ticket, which the run read anyway (`files_index_db_index_ticket`). A stale ticket further
+ * ahead of a Move is woken when a Move right behind it polls. A parked Review looks only once, when it
+ * parks. Otherwise, or if a job or a hand-off is lost, the `files_index.recover` cron wakes every
+ * workspace that has a ticket.
  *
  * Do not wake on every park while the slot is free. During an import of small files the slot is almost
  * always free, so each file would schedule one more `wake` that does nothing.
  */
 export async function files_index_db_wake_behind(
 	ctx: MutationCtx,
-	args: Scope & { before: Doc<"files_index_tickets"> | null },
+	args: Scope & { ahead: Doc<"files_index_tickets"> | null },
 ) {
 	const slot = await ctx.db
 		.query("files_move_workspace_slots")
 		.withIndex("by_workspace", (q) => q.eq("organizationId", args.organizationId).eq("workspaceId", args.workspaceId))
 		.unique();
 	if (slot?.cohortId || (slot && "indexRunId" in slot)) return;
-	if (!args.before || args.before.owner.kind === "index") return;
+	if (!args.ahead || args.ahead.owner.kind === "index") return;
 	await ctx.scheduler.runAfter(0, internal.files_index.wake, {
 		organizationId: args.organizationId,
 		workspaceId: args.workspaceId,

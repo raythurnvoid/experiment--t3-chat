@@ -298,7 +298,7 @@ async function db_begin(
 	if (!ticket.first || slot?.cohortId || (slot && "indexRunId" in slot)) {
 		// The job at the front gives the queue to the next job when it ends. Wake only in the rare case
 		// that `files_index_db_wake_behind` explains.
-		await files_index_db_wake_behind(ctx, { ...args, before: ticket.before });
+		await files_index_db_wake_behind(ctx, { ...args, ahead: ticket.before });
 		return Result({ _nay: { name: "move_busy", message: "Another file update is finishing. This Move will wait." } });
 	}
 	const pins = await files_media_validation_db_capture_versions(ctx, { userId: args.userId, scopes: [args] });
