@@ -2,7 +2,11 @@ import { Workpool } from "@convex-dev/workpool";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api.js";
 import type { Doc, Id } from "./_generated/dataModel.js";
-import { advance as advance_transfer, files_transfer_db_delete_run_batch } from "./files_transfer.ts";
+import {
+	accept_input as accept_transfer,
+	advance as advance_transfer,
+	files_transfer_db_delete_run_batch,
+} from "./files_transfer.ts";
 import { files_subtree_ops_db_delete, files_subtree_ops_db_insert } from "./files_subtree_ops_db.ts";
 import {
 	test_save_file_pending_update,
@@ -2953,7 +2957,8 @@ describe("move", () => {
 		// took its ticket there and read the range just below it lost its write conflict to each new
 		// ticket, so the first click on Move failed.
 		const steps: Array<{ tookTicket: boolean; readRange: boolean }> = [];
-		test_spy_handler(advance_transfer, async (handler, ctx, args) => {
+		// Watch the click (`accept_input`) and the later steps: a small Move takes its ticket in the click.
+		const track: Parameters<typeof test_spy_handler>[1] = async (handler, ctx, args) => {
 			const step = { tookTicket: false, readRange: false };
 			steps.push(step);
 			const trackedDb = new Proxy(ctx.db, {
@@ -2985,10 +2990,15 @@ describe("move", () => {
 				},
 			});
 			return await handler({ ...ctx, db: trackedDb }, args);
-		});
+		};
+		test_spy_handler(accept_transfer, track);
+		test_spy_handler(advance_transfer, track);
 
 		const { status } = await start_move_behind_index();
-		expect(steps.some((step) => step.tookTicket), "a Move step took the ticket").toBe(true);
+		expect(
+			steps.some((step) => step.tookTicket),
+			"a Move step took the ticket",
+		).toBe(true);
 		expect(
 			steps.filter((step) => step.tookTicket && step.readRange),
 			"the step that takes the ticket reads no range of the queue",

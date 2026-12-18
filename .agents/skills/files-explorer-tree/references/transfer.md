@@ -83,8 +83,11 @@ with private proposals. `files_pending_updates.ts` and
   parents use binary path probes during Move. Outside Move, Move to Trash repair keeps the backwards
   lookup because an active child can still have a trashed parent.
   Complete human Move input can join the real parent body after derived writes flush and the budget
-  passes. A new cohort starts its ready exact work in that same transaction. Empty folders can
-  publish before acceptance returns. Only initial cohort work uses the one-quarter budget and
+  passes. The body ends at the Move root's new queue ticket: that ticket commits alone, because
+  every written file adds an index ticket at the end of the queue, and a long click that read the
+  queue there lost write conflicts during an import. The first Transfer step after acceptance
+  (scheduled at 0 ms) starts the cohort and its ready exact work in the same transaction. Empty
+  folders can publish in that step. Only initial cohort work uses the one-quarter budget and
   stops at its first native page. Background calls and nested helpers keep one sixteenth.
   Both check all seven metrics after the overlay flush. Tests keep 25% free after the final flush.
   Owner work probes exact empty ranges before paging. Only private-child, list-row and list-key

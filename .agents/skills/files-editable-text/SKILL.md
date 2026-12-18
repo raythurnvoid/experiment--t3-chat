@@ -498,11 +498,15 @@ Measured on the local backend with 2,000 small files written by 6 writers in abo
   its turn in the queue (first in, first out).
 
 Accepted costs of this design:
-- `start` reads the ticket just before its own, not the first ticket. Before,
-  when an `advance` removed the first ticket, each `start` running at that moment retried (about
-  0.4-0.5 retries per `start` during a burst, none after it). Now a `start` conflicts only when the
-  ticket just before it is deleted at that moment. These are retries, not failures. Not measured
-  again yet.
+- An index `start` (and `admit`) reads only the first ticket of the queue, never the ticket just
+  before its own. When an `advance` removes the first ticket, each `start` running at that moment
+  retries (about 0.4-0.5 retries per `start` during a burst, none after it). These are retries,
+  not failures. Do not switch `start` to the ticket just before its own: each `start` adds its
+  ticket at the end of the queue, so that read range is exactly where the other `start` jobs of a
+  burst add theirs, and every `start` conflicts with every other one. Tried on 2026-12-17 (O9):
+  with the same 2,000-file burst, up to 1,262 jobs waited instead of 42, the scheduler fell 246
+  seconds behind instead of 3.3, and a `start` waited 262 seconds (95%) instead of 5.9.
+  Moves and Reviews do read the ticket just before their own, because their polls are few.
 - For the first 800-1,000 files of a burst each queue step took about 0.5 seconds, then about 0.1
   seconds. The tiny `retire` jobs waited the same 0.5 seconds while the scheduler was mostly idle,
   so the delay is likely the local backend's scheduler starting "run now" jobs, not our code. Only

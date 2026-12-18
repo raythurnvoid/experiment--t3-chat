@@ -283,6 +283,8 @@ describe("Review in the index queue", () => {
 					.collect(),
 			);
 		await t.mutation(internal.files_pending_update_runs.advance, { runId });
+		// The first step only takes the Review's ticket. The next step starts its group.
+		await t.mutation(internal.files_pending_update_runs.advance, { runId });
 		const cohortId = (await units()).find((unit) => unit.cohortId)?.cohortId;
 		if (!cohortId) throw new Error("Expected the first unit to hold the slot");
 
@@ -345,6 +347,8 @@ describe("Review in the index queue", () => {
 		expect(await ticket()).toBeUndefined();
 		expect((await activity()).errorCode).toBeUndefined();
 		await t.run((ctx) => files_subtree_ops_db_delete(ctx, { opId, now: Date.now() }));
+		// The first step after the repair takes a new ticket alone. The next step shows the wait.
+		await advance();
 		await advance();
 		expect((await ticket())!._id).not.toBe(first!._id);
 		expect((await activity()).errorCode).toBe("waiting_for_index");
@@ -497,6 +501,8 @@ describe("review jobs", () => {
 		expect(retry?.args[0]).toMatchObject({ runId: review.runId });
 		await finish_archive(archiveFixture, archived._yay);
 		await f.t.mutation(internal.files_pending_update_runs.advance, { runId: review.runId });
+		// The first step only takes the Review's ticket. The next step starts its group.
+		await f.t.mutation(internal.files_pending_update_runs.advance, { runId: review.runId });
 		expect((await f.t.run((ctx) => ctx.db.get("files_pending_update_run_units", unit!._id)))?.cohortId).not.toBeNull();
 		const finished = await finish_review(f, review.runId);
 		expect(finished?.activity.status).toBe("succeeded");
@@ -547,6 +553,8 @@ describe("review jobs", () => {
 		const enqueue = vi.spyOn(Workpool.prototype, "enqueueAction");
 		const review = await start_review({ f, kind: "accept", proposals: [proposal] });
 		await f.t.mutation(internal.files_pending_update_runs.advance, { runId: review.runId });
+		// The first step only takes the Review's ticket. The next step starts its group.
+		await f.t.mutation(internal.files_pending_update_runs.advance, { runId: review.runId });
 		const unit = await f.t.run((ctx) =>
 			ctx.db
 				.query("files_pending_update_run_units")
@@ -579,6 +587,8 @@ describe("review jobs", () => {
 		const f = await fixture();
 		const proposal = await private_folder(f, "/published-cohort");
 		const review = await start_review({ f, kind: "accept", proposals: [proposal] });
+		await f.t.mutation(internal.files_pending_update_runs.advance, { runId: review.runId });
+		// The first step only takes the Review's ticket. The next step starts its group.
 		await f.t.mutation(internal.files_pending_update_runs.advance, { runId: review.runId });
 		const unit = await f.t.run((ctx) =>
 			ctx.db
@@ -621,6 +631,8 @@ describe("review jobs", () => {
 		const f = await fixture();
 		const proposal = await private_folder(f, "/cleanup-cohort");
 		const review = await start_review({ f, kind: "accept", proposals: [proposal] });
+		await f.t.mutation(internal.files_pending_update_runs.advance, { runId: review.runId });
+		// The first step only takes the Review's ticket. The next step starts its group.
 		await f.t.mutation(internal.files_pending_update_runs.advance, { runId: review.runId });
 		const unit = await f.t.run((ctx) =>
 			ctx.db
@@ -1471,6 +1483,8 @@ describe("review jobs", () => {
 			}
 		});
 		await f.t.mutation(internal.files_pending_update_runs.advance, { runId });
+		// The first step only takes the Review's ticket. The next step starts its group.
+		await f.t.mutation(internal.files_pending_update_runs.advance, { runId });
 		const firstUnit = await f.t.run((ctx) =>
 			ctx.db
 				.query("files_pending_update_run_units")
@@ -1837,6 +1851,8 @@ describe("review jobs", () => {
 		const child = await private_folder(f, "/parent/child");
 		const { runId } = await start_review({ f, kind: "accept", proposals: [parent, child] });
 		await f.t.mutation(internal.files_pending_update_runs.advance, { runId });
+		// The first step only takes the Review's ticket. The next step starts its group.
+		await f.t.mutation(internal.files_pending_update_runs.advance, { runId });
 		const unit = await f.t.run((ctx) => ctx.db.query("files_pending_update_run_units").first());
 		if (!unit?.cohortId) throw new Error("Expected the active Save cohort");
 		const before = await f.t.run(async (ctx) => ({
@@ -1877,6 +1893,8 @@ describe("review jobs", () => {
 			const parent = await private_folder(f, "/parent");
 			const child = await private_folder(f, "/parent/child");
 			const { runId, activityId } = await start_review({ f, kind: "accept", proposals: [parent, child] });
+			await f.t.mutation(internal.files_pending_update_runs.advance, { runId });
+			// The first step only takes the Review's ticket. The next step starts its group.
 			await f.t.mutation(internal.files_pending_update_runs.advance, { runId });
 			const unit = await f.t.run((ctx) => ctx.db.query("files_pending_update_run_units").first());
 			if (!unit) throw new Error("Expected an active unit");

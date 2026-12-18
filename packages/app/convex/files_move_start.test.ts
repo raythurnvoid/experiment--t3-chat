@@ -75,11 +75,20 @@ function expect_move_phases(phases: ReturnType<typeof observe_move_phases>, runI
 	).toEqual([]);
 }
 
+/**
+ * Run the first step after acceptance, and not the steps it schedules. Acceptance only takes the Move's
+ * ticket in the queue and schedules this step, which starts the Move's group.
+ */
+async function run_first_step(t: Pick<ReturnType<typeof test_convex>, "finishInProgressScheduledFunctions">) {
+	vi.advanceTimersByTime(0);
+	await t.finishInProgressScheduledFunctions();
+}
+
 describe("initial Move publication", () => {
 	test.each([
 		{ sourcePath: "/one/source", targetPath: "/target" },
 		{ sourcePath: "/one/two/source", targetPath: "/target/deep" },
-	])("publishes an empty folder at $sourcePath before acceptance returns", async ({ sourcePath, targetPath }) => {
+	])("publishes an empty folder at $sourcePath right after acceptance", async ({ sourcePath, targetPath }) => {
 		const { t, db, asUser, folders } = await create_folder_fixture([sourcePath, targetPath]);
 		const sourceId = folders.get(sourcePath)!;
 		const targetId = folders.get(targetPath)!;
@@ -107,7 +116,7 @@ describe("initial Move publication", () => {
 			parentCalls++;
 			return await handler(ctx, args);
 		});
-		test_spy_handler(accept_input, async (handler, ctx, args) => {
+		test_spy_handler(advance_transfer, async (handler, ctx, args) => {
 			const trackedDb = new Proxy(ctx.db, {
 				get(target, key) {
 					const member: unknown = Reflect.get(target, key);
@@ -141,6 +150,11 @@ describe("initial Move publication", () => {
 		const accepted = await asUser.mutation(api.files_transfer.accept_input, args);
 		if (accepted._nay) throw new Error(accepted._nay.message);
 		const { runId, activityId } = accepted._yay;
+		expect(
+			await t.run((ctx) => ctx.db.query("files_move_cohorts").collect()),
+			"acceptance only takes the Move's ticket",
+		).toEqual([]);
+		await run_first_step(t);
 		const cohort = await t.run((ctx) =>
 			ctx.db
 				.query("files_move_cohorts")
@@ -148,7 +162,7 @@ describe("initial Move publication", () => {
 				.unique(),
 		);
 		console.info(
-			"inline empty Move acceptance",
+			"inline empty Move first step",
 			JSON.stringify({
 				sourcePath,
 				step: cohort?.step,
@@ -158,7 +172,7 @@ describe("initial Move publication", () => {
 				costs,
 			}),
 		);
-		expect(cohort, "an empty folder is published before acceptance returns").toMatchObject({
+		expect(cohort, "an empty folder is published in the first step after acceptance").toMatchObject({
 			phase: "published",
 			visibleView: "after",
 			workPhase: "finish_content",
@@ -174,9 +188,9 @@ describe("initial Move publication", () => {
 		});
 		expect(
 			{ parentCalls, cohortCalls, nativePages: pages.count },
-			"publication uses only the acceptance transaction",
+			"publication uses only the first step after acceptance",
 		).toEqual({
-			parentCalls: 0,
+			parentCalls: 1,
 			cohortCalls: 0,
 			nativePages: 0,
 		});
@@ -207,7 +221,7 @@ describe("initial Move publication", () => {
 			moveCohortId: cohort._id,
 		});
 		expect(costs).toHaveLength(1);
-		expect(readerMembershipReads, "saved Move name checks reuse transaction membership reads").toBe(6);
+		expect(readerMembershipReads, "saved Move name checks reuse transaction membership reads").toBe(2);
 		expect(actorReads, "joined Move removes repeated actor fact reads").toBeLessThan(40);
 		expect(Object.keys(costs[0]!)).toHaveLength(7);
 		for (const [key, metric] of Object.entries(costs[0]!))
@@ -216,7 +230,7 @@ describe("initial Move publication", () => {
 			);
 		const scheduled = await t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect());
 		expect(scheduled.filter((job) => job.name === "files_move_run:run")).toHaveLength(1);
-		expect(scheduled.some((job) => job.name === "files_transfer:advance")).toBe(false);
+		expect(scheduled.some((job) => job.name === "files_transfer:advance" && job.state.kind === "pending")).toBe(false);
 		expect(await asUser.mutation(api.files_transfer.accept_input, args)).toEqual(accepted);
 		expect(
 			await t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect()),
@@ -243,10 +257,15 @@ describe("initial Move publication", () => {
 		const aId = folders.get("/target")!;
 		const phases = observe_move_phases();
 		const costs: Awaited<ReturnType<MutationCtx["meta"]["getTransactionMetrics"]>>[] = [];
-		test_spy_handler(accept_input, async (handler, ctx, args) => {
+		// Record the first step of the current Move only. Other steps can be due at the same time.
+		let firstStepRunId: Id<"files_transfer_runs"> | null = null;
+		test_spy_handler(advance_transfer, async (handler, ctx, args) => {
 			const result = await handler(ctx, args);
 			// The real wrapper has finished its final flush.
-			costs.push(await ctx.meta.getTransactionMetrics());
+			if ((args as { runId: Id<"files_transfer_runs"> }).runId === firstStepRunId) {
+				costs.push(await ctx.meta.getTransactionMetrics());
+				firstStepRunId = null;
+			}
 			return result;
 		});
 		// Old final-flush counts use this same fixture and both directions.
@@ -271,15 +290,17 @@ describe("initial Move publication", () => {
 			if (accepted._nay) throw new Error(accepted._nay.message);
 			const { runId, activityId } = accepted._yay;
 			runs.push(runId);
+			firstStepRunId = runId;
+			await run_first_step(t);
 			const cost = costs.at(-1)!;
-			console.info("unchanged-content Empty Move acceptance", JSON.stringify({ direction: target.direction, cost }));
+			console.info("unchanged-content Empty Move first step", JSON.stringify({ direction: target.direction, cost }));
 			const cohort = await t.run((ctx) =>
 				ctx.db
 					.query("files_move_cohorts")
 					.withIndex("by_origin_run", (q) => q.eq("origin.kind", "transfer").eq("origin.runId", runId))
 					.unique(),
 			);
-			expect(cohort, "the public acceptance publishes before repair").toMatchObject({
+			expect(cohort, "the first step after acceptance publishes before repair").toMatchObject({
 				phase: "published",
 				visibleView: "after",
 				workPhase: "finish_content",
@@ -325,12 +346,12 @@ describe("initial Move publication", () => {
 		// Keep both direction metrics before the named workload assertion.
 		for (const runId of runs) expect_move_phases(phases, runId);
 		for (const [index, target] of targets.entries()) {
-			expect(costs[index]!.databaseQueries.used, `${target.direction}: fewer acceptance queries`).toBeLessThan(
+			expect(costs[index]!.databaseQueries.used, `${target.direction}: fewer first-step queries`).toBeLessThan(
 				target.queries,
 			);
 			expect(
 				costs[index]!.documentsWritten.used,
-				`${target.direction}: no extra acceptance writes`,
+				`${target.direction}: no extra first-step writes`,
 			).toBeLessThanOrEqual(target.writes);
 		}
 	});
@@ -345,8 +366,9 @@ describe("initial Move publication", () => {
 			if (accepting) pages++;
 			return result;
 		});
-		test_spy_handler(accept_input, async (handler, ctx, args) => {
-			accepting = true;
+		test_spy_handler(advance_transfer, async (handler, ctx, args) => {
+			// Count the pages of the first step only.
+			accepting = pages === 0;
 			try {
 				return await handler(ctx, args);
 			} finally {
@@ -362,6 +384,7 @@ describe("initial Move publication", () => {
 			targetParentId: folders.get("/target")!,
 		});
 		if (accepted._nay) throw new Error(accepted._nay.message);
+		await run_first_step(t);
 		expect(pages, "Two native page units share one Move transaction").toBeGreaterThanOrEqual(2);
 		await test_finish_transfer_run(asUser, accepted._yay.runId);
 		for (const path of paths) {
@@ -403,11 +426,12 @@ describe("initial Move publication", () => {
 			children.push({ id: child._yay.nodeId, name });
 		}
 		const costs: ReturnType<typeof transaction_cost>[] = [];
-		test_spy_handler(accept_input, async (handler, ctx, args) => {
+		let firstStep = false;
+		test_spy_handler(advance_transfer, async (handler, ctx, args) => {
 			const before = await ctx.meta.getTransactionMetrics();
 			const result = await handler(ctx, args);
 			// The registered handler has finished its final overlay flush.
-			costs.push(transaction_cost(before, await ctx.meta.getTransactionMetrics()));
+			if (firstStep) costs.push(transaction_cost(before, await ctx.meta.getTransactionMetrics()));
 			return result;
 		});
 		const accepted = await asUser.mutation(api.files_transfer.accept_input, {
@@ -419,6 +443,9 @@ describe("initial Move publication", () => {
 			targetParentId: targetId,
 		});
 		if (accepted._nay) throw new Error(accepted._nay.message);
+		firstStep = true;
+		await run_first_step(t);
+		firstStep = false;
 		expect(costs).toHaveLength(1);
 		console.info("public folder Move reserve", JSON.stringify({ childCount, cost: costs[0] }));
 		// The reserve-off proof must fail "public folder Move reserve: databaseQueries".
@@ -460,7 +487,7 @@ describe("initial Move publication", () => {
 			cohortCalls++;
 			return await handler(ctx, args);
 		});
-		test_spy_handler(accept_input, async (handler, ctx, args) => {
+		test_spy_handler(advance_transfer, async (handler, ctx, args) => {
 			const trackedDb = new Proxy(ctx.db, {
 				get(target, key) {
 					const member: unknown = Reflect.get(target, key);
@@ -482,6 +509,7 @@ describe("initial Move publication", () => {
 		});
 		if (accepted._nay) throw new Error(accepted._nay.message);
 		const { runId, activityId } = accepted._yay;
+		await run_first_step(t);
 		const cohort = await t.run((ctx) =>
 			ctx.db
 				.query("files_move_cohorts")
@@ -566,6 +594,7 @@ describe("initial Move publication", () => {
 		});
 		if (accepted._nay) throw new Error(accepted._nay.message);
 		const { runId, activityId } = accepted._yay;
+		await run_first_step(t);
 		const cohort = await t.run((ctx) =>
 			ctx.db
 				.query("files_move_cohorts")
@@ -630,6 +659,7 @@ describe("initial Move publication", () => {
 			throw new Error("reply lost after commit");
 		};
 		await expect(loseReply()).rejects.toThrow("reply lost after commit");
+		await run_first_step(t);
 		const found = await asUser.query(api.files_transfer_status.get_move_acceptance, {
 			membershipId: db.membershipId,
 			requestId: args.requestId,
@@ -641,7 +671,7 @@ describe("initial Move publication", () => {
 				.withIndex("by_origin_run", (q) => q.eq("origin.kind", "transfer").eq("origin.runId", found.runId))
 				.unique(),
 		);
-		expect(cohort, "the lost receipt belongs to an already published Move").toMatchObject({
+		expect(cohort, "the lost receipt belongs to a Move that its first step published").toMatchObject({
 			phase: "published",
 			publishedAt: expect.any(Number),
 		});
@@ -691,13 +721,14 @@ describe("initial Move publication", () => {
 		const accepted = await asUser.mutation(api.files_transfer.accept_input, args);
 		if (accepted._nay) throw new Error(accepted._nay.message);
 		const { runId, activityId } = accepted._yay;
+		await run_first_step(t);
 		const cohort = await t.run((ctx) =>
 			ctx.db
 				.query("files_move_cohorts")
 				.withIndex("by_origin_run", (q) => q.eq("origin.kind", "transfer").eq("origin.runId", runId))
 				.unique(),
 		);
-		expect(cohort, "Stop starts after the acceptance transaction published").toMatchObject({
+		expect(cohort, "Stop starts after the first step published").toMatchObject({
 			phase: "published",
 			visibleView: "after",
 			workPhase: "finish_content",

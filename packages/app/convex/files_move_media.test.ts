@@ -185,6 +185,8 @@ async function stage_review(
 	).toEqual([selected.length]);
 	const unit = units[0]!;
 	await f.t.mutation(internal.files_pending_update_runs.advance, { runId: started._yay.runId });
+	// The first step only takes the Review's ticket. The next step starts its group.
+	await f.t.mutation(internal.files_pending_update_runs.advance, { runId: started._yay.runId });
 	const begun = await f.t.run((ctx) => ctx.db.get("files_pending_update_run_units", unit!._id));
 	if (!begun?.cohortId) throw new Error("Expected the review cohort");
 	let cohort: Doc<"files_move_cohorts"> | null = null;

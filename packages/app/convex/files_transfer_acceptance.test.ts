@@ -45,20 +45,24 @@ describe("saved Move input acceptance", () => {
 		});
 		const accepted = await asUser.mutation(api.files_transfer.accept_input, args);
 		if (accepted._nay) throw new Error(accepted._nay.message);
-		// Select, Normalize, Plan and Commit join this one transaction. Seal and these units share one
-		// access check and one repair wait. The repair wait is one `files_subtree_ops_db_find_repair` call
-		// with one query per op kind, so it counts 3. Start and the cohort read the other lifetimes.
-		expect(guardReads, "Move acceptance runs each transfer guard once").toEqual({ repair: 3, lifetime: 6 });
+		// Select, Normalize, Plan and Commit join this one transaction. Commit only takes the Move's ticket
+		// in the queue. Seal and these units share one access check and one repair wait. The repair wait is
+		// one `files_subtree_ops_db_find_repair` call with one query per op kind, so it counts 3. Start reads
+		// the other lifetimes.
+		expect(guardReads, "Move acceptance runs each transfer guard once").toEqual({ repair: 3, lifetime: 5 });
 		const { runId, activityId } = accepted._yay;
 		const run = (await t.run((ctx) => ctx.db.get("files_transfer_runs", runId)))!;
 		expect(run.step, "complete saved input activates in its acceptance mutation").not.toBe("uploading");
+		// Run the step that acceptance scheduled. It starts the Move's group.
+		vi.advanceTimersByTime(0);
+		await t.finishInProgressScheduledFunctions();
 		const cohort = await t.run((ctx) =>
 			ctx.db
 				.query("files_move_cohorts")
 				.withIndex("by_origin_run", (q) => q.eq("origin.kind", "transfer").eq("origin.runId", runId))
 				.unique(),
 		);
-		expect(cohort, "acceptance begins the real parent work before its reply").toMatchObject({
+		expect(cohort, "the first step after acceptance begins the real parent work").toMatchObject({
 			phase: "published",
 			workPhase: "finish_content",
 			publishedAt: expect.any(Number),
@@ -71,8 +75,8 @@ describe("saved Move input acceptance", () => {
 		});
 		const scheduled = await t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect());
 		expect(
-			scheduled.some((job) => job.name === "files_transfer:advance"),
-			"inline work adds no initial parent job",
+			scheduled.some((job) => job.name === "files_transfer:advance" && job.state.kind === "pending"),
+			"inline work adds no later parent job",
 		).toBe(false);
 		expect(await asUser.mutation(api.files_transfer.accept_input, args)).toEqual(accepted);
 		expect(await asUser.mutation(api.files_transfer.seal, { membershipId: db.membershipId, runId })).toEqual({
@@ -528,12 +532,16 @@ test.each([8, 100, 200])(
 				.unique(),
 		);
 		if (count === 8) {
-			if (cohort) {
-				expect(run.step).toBe("apply");
-				expect(cohort, "the permitted inline work creates the real saved Move cohort").toMatchObject({
-					phase: "staging",
-					publishedAt: null,
-				});
+			// Acceptance never creates the cohort. It commits the Move's new ticket alone, and the next step
+			// starts the cohort.
+			expect(cohort, "acceptance creates no cohort").toBeNull();
+			if (run.step === "apply") {
+				expect(run.queueWait, "acceptance took the Move's ticket").toBeDefined();
+				expect(await t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect())).toEqual(
+					expect.arrayContaining([
+						expect.objectContaining({ name: "files_transfer:advance", args: [{ runId }], state: { kind: "pending" } }),
+					]),
+				);
 			} else {
 				expect(
 					Object.values(costs.at(-1)!).some((metric) => metric.used * 16 >= metric.used + metric.remaining),

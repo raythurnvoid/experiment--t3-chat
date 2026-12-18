@@ -60,6 +60,8 @@ describe("review job content", () => {
 		});
 		const runId = await start_review({ f, proposals: [partial, other], selected: "staged" });
 		await f.t.mutation(internal.files_pending_update_runs.advance, { runId });
+		// The first step only takes the Review's ticket. The next step starts its group.
+		await f.t.mutation(internal.files_pending_update_runs.advance, { runId });
 		const unit = await f.t.run((ctx) =>
 			ctx.db
 				.query("files_pending_update_run_units")
@@ -134,6 +136,8 @@ describe("review job content", () => {
 			unstagedText: "remainder\n",
 		});
 		const runId = await start_review({ f, proposals: [partial, other], selected: "staged" });
+		await f.t.mutation(internal.files_pending_update_runs.advance, { runId });
+		// The first step only takes the Review's ticket. The next step starts its group.
 		await f.t.mutation(internal.files_pending_update_runs.advance, { runId });
 		const unit = await f.t.run((ctx) =>
 			ctx.db
@@ -264,6 +268,8 @@ describe("review job content", () => {
 		const f = await fixture();
 		const draft = await private_node({ f, path: "/note.txt", text: "hello\n" });
 		const runId = await start_review({ f, proposals: [draft] });
+		await f.t.mutation(internal.files_pending_update_runs.advance, { runId });
+		// The first step only takes the Review's ticket. The next step starts its group.
 		await f.t.mutation(internal.files_pending_update_runs.advance, { runId });
 		const unit = await f.t.run((ctx) =>
 			ctx.db

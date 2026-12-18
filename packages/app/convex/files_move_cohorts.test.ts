@@ -212,6 +212,8 @@ async function native_rotation(count: number) {
 		if (pass === 999) throw new Error("Rotation planning did not finish");
 	}
 	await t.mutation(internal.files_pending_update_runs.advance, { runId });
+	// The first step only takes the Review's ticket. The next step starts its group.
+	await t.mutation(internal.files_pending_update_runs.advance, { runId });
 	const unit = await t.run((ctx) =>
 		ctx.db
 			.query("files_pending_update_run_units")
@@ -1935,6 +1937,8 @@ describe("Review waiting for another Move", () => {
 			(await w.t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect())).filter(
 				(job) => job.name.endsWith(resumeName) && job.state.kind === "pending",
 			).length;
+		// The first start step only takes the Review's ticket and schedules the next step.
+		if (step === "starting") await advance();
 		const before = await pendingResumes();
 		if (step === "planning") await plan();
 		else await advance();

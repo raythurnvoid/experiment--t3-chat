@@ -3,7 +3,7 @@ import { api, internal } from "./_generated/api.js";
 import type { Doc, Id } from "./_generated/dataModel.js";
 import { advance } from "./files_move_cohorts.ts";
 import * as move_pages from "./files_move_pages.ts";
-import { accept_input } from "./files_transfer.ts";
+import { accept_input, advance as advance_transfer } from "./files_transfer.ts";
 import { budget_recorder, transaction_cost } from "./files_pending_overlay_limits.setup.test.ts";
 import {
 	test_convex,
@@ -160,8 +160,9 @@ test.each([
 				return result;
 			});
 		}
-		// Admission may read the first child page before it schedules the background worker.
-		for (const registered of [accept_input, advance])
+		// Admission (the first Transfer step after acceptance) may read the first child page before it schedules
+		// the background worker.
+		for (const registered of [accept_input, advance_transfer, advance])
 			test_spy_handler(registered, async (handler, ctx, args) => {
 				const { cohortId } = args as { cohortId?: Id<"files_move_cohorts"> };
 				const cohort = cohortId ? await ctx.db.get("files_move_cohorts", cohortId) : null;

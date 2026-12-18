@@ -278,6 +278,8 @@ async function start_review(
 		if (pass === 99) throw new Error("Review planning did not finish");
 	}
 	await f.t.mutation(internal.files_pending_update_runs.advance, { runId });
+	// The first step only takes the Review's ticket. The next step starts its group.
+	await f.t.mutation(internal.files_pending_update_runs.advance, { runId });
 	const state = async () =>
 		f.t.run(async (ctx) => {
 			const cohort = (await ctx.db

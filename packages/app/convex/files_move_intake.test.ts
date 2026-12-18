@@ -209,6 +209,8 @@ describe("paged Move input scale", () => {
 			await ctx.db.patch("files_transfer_runs", runId, { selection: { ...run.selection!, cursor: count - 2 } });
 		});
 		await t.mutation(internal.files_transfer.advance, { runId });
+		// That step ends at the Move's new ticket. The next step starts the Move's group.
+		await t.mutation(internal.files_transfer.advance, { runId });
 		await t.run(async (ctx) => {
 			expect(await ctx.db.get("files_transfer_runs", runId)).toMatchObject({
 				step: "apply",
@@ -231,7 +233,7 @@ describe("paged Move input scale", () => {
 					outputPath: "/target/source",
 				},
 			]);
-			// The last Normalize call can publish this small root before it returns.
+			// The step after the last Normalize call publishes this small root.
 			const cohort = await ctx.db
 				.query("files_move_cohorts")
 				.withIndex("by_origin_run", (q) => q.eq("origin.kind", "transfer").eq("origin.runId", runId))
@@ -244,7 +246,7 @@ describe("paged Move input scale", () => {
 				errorCode: null,
 			});
 		});
-		expect(phases).toEqual(new Set(["uploading", "select", "normalize"]));
+		expect(phases).toEqual(new Set(["uploading", "select", "normalize", "apply"]));
 		expect(pages.length, "joined calls still read exact selection batches").toBeGreaterThan(1);
 		expect(new Set(pages.map((page) => page.step))).toEqual(new Set(["select", "normalize"]));
 		for (const page of pages) {

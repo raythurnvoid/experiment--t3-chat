@@ -1816,6 +1816,8 @@ test("rename_node Stop removes staged parents and keeps the old name visible", a
 		});
 		if (!accepted._yay) throw new Error("Rename was not accepted", { cause: accepted._nay });
 		await t.mutation(internal.files_transfer.advance, { runId: accepted._yay.runId });
+		// The first step only takes the Move's ticket. The next step starts its group.
+		await t.mutation(internal.files_transfer.advance, { runId: accepted._yay.runId });
 		let staged = false;
 		for (let index = 0; index < 100; index++) {
 			const slot = await t.run((ctx) =>

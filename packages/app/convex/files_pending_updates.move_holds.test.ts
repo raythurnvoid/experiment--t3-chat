@@ -958,6 +958,8 @@ async function start_review_rotation(
 	}
 	await beforeBegin?.(f);
 	await f.t.mutation(internal.files_pending_update_runs.advance, { runId });
+	// The first step only takes the Review's ticket. The next step starts its group.
+	await f.t.mutation(internal.files_pending_update_runs.advance, { runId });
 	const unit = await f.t.run((ctx) =>
 		ctx.db
 			.query("files_pending_update_run_units")

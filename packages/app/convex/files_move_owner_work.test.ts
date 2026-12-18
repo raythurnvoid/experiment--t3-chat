@@ -8,7 +8,7 @@ import { api, internal } from "./_generated/api.js";
 import type { ActionCtx, MutationCtx } from "./_generated/server.js";
 import type { Doc, Id } from "./_generated/dataModel.js";
 import { advance as advance_cohort } from "./files_move_cohorts.ts";
-import { accept_input } from "./files_transfer.ts";
+import { accept_input, advance as advance_transfer } from "./files_transfer.ts";
 import {
 	files_pending_update_index_revision,
 	files_u8_to_array_buffer,
@@ -397,8 +397,8 @@ test("public Move joins empty owner phases in one step", async () => {
 	const seen = new Set<string>();
 	const childRanges = new Set<Id<"files_move_work_ranges">>();
 	const completedChildRanges = new Set<Id<"files_move_work_ranges">>();
-	// Acceptance can join these phases before the first scheduled advance.
-	for (const registered of [accept_input, advance_cohort])
+	// Acceptance, or the first Transfer step after it, can join these phases before the first scheduled advance.
+	for (const registered of [accept_input, advance_transfer, advance_cohort])
 		test_spy_handler(registered, async (handler, ctx, args) => {
 			const countedPhases = new Set<string>();
 			const trackedDb = new Proxy(ctx.db, {

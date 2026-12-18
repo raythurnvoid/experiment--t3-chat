@@ -95,6 +95,8 @@ async function start_group(f: Awaited<ReturnType<typeof fixture>>, childCount = 
 	}
 	const runId = await start_review({ f, proposals: drafts.map((draft) => draft.proposal) });
 	await f.t.mutation(internal.files_pending_update_runs.advance, { runId });
+	// The first step only takes the Review's ticket. The next step starts its group.
+	await f.t.mutation(internal.files_pending_update_runs.advance, { runId });
 	const unit = await f.t.run((ctx) =>
 		ctx.db
 			.query("files_pending_update_run_units")
