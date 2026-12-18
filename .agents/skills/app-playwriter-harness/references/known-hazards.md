@@ -1270,7 +1270,8 @@ rule that made this a user-only blocker no longer applies.
   In the route, fetch with the sandbox's Node `fetch` (drop the `origin`, `referer`, `host` and
   `sec-*` headers) and answer with `route.fulfill(...)`. Do not use `route.fetch()`: it can kill the
   relay. Install the route before you open any plugin page in that tab. Worked for a whole session
-  on 2026-12-16.
+  on 2026-12-16. In a headless scratch Chrome attached with `session new --direct` (no relay),
+  `route.fetch()` worked for an edit, a search and two moves on 2026-12-18.
 - The self-hosted backend can be slow on its first calls after an idle time. On 2026-12-16 the first
   `files_nodes_content.create_text_node` failed with `Function execution timed out (maximum duration:
   2s)` while the folder it created was already saved, and a 120-item `files/write-many` timed out
