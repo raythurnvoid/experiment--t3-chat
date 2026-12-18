@@ -160,6 +160,7 @@ describe("initial Move publication", () => {
 			"acceptance only takes the Move's ticket",
 		).toEqual([]);
 		const scheduledAfterClick = await t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect());
+		const clickMembershipReads = readerMembershipReads;
 		countReads = false;
 		expect(await asUser.mutation(api.files_transfer.accept_input, args), "replay before the first step").toEqual(
 			accepted,
@@ -238,6 +239,7 @@ describe("initial Move publication", () => {
 		expect(costs).toHaveLength(1);
 		// The click reads the membership 6 times, like before the split. The first step is a new transaction,
 		// so it checks the membership again: 2 more reads.
+		expect(clickMembershipReads, "the click reads the membership as often as before the split").toBe(6);
 		expect(readerMembershipReads, "saved Move name checks reuse transaction membership reads").toBe(8);
 		expect(actorReads, "joined Move removes repeated actor fact reads").toBeLessThan(40);
 		expect(Object.keys(costs[0]!)).toHaveLength(7);

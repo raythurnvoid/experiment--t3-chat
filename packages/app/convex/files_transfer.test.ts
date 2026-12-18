@@ -3218,8 +3218,8 @@ describe("move", () => {
 		});
 	});
 
-	test.each(["Stop", "name clash", "folder repair", "Rename"] as const)(
-		"a %s that ends a first waiting Move's turn gives the next file its job in the same step",
+	test.each(["Stop", "fixed deadline", "name clash", "automatic Skip", "folder repair", "Rename"] as const)(
+		"%s: the step that ends a first waiting Move's turn gives the next file its job",
 		async (trigger) => {
 			const { fixture, nodeIds, laterNodeId, runId } = await start_move_behind_index();
 			const { t, db, asUser, folders } = fixture;
@@ -3240,7 +3240,16 @@ describe("move", () => {
 					_yay: null,
 				});
 			else {
-				if (trigger === "name clash") {
+				// An agent's Move keeps a fixed deadline, so it can time out while it is first in the queue.
+				if (trigger === "fixed deadline") {
+					await t.run((ctx) => ctx.db.patch("files_transfer_runs", runId, { fixedDeadline: true }));
+					vi.setSystemTime(Date.now() + 31 * 60_000);
+				} else if (trigger === "name clash" || trigger === "automatic Skip") {
+					// An automatic Skip comes from "skip every later folder clash", chosen in an earlier dialog.
+					if (trigger === "automatic Skip")
+						await t.run((ctx) =>
+							ctx.db.patch("files_transfer_runs", runId, { applyToRemaining: { file: null, folder: "skip" } }),
+						);
 					const created = await t.mutation(internal.files_nodes.create_folder_node_by_path, {
 						organizationId: db.organizationId,
 						workspaceId: db.workspaceId,
@@ -3288,6 +3297,20 @@ describe("move", () => {
 				name: "files_index:advance",
 				state: { kind: "pending" },
 			});
+
+			// Stop also checks the whole run, like the older Stop test: the next file publishes, and no
+			// ticket stays behind.
+			if (trigger === "Stop") {
+				await t.finishAllScheduledFunctions(vi.runAllTimers, 5_000);
+				const state = await t.run((ctx) =>
+					ctx.db
+						.query("files_index_states")
+						.withIndex("by_fileNode", (q) => q.eq("fileNodeId", laterNodeId))
+						.unique(),
+				);
+				expect(state?.activeRunId, "the next file ran without waiting for the recovery cron").toBeNull();
+				expect(await t.run((ctx) => ctx.db.query("files_index_tickets").collect())).toEqual([]);
+			}
 		},
 	);
 
