@@ -17,8 +17,10 @@ services:
 
   backend:
     restart: unless-stopped
-    # Keep the backend and dashboard on the same revision. Upgrade both together (see the runbook).
-    image: ghcr.io/convex/convex-backend:a65a9f59bff47b91d0c7e14a9c5c84cf93d7e980
+    # The upstream image plus jemalloc (backend/Dockerfile). Keep its revision the same as the
+    # dashboard's. Upgrade both together (see the runbook).
+    build: ./backend
+    image: bonobo-senate-convex-backend:a65a9f59-jemalloc
     cpus: 4
     mem_limit: 12g
     stop_grace_period: 10s
@@ -67,6 +69,12 @@ services:
       # JS state is reset. 10 minutes (the default) made pages cold again.
       - ISOLATE_IDLE_TIMEOUT_SECONDS=3600
       - ISOLATE_MAX_LIFETIME_SECONDS=3600
+      # Settings for jemalloc (backend/Dockerfile). With the default allocator, memory outside the JS
+      # heaps grew about 1 GB per 2,000-file burst and never went back down. With these settings it
+      # stayed near 0 in the same burst and in 15 minutes idle, and writes were not slower
+      # (2026-12-18). background_thread returns freed memory to the system in the background.
+      # narenas:4 matches the 4 CPUs above.
+      - MALLOC_CONF=background_thread:true,narenas:4
     healthcheck:
       test: curl -f http://localhost:3210/version
       interval: 5s

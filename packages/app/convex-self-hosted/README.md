@@ -387,6 +387,24 @@ worker stays, and its cached JS state is reset. Do not raise the memory
 limit again for this. First read `http://127.0.0.1:3210/metrics`: live JS isolates are
 `convex_local_backend_create_isolate_seconds_count` minus `convex_local_backend_destroy_isolate_seconds_count`.
 
+### Memory allocator
+
+The backend runs with jemalloc instead of the default Linux allocator (glibc malloc). With glibc,
+memory outside the JS heaps grew about 1 GB in each burst of 2,000 small file writes and did not go
+back down when the backend was idle (upstream issue get-convex/convex-backend#563). So the memory
+always went up until a restart.
+
+`backend/Dockerfile` adds jemalloc to the upstream image. `MALLOC_CONF` in `docker-compose.yml` sets
+`background_thread:true,narenas:4`. On 2026-12-18, in the same 2,000-file burst, memory outside the JS
+heaps stayed near 0 during the burst and during 15 minutes idle, against about 1 GB with glibc.
+Writes took 241 s, against 289 s with glibc. Writes then hit the API limit of 600 files per minute,
+so the backend was not the slow part.
+
+To check it on the running backend, both commands must print a number above 0:
+`docker exec bonobo-senate-convex-backend-1 sh -c 'grep -c jemalloc /proc/1/maps'` and
+`docker exec bonobo-senate-convex-backend-1 sh -c 'tr "\0" "\n" < /proc/1/environ | grep -c ^MALLOC_CONF=background_thread'`.
+Do not print the whole environment: it holds the instance secret.
+
 After a limit change, recreate only the backend; its data volume stays:
 `docker compose -f convex-self-hosted/docker-compose.yml --env-file .env.self-hosted.local up -d --no-deps backend`. The four function threads share that CPU
 limit with database work. Each tunnel gets one CPU and 96 MiB (22–31 MiB measured).
@@ -413,9 +431,9 @@ Check both loopback ports and confirm that `https://dev-api.bonobo-senate.com/ve
 
 ## Upgrade
 
-Keep the backend and dashboard images on the same revision. Change both tags in `docker-compose.yml`,
-then run `up -d`. Read the Convex self-hosting upgrade notes first; some upgrades need an export and
-import.
+Keep the backend and dashboard images on the same revision. Change the revision in `backend/Dockerfile`,
+in the dashboard tag and in the backend image tag in `docker-compose.yml`. Then run `build backend` and
+`up -d`. Read the Convex self-hosting upgrade notes first; some upgrades need an export and import.
 
 The images run revision `a65a9f59bff47b91d0c7e14a9c5c84cf93d7e980` since 2026-12-17. On its first start it
 moved the data volume from database version 135 to 136. That step is one-way: the older image only warns
