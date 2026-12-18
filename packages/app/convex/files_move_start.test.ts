@@ -116,25 +116,30 @@ describe("initial Move publication", () => {
 			parentCalls++;
 			return await handler(ctx, args);
 		});
-		test_spy_handler(advance_transfer, async (handler, ctx, args) => {
-			const trackedDb = new Proxy(ctx.db, {
+		// Count the reads of the click and its first step together, so a split cannot hide new reads.
+		// A replay is not counted, like before the split.
+		let countReads = true;
+		const track_db = (ctxDb: MutationCtx["db"]) =>
+			new Proxy(ctxDb, {
 				get(target, key) {
 					const member: unknown = Reflect.get(target, key);
 					if (typeof member !== "function") return member;
 					if (key === "query")
 						return (...queryArgs: unknown[]) => {
-							if (queryArgs[0] === "organizations_workspaces_users") readerMembershipReads++;
+							if (countReads && queryArgs[0] === "organizations_workspaces_users") readerMembershipReads++;
 							return track_pages(Reflect.apply(member, target, queryArgs), pages);
 						};
 					if (key === "get")
 						return (...getArgs: unknown[]) => {
-							if (getArgs[0] === "users" && getArgs[1] === db.userId) actorReads++;
+							if (countReads && getArgs[0] === "users" && getArgs[1] === db.userId) actorReads++;
 							return Reflect.apply(member, target, getArgs);
 						};
 					return member.bind(target);
 				},
 			});
-			const result = await handler({ ...ctx, db: trackedDb }, args);
+		test_spy_handler(accept_input, async (handler, ctx, args) => await handler({ ...ctx, db: track_db(ctx.db) }, args));
+		test_spy_handler(advance_transfer, async (handler, ctx, args) => {
+			const result = await handler({ ...ctx, db: track_db(ctx.db) }, args);
 			// The registered wrapper has finished its final overlay flush.
 			costs.push(await ctx.meta.getTransactionMetrics());
 			return result;
@@ -154,6 +159,16 @@ describe("initial Move publication", () => {
 			await t.run((ctx) => ctx.db.query("files_move_cohorts").collect()),
 			"acceptance only takes the Move's ticket",
 		).toEqual([]);
+		const scheduledAfterClick = await t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect());
+		countReads = false;
+		expect(await asUser.mutation(api.files_transfer.accept_input, args), "replay before the first step").toEqual(
+			accepted,
+		);
+		countReads = true;
+		expect(
+			await t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect()),
+			"replay before the first step adds no job",
+		).toEqual(scheduledAfterClick);
 		await run_first_step(t);
 		const cohort = await t.run((ctx) =>
 			ctx.db
@@ -221,7 +236,9 @@ describe("initial Move publication", () => {
 			moveCohortId: cohort._id,
 		});
 		expect(costs).toHaveLength(1);
-		expect(readerMembershipReads, "saved Move name checks reuse transaction membership reads").toBe(2);
+		// The click reads the membership 6 times, like before the split. The first step is a new transaction,
+		// so it checks the membership again: 2 more reads.
+		expect(readerMembershipReads, "saved Move name checks reuse transaction membership reads").toBe(8);
 		expect(actorReads, "joined Move removes repeated actor fact reads").toBeLessThan(40);
 		expect(Object.keys(costs[0]!)).toHaveLength(7);
 		for (const [key, metric] of Object.entries(costs[0]!))
@@ -268,13 +285,11 @@ describe("initial Move publication", () => {
 			}
 			return result;
 		});
-		// Old final-flush counts use this same fixture and both directions.
-		// Publication now also writes the Messages proof (3 or 4 writes, plus one cohort and one activity
-		// patch for each extra proof step), the Messages clock when access changed (3, to-root only) and
-		// the plugin file clock (3 or 2). So the write limits are the old 102 and 121 plus 11 and 10.
+		// The click only takes the ticket, so the first step does all the work. The limits are its measured
+		// counts (2026-12-18): queries with a 2% margin, writes exact.
 		const targets = [
-			{ direction: "to-root", parentId: "root" as const, path: "/new-folder", queries: 417, writes: 113 },
-			{ direction: "to-a", parentId: aId, path: "/target/new-folder", queries: 537, writes: 131 },
+			{ direction: "to-root", parentId: "root" as const, path: "/new-folder", queries: 330, writes: 80 },
+			{ direction: "to-a", parentId: aId, path: "/target/new-folder", queries: 451, writes: 102 },
 		];
 		const runs: Id<"files_transfer_runs">[] = [];
 		for (const target of targets) {

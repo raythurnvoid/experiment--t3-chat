@@ -10,7 +10,6 @@ import app_convex_schema, { files_metadata_entries_validator } from "./schema.ts
 import {
 	files_index_db_index_ticket,
 	files_index_db_release_ticket,
-	files_index_db_wake_behind,
 	files_index_RECOVER_MS as RECOVER_MS,
 } from "../server/files-index.ts";
 import { files_content_heads_db_for_head, files_content_heads_db_flush } from "../server/files-content-heads.ts";
@@ -306,7 +305,7 @@ async function queue_ready(ctx: MutationCtx, run: Run) {
 		workspaceId: run.workspaceId,
 		runId: run._id,
 	});
-	if (!ticket.first) return await park(ctx, run, ticket.head, { phase: "ready", nextPosition: 0 });
+	if (!ticket.first) return await park(ctx, run, { phase: "ready", nextPosition: 0 });
 	return await progress(ctx, run, { phase: "ready", nextPosition: 0 });
 }
 
@@ -478,21 +477,17 @@ async function build_candidates(run: Run, entries: Doc<"files_index_inputs">["en
  * Park a ready run until the queue reaches it. Before, recovery woke every waiting run every 10
  * minutes, and thousands of waiting runs fought over the same first run and workspace slot.
  *
- * The job at the front gives the queue to the next job when it ends, so a parked run wakes the queue
- * only in the rare case that `files_index_db_wake_behind` explains. `head` is the first ticket of the
- * queue.
+ * A parked run never wakes the queue. The job at the front gives the queue to the next job when it
+ * ends, and a release wakes a Move or Review that becomes first. A waiting Move polls itself. Before,
+ * each run that parked while a Move or Review was first and the slot was free scheduled one `wake`
+ * that did nothing, so a burst behind one Move made one job per file. A stale first ticket is left to
+ * the `files_index.recover` cron, like a lost hand-off.
  *
  * Clear `scheduledId`. A run parked by `stage_candidates` still points to its running
  * `prepare_candidates` action. A null `scheduledId` tells the release before this run that the run
  * has no job and needs one.
  */
-async function park(
-	ctx: MutationCtx,
-	run: Run,
-	head: Doc<"files_index_tickets"> | null,
-	patch: Partial<WithoutSystemFields<Run>>,
-) {
-	await files_index_db_wake_behind(ctx, { ...run, ahead: head });
+async function park(ctx: MutationCtx, run: Run, patch: Partial<WithoutSystemFields<Run>>) {
 	return await progress(ctx, run, { ...patch, nextAttemptAt: PARKED_AT, scheduledId: null }, { schedule: false });
 }
 
@@ -508,8 +503,7 @@ async function admit(ctx: MutationCtx, run: Run) {
 		.query("files_move_workspace_slots")
 		.withIndex("by_workspace", (q) => q.eq("organizationId", run.organizationId).eq("workspaceId", run.workspaceId))
 		.unique();
-	if (!ticket.first || (slot && (slot.cohortId !== null || "indexRunId" in slot)))
-		return await park(ctx, run, ticket.head, {});
+	if (!ticket.first || (slot && (slot.cohortId !== null || "indexRunId" in slot))) return await park(ctx, run, {});
 	const node = await files_saved_placement_db_get_node(ctx.db, run.fileNodeId);
 	const state = await ctx.db
 		.query("files_index_states")

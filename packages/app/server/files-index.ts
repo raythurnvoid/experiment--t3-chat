@@ -258,8 +258,7 @@ export async function files_index_db_join_queue(
 }
 
 /**
- * Take the ticket of an index run, or keep the one it has, and tell whether it is first. `head` is the
- * first ticket of the queue.
+ * Take the ticket of an index run, or keep the one it has, and tell whether it is first.
  *
  * Read the first ticket, never the ticket just before (`ticket_before`). During an import every written
  * file starts an index run, and each run takes its ticket at the end of the queue. A read of the range
@@ -279,7 +278,7 @@ export async function files_index_db_index_ticket(ctx: MutationCtx, args: Scope 
 			q.eq("organizationId", scope.organizationId).eq("workspaceId", scope.workspaceId),
 		)
 		.first();
-	return { first: head?._id === ticketId, head };
+	return { first: head?._id === ticketId };
 }
 
 /**
@@ -429,9 +428,9 @@ export async function files_index_db_release_ticket(
  * The job that holds the slot wakes the queue when it frees the slot. An index run at the front has a
  * job, or gets one from the release before it (`files_index_db_release_ticket`). Its job gives the
  * queue to the next job when it ends. So wake only when the slot is free and the ticket `ahead` of the
- * caller is a Move or Review: that ticket may be stale. For a Move or Review, `ahead` is the ticket just
- * before its own (`ticket_before` says why it never reads the first ticket). For an index run, it is
- * the first ticket, which the run read anyway (`files_index_db_index_ticket`). A stale ticket further
+ * caller is a Move or Review: that ticket may be stale. `ahead` is the ticket just before the caller's
+ * own (`ticket_before` says why it never reads the first ticket). An index run never calls this (see
+ * `park` in `files_index.ts`). A stale ticket further
  * ahead of a Move is woken when a Move right behind it polls. A parked Review looks only once, when it
  * parks. Otherwise, or if a job or a hand-off is lost, the `files_index.recover` cron wakes every
  * workspace that has a ticket.

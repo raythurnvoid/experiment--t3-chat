@@ -152,6 +152,12 @@ describe("Review in the index queue", () => {
 					textContent: test_paged_index_text(),
 				}),
 			);
+		// A test can queue this file later, behind the Review. Save it now: a Save waits for the Review.
+		const laterId = await test_create_saved_text_file(t, {
+			membershipId: db.membershipId,
+			path: "/later.md",
+			textContent: test_paged_index_text(),
+		});
 		const step = async (nodeId: Id<"files_nodes">) => {
 			const index = await t.run((ctx) =>
 				ctx.db
@@ -184,7 +190,7 @@ describe("Review in the index queue", () => {
 					.unique(),
 			))!;
 		expect((await unit()).cohortId).toBeNull();
-		return { f, t, nodeIds, runId, activity, unit, step, advance };
+		return { f, t, nodeIds, laterId, runId, activity, unit, step, advance };
 	}
 
 	test("a Review behind a moving index queue outlives its deadline", async () => {
@@ -353,6 +359,66 @@ describe("Review in the index queue", () => {
 		expect((await ticket())!._id).not.toBe(first!._id);
 		expect((await activity()).errorCode).toBe("waiting_for_index");
 	});
+
+	test.each(["Stop", "folder repair"] as const)(
+		"a %s that ends a first waiting Review's turn gives the next file its job in the same step",
+		async (trigger) => {
+			const { f, t, nodeIds, laterId, step, advance, activity } = await start_review_behind_index();
+			await test_finish_file_index(t, nodeIds[0]!);
+			// The later file queues behind the Review. Fake timers stop the clock. Move it, so the file's
+			// place is later than the Review's.
+			vi.setSystemTime(Date.now() + 1000);
+			await t.run((ctx) => files_index_db_request(ctx, { nodeId: laterId }));
+			await t.mutation(internal.files_index.start, { nodeId: laterId });
+			for (let pass = 0; (await step(laterId)) !== "ready"; pass++)
+				if (pass === 100) throw new Error("The file did not reach the queue");
+
+			// The Review is first and the slot is free. Drop every pending job, so only the step below can give
+			// the next file its job. No wake and no recovery cron runs.
+			await t.run(async (ctx) => {
+				for (const job of await ctx.db.system.query("_scheduled_functions").collect())
+					if (job.state.kind === "pending") await ctx.scheduler.cancel(job._id);
+			});
+
+			if (trigger === "Stop")
+				expect(
+					await f.asUser.mutation(api.activities.request_stop, {
+						membershipId: f.db.membershipId,
+						activityId: (await activity())._id,
+					}),
+				).toEqual({ _yay: null });
+			else {
+				const folderId = await saved_folder(f, "shared");
+				await t.run((ctx) =>
+					files_subtree_ops_db_insert(ctx, {
+						op: {
+							...f.scope,
+							kind: "scope",
+							status: "running",
+							blockedByOpId: null,
+							rootNodeIds: [folderId],
+							treePaths: ["/shared/"],
+						},
+						now: Date.now(),
+					}),
+				);
+				await advance();
+			}
+
+			const job = await t.run(async (ctx) => {
+				const state = await ctx.db
+					.query("files_index_states")
+					.withIndex("by_fileNode", (q) => q.eq("fileNodeId", laterId))
+					.unique();
+				const run = state?.activeRunId ? await ctx.db.get("files_index_runs", state.activeRunId) : null;
+				return run?.scheduledId ? await ctx.db.system.get(run.scheduledId) : null;
+			});
+			expect(job, "the step that gives up the Review's ticket gives the next file its job").toMatchObject({
+				name: "files_index:advance",
+				state: { kind: "pending" },
+			});
+		},
+	);
 });
 
 describe("review jobs", () => {

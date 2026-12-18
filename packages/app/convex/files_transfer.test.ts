@@ -2845,6 +2845,19 @@ describe("move", () => {
 	test("a later root whose place is first waits for the file that holds the slot", async () => {
 		const { fixture, laterId, runId, status } = await finish_first_of_two_roots(test_paged_index_text());
 		const { t, asUser } = fixture;
+		// The first root's group end gives the parked file its job in the same step. No wake runs here.
+		const job = await t.run(async (ctx) => {
+			const state = await ctx.db
+				.query("files_index_states")
+				.withIndex("by_fileNode", (q) => q.eq("fileNodeId", laterId))
+				.unique();
+			const run = state?.activeRunId ? await ctx.db.get("files_index_runs", state.activeRunId) : null;
+			return run?.scheduledId ? await ctx.db.system.get(run.scheduledId) : null;
+		});
+		expect(job, "the group end gives the next file its job").toMatchObject({
+			name: "files_index:advance",
+			state: { kind: "pending" },
+		});
 		// The later file takes its turn between the roots, and holds the slot for its paged steps.
 		await step_index(t, laterId);
 		expect(await t.run((ctx) => ctx.db.query("files_move_workspace_slots").unique())).toHaveProperty("indexRunId");
@@ -3205,35 +3218,78 @@ describe("move", () => {
 		});
 	});
 
-	test("a Stop of a waiting Move lets the next file in the queue run", async () => {
-		const { fixture, nodeIds, laterNodeId, runId } = await start_move_behind_index();
-		const { t, db, asUser } = fixture;
-		await t.run((ctx) => files_index_db_request(ctx, { nodeId: laterNodeId }));
-		await t.mutation(internal.files_index.start, { nodeId: laterNodeId });
-		for (let step = 0; step < 100; step++) if ((await step_index(t, laterNodeId)) === "ready") break;
+	test.each(["Stop", "name clash", "folder repair", "Rename"] as const)(
+		"a %s that ends a first waiting Move's turn gives the next file its job in the same step",
+		async (trigger) => {
+			const { fixture, nodeIds, laterNodeId, runId } = await start_move_behind_index();
+			const { t, db, asUser, folders } = fixture;
+			await t.run((ctx) => files_index_db_request(ctx, { nodeId: laterNodeId }));
+			await t.mutation(internal.files_index.start, { nodeId: laterNodeId });
+			for (let step = 0; step < 100; step++) if ((await step_index(t, laterNodeId)) === "ready") break;
 
-		// The index files end, and their wakes see the Move's pending poll and do nothing. Then the user
-		// stops the Move before that poll runs.
-		for (const nodeId of nodeIds) await test_finish_file_index(t, nodeId);
-		await t.run(async (ctx) => {
-			for (const job of await ctx.db.system.query("_scheduled_functions").collect())
-				if (job.name === "files_index:wake" && job.state.kind === "pending") await ctx.scheduler.cancel(job._id);
-		});
-		await t.mutation(internal.files_index.wake, { organizationId: db.organizationId, workspaceId: db.workspaceId });
-		expect(await asUser.mutation(api.files_transfer.stop, { membershipId: db.membershipId, runId })).toEqual({
-			_yay: null,
-		});
-		await t.finishAllScheduledFunctions(vi.runAllTimers, 5_000);
+			// The index files end, so the Move is first and the slot is free. Drop every pending job, so only
+			// the step below can give the next file its job. No wake and no recovery cron runs.
+			for (const nodeId of nodeIds) await test_finish_file_index(t, nodeId);
+			await t.run(async (ctx) => {
+				for (const job of await ctx.db.system.query("_scheduled_functions").collect())
+					if (job.state.kind === "pending") await ctx.scheduler.cancel(job._id);
+			});
 
-		const state = await t.run((ctx) =>
-			ctx.db
-				.query("files_index_states")
-				.withIndex("by_fileNode", (q) => q.eq("fileNodeId", laterNodeId))
-				.unique(),
-		);
-		expect(state?.activeRunId, "the next file ran without waiting for the recovery cron").toBeNull();
-		expect(await t.run((ctx) => ctx.db.query("files_index_tickets").collect())).toEqual([]);
-	});
+			if (trigger === "Stop")
+				expect(await asUser.mutation(api.files_transfer.stop, { membershipId: db.membershipId, runId })).toEqual({
+					_yay: null,
+				});
+			else {
+				if (trigger === "name clash") {
+					const created = await t.mutation(internal.files_nodes.create_folder_node_by_path, {
+						organizationId: db.organizationId,
+						workspaceId: db.workspaceId,
+						userId: db.userId,
+						path: "/target/source",
+					});
+					if (created._nay) throw new Error(created._nay.message);
+				} else if (trigger === "folder repair")
+					await t.run((ctx) =>
+						files_subtree_ops_db_insert(ctx, {
+							op: {
+								kind: "scope",
+								organizationId: db.organizationId,
+								workspaceId: db.workspaceId,
+								userId: db.userId,
+								status: "running",
+								blockedByOpId: null,
+								rootNodeIds: [folders.get("/spare")!],
+								treePaths: ["/spare/"],
+							},
+							now: Date.now(),
+						}),
+					);
+				else {
+					const renamed = await asUser.mutation(api.files_nodes.rename_node, {
+						membershipId: db.membershipId,
+						requestId: "rename-behind-move",
+						nodeId: folders.get("/spare")!,
+						path: "renamed",
+					});
+					if (!renamed._yay) throw new Error(renamed._nay?.message ?? "Expected Rename");
+				}
+				await t.mutation(internal.files_transfer.advance, { runId });
+			}
+
+			const job = await t.run(async (ctx) => {
+				const state = await ctx.db
+					.query("files_index_states")
+					.withIndex("by_fileNode", (q) => q.eq("fileNodeId", laterNodeId))
+					.unique();
+				const run = state?.activeRunId ? await ctx.db.get("files_index_runs", state.activeRunId) : null;
+				return run?.scheduledId ? await ctx.db.system.get(run.scheduledId) : null;
+			});
+			expect(job, "the step that gives up the Move's ticket gives the next file its job").toMatchObject({
+				name: "files_index:advance",
+				state: { kind: "pending" },
+			});
+		},
+	);
 
 	test("an automatic Skip of a waiting Move lets the next file in the queue run", async () => {
 		const fixture = await create_folder_fixture(["/first", "/target/first", "/source"]);
@@ -3317,6 +3373,35 @@ describe("move", () => {
 			(await pending()).filter((job) => !before.has(job._id)).map((job) => job.name),
 			"no second poll, and no wake: the index run that holds the slot wakes the queue when it ends",
 		).toEqual([]);
+	});
+
+	test("index files that park behind a first Move schedule no wake", async () => {
+		const { fixture, nodeIds, laterNodeId } = await start_move_behind_index();
+		const { t } = fixture;
+		// The Move's ticket is first and the slot is free. The Move's own poll is pending.
+		for (const nodeId of nodeIds) await test_finish_file_index(t, nodeId);
+		// A Save would wait for the Move, so the burst indexes the saved files again.
+		const laterIds = [laterNodeId, ...nodeIds];
+		const wakes = async () =>
+			(await t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect())).filter(
+				(job) => job.name === "files_index:wake" && job.state.kind === "pending",
+			);
+		const before = new Set((await wakes()).map((job) => job._id));
+
+		// Each file of a burst parks behind the Move. A wake per file would grow with the burst.
+		for (const nodeId of laterIds) {
+			await t.run((ctx) => files_index_db_request(ctx, { nodeId }));
+			await t.mutation(internal.files_index.start, { nodeId });
+			for (let step = 0; step < 100; step++) if ((await step_index(t, nodeId)) === "ready") break;
+		}
+		expect(
+			await t.run(async (ctx) => (await ctx.db.query("files_index_tickets").collect()).map((row) => row.owner.kind)),
+			"every file parked behind the Move",
+		).toEqual(["transfer", "index", "index", "index", "index"]);
+		expect(
+			(await wakes()).filter((job) => !before.has(job._id)).length,
+			"a parked file schedules no wake: the Move polls itself",
+		).toBe(0);
 	});
 
 	test("repeated wakes start one poll for a waiting Move", async () => {

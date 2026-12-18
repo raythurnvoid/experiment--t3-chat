@@ -446,9 +446,12 @@ to the next job when it ends, in the same transaction that gives up its ticket. 
 is a parked index run, or a ready run whose job failed, it schedules that run's next step. A ready
 run whose job is still pending or running moves the queue itself. If the next ticket is a Move or a
 Review, or a stale ticket, it schedules a `wake`. A ticket given up while another job holds the slot hands off nothing:
-that job hands off when it frees the slot. A parked run or a waiting Move wakes the queue only when
-the slot is free and a Move or Review is first, because that ticket may be stale. So a burst of
-small files schedules no `wake` at all. A wake does not schedule an index run again while its step
+that job hands off when it frees the slot. Every normal path that ends or gives back the first
+ticket hands the queue on this way: an index run's end, a Move or Review group's end, Stop, timeout,
+failure, Skip, a pause for a choice, and a wait for a Rename, Copy or folder repair. Tests prove each
+one. So a parked index run never wakes the queue, and a burst of small files schedules no `wake` at
+all, also behind a first Move. Only a waiting Move or Review wakes the queue, when the slot is free and
+the ticket just before its own is a Move or Review, because that ticket may be stale. A wake does not schedule an index run again while its step
 is still pending or running, and it does not start a second poll for a Move that already polls. The
 `files_index.recover` cron retries failed steps, a lost hand-off step too, and wakes each workspace
 that has a ticket. It skips from one workspace to the next in the ticket index, so idle workspaces

@@ -1175,6 +1175,7 @@ test("an index start reads no ticket range that another start can write", async 
 	const f = await fixture(true);
 	const boundedReads: string[] = [];
 	let starts = 0;
+	let queueReads = 0;
 	// Run each range callback once more on a recorder that notes every bound below or above a key.
 	const recorder: object = new Proxy(
 		{},
@@ -1201,7 +1202,10 @@ test("an index start reads no ticket range that another start can write", async 
 							if (typeof queryMember !== "function") return queryMember;
 							if (queryKey !== "withIndex") return queryMember.bind(queryTarget);
 							return (indexName: string, range: (q: object) => object) => {
-								if (indexName === "by_organization_workspace_order") range(recorder);
+								if (indexName === "by_organization_workspace_order") {
+									queueReads += 1;
+									range(recorder);
+								}
 								return Reflect.apply(queryMember, queryTarget, [indexName, range]);
 							};
 						},
@@ -1218,6 +1222,7 @@ test("an index start reads no ticket range that another start can write", async 
 		await index_until({ ...f, nodeId: node._id, path: node.path }, "ready");
 	}
 	expect(starts, "each file ran its start").toBe(3);
+	expect(queueReads, "each start read the queue").toBeGreaterThanOrEqual(starts);
 	expect(boundedReads, "a start reads only the first ticket of the queue").toEqual([]);
 });
 

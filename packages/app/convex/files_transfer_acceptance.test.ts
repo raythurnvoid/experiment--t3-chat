@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
 import type { MutationCtx } from "./_generated/server.js";
-import { accept_input, append_input } from "./files_transfer.ts";
+import { accept_input, advance as advance_transfer, append_input } from "./files_transfer.ts";
 import { create_folder_fixture } from "./files_transfer.setup.test.ts";
 import { test_finish_transfer_run, test_spy_handler } from "./setup.test.ts";
 import { files_metadata_stringify_entries_yaml } from "../shared/files-metadata.ts";
@@ -485,6 +485,17 @@ test.each([8, 100, 200])(
 				costs.push(await ctx.meta.getTransactionMetrics());
 				return result;
 			});
+		// The cohort starts in the first step after acceptance. Record that step only.
+		const firstStepCosts: typeof costs = [];
+		let firstStepRunId: Id<"files_transfer_runs"> | null = null;
+		test_spy_handler(advance_transfer, async (handler, ctx, args) => {
+			const result = await handler(ctx, args);
+			if ((args as { runId: Id<"files_transfer_runs"> }).runId === firstStepRunId) {
+				firstStepCosts.push(await ctx.meta.getTransactionMetrics());
+				firstStepRunId = null;
+			}
+			return result;
+		});
 		const accepted = await asUser.mutation(api.files_transfer.accept_input, {
 			membershipId: db.membershipId,
 			requestId: `full-input-${count}`,
@@ -542,6 +553,32 @@ test.each([8, 100, 200])(
 						expect.objectContaining({ name: "files_transfer:advance", args: [{ runId }], state: { kind: "pending" } }),
 					]),
 				);
+				// Run that step only. It joins the real parent work and keeps the same 25% free.
+				firstStepRunId = runId;
+				vi.advanceTimersByTime(0);
+				await t.finishInProgressScheduledFunctions();
+				expect(firstStepCosts, "the first step after acceptance ran").toHaveLength(1);
+				for (const [key, metric] of Object.entries(firstStepCosts[0]!))
+					expect(
+						metric.used,
+						`${count}: first step ${key} includes parent work and final flush; leaves 25% free`,
+					).toBeLessThan((metric.used + metric.remaining) * 0.75);
+				const started = await t.run((ctx) =>
+					ctx.db
+						.query("files_move_cohorts")
+						.withIndex("by_origin_run", (q) => q.eq("origin.kind", "transfer").eq("origin.runId", runId))
+						.unique(),
+				);
+				if (started)
+					expect(started, "the permitted inline work creates the real saved Move cohort").toMatchObject({
+						phase: "staging",
+						publishedAt: null,
+					});
+				else
+					expect(
+						Object.values(firstStepCosts[0]!).some((metric) => metric.used * 16 >= metric.used + metric.remaining),
+						"the flushed join guard yields before cohort creation",
+					).toBe(true);
 			} else {
 				expect(
 					Object.values(costs.at(-1)!).some((metric) => metric.used * 16 >= metric.used + metric.remaining),
