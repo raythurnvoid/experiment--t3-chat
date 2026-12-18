@@ -480,6 +480,11 @@ items), `copy-3` (208 items), and `copy-4` (416 items). Check the QA catalog bef
   focus `Resume Move` and press Enter. Read `convex data activities` to see whether a Move started.
   A Move that did start can also sit for minutes between roots: its next `files_transfer:advance`
   stays `pending` in `_scheduled_functions` until the index queue is empty, with no wait notice.
+- Open `Notifications` to check a Move's wait reason. The toast can still say `Moving 3 items…`
+  while the active `Move files` card says `Waiting for search indexing in this workspace to finish.`
+  Check the Move's place in `files_index_tickets` too. A Move can be first and still wait for
+  the scheduler. Compare the job's `scheduledTime` in milliseconds with the first matching
+  `Scheduler` log's `executionTimestamp` in seconds times 1,000. Include the first try if it retried.
 - A plain Move from page context, when the UI or a `press-api` key cannot do it: call
   `files_transfer.accept_input` with `{ membershipId, requestId: crypto.randomUUID(), kind: "move",
   expectedSourceCount: sourceIds.length, sourceIds, targetParentId }`. `_yay.runId` names the run;
