@@ -387,6 +387,30 @@ worker stays, and its cached JS state is reset. Do not raise the memory
 limit again for this. First read `http://127.0.0.1:3210/metrics`: live JS isolates are
 `convex_local_backend_create_isolate_seconds_count` minus `convex_local_backend_destroy_isolate_seconds_count`.
 
+After a limit change, recreate only the backend; its data volume stays:
+`docker compose -f convex-self-hosted/docker-compose.yml --env-file .env.self-hosted.local up -d --no-deps backend`. The four function threads share that CPU
+limit with database work. Each tunnel gets one CPU and 96 MiB (22–31 MiB measured).
+The dashboard gets one CPU and 128 MiB (41 MiB measured). The Gmail and Chitchat backends
+each get one CPU and 384 MiB (201 and 231 MiB measured). The daily setup runs the built frontend,
+the three backends and their three tunnels. The dashboard is optional.
+
+To measure bundle sizes, run `convex deploy --debug-bundle-path <folder>` as its own step. It
+only writes the bundle and does not push, even though it ends with a `Deployed` line. Deploy
+again without the flag. Until then, the browser asks for functions the backend does not have.
+
+Restart the backend, open Files as the owner and check that file rows appear. For Gmail, check
+the heading inside the plugin frame. Collect function completions from startup through one minute
+after opening the page. A timeout waiting for capacity can have zero user time. Count it even
+if a retry loads the page. Raising the function time limit cannot fix a wait for capacity.
+
+Count live backend WebSockets during the run. A single-tab run adds one connection, but other
+people's tabs on the same backend stay connected, so count them before the run too. For a
+reconnect test, check that the other QA tabs have returned to their saved URLs. Starting their
+navigations can leave some tabs blank while the browser is busy.
+
+If a test changes the Docker settings, restore the normal Compose service in a `finally` block.
+Check both loopback ports and confirm that `https://dev-api.bonobo-senate.com/version` returns 200.
+
 ### Memory allocator
 
 The backend runs with jemalloc instead of the default Linux allocator (glibc malloc). With glibc,
@@ -411,30 +435,6 @@ To check it on the running backend, both commands must print a number above 0:
 `docker exec bonobo-senate-convex-backend-1 sh -c 'grep -c jemalloc /proc/1/maps'` and
 `docker exec bonobo-senate-convex-backend-1 sh -c 'tr "\0" "\n" < /proc/1/environ | grep -c ^MALLOC_CONF=background_thread'`.
 Do not print the whole environment: it holds the instance secret.
-
-After a limit change, recreate only the backend; its data volume stays:
-`docker compose -f convex-self-hosted/docker-compose.yml --env-file .env.self-hosted.local up -d --no-deps backend`. The four function threads share that CPU
-limit with database work. Each tunnel gets one CPU and 96 MiB (22–31 MiB measured).
-The dashboard gets one CPU and 128 MiB (41 MiB measured). The Gmail and Chitchat backends
-each get one CPU and 384 MiB (201 and 231 MiB measured). The daily setup runs the built frontend,
-the three backends and their three tunnels. The dashboard is optional.
-
-To measure bundle sizes, run `convex deploy --debug-bundle-path <folder>` as its own step. It
-only writes the bundle and does not push, even though it ends with a `Deployed` line. Deploy
-again without the flag. Until then, the browser asks for functions the backend does not have.
-
-Restart the backend, open Files as the owner and check that file rows appear. For Gmail, check
-the heading inside the plugin frame. Collect function completions from startup through one minute
-after opening the page. A timeout waiting for capacity can have zero user time. Count it even
-if a retry loads the page. Raising the function time limit cannot fix a wait for capacity.
-
-Count live backend WebSockets during the run. A single-tab run adds one connection, but other
-people's tabs on the same backend stay connected, so count them before the run too. For a
-reconnect test, check that the other QA tabs have returned to their saved URLs. Starting their
-navigations can leave some tabs blank while the browser is busy.
-
-If a test changes the Docker settings, restore the normal Compose service in a `finally` block.
-Check both loopback ports and confirm that `https://dev-api.bonobo-senate.com/version` returns 200.
 
 ## Upgrade
 
