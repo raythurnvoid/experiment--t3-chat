@@ -77,6 +77,7 @@ export async function files_pending_list_db_get_summary(args: {
 export const list_files_pending_updates = query({
 	args: {
 		membershipId: v.id("organizations_workspaces_users"),
+		reportViewChange: v.optional(v.literal(true)),
 		listKey: v.string(),
 		paginationOpts: paginationOptsValidator,
 		savedStream: v.optional(files_saved_stream_validator),
@@ -194,6 +195,7 @@ export const get_files_pending_updates_summary = query({
 export const list_files_pending_sources = query({
 	args: {
 		membershipId: v.id("organizations_workspaces_users"),
+		reportViewChange: v.optional(v.literal(true)),
 		paginationOpts: paginationOptsValidator,
 		savedStream: v.optional(files_saved_stream_validator),
 	},

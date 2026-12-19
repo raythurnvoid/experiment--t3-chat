@@ -445,7 +445,7 @@ export async function files_saved_stream_db_create(
 }
 
 /**
- * Directory subscriptions select their current view. Only later pages pin that view.
+ * A pinned cohort must keep the same index range even on a live first page.
  */
 export async function files_saved_stream_db_create_directory(
 	db: QueryCtx["db"],
@@ -453,13 +453,16 @@ export async function files_saved_stream_db_create_directory(
 	args: {
 		parentId: Doc<"files_nodes">["parentId"];
 		stream: "normal" | "cohort";
+		reportViewChange?: true;
 		pageView?: files_DirectoryView;
 		paginationOpts: PaginationOptions;
 	},
 ) {
 	const directoryView = await files_saved_placement_db_get_directory_view(db, { ...scope, parentId: args.parentId });
 	if (
-		(args.paginationOpts.cursor !== null || args.paginationOpts.endCursor != null) &&
+		((args.reportViewChange && args.stream === "cohort") ||
+			args.paginationOpts.cursor !== null ||
+			args.paginationOpts.endCursor != null) &&
 		(args.pageView === undefined ||
 			args.pageView?.cohortId !== directoryView?.cohortId ||
 			args.pageView?.view !== directoryView?.view)

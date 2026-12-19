@@ -810,6 +810,7 @@ async function db_get_share_tree_rows(
 export const list_tree_children = query({
 	args: {
 		membershipId: v.id("organizations_workspaces_users"),
+		reportViewChange: v.optional(v.literal(true)),
 		stream: v.union(v.literal("normal"), v.literal("cohort")),
 		pageView: v.optional(files_directory_view_validator),
 		parentId: doc(app_convex_schema, "files_nodes").fields.parentId,
@@ -1656,6 +1657,7 @@ export const get_tree_ancestors = query({
 export const list_tree_shared_roots = query({
 	args: {
 		membershipId: v.id("organizations_workspaces_users"),
+		reportViewChange: v.optional(v.literal(true)),
 		savedStream: v.optional(files_saved_stream_validator),
 		/**
 		 * 0 reads the member's own shares, 1 and 2 the shares of their roles. Index 3 (everyone in the
