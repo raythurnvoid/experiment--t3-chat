@@ -440,8 +440,9 @@ So a small run takes its queue ticket inside `start`, and a bigger file prepares
 Transfer or Review by hand first finishes the index runs ahead of it (`test_finish_index_queue`),
 because the test harness does not run their next jobs.
 
-A ready run that is not first in the queue parks: it has no scheduled step and recovery skips it.
-It parks as soon as its preparation ends, with no extra step. The job at the front gives the queue
+A ready run can park early if it finds an older ticket (see below). Otherwise it gets one
+`advance` step. That step parks the run if it is not first or the slot is busy. A parked run has
+no scheduled step and recovery skips it. The job at the front gives the queue
 to the next job when it ends, in the same transaction that gives up its ticket. If the next ticket
 is a parked index run, or a ready run whose job failed, it schedules that run's next step. A ready
 run whose job is still pending or running moves the queue itself. If the next ticket is a Move or a
@@ -480,8 +481,8 @@ prepared inside `start`, due jobs run a few seconds late during a burst instead 
 All index jobs run in the deployment's one scheduler, which runs due jobs in time order. The local
 backend runs at most 8 of them at a time, and an action keeps its place while it waits for its own
 queries and mutations. So every job a write schedules can make other jobs late, in every workspace.
-A small file now schedules 2 index jobs: `start`, which also prepares it, and one `advance` for its
-one-step publish, scheduled by the job before it in the queue. A bigger file also schedules a
+A small file needs a `start`, which also prepares it, and an `advance` for its one-step publish.
+A run that parks during admission spends one extra `advance`. A bigger file also schedules a
 `prepare_candidates` action, and a bigger change about 9 `advance` steps.
 
 Measured on the local backend with 2,000 small files written by 6 writers in about 4.5 minutes:
@@ -504,15 +505,15 @@ Measured on the local backend with 2,000 small files written by 6 writers in abo
   its turn in the queue (first in, first out).
 
 Accepted costs of this design:
-- An index `start` (and `admit`) reads only the first ticket of the queue, never the ticket just
-  before its own. When an `advance` removes the first ticket, each `start` running at that moment
-  retries (about 0.4-0.5 retries per `start` during a burst, none after it). These are retries,
-  not failures. Do not switch `start` to the ticket just before its own: each `start` adds its
-  ticket at the end of the queue, so that read range is exactly where the other `start` jobs of a
-  burst add theirs, and every `start` conflicts with every other one. Tried on 2026-12-17 (O9):
-  with the same 2,000-file burst, up to 1,262 jobs waited instead of 42, the scheduler fell 246
-  seconds behind instead of 3.3, and a `start` waited 262 seconds (95%) instead of 5.9.
-  Moves and Reviews do read the ticket just before their own, because their polls are few.
+- At the end of preparation, look up the newest ticket with an order more than 2 seconds below
+  the new ticket's order. This trial gap only saves an extra step when a file can park early.
+  It never delays a job or decides whose turn it is. The only older ticket can be first. A long
+  transaction can also commit a ticket with an earlier order. Either can still cause a retry.
+  Reading the first ticket on every start conflicted with each publish that deleted it. In a
+  2,000-file burst a few starts took 53-146 seconds. Reading the ticket just before the new one
+  conflicted with other starts. In O9 that raised peak pending jobs from 42 to 1,262 and start
+  delay at the 95th percentile from 5.9 to 262 seconds. Moves and Reviews still read the ticket
+  just before their own in a later step.
 - For the first 800-1,000 files of a burst each queue step took about 0.5 seconds, then about 0.1
   seconds. The tiny `retire` jobs waited the same 0.5 seconds while the scheduler was mostly idle,
   so the delay is likely the local backend's scheduler starting "run now" jobs, not our code. Only

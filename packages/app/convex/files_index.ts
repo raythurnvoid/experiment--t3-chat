@@ -9,6 +9,7 @@ import { internalMutation } from "./functions.ts";
 import app_convex_schema, { files_metadata_entries_validator } from "./schema.ts";
 import {
 	files_index_db_index_ticket,
+	files_index_db_queue_index,
 	files_index_db_release_ticket,
 	files_index_RECOVER_MS as RECOVER_MS,
 } from "../server/files-index.ts";
@@ -295,17 +296,16 @@ export const stage_candidates = internalMutation({
 });
 
 /**
- * Put a run whose candidates are all staged in the workspace queue. A run behind other tickets parks
- * right here. Before, each waiting file scheduled one more `advance` only to learn that it must park.
- * That doubled the scheduler backlog of a write burst.
+ * Take the ticket as soon as the candidates are ready. Park now if we found an older ticket.
+ * Otherwise let `admit` check the front of the queue in a separate step.
  */
 async function queue_ready(ctx: MutationCtx, run: Run) {
-	const ticket = await files_index_db_index_ticket(ctx, {
+	const ticket = await files_index_db_queue_index(ctx, {
 		organizationId: run.organizationId,
 		workspaceId: run.workspaceId,
 		runId: run._id,
 	});
-	if (!ticket.first) return await park(ctx, run, { phase: "ready", nextPosition: 0 });
+	if (ticket.behindOlder) return await park(ctx, run, { phase: "ready", nextPosition: 0 });
 	return await progress(ctx, run, { phase: "ready", nextPosition: 0 });
 }
 

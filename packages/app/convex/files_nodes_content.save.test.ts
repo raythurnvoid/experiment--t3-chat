@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { R2 } from "@convex-dev/r2";
+import type { FunctionArgs } from "convex/server";
 import { replace_file_content } from "./files_nodes_content.ts";
-import { start as start_index } from "./files_index.ts";
+import { stage_candidates, start as start_index } from "./files_index.ts";
 import { api, internal } from "./_generated/api.js";
 import type { Doc, Id } from "./_generated/dataModel.js";
 import { fixture } from "./files_pending_overlay.setup.test.ts";
@@ -1065,7 +1066,7 @@ async function parked_index_queue() {
 		await f.t.run((ctx) => files_index_db_request(ctx, { nodeId: node._id }));
 		await f.t.finishAllScheduledFunctions(vi.runAllTimers);
 		const run = await index_run({ ...f, nodeId: node._id, path: node.path });
-		expect(run.phase).toBe("ready");
+		expect(run).toMatchObject({ phase: "ready", scheduledId: null });
 		waiting.push(run);
 	}
 	await test_finish_file_index(f.t, first._id);
@@ -1091,21 +1092,43 @@ async function busy_index_slot() {
 	return { ...f, first, node, waiting: { ...f, nodeId: node._id, path: node.path } };
 }
 
-test("a file behind a busy slot parks when its preparation ends", async () => {
+test.each([-3_000, 0, 10_000])("a file parks behind a busy slot with an order offset of %i ms", async (gap) => {
 	const f = await busy_index_slot();
+	vi.setSystemTime(Date.now() + gap);
 	const jobs = () => f.t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect());
 	const before = new Set((await jobs()).map((job) => job._id));
 	await f.t.run((ctx) => files_index_db_request(ctx, { nodeId: f.node._id }));
 	await f.t.finishAllScheduledFunctions(vi.runAllTimers);
 	expect(
 		(await jobs()).filter((job) => !before.has(job._id) && job.name.startsWith("files_index:")).map((job) => job.name),
-		"a waiting file schedules no admit step and no wake while the slot is busy",
-	).toEqual(["files_index:start", "files_index:prepare_candidates"]);
+		"only a file that cannot park early needs an admission step and none schedules a wake",
+	).toEqual(["files_index:start", "files_index:prepare_candidates", ...(gap <= 0 ? ["files_index:advance"] : [])]);
 	expect(await index_run(f.waiting)).toMatchObject({ phase: "ready", scheduledId: null });
+
+	// Even a ticket that sorts before the slot holder must wait for its release.
+	await test_finish_file_index(f.t, f.first._id);
+	const next = await index_run(f.waiting);
+	expect(next.scheduledId, "the slot holder gives the waiting file its next step").not.toBeNull();
+	await f.t.finishAllScheduledFunctions(vi.runAllTimers);
+	const state = await f.t.run((ctx) =>
+		ctx.db
+			.query("files_index_states")
+			.withIndex("by_fileNode", (q) => q.eq("fileNodeId", f.node._id))
+			.unique(),
+	);
+	expect(state).toMatchObject({ publishedRevision: next.indexRevision, activeRunId: null });
+	expect(await f.t.run((ctx) => ctx.db.query("files_index_tickets").collect())).toEqual([]);
 });
 
 test("a file that parks while its preparation still runs is woken when the slot frees", async () => {
 	const f = await busy_index_slot();
+	vi.setSystemTime(Date.now() + 10_000);
+	const lastPages: FunctionArgs<typeof internal.files_index.stage_candidates>[] = [];
+	test_spy_handler(stage_candidates, async (handler, ctx, args) => {
+		const page = args as FunctionArgs<typeof internal.files_index.stage_candidates>;
+		if (page.done) lastPages.push(page);
+		return await handler(ctx, args);
+	});
 	await f.t.run((ctx) => files_index_db_request(ctx, { nodeId: f.node._id }));
 	await f.t.mutation(internal.files_index.start, { nodeId: f.node._id });
 	// Run the preparation by hand. Its scheduled job stays pending, like an action that still runs.
@@ -1115,6 +1138,16 @@ test("a file that parks while its preparation still runs is woken when the slot 
 		step: preparing.step,
 		generation: preparing.generation,
 	});
+	expect(lastPages).toHaveLength(1);
+	const ready = await index_run(f.waiting);
+	expect(ready).toMatchObject({ phase: "ready", scheduledId: null });
+	await f.t.mutation(internal.files_index.stage_candidates, lastPages[0]!);
+	expect(await index_run(f.waiting), "a repeated final page keeps the same ready step").toEqual(ready);
+	const tickets = await f.t.run((ctx) => ctx.db.query("files_index_tickets").collect());
+	expect(
+		tickets.filter((ticket) => ticket.owner.runId === ready._id),
+		"the last page joins the queue once",
+	).toHaveLength(1);
 	await test_finish_file_index(f.t, f.first._id);
 	const parked = await index_run(f.waiting);
 	expect(parked.scheduledId, "the first file gives the parked file a job").not.toBeNull();
@@ -1133,7 +1166,7 @@ test("repeated wakes schedule only one job for the first waiting index run", asy
 	expect(pending, "the first waiting run has one pending job").toHaveLength(1);
 });
 
-test("a burst of small files moves through the queue without preparation actions or wake jobs", async () => {
+test.each([0, 10_000])("a burst with %i ms between starts needs no preparation actions or wakes", async (gap) => {
 	const f = await fixture(true);
 	const files = [];
 	for (const name of ["a.md", "b.md", "c.md", "d.md"]) {
@@ -1142,10 +1175,20 @@ test("a burst of small files moves through the queue without preparation actions
 	}
 	const jobs = () => f.t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect());
 	const before = new Set((await jobs()).map((job) => job._id));
-	// Prepare every file before the first one publishes, like a write burst.
+	// Prepare all four files before the first publishes. Give every waiting step a chance to park.
+	const runs = [];
 	for (const file of files) {
 		await f.t.run((ctx) => files_index_db_request(ctx, { nodeId: file.nodeId }));
-		await index_until(file, "ready");
+		runs.push(await index_until(file, "ready"));
+		vi.setSystemTime(Date.now() + gap);
+	}
+	expect(
+		runs.map((run) => run.scheduledId === null),
+		"only older tickets cause early parking",
+	).toEqual(gap === 0 ? [false, false, false, false] : [false, true, true, true]);
+	for (const run of runs.slice(1)) {
+		if (run.scheduledId)
+			await f.t.mutation(internal.files_index.advance, { runId: run._id, step: run.step, generation: run.generation });
 	}
 	expect(
 		(await Promise.all(files.map(index_run))).map((run) => run.scheduledId === null),
@@ -1157,7 +1200,13 @@ test("a burst of small files moves through the queue without preparation actions
 	expect(
 		states.map((state) => state.publishedRevision === state.requestedRevision && state.activeRunId === null),
 	).toEqual([true, true, true, true]);
+	expect(await f.t.run((ctx) => ctx.db.query("files_index_tickets").collect())).toEqual([]);
 	const names = (await jobs()).filter((job) => !before.has(job._id)).map((job) => job.name);
+	expect(names.filter((name) => name === "files_index:start")).toHaveLength(4);
+	expect(
+		names.filter((name) => name === "files_index:advance"),
+		"one publish per file plus one step for each follower that had to check its turn",
+	).toHaveLength(gap === 0 ? 7 : 4);
 	expect(
 		names.filter((name) => name === "files_index:prepare_candidates"),
 		"each small file prepares inside its start",
@@ -1168,24 +1217,19 @@ test("a burst of small files moves through the queue without preparation actions
 	).toEqual([]);
 });
 
-test("an index start reads no ticket range that another start can write", async () => {
+test("an index start checks only the newest ticket below the gap", async () => {
 	// Every file of a write burst starts an index run, and each run takes its ticket at the end of the
 	// queue at the same moment. A start that read the range just before its own ticket broke on each of
-	// those tickets. It retried again and again, and the start jobs piled up in the scheduler.
+	// those tickets. A start that read the first ticket broke each time an `advance` deleted it. Either
+	// way a long start retried again and again, and the scheduler waited up to a minute between tries.
 	const f = await fixture(true);
-	const boundedReads: string[] = [];
+	type QueueRead = {
+		start: number;
+		bounds: [string, unknown][];
+		found: Doc<"files_index_tickets">["_id"] | null | undefined;
+	};
+	const reads: QueueRead[] = [];
 	let starts = 0;
-	let queueReads = 0;
-	// Run each range callback once more on a recorder that notes every bound below or above a key.
-	const recorder: object = new Proxy(
-		{},
-		{
-			get: (_target, key) => () => {
-				if (["lt", "lte", "gt", "gte"].includes(String(key))) boundedReads.push(String(key));
-				return recorder;
-			},
-		},
-	);
 	test_spy_handler(start_index, async (handler, ctx, args) => {
 		starts += 1;
 		const trackedDb = new Proxy(ctx.db, {
@@ -1202,11 +1246,41 @@ test("an index start reads no ticket range that another start can write", async 
 							if (typeof queryMember !== "function") return queryMember;
 							if (queryKey !== "withIndex") return queryMember.bind(queryTarget);
 							return (indexName: string, range: (q: object) => object) => {
-								if (indexName === "by_organization_workspace_order") {
-									queueReads += 1;
-									range(recorder);
-								}
-								return Reflect.apply(queryMember, queryTarget, [indexName, range]);
+								const ranged = Reflect.apply(queryMember, queryTarget, [indexName, range]) as object;
+								if (indexName !== "by_organization_workspace_order") return ranged;
+								const read: QueueRead = { start: starts, bounds: [], found: undefined };
+								reads.push(read);
+								// Run the range callback once more on a recorder that notes every bound below or above a key.
+								const recorder: object = new Proxy(
+									{},
+									{
+										get: (_target, op) => (field: string, value: unknown) => {
+											if (op !== "eq") read.bounds.push([`${String(op)} ${field}`, value]);
+											return recorder;
+										},
+									},
+								);
+								range(recorder);
+								// Note the ticket that `first()` returns.
+								const tracked = (inner: object): object =>
+									new Proxy(inner, {
+										get(innerTarget, innerKey) {
+											const innerMember: unknown = Reflect.get(innerTarget, innerKey);
+											if (typeof innerMember !== "function") return innerMember;
+											if (innerKey === "order")
+												return (order: unknown) =>
+													tracked(Reflect.apply(innerMember, innerTarget, [order]) as object);
+											if (innerKey !== "first") return innerMember.bind(innerTarget);
+											return async () => {
+												const ticket = (await Reflect.apply(innerMember, innerTarget, [])) as
+													| Doc<"files_index_tickets">
+													| null;
+												read.found = ticket?._id ?? null;
+												return ticket;
+											};
+										},
+									});
+								return tracked(ranged);
 							};
 						},
 					});
@@ -1216,14 +1290,73 @@ test("an index start reads no ticket range that another start can write", async 
 		return await handler({ ...ctx, db: trackedDb }, args);
 	});
 
-	for (const name of ["a.md", "b.md", "c.md"]) {
-		const node = await f.saved(null, name);
+	const base = Date.now();
+	const runs = [];
+	for (const offset of [0, 0, 1_999, 2_000, 2_001]) {
+		vi.setSystemTime(base + offset);
+		const node = await f.saved(null, `file-${runs.length}.md`);
 		await f.t.run((ctx) => files_index_db_request(ctx, { nodeId: node._id }));
-		await index_until({ ...f, nodeId: node._id, path: node.path }, "ready");
+		runs.push(await index_until({ ...f, nodeId: node._id, path: node.path }, "ready"));
 	}
-	expect(starts, "each file ran its start").toBe(3);
-	expect(queueReads, "each start read the queue").toBeGreaterThanOrEqual(starts);
-	expect(boundedReads, "a start reads only the first ticket of the queue").toEqual([]);
+	expect(starts, "each file ran its start").toBe(5);
+	const tickets = await f.t.run((ctx) => ctx.db.query("files_index_tickets").collect());
+	expect(tickets.map((ticket) => ticket.owner.runId)).toEqual(runs.map((run) => run._id));
+	expect(
+		reads.filter((read) => read.start === 5).map((read) => read.found),
+		"the last start reads the newest older ticket, not the first ticket of the queue",
+	).toEqual([tickets[1]!._id]);
+	expect(
+		reads.map((read) => read.bounds),
+		"each start excludes recent tickets with a strict upper bound",
+	).toEqual(tickets.map((ticket) => [["lt order", ticket.order - 2_000]]));
+	expect(
+		runs.map((run) => run.scheduledId === null),
+		"only a gap greater than two seconds parks a run early",
+	).toEqual([false, false, false, false, true]);
+	await f.t.finishAllScheduledFunctions(vi.runAllTimers);
+	const states = await f.t.run((ctx) => ctx.db.query("files_index_states").collect());
+	expect(
+		states.map((state) => state.publishedRevision === state.requestedRevision && state.activeRunId === null),
+		"every file is indexed",
+	).toEqual([true, true, true, true, true]);
+});
+
+test.each([0, -3_000])("release keeps a pending advance when the next order differs by %i ms", async (offset) => {
+	const f = await fixture(true);
+	const first = await f.saved(null, "first.md");
+	const second = await f.saved(null, "second.md");
+	const files = [first, second].map((node) => ({ ...f, nodeId: node._id, path: node.path }));
+	const base = Date.now();
+	const runs = [];
+	for (const file of files) {
+		// A slower transaction can put an earlier order into the queue after a later one committed.
+		vi.setSystemTime(base + (file.nodeId === first._id ? 0 : offset));
+		await f.t.run((ctx) => files_index_db_request(ctx, { nodeId: file.nodeId }));
+		runs.push(await index_until(file, "ready"));
+		await f.t.mutation(internal.files_index.start, { nodeId: file.nodeId });
+	}
+	const head = offset === 0 ? 0 : 1;
+	const next = runs[1 - head]!;
+	const tickets = await f.t.run((ctx) =>
+		ctx.db.query("files_index_tickets").withIndex("by_organization_workspace_order").collect(),
+	);
+	expect(tickets.map((ticket) => ticket.owner.runId), "repeated starts keep one ticket per run in order").toEqual([
+		runs[head]!._id,
+		next._id,
+	]);
+	expect(next.scheduledId, "the next run already has a step").not.toBeNull();
+	await test_finish_file_index(f.t, files[head]!.nodeId);
+	const jobs = await f.t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect());
+	expect(
+		jobs.filter((job) => job.state.kind === "pending" && job.args[0]?.runId === next._id).map((job) => job._id),
+		"release keeps the single pending advance",
+	).toEqual([next.scheduledId]);
+	await f.t.finishAllScheduledFunctions(vi.runAllTimers);
+	const states = await f.t.run((ctx) => ctx.db.query("files_index_states").collect());
+	expect(
+		states.map((state) => state.publishedRevision === state.requestedRevision && state.activeRunId === null),
+	).toEqual([true, true]);
+	expect(await f.t.run((ctx) => ctx.db.query("files_index_tickets").collect())).toEqual([]);
 });
 
 test("index recovery repairs a lost hand-off without retrying parked runs", async () => {
@@ -1271,8 +1404,18 @@ test("index recovery repairs a lost wake after a stale first ticket", async () =
 	await f.t.run((ctx) => files_index_db_request(ctx, { nodeId: stale._id }));
 	const staleRun = await index_until(staleFile, "ready");
 	await f.t.run((ctx) => files_index_db_request(ctx, { nodeId: parked._id }));
-	const parkedRun = await index_until(parkedFile, "ready");
-	expect(parkedRun.scheduledId, "the second file parks behind the first").toBeNull();
+	const ready = await index_until(parkedFile, "ready");
+	expect(ready.scheduledId, "the same-time follower gets an admission step").not.toBeNull();
+	await f.t.mutation(internal.files_index.advance, {
+		runId: ready._id,
+		step: ready.step,
+		generation: ready.generation,
+	});
+	const parkedRun = await index_run(parkedFile);
+	expect(parkedRun, "the second file parks before the wake is lost").toMatchObject({
+		phase: "ready",
+		scheduledId: null,
+	});
 	// Leave a stale first ticket: its run is gone. A wake deletes it and schedules one more wake, which is lost.
 	await f.t.run(async (ctx) => {
 		await ctx.db.delete("files_index_runs", staleRun._id);

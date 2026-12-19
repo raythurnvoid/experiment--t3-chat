@@ -260,11 +260,9 @@ export async function files_index_db_join_queue(
 /**
  * Take the ticket of an index run, or keep the one it has, and tell whether it is first.
  *
- * Read the first ticket, never the ticket just before (`ticket_before`). During an import every written
- * file starts an index run, and each run takes its ticket at the end of the queue. A read of the range
- * just before a new ticket broke on every ticket that another start added at that moment. The starts
- * retried again and again, and their jobs piled up in the scheduler. The first ticket changes only when
- * the job at the front ends. An index step is short, so that read seldom breaks.
+ * `admit` calls this in a short `advance` step. Read the first ticket, never the ticket just before
+ * (`ticket_before`). During an import each run takes its ticket at the end of the queue. A read of the
+ * range just before a new ticket broke on every ticket that another run added at that moment.
  */
 export async function files_index_db_index_ticket(ctx: MutationCtx, args: Scope & { runId: Id<"files_index_runs"> }) {
 	const owner = { kind: "index" as const, runId: args.runId };
@@ -279,6 +277,37 @@ export async function files_index_db_index_ticket(ctx: MutationCtx, args: Scope 
 		)
 		.first();
 	return { first: head?._id === ticketId };
+}
+
+// Trial value for the 2,000-file comparison. Only the cost of parking depends on it.
+const INDEX_START_GAP_MS = 2_000;
+
+/**
+ * Park behind the newest ticket with an order more than the gap below ours. Most starts in a burst
+ * then avoid both the first ticket that each publish deletes and the range where other starts join.
+ * Reading either on every start caused repeated conflicts and long scheduler retries.
+ *
+ * Order comes from the mutation's clock. A slow start can commit later with an earlier order, and
+ * the only older ticket can be first. Either can still cause retries. A miss just costs a step:
+ * `admit` checks the real first ticket and the slot before it lets any file publish.
+ */
+export async function files_index_db_queue_index(ctx: MutationCtx, args: Scope & { runId: Id<"files_index_runs"> }) {
+	const owner = { kind: "index" as const, runId: args.runId };
+	const scope = { organizationId: args.organizationId, workspaceId: args.workspaceId };
+	const ticket = await get_ticket(ctx, { ...scope, owner });
+	const order = ticket?.order ?? Date.now();
+	if (!ticket) await ctx.db.insert("files_index_tickets", { ...scope, owner, order, key: ticket_key(owner) });
+	const older = await ctx.db
+		.query("files_index_tickets")
+		.withIndex("by_organization_workspace_order", (q) =>
+			q
+				.eq("organizationId", scope.organizationId)
+				.eq("workspaceId", scope.workspaceId)
+				.lt("order", order - INDEX_START_GAP_MS),
+		)
+		.order("desc")
+		.first();
+	return { behindOlder: older !== null };
 }
 
 /**
