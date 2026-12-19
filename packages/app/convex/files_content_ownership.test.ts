@@ -392,41 +392,70 @@ test("an index build from before Review cannot replace accepted content or metad
 	expect(final.headId).toBe(accepted.headId);
 });
 
-test("a small index build that starts behind the Review cannot replace accepted content or metadata", async () => {
-	const f = await ready_content_review(true, true);
-	const parked = await f.t.run(async (ctx) => {
-		const state = await ctx.db
-			.query("files_index_states")
-			.withIndex("by_fileNode", (q) => q.eq("fileNodeId", f.nodeId))
-			.unique();
-		return state?.activeRunId ? await ctx.db.get("files_index_runs", state.activeRunId) : null;
-	});
-	expect([parked?.phase, parked?.scheduledId], "the small build parks behind the Review").toEqual(["ready", null]);
-	await f.t.mutation(internal.files_move_cohorts.advance, f.args);
-	await test_finish_pending_update_run(f.asUser, f.runId, { stepwise: true });
-	const read_published = () =>
-		f.t.run(async (ctx) => {
-			const state = await ctx.db
-				.query("files_index_states")
-				.withIndex("by_fileNode", (q) => q.eq("fileNodeId", f.nodeId))
-				.unique();
-			return [state?.publishedRevision, state?.publishedHeadId];
+test.each(["parked first", "Review first"])(
+	"a small index build that starts behind the Review cannot replace accepted content or metadata: %s",
+	async (order) => {
+		const f = await ready_content_review(true, true);
+		const read_index = () =>
+			f.t.run((ctx) =>
+				ctx.db
+					.query("files_index_states")
+					.withIndex("by_fileNode", (q) => q.eq("fileNodeId", f.nodeId))
+					.unique(),
+			);
+		const runId = (await read_index())?.activeRunId;
+		if (!runId) throw new Error("Expected an active index build");
+		const read_run = () => f.t.run((ctx) => ctx.db.get("files_index_runs", runId));
+		const ready = await read_run();
+		if (ready?.phase !== "ready" || !ready.scheduledId) throw new Error("Expected a ready build with an admission job");
+		const args = { runId, step: ready.step, generation: ready.generation };
+		expect(await f.t.run((ctx) => ctx.db.system.get(ready.scheduledId!))).toMatchObject({
+			name: "files_index:advance",
+			state: { kind: "pending" },
+			args: [args],
 		});
-	const accepted = await f.t.run((ctx) => read_content(ctx, f.nodeId));
-	expect(accepted.text).toBe(f.accepted);
-	const acceptedIndex = await read_published();
+		if (order === "parked first") {
+			await f.t.mutation(internal.files_index.advance, args);
+			const parked = await read_run();
+			expect([parked?.phase, parked?.scheduledId], "the small build parks behind the Review").toEqual(["ready", null]);
+		}
 
-	// Run only the stale build. A later repair run would rebuild the index and hide what it did.
-	for (let pass = 0; pass < 20; pass++) {
-		const run = await f.t.run((ctx) => ctx.db.get("files_index_runs", parked!._id));
-		if (!run) break;
-		await f.t.mutation(internal.files_index.advance, { runId: run._id, step: run.step, generation: run.generation });
-	}
-	expect(await read_published(), "a stale small index run does not publish over the Review").toEqual(acceptedIndex);
-	const final = await f.t.run((ctx) => read_content(ctx, f.nodeId));
-	expect(final.plain, "a stale small index run cannot replace the accepted search text").toEqual(accepted.plain);
-	expect(final.values, "a stale small index run cannot replace accepted metadata").toEqual(accepted.values);
-});
+		await f.t.mutation(internal.files_move_cohorts.advance, f.args);
+		await test_finish_pending_update_run(f.asUser, f.runId, { stepwise: true });
+		const accepted = await f.t.run((ctx) => read_content(ctx, f.nodeId));
+		expect(accepted.text).toBe(f.accepted);
+		expect(accepted.headId).toBe(f.content.afterHeadId);
+		expect(accepted.plain.map((row) => row.text)).toEqual([
+			"topic: ownership\nstatus: accepted\n\nContent stays with this file.",
+		]);
+		expect(accepted.values).toEqual([
+			["frontmatter.status", "accepted"],
+			["frontmatter.topic", "ownership"],
+		]);
+		const index = await read_index();
+		expect(index?.publishedRevision).toBeGreaterThan(ready.indexRevision);
+		expect(index?.publishedRevision).toBe(index?.requestedRevision);
+		expect(index?.publishedHeadId).toBe(accepted.headId);
+
+		// Run only the stale build. A repair could hide a bad publication.
+		if (order === "Review first") await f.t.mutation(internal.files_index.advance, args);
+		for (let pass = 0; pass < 20; pass++) {
+			const run = await read_run();
+			if (!run) break;
+			await f.t.mutation(internal.files_index.advance, { runId, step: run.step, generation: run.generation });
+		}
+		expect(await read_run(), "the stale build finishes").toBeNull();
+		expect(await read_index(), "a stale small index run does not publish over the Review").toMatchObject({
+			publishedRevision: index!.publishedRevision,
+			publishedHeadId: index!.publishedHeadId,
+		});
+		const final = await f.t.run((ctx) => read_content(ctx, f.nodeId));
+		expect(final.headId).toBe(accepted.headId);
+		expect(final.text, "a stale small index run cannot replace the accepted source").toBe(f.accepted);
+		expect(final.plain, "a stale small index run cannot replace the accepted search text").toEqual(accepted.plain);
+		expect(final.values, "a stale small index run cannot replace accepted metadata").toEqual(accepted.values);
+	},
+);
 
 test("Save after the Review flip survives publication cleanup", async () => {
 	const f = await ready_content_review(true);

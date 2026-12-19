@@ -1281,13 +1281,14 @@ test("an index start checks only the newest ticket below the gap", async () => {
 											const innerMember: unknown = Reflect.get(innerTarget, innerKey);
 											if (typeof innerMember !== "function") return innerMember;
 											if (innerKey === "order")
-												return (order: unknown) =>
-													tracked(Reflect.apply(innerMember, innerTarget, [order]) as object);
+												return (order: unknown) => tracked(Reflect.apply(innerMember, innerTarget, [order]) as object);
 											if (innerKey !== "first") return innerMember.bind(innerTarget);
 											return async () => {
-												const ticket = (await Reflect.apply(innerMember, innerTarget, [])) as
-													| Doc<"files_index_tickets">
-													| null;
+												const ticket = (await Reflect.apply(
+													innerMember,
+													innerTarget,
+													[],
+												)) as Doc<"files_index_tickets"> | null;
 												read.found = ticket?._id ?? null;
 												return ticket;
 											};
@@ -1354,10 +1355,10 @@ test.each([0, -3_000])("release keeps a pending advance when the next order diff
 	const tickets = await f.t.run((ctx) =>
 		ctx.db.query("files_index_tickets").withIndex("by_organization_workspace_order").collect(),
 	);
-	expect(tickets.map((ticket) => ticket.owner.runId), "repeated starts keep one ticket per run in order").toEqual([
-		runs[head]!._id,
-		next._id,
-	]);
+	expect(
+		tickets.map((ticket) => ticket.owner.runId),
+		"repeated starts keep one ticket per run in order",
+	).toEqual([runs[head]!._id, next._id]);
 	expect(next.scheduledId, "the next run already has a step").not.toBeNull();
 
 	await test_finish_file_index(f.t, files[head]!.nodeId);
