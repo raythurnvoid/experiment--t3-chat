@@ -296,8 +296,8 @@ export const stage_candidates = internalMutation({
 });
 
 /**
- * Take the ticket as soon as the candidates are ready. Park now if we found an older ticket.
- * Otherwise let `admit` check the front of the queue in a separate step.
+ * Take the ticket when the candidates are ready. Park now only if another ticket is more than
+ * two seconds older by stored order. Otherwise schedule a separate step for `admit`.
  */
 async function queue_ready(ctx: MutationCtx, run: Run) {
 	const ticket = await files_index_db_queue_index(ctx, {

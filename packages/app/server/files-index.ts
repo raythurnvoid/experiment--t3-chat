@@ -9,6 +9,10 @@ import { files_saved_content_db_get_head } from "./files-saved-content-head.ts";
 type Scope = Pick<Doc<"files_index_states">, "organizationId" | "workspaceId">;
 export const files_index_RECOVER_MS = 2 * 60 * 1000;
 
+// In two local 2,000-file runs on 2026-12-19, starts overlapped new arrivals and ran for up to
+// 462 and 490 ms. Leave room for slower starts. Only early parking depends on this gap.
+const INDEX_START_GAP_MS = 2_000;
+
 /**
  * Record work with the source commit. This does not read the workspace publication slot.
  */
@@ -279,17 +283,13 @@ export async function files_index_db_index_ticket(ctx: MutationCtx, args: Scope 
 	return { first: head?._id === ticketId };
 }
 
-// Trial value for the 2,000-file comparison. Only the cost of parking depends on it.
-const INDEX_START_GAP_MS = 2_000;
-
 /**
- * Park behind the newest ticket with an order more than the gap below ours. Most starts in a burst
- * then avoid both the first ticket that each publish deletes and the range where other starts join.
- * Reading either on every start caused repeated conflicts and long scheduler retries.
+ * Take or reuse the run's ticket. Look for the newest ticket more than `INDEX_START_GAP_MS` older
+ * by stored order. This usually avoids both the first ticket that a publish deletes and the range
+ * where other starts join. Reading either on every start caused repeated conflicts.
  *
- * Order comes from the mutation's clock. A slow start can commit later with an earlier order, and
- * the only older ticket can be first. Either can still cause retries. A miss just costs a step:
- * `admit` checks the real first ticket and the slot before it lets any file publish.
+ * A slow start can commit later with an earlier order. The only older ticket can be first.
+ * Either can still cause retries. On a miss, `admit` checks the first ticket and the slot.
  */
 export async function files_index_db_queue_index(ctx: MutationCtx, args: Scope & { runId: Id<"files_index_runs"> }) {
 	const owner = { kind: "index" as const, runId: args.runId };

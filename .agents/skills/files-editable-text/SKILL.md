@@ -414,12 +414,10 @@ publication queue serves ready index, Move and Review work in order. It stays he
 the view switch and cleanup. Source Save does not wait for that queue. Readers use the last complete
 index until the next complete one is selected. See [metadata](../file-metadata/SKILL.md).
 
-The queue runs by each ticket's place (`order`, index `by_organization_workspace_order`), then by
-creation order. A new ticket takes `Date.now()`, which is close to the start of its transaction,
-like `_creationTime`, so different jobs keep first in, first out as before. Every root of one Move
-takes the place of the Move's first root (see [files-explorer-tree](../files-explorer-tree/SKILL.md)),
-and every unit of one Review the place of its first unit. So index work for files saved during a
-long Move or Review waits for the whole job, not only for the part that runs now.
+The queue uses stored ticket `order` (`by_organization_workspace_order`), then creation order.
+A job's first ticket takes the mutation's `Date.now()`. A slow transaction can commit later with an
+earlier order. Later roots of a [Move](../files-explorer-tree/SKILL.md) and later units of a
+Review reuse the job's saved order. They do not reserve the slot between roots or units.
 
 A small file publishes in one step. When its run is first in the queue and the slot is free, one
 mutation deletes the old index docs, inserts the new ones, marks them published and gives up the
@@ -440,14 +438,16 @@ So a small run takes its queue ticket inside `start`, and a bigger file prepares
 Transfer or Review by hand first finishes the index runs ahead of it (`test_finish_index_queue`),
 because the test harness does not run their next jobs.
 
-A ready run can park early if it finds an older ticket (see below). Otherwise it gets one
-`advance` step. That step parks the run if it is not first or the slot is busy. A parked run has
-no scheduled step and recovery skips it. The job at the front gives the queue
-to the next job when it ends, in the same transaction that gives up its ticket. If the next ticket
-is a parked index run, or a ready run whose job failed, it schedules that run's next step. A ready
-run whose job is still pending or running moves the queue itself. If the next ticket is a Move or a
-Review, or a stale ticket, it schedules a `wake`. A ticket given up while another job holds the slot hands off nothing:
-that job hands off when it frees the slot. Every normal path that ends or gives back the first
+A ready run can park early if it finds a ticket more than two seconds older by stored order.
+Otherwise it gets an `advance` step. Admission checks the first ticket and the slot. The run
+parks if it is not first or the slot is busy. A parked run has no scheduled step and recovery
+skips it.
+
+Release and `wake` also read the first ticket when the slot is free. Release hands off in the
+same transaction that gives up the ticket. It schedules the next step for a parked index run
+or a ready run whose job failed. A pending or running job moves the queue itself. A Move,
+Review or stale ticket gets a `wake`. If another job holds the slot, that job hands off when
+it frees the slot. Every normal path that ends or gives back the first
 ticket hands the queue on this way: an index run's end, a Move or Review group's end, Stop, timeout,
 failure, Skip, a pause for a choice, and a wait for a Rename, Copy or folder repair. Most of them
 have a test that runs only that one step and checks the next file's job; failure, lost access and
@@ -476,8 +476,8 @@ newest files. Opening and reading files is not affected. A Move or Review keeps 
 queue ahead of it changes or the job at the front does work. It can time out if that job stops making
 progress (see "waiting_for_index" in the activities skill).
 
-Known limit: a write burst still delays other background work a little (U2). Since small files are
-prepared inside `start`, due jobs run a few seconds late during a burst instead of up to a minute.
+A write burst can delay other background work (U2). In the 2026-12-17 run with two jobs per
+small file, due jobs ran a few seconds late.
 All index jobs run in the deployment's one scheduler, which runs due jobs in time order. The local
 backend runs at most 8 of them at a time, and an action keeps its place while it waits for its own
 queries and mutations. So every job a write schedules can make other jobs late, in every workspace.
@@ -502,18 +502,19 @@ Measured on the local backend with 2,000 small files written by 6 writers in abo
 - Preparing small files inside `start` (2026-12-17): 2 index jobs per file. Up to 27-33 jobs
   waited. Due jobs ran 1.5-2.4 seconds late (95%), at most 4.9-6.7 seconds, and the workspace
   indexed 157-173 files per minute. A Move started during the burst waited about 180 seconds for
-  its turn in the queue (first in, first out).
+  its turn in the queue.
 
 Accepted costs of this design:
-- At the end of preparation, look up the newest ticket with an order more than 2 seconds below
-  the new ticket's order. This trial gap only saves an extra step when a file can park early.
-  It never delays a job or decides whose turn it is. The only older ticket can be first. A long
-  transaction can also commit a ticket with an earlier order. Either can still cause a retry.
-  Reading the first ticket on every start conflicted with each publish that deleted it. In a
-  2,000-file burst a few starts took 53-146 seconds. Reading the ticket just before the new one
-  conflicted with other starts. In O9 that raised peak pending jobs from 42 to 1,262 and start
-  delay at the 95th percentile from 5.9 to 262 seconds. Moves and Reviews still read the ticket
-  just before their own in a later step.
+- Early parking looks for the newest ticket below the strict cutoff. In two local 2,000-file
+  runs on 2026-12-19, new jobs arrived during many starts. The longest successful `start`
+  executions took about 462 ms with early parking and 490 ms without it. Two seconds leaves room
+  for slower starts. We tested no other gap. The gap saves work and never decides admission.
+  Clock differences, slow starts or a single older ticket at the front can still cause retries.
+- In local runs on 2026-12-18, reading the first ticket on every start conflicted with publishes
+  that deleted it. The longest waits were 53-146 seconds. Reading the ticket just before the new
+  one conflicted with other starts. Peak pending jobs rose from 42 to 1,262 and start delay at
+  the 95th percentile from 5.9 to 262 seconds. Moves and Reviews still read the ticket just
+  before their own in a later step.
 - For the first 800-1,000 files of a burst each queue step took about 0.5 seconds, then about 0.1
   seconds. The tiny `retire` jobs waited the same 0.5 seconds while the scheduler was mostly idle,
   so the delay is likely the local backend's scheduler starting "run now" jobs, not our code. Only
