@@ -1090,21 +1090,21 @@ async function busy_index_slot() {
 	await f.t.run((ctx) => files_index_db_request(ctx, { nodeId: first._id }));
 	const publisher = await index_until({ ...f, nodeId: first._id, path: first.path }, "tag_text");
 	await f.t.run((ctx) => ctx.scheduler.cancel(publisher.scheduledId!));
-	return { ...f, first, node, waiting: { ...f, nodeId: node._id, path: node.path } };
+	return { ...f, first, publisher, node, waiting: { ...f, nodeId: node._id, path: node.path } };
 }
 
 test.each([-3_000, 0, 10_000])("a file parks behind a busy slot with an order offset of %i ms", async (gap) => {
 	const f = await busy_index_slot();
-	const holder = await f.t.run((ctx) => ctx.db.query("files_index_tickets").unique());
-	vi.setSystemTime(holder!.order + gap);
+	vi.setSystemTime(Date.now() + gap);
 	const jobs = () => f.t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect());
 	const before = new Set((await jobs()).map((job) => job._id));
 	await f.t.run((ctx) => files_index_db_request(ctx, { nodeId: f.node._id }));
 	// Running all timers here would jump to expiry jobs before the file takes its ticket.
 	const ready = await index_until(f.waiting, "ready");
 	const tickets = await f.t.run((ctx) => ctx.db.query("files_index_tickets").collect());
-	const ticket = tickets.find((ticket) => ticket.owner.runId === ready._id);
-	expect(ticket?.order, "the follower joins at the chosen offset").toBe(holder!.order + gap);
+	const holder = tickets.find((ticket) => ticket.owner.runId === f.publisher._id);
+	const follower = tickets.find((ticket) => ticket.owner.runId === ready._id);
+	expect(follower!.order - holder!.order, "the follower joins at the chosen offset").toBe(gap);
 	if (ready.scheduledId)
 		await f.t.mutation(internal.files_index.advance, {
 			runId: ready._id,
@@ -1468,13 +1468,15 @@ test.each(["canceled", "failed"])("a ticket release replaces a %s advance", asyn
 	const jobId = first.scheduledId!;
 	if (state === "canceled") await t.run((ctx) => ctx.scheduler.cancel(jobId));
 	else {
+		const failure = new Error("Fail the scheduled advance");
+		const logged = vi.spyOn(console, "error");
 		test_spy_handler(advance, async (handler, ctx, args) => {
-			if ((args as FunctionArgs<typeof internal.files_index.advance>).runId === first._id)
-				throw new Error("Fail the scheduled advance");
+			if ((args as FunctionArgs<typeof internal.files_index.advance>).runId === first._id) throw failure;
 			return await handler(ctx, args);
 		});
 		vi.advanceTimersByTime(0);
 		await t.finishInProgressScheduledFunctions();
+		expect(logged).toHaveBeenCalledWith("Error when running scheduled function files_index:advance", failure);
 	}
 	expect((await t.run((ctx) => ctx.db.system.get(jobId)))?.state.kind).toBe(state);
 
