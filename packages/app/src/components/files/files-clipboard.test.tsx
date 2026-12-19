@@ -515,6 +515,52 @@ describe("FilesClipboardProvider", () => {
 		expect(view.getByLabelText("Clipboard sources").textContent).toBe(SOURCE_ID);
 	});
 
+	test.each([0, 1])("Stop clears the original Cut after %i moves and retry leaves it clear", async (completed) => {
+		render(<TestClipboard />);
+		fireEvent.click(screen.getByRole("button", { name: "Cut sources" }));
+		await press_paste();
+		await waitFor(() => expect(intakeDeleteMock).toHaveBeenCalledOnce());
+		fireEvent.click(screen.getByRole("button", { name: "Review operation" }));
+		push_run(make_run({ kind: "move", status: "stopping" }));
+		expect(screen.getByLabelText("Clipboard sources").textContent).toBe(`${SOURCE_ID},${SECOND_ID}`);
+
+		push_run(
+			make_run({
+				kind: "move",
+				status: "canceled",
+				progress: { completed, canceled: 2 - completed },
+				movedNodeIds: completed ? [SOURCE_ID] : [],
+				controls: { canStop: false, canRetry: true, canDismiss: true },
+			}),
+		);
+		await waitFor(() =>
+			expect(screen.getByLabelText("Clipboard sources").textContent, "Stop clears even unmoved Cut items").toBe(
+				"empty",
+			),
+		);
+		expect(receiptQueryMock).not.toHaveBeenCalled();
+
+		queryState.runsById[OLD_RUN_ID] = make_run({ _id: OLD_RUN_ID, kind: "move" });
+		mutationMock.mockResolvedValue({ _yay: { runId: OLD_RUN_ID } });
+		fireEvent.click(screen.getByRole("button", { name: "Retry remaining files" }));
+		await waitFor(() => expect(itemQueryMock.mock.lastCall?.[0].runId).toBe(OLD_RUN_ID));
+		expect(screen.getByLabelText("Clipboard sources").textContent).toBe("empty");
+	});
+
+	test.each([
+		["Cut sources", `${SOURCE_ID},${SECOND_ID}`],
+		["Copy another source", SECOND_ID],
+	])("a stopped Move keeps a later %s", async (button, expected) => {
+		render(<TestClipboard />);
+		fireEvent.click(screen.getByRole("button", { name: "Cut sources" }));
+		await press_paste();
+		await waitFor(() => expect(intakeDeleteMock).toHaveBeenCalledOnce());
+
+		fireEvent.click(screen.getByRole("button", { name: button }));
+		push_run(make_run({ kind: "move", status: "canceled", progress: { canceled: 2 } }));
+		expect(screen.getByLabelText("Clipboard sources").textContent).toBe(expected);
+	});
+
 	test("removes only moved cut IDs and preserves a newer clipboard", async () => {
 		const view = render(<TestClipboard />);
 		fireEvent.click(screen.getByRole("button", { name: "Cut sources" }));

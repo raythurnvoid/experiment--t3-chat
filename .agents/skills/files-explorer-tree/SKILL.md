@@ -924,14 +924,19 @@ and `find` also keep raw name order.
 - Activity can reopen the dialog after navigation or reload and can stop an active run. Clipboard
   runs belong to their requester. Terminal runs can be dismissed without workspace write access.
   When the server allows it, Retry remaining files starts a new run and opens its progress.
-  A lost retry response keeps the same request ID. A retried Cut still clears only moved IDs
-  from its original clipboard revision, so a newer Cut or Copy stays intact.
+  A lost retry response keeps the same request ID. Retry uses the original clipboard revision.
+  It never restores a cleared Cut.
   Canceled runs say `Stopped` and use a neutral icon. Active runs cannot be dismissed.
 - `AppActivitiesProvider` owns common Stop requests above the clipboard provider. The server
   returns controls and common progress through Activity. See the [Activity spec](../activities/SKILL.md).
-- A finished cut removes only the returned moved ids from the same clipboard revision. Opening
-  an older Activity dialog must not stop that update. A later Cut or Copy must stay intact. Copy
-  stays ready after completion so it can be pasted again.
+- When the server confirms Stop, clear the matching Cut, even if some items already moved.
+  Keep those moves. A Stop request alone does not clear the mark.
+  [Microsoft](https://learn.microsoft.com/en-us/windows/win32/shell/datascenarios) says,
+  “If the paste fails, the source application restores the selected data to its original appearance.”
+  Microsoft describes failure. Bonobo Senate treats Stop as the end of this paste.
+- Other finished Moves remove only the moved IDs from the matching Cut. Skipped items stay cut.
+  Opening an older Activity dialog must not stop either update. A later Cut or Copy stays intact.
+  Copy stays ready after completion so it can be pasted again.
 
 ### Why a Move stages two views
 
@@ -1535,8 +1540,8 @@ row whose indent is cut makes deep levels look like siblings.
 - A pasted path URL opens the file, settles on `?nodeId=`, adds one history entry, and never flashes the not-found panel on a cold load.
 - An unknown, trashed, or wrong-case path URL shows the not-found panel with a working "Search for <name>" link that searches the last name of the path.
 - Copy path yields the plain path; Copy link yields an absolute `?nodeId=` URL that reopens the same node; Copy node id yields the bare id. All three still work after the node is renamed or moved.
-- File Cut/Copy survives navigation. Paste uses the stated destination. Cut clears only moved ids,
-  preserves a newer clipboard, and marks rows accessibly. Normal text shortcuts still work.
+- File Cut/Copy survives navigation. Paste uses the stated destination. Stop clears the matching Cut.
+  Other finishes clear only moved IDs. Check newer clipboards, row labels and normal text shortcuts.
 - Conflict choices carry the current revision. Hide does not stop a run; Activity can reopen it.
   Stop keeps completed copies, reports an unconfirmed request, and waits for the server result.
 - The folder table sorts by each built-in field and a metadata key in both directions, with folders first and missing values last; a metadata sort hides the rows without the key. Each filter orders the table by its own order in both directions, and other columns say "Remove the filter to sort by <column>". A writer's saved sort shows live for a second member; a sort in the URL stays with that URL and a different folder starts without it. The owner sees restricted children merged in order; a restricted child the member cannot read never shows, and Show more pages without repeats. Loaded rows stay in place when an earlier row changes. A draft create, move, rename, or delete does not change the table.

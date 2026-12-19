@@ -551,11 +551,12 @@ const FilesClipboardProvider = Object.assign(
 			(
 				finishedRunId: app_convex_Id<"files_transfer_runs">,
 				revision: string,
-				movedIds: ReadonlySet<app_convex_Id<"files_nodes">>,
+				movedIds: ReadonlySet<app_convex_Id<"files_nodes">> | "stopped",
 			) => {
 				setClipboardValue((current) => {
 					// A newer Cut or Copy changes the revision, so an older run finishing must not touch it.
 					if (current?.revision !== revision) return current;
+					if (movedIds === "stopped") return null;
 					const sourceIds = current.sourceIds.filter((id) => !movedIds.has(id));
 					return sourceIds.length > 0 ? { ...current, sourceIds } : null;
 				});
@@ -695,7 +696,7 @@ const FilesCutReceipt = memo(function FilesCutReceipt(props: {
 	onFinish: (
 		runId: app_convex_Id<"files_transfer_runs">,
 		revision: string,
-		movedIds: ReadonlySet<app_convex_Id<"files_nodes">>,
+		movedIds: ReadonlySet<app_convex_Id<"files_nodes">> | "stopped",
 	) => void;
 }) {
 	const { membershipId, runId, revision, onFinish } = props;
@@ -711,9 +712,14 @@ const FilesCutReceipt = memo(function FilesCutReceipt(props: {
 		movedIds: new Set<app_convex_Id<"files_nodes">>(),
 	});
 	const isFinished = run?.activity.finishedAt !== undefined;
+	const stopped = run?.activity.status === "canceled";
 
 	useEffect(() => {
 		if (!isFinished) return;
+		if (stopped) {
+			onFinish(runId, revision, "stopped");
+			return;
+		}
 		let active = true;
 		setErrorMessage(null);
 		(async (/* iife */) => {
@@ -745,7 +751,7 @@ const FilesCutReceipt = memo(function FilesCutReceipt(props: {
 		return () => {
 			active = false;
 		};
-	}, [attempt, convex, isFinished, membershipId, onFinish, revision, runId]);
+	}, [attempt, convex, isFinished, membershipId, onFinish, revision, runId, stopped]);
 
 	if (!isFinished) return null;
 	return errorMessage ? (
