@@ -153,14 +153,27 @@ export async function test_parked_index_before_release(t: TestConvexRoot<DataMod
 	});
 	expect(run, "the follower is parked before cancellation").toMatchObject({ phase: "ready", scheduledId: null });
 	await t.run(async (ctx) => {
-		for (const job of await ctx.db.system.query("_scheduled_functions").collect())
+		for (const job of await ctx.db.system.query("_scheduled_functions").collect()) {
+			// A step run by hand can leave a scheduled copy of the old step.
+			if (job.name === "files_index:advance" && (job.state.kind === "pending" || job.state.kind === "inProgress"))
+				expect(job.args[0], "the parked step has no live advance").not.toMatchObject({
+					runId: run!._id,
+					step: run!.step,
+					generation: run!.generation,
+				});
 			if (job.state.kind === "pending") await ctx.scheduler.cancel(job._id);
+		}
 	});
 	return run!;
 }
 
 export async function test_expect_index_handoff(t: TestConvexRoot<DataModel>, run: Doc<"files_index_runs">) {
 	const current = await t.run((ctx) => ctx.db.get("files_index_runs", run._id));
+	expect(current, "release keeps the same ready step").toMatchObject({
+		phase: "ready",
+		step: run.step,
+		generation: run.generation,
+	});
 	const jobs = await t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect());
 	expect(
 		jobs.filter((job) => job.state.kind === "pending" && job.args[0]?.runId === run._id),

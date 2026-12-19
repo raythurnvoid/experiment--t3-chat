@@ -14,6 +14,7 @@ import {
 	test_finish_file_index,
 	test_finish_saved_scope_jobs,
 	test_move_nodes,
+	test_parked_index_before_release,
 	test_max_chunks_markdown,
 	test_paged_index_entries,
 	test_paged_index_text,
@@ -1115,12 +1116,12 @@ test.each([-3_000, 0, 10_000])("a file parks behind a busy slot with an order of
 		(await jobs()).filter((job) => !before.has(job._id) && job.name.startsWith("files_index:")).map((job) => job.name),
 		"only a file that cannot park early needs an admission step and none schedules a wake",
 	).toEqual(["files_index:start", "files_index:prepare_candidates", ...(gap <= 0 ? ["files_index:advance"] : [])]);
-	expect(await index_run(f.waiting)).toMatchObject({ phase: "ready", scheduledId: null });
+	const parked = await test_parked_index_before_release(f.t, f.node._id);
 
 	// Even a ticket that sorts before the slot holder must wait for its release.
 	await test_finish_file_index(f.t, f.first._id);
-	const next = await index_run(f.waiting);
-	expect(next.scheduledId, "the slot holder gives the waiting file its next step").not.toBeNull();
+	await test_expect_index_handoff(f.t, parked);
+
 	await f.t.finishAllScheduledFunctions(vi.runAllTimers);
 	const state = await f.t.run((ctx) =>
 		ctx.db
@@ -1128,7 +1129,7 @@ test.each([-3_000, 0, 10_000])("a file parks behind a busy slot with an order of
 			.withIndex("by_fileNode", (q) => q.eq("fileNodeId", f.node._id))
 			.unique(),
 	);
-	expect(state).toMatchObject({ publishedRevision: next.indexRevision, activeRunId: null });
+	expect(state).toMatchObject({ publishedRevision: parked.indexRevision, activeRunId: null });
 	expect(await f.t.run((ctx) => ctx.db.query("files_index_tickets").collect())).toEqual([]);
 });
 
