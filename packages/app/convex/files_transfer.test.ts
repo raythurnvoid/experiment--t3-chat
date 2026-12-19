@@ -15,7 +15,9 @@ import {
 	test_create_saved_text_file,
 	test_db_get_slot_cohort,
 	test_finish_archive_jobs,
+	test_expect_index_handoff,
 	test_finish_file_index,
+	test_parked_index_before_release,
 	test_finish_transfer_run,
 	test_wake_move_cohort,
 	test_mocks,
@@ -2810,6 +2812,7 @@ describe("move", () => {
 		await t.run((ctx) => files_index_db_request(ctx, { nodeId: laterId }));
 		await t.mutation(internal.files_index.start, { nodeId: laterId });
 		for (let step = 0; step < 100; step++) if ((await step_index(t, laterId)) === "ready") break;
+		const follower = await test_parked_index_before_release(t, laterId);
 
 		for (let pass = 0; pass < 100; pass++) {
 			const current = (await t.run((ctx) => ctx.db.get("files_move_cohorts", cohort._id)))!;
@@ -2821,6 +2824,7 @@ describe("move", () => {
 			});
 			if (result === "complete") break;
 		}
+		await test_expect_index_handoff(t, follower);
 		await test_wake_move_cohort(asUser, cohort._id);
 		await asUser.mutation(internal.files_transfer.settle_cohort, { cohortId: cohort._id });
 		return { fixture, laterId, runId, status };
@@ -2845,19 +2849,6 @@ describe("move", () => {
 	test("a later root whose place is first waits for the file that holds the slot", async () => {
 		const { fixture, laterId, runId, status } = await finish_first_of_two_roots(test_paged_index_text());
 		const { t, asUser } = fixture;
-		// The first root's group end gives the parked file its job in the same step. No wake runs here.
-		const job = await t.run(async (ctx) => {
-			const state = await ctx.db
-				.query("files_index_states")
-				.withIndex("by_fileNode", (q) => q.eq("fileNodeId", laterId))
-				.unique();
-			const run = state?.activeRunId ? await ctx.db.get("files_index_runs", state.activeRunId) : null;
-			return run?.scheduledId ? await ctx.db.system.get(run.scheduledId) : null;
-		});
-		expect(job, "the group end gives the next file its job").toMatchObject({
-			name: "files_index:advance",
-			state: { kind: "pending" },
-		});
 		// The later file takes its turn between the roots, and holds the slot for its paged steps.
 		await step_index(t, laterId);
 		expect(await t.run((ctx) => ctx.db.query("files_move_workspace_slots").unique())).toHaveProperty("indexRunId");
@@ -3227,13 +3218,9 @@ describe("move", () => {
 			await t.mutation(internal.files_index.start, { nodeId: laterNodeId });
 			for (let step = 0; step < 100; step++) if ((await step_index(t, laterNodeId)) === "ready") break;
 
-			// The index files end, so the Move is first and the slot is free. Drop every pending job, so only
-			// the step below can give the next file its job. No wake and no recovery cron runs.
+			// The index files end, so the Move is first and the slot is free.
 			for (const nodeId of nodeIds) await test_finish_file_index(t, nodeId);
-			await t.run(async (ctx) => {
-				for (const job of await ctx.db.system.query("_scheduled_functions").collect())
-					if (job.state.kind === "pending") await ctx.scheduler.cancel(job._id);
-			});
+			const follower = await test_parked_index_before_release(t, laterNodeId);
 
 			if (trigger === "Stop")
 				expect(await asUser.mutation(api.files_transfer.stop, { membershipId: db.membershipId, runId })).toEqual({
@@ -3285,18 +3272,7 @@ describe("move", () => {
 				await t.mutation(internal.files_transfer.advance, { runId });
 			}
 
-			const job = await t.run(async (ctx) => {
-				const state = await ctx.db
-					.query("files_index_states")
-					.withIndex("by_fileNode", (q) => q.eq("fileNodeId", laterNodeId))
-					.unique();
-				const run = state?.activeRunId ? await ctx.db.get("files_index_runs", state.activeRunId) : null;
-				return run?.scheduledId ? await ctx.db.system.get(run.scheduledId) : null;
-			});
-			expect(job, "the step that gives up the Move's ticket gives the next file its job").toMatchObject({
-				name: "files_index:advance",
-				state: { kind: "pending" },
-			});
+			await test_expect_index_handoff(t, follower);
 
 			// Stop also checks the whole run, like the older Stop test: the next file publishes, and no
 			// ticket stays behind.

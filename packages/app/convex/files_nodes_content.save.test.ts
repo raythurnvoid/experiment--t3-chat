@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { R2 } from "@convex-dev/r2";
 import type { FunctionArgs } from "convex/server";
 import { replace_file_content } from "./files_nodes_content.ts";
-import { stage_candidates, start as start_index } from "./files_index.ts";
+import { advance, stage_candidates, start as start_index } from "./files_index.ts";
 import { api, internal } from "./_generated/api.js";
 import type { Doc, Id } from "./_generated/dataModel.js";
 import { fixture } from "./files_pending_overlay.setup.test.ts";
@@ -10,6 +10,7 @@ import { mock_nodes_content_storage, objects } from "./files_nodes_content.setup
 import { test_retire_storage_head } from "./files_storage_budget.setup.test.ts";
 import {
 	test_create_saved_text_file,
+	test_expect_index_handoff,
 	test_finish_file_index,
 	test_finish_saved_scope_jobs,
 	test_move_nodes,
@@ -1094,11 +1095,22 @@ async function busy_index_slot() {
 
 test.each([-3_000, 0, 10_000])("a file parks behind a busy slot with an order offset of %i ms", async (gap) => {
 	const f = await busy_index_slot();
-	vi.setSystemTime(Date.now() + gap);
+	const holder = await f.t.run((ctx) => ctx.db.query("files_index_tickets").unique());
+	vi.setSystemTime(holder!.order + gap);
 	const jobs = () => f.t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect());
 	const before = new Set((await jobs()).map((job) => job._id));
 	await f.t.run((ctx) => files_index_db_request(ctx, { nodeId: f.node._id }));
-	await f.t.finishAllScheduledFunctions(vi.runAllTimers);
+	// Running all timers here would jump to expiry jobs before the file takes its ticket.
+	const ready = await index_until(f.waiting, "ready");
+	const tickets = await f.t.run((ctx) => ctx.db.query("files_index_tickets").collect());
+	const ticket = tickets.find((ticket) => ticket.owner.runId === ready._id);
+	expect(ticket?.order, "the follower joins at the chosen offset").toBe(holder!.order + gap);
+	if (ready.scheduledId)
+		await f.t.mutation(internal.files_index.advance, {
+			runId: ready._id,
+			step: ready.step,
+			generation: ready.generation,
+		});
 	expect(
 		(await jobs()).filter((job) => !before.has(job._id) && job.name.startsWith("files_index:")).map((job) => job.name),
 		"only a file that cannot park early needs an admission step and none schedules a wake",
@@ -1226,7 +1238,7 @@ test("an index start checks only the newest ticket below the gap", async () => {
 	type QueueRead = {
 		start: number;
 		bounds: [string, unknown][];
-		found: Doc<"files_index_tickets">["_id"] | null | undefined;
+		found: Id<"files_index_tickets"> | null | undefined;
 	};
 	const reads: QueueRead[] = [];
 	let starts = 0;
@@ -1335,6 +1347,7 @@ test.each([0, -3_000])("release keeps a pending advance when the next order diff
 		runs.push(await index_until(file, "ready"));
 		await f.t.mutation(internal.files_index.start, { nodeId: file.nodeId });
 	}
+
 	const head = offset === 0 ? 0 : 1;
 	const next = runs[1 - head]!;
 	const tickets = await f.t.run((ctx) =>
@@ -1345,12 +1358,14 @@ test.each([0, -3_000])("release keeps a pending advance when the next order diff
 		next._id,
 	]);
 	expect(next.scheduledId, "the next run already has a step").not.toBeNull();
+
 	await test_finish_file_index(f.t, files[head]!.nodeId);
 	const jobs = await f.t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect());
 	expect(
 		jobs.filter((job) => job.state.kind === "pending" && job.args[0]?.runId === next._id).map((job) => job._id),
 		"release keeps the single pending advance",
 	).toEqual([next.scheduledId]);
+
 	await f.t.finishAllScheduledFunctions(vi.runAllTimers);
 	const states = await f.t.run((ctx) => ctx.db.query("files_index_states").collect());
 	expect(
@@ -1447,11 +1462,22 @@ test("index recovery repairs a lost wake after a stale first ticket", async () =
 	});
 });
 
-test("a ticket release gives a new job to the first run whose job failed", async () => {
+test.each(["canceled", "failed"])("a ticket release replaces a %s advance", async (state) => {
 	const { t, u, waiting } = await parked_index_queue();
-	const first = await t.run((ctx) => ctx.db.get("files_index_runs", waiting[0]!._id));
-	// Lose the job that the first file gave this run, like a job that failed.
-	await t.run((ctx) => ctx.scheduler.cancel(first!.scheduledId!));
+	const first = (await t.run((ctx) => ctx.db.get("files_index_runs", waiting[0]!._id)))!;
+	const jobId = first.scheduledId!;
+	if (state === "canceled") await t.run((ctx) => ctx.scheduler.cancel(jobId));
+	else {
+		test_spy_handler(advance, async (handler, ctx, args) => {
+			if ((args as FunctionArgs<typeof internal.files_index.advance>).runId === first._id)
+				throw new Error("Fail the scheduled advance");
+			return await handler(ctx, args);
+		});
+		vi.advanceTimersByTime(0);
+		await t.finishInProgressScheduledFunctions();
+	}
+	expect((await t.run((ctx) => ctx.db.system.get(jobId)))?.state.kind).toBe(state);
+
 	// A later ticket leaves the queue, for example a Review that gives up.
 	await t.run((ctx) =>
 		files_index_db_release_ticket(ctx, {
@@ -1460,11 +1486,39 @@ test("a ticket release gives a new job to the first run whose job failed", async
 			owner: { kind: "index", runId: waiting[1]!._id },
 		}),
 	);
-	const after = await t.run((ctx) => ctx.db.get("files_index_runs", waiting[0]!._id));
-	expect(
-		after?.scheduledId && (await t.run((ctx) => ctx.db.system.get(after.scheduledId!)))?.state.kind,
-		"the release schedules the first run again",
-	).toBe("pending");
+	await test_expect_index_handoff(t, first);
+});
+
+test("a ticket release keeps a running advance", async () => {
+	const { t, u, waiting } = await parked_index_queue();
+	const first = (await t.run((ctx) => ctx.db.get("files_index_runs", waiting[0]!._id)))!;
+	const jobId = first.scheduledId!;
+	const releases: unknown[] = [];
+
+	// A mutation holds the test runner's lock. Check the release inside that mutation.
+	test_spy_handler(advance, async (handler, ctx, args) => {
+		if ((args as FunctionArgs<typeof internal.files_index.advance>).runId === first._id) {
+			const job = await ctx.db.system.get(jobId);
+			await files_index_db_release_ticket(ctx, {
+				organizationId: u.organizationId,
+				workspaceId: u.workspaceId,
+				owner: { kind: "index", runId: waiting[1]!._id },
+			});
+			const jobs = await ctx.db.system.query("_scheduled_functions").collect();
+			releases.push({
+				state: job?.state.kind,
+				scheduledId: (await ctx.db.get("files_index_runs", first._id))?.scheduledId,
+				pending: jobs.filter((row) => row.state.kind === "pending" && row.args[0]?.runId === first._id).length,
+			});
+		}
+		return await handler(ctx, args);
+	});
+	vi.advanceTimersByTime(0);
+	await t.finishInProgressScheduledFunctions();
+	expect(releases, "release adds no job while the advance runs").toEqual([
+		{ state: "inProgress", scheduledId: jobId, pending: 0 },
+	]);
+	expect((await t.run((ctx) => ctx.db.system.get(jobId)))?.state.kind).toBe("success");
 });
 
 test("index recovery wakes a parked run when the first upload was canceled before publication", async () => {

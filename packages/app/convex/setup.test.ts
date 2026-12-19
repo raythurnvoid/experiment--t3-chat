@@ -140,6 +140,40 @@ export async function test_compact_metadata_catalog(t: TestConvexRoot<DataModel>
 	throw new Error("The metadata catalog compactor did not drain");
 }
 
+/**
+ * Check the follower before canceling jobs. Only the release under test can give it a new step.
+ */
+export async function test_parked_index_before_release(t: TestConvexRoot<DataModel>, nodeId: Id<"files_nodes">) {
+	const run = await t.run(async (ctx) => {
+		const state = await ctx.db
+			.query("files_index_states")
+			.withIndex("by_fileNode", (q) => q.eq("fileNodeId", nodeId))
+			.unique();
+		return state?.activeRunId ? await ctx.db.get("files_index_runs", state.activeRunId) : null;
+	});
+	expect(run, "the follower is parked before cancellation").toMatchObject({ phase: "ready", scheduledId: null });
+	await t.run(async (ctx) => {
+		for (const job of await ctx.db.system.query("_scheduled_functions").collect())
+			if (job.state.kind === "pending") await ctx.scheduler.cancel(job._id);
+	});
+	return run!;
+}
+
+export async function test_expect_index_handoff(t: TestConvexRoot<DataModel>, run: Doc<"files_index_runs">) {
+	const current = await t.run((ctx) => ctx.db.get("files_index_runs", run._id));
+	const jobs = await t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect());
+	expect(
+		jobs.filter((job) => job.state.kind === "pending" && job.args[0]?.runId === run._id),
+		"release schedules exactly one current advance for the follower",
+	).toMatchObject([
+		{
+			_id: current?.scheduledId,
+			name: "files_index:advance",
+			args: [{ runId: run._id, step: run.step, generation: run.generation }],
+		},
+	]);
+}
+
 /** Run only this file's index steps, without firing unrelated timers. */
 export async function test_finish_file_index(
 	t: TestConvexRoot<DataModel>,

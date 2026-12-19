@@ -6,7 +6,9 @@ import type { Doc, Id } from "./_generated/dataModel.js";
 import {
 	test_convex,
 	test_create_saved_text_file,
+	test_expect_index_handoff,
 	test_finish_file_index,
+	test_parked_index_before_release,
 	test_finish_pending_update_run,
 	test_move_nodes,
 	test_mocks,
@@ -366,7 +368,7 @@ describe("Review in the index queue", () => {
 	});
 
 	/**
-	 * Queue the later file of `start_review_behind_index` behind the Review, and return its index run's job.
+	 * Queue the later file behind the Review.
 	 */
 	async function park_later_file(args: Awaited<ReturnType<typeof start_review_behind_index>>) {
 		const { t, laterId, step } = args;
@@ -376,25 +378,7 @@ describe("Review in the index queue", () => {
 		await t.mutation(internal.files_index.start, { nodeId: laterId });
 		for (let pass = 0; (await step(laterId)) !== "ready"; pass++)
 			if (pass === 100) throw new Error("The file did not reach the queue");
-		return async () =>
-			await t.run(async (ctx) => {
-				const run = await ctx.db
-					.query("files_index_runs")
-					.withIndex("by_fileNode", (q) => q.eq("fileNodeId", laterId))
-					.unique();
-				return run?.scheduledId ? await ctx.db.system.get(run.scheduledId) : null;
-			});
-	}
-
-	/**
-	 * Drop every pending job, so only the next step can give the parked file its job. No wake and no
-	 * recovery cron runs.
-	 */
-	async function cancel_pending(t: Awaited<ReturnType<typeof start_review_behind_index>>["t"]) {
-		await t.run(async (ctx) => {
-			for (const job of await ctx.db.system.query("_scheduled_functions").collect())
-				if (job.state.kind === "pending") await ctx.scheduler.cancel(job._id);
-		});
+		return await test_parked_index_before_release(t, laterId);
 	}
 
 	test("a Review group end gives the next file its job in the same step", async () => {
@@ -406,8 +390,7 @@ describe("Review in the index queue", () => {
 		const cohortId = (await unit()).cohortId;
 		const slot = await t.run((ctx) => ctx.db.query("files_move_workspace_slots").unique());
 		if (!cohortId || slot?.cohortId !== cohortId) throw new Error("Expected the Review group to hold the slot");
-		const laterJob = await park_later_file(review);
-		await cancel_pending(t);
+		const follower = await park_later_file(review);
 
 		// Run only the group's own steps until it ends.
 		for (let pass = 0; pass < 100; pass++) {
@@ -420,10 +403,7 @@ describe("Review in the index queue", () => {
 			});
 			if (result === "complete") break;
 		}
-		expect(await laterJob(), "the group end gives the next file its job").toMatchObject({
-			name: "files_index:advance",
-			state: { kind: "pending" },
-		});
+		await test_expect_index_handoff(t, follower);
 	});
 
 	test.each(["Stop", "timeout", "folder repair"] as const)(
@@ -432,8 +412,7 @@ describe("Review in the index queue", () => {
 			const review = await start_review_behind_index();
 			const { f, t, nodeIds, advance, activity } = review;
 			await test_finish_file_index(t, nodeIds[0]!);
-			const laterJob = await park_later_file(review);
-			await cancel_pending(t);
+			const follower = await park_later_file(review);
 
 			if (trigger === "Stop")
 				expect(
@@ -446,7 +425,7 @@ describe("Review in the index queue", () => {
 			else if (trigger === "timeout") {
 				vi.setSystemTime((await activity()).deadlineAt);
 				await advance();
-				await cancel_pending(t);
+				await test_parked_index_before_release(t, review.laterId);
 				vi.setSystemTime((await activity()).deadlineAt);
 				await advance();
 				expect((await activity()).status).toBe("timed_out");
@@ -468,10 +447,7 @@ describe("Review in the index queue", () => {
 				await advance();
 			}
 
-			expect(await laterJob(), "the step that gives up the Review's ticket gives the next file its job").toMatchObject({
-				name: "files_index:advance",
-				state: { kind: "pending" },
-			});
+			await test_expect_index_handoff(t, follower);
 		},
 	);
 });
