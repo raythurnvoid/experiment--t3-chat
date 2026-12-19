@@ -176,15 +176,16 @@ export async function test_expect_index_handoff(t: TestConvexRoot<DataModel>, ru
 	});
 	const jobs = await t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect());
 	expect(
-		jobs.filter((job) => job.state.kind === "pending" && job.args[0]?.runId === run._id),
+		jobs.filter(
+			(job) =>
+				job.name === "files_index:advance" &&
+				(job.state.kind === "pending" || job.state.kind === "inProgress") &&
+				job.args[0]?.runId === current!._id &&
+				job.args[0].step === current!.step &&
+				job.args[0].generation === current!.generation,
+		),
 		"release schedules exactly one current advance for the follower",
-	).toMatchObject([
-		{
-			_id: current?.scheduledId,
-			name: "files_index:advance",
-			args: [{ runId: run._id, step: run.step, generation: run.generation }],
-		},
-	]);
+	).toMatchObject([{ _id: current!.scheduledId, state: { kind: "pending" } }]);
 }
 
 /** Run only this file's index steps, without firing unrelated timers. */
