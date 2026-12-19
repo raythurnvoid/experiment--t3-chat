@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { api } from "./_generated/api.js";
+import type { Id } from "./_generated/dataModel.js";
 import { fixture } from "./files_pending_overlay.setup.test.ts";
 import { mock_nodes_content_storage } from "./files_nodes_content.setup.test.ts";
 import { test_create_saved_text_file, test_finish_file_index, test_finish_saved_scope_jobs } from "./setup.test.ts";
@@ -22,9 +23,10 @@ test(
 		const f = await fixture(true);
 		const nodeId = await test_create_saved_text_file(f.t, {
 			membershipId: f.db.membershipId,
-			path: "/large-scope.md",
+			path: "/locked/large-scope.md",
 			textContent: "Body\n",
 		});
+		const folderId = (await f.t.run((ctx) => ctx.db.get("files_nodes", nodeId)))!.parentId as Id<"files_nodes">;
 		expect(
 			await f.asU.mutation(api.files_nodes_content.set_file_non_collaborative, {
 				membershipId: f.db.membershipId,
@@ -61,8 +63,8 @@ test(
 				);
 				for (const doc of page.page) {
 					if (doc.sourceKind !== "committed") throw new Error("Expected saved metadata");
-					expect(doc.restrictedScopeNodeId).toBe(restricted ? nodeId : null);
-					if (doc.docKind === "field") expect(doc.isRestrictedScopeRoot).toBe(restricted);
+					expect(doc.restrictedScopeNodeId).toBe(restricted ? folderId : null);
+					if (doc.docKind === "field") expect(doc.isRestrictedScopeRoot).toBe(false);
 				}
 				count += page.page.length;
 				if (page.isDone) break;
@@ -70,39 +72,59 @@ test(
 			}
 			expect(count, "all 5,000 fields and values keep their scope").toBe(10_000);
 		}
+
+		async function finish_scope_refresh() {
+			expect(
+				await f.t.run((ctx) =>
+					ctx.db
+						.query("files_pending_overlay_jobs")
+						.withIndex("by_kind_key", (q) => q.eq("kind", "saved_scope").eq("key", nodeId))
+						.unique(),
+				),
+			).toMatchObject({ savedNodeId: nodeId });
+			await test_finish_saved_scope_jobs(f.t);
+		}
+
 		const readArgs = { membershipId: f.vMember.membershipId, nodeId };
 		expect(await f.asV.query(api.files_nodes_content.get_non_collaborative_file_content, readArgs)).toMatchObject({
 			_yay: { text },
 		});
 		await expect_scope(false);
-		const restricted = await f.asU
-			.mutation(api.files_sharing.restrict_node, {
+
+		expect(
+			await f.asU.mutation(api.files_sharing.restrict_node, {
 				membershipId: f.db.membershipId,
-				nodeId,
-			})
-			.catch((error: unknown) => ({ _nay: error }));
-		expect(restricted, "Restrict succeeds with 10,000 metadata docs under transaction limits").toHaveProperty("_yay");
+				nodeId: folderId,
+			}),
+			"Restrict succeeds with 10,000 metadata docs under transaction limits",
+		).toEqual({ _yay: null });
 		expect(
 			(await f.asV.query(api.files_nodes_content.get_non_collaborative_file_content, readArgs))._nay,
 			"the member cannot read the file while old open metadata still waits for its job",
 		).toBeDefined();
 		await expect_scope(false);
-		await test_finish_saved_scope_jobs(f.t);
+		await finish_scope_refresh();
 		await expect_scope(true);
+		expect(
+			(await f.asV.query(api.files_nodes_content.get_non_collaborative_file_content, readArgs))._nay,
+		).toBeDefined();
 
 		expect(
 			await f.asU.mutation(api.files_sharing.unrestrict_node, {
 				membershipId: f.db.membershipId,
-				nodeId,
+				nodeId: folderId,
 			}),
 			"Unrestrict succeeds with 10,000 metadata docs under transaction limits",
-		).toHaveProperty("_yay");
+		).toEqual({ _yay: null });
 		expect(
 			await f.asV.query(api.files_nodes_content.get_non_collaborative_file_content, readArgs),
 			"the member can read the file while old restricted metadata still waits for its job",
 		).toMatchObject({ _yay: { text } });
 		await expect_scope(true);
-		await test_finish_saved_scope_jobs(f.t);
+		await finish_scope_refresh();
 		await expect_scope(false);
+		expect(await f.asV.query(api.files_nodes_content.get_non_collaborative_file_content, readArgs)).toMatchObject({
+			_yay: { text },
+		});
 	},
 );
