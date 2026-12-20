@@ -87,6 +87,7 @@ function set_root_files() {
 				watch_key(getFunctionName(app_convex_api.files_tree.list_tree_shared_roots), {
 					membershipId: MEMBERSHIP_ID,
 					principalIndex,
+					reportViewChange: true,
 					savedStream: { kind: "normal", generation: 0 },
 					paginationOpts: { cursor: null },
 				}),

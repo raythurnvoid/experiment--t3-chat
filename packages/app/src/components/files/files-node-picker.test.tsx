@@ -106,6 +106,7 @@ function set_folder(args: {
 				folderId: parentId as app_convex_Id<"files_nodes">,
 				kind,
 				stream,
+				pageView: stream === "cohort" ? directoryView : undefined,
 			});
 			const children = getFunctionName(app_convex_api.files_tree.list_tree_children);
 			const rows =
@@ -149,6 +150,7 @@ function set_shared_roots(rows: Array<ReturnType<typeof tree_row>>) {
 			watch_key(getFunctionName(app_convex_api.files_tree.list_tree_shared_roots), {
 				membershipId: MEMBERSHIP_ID,
 				principalIndex,
+				reportViewChange: true,
 				savedStream: NORMAL_STREAM,
 				paginationOpts: { cursor: null },
 			}),
@@ -729,11 +731,10 @@ describe("FilesNodePicker", () => {
 			kind: "file",
 			stream: "normal",
 		}).children(false);
-		const cohortArgs = { ...normalArgs, stream: "cohort" };
+		const cohortArgs = { ...normalArgs, stream: "cohort", pageView: directoryView };
 		const oldNextKey = watch_key(children, { ...normalArgs, pageView: null, paginationOpts: { cursor: "next" } });
 		const refillKey = watch_key(children, {
 			...cohortArgs,
-			pageView: directoryView,
 			paginationOpts: { cursor: "cohort-next" },
 		});
 		const subscriptionCount = subscriptions.length;
