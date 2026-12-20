@@ -736,6 +736,23 @@ describe("FilesSidebar", () => {
 		expect(bravo.getAttribute("aria-selected")).toBe("true");
 	});
 
+	test("Control+Space on a focused row adds that row to the selection once", async () => {
+		const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory() });
+		const view = render(<CreateSidebar router={router} selectedNodeId="alpha" />);
+		const alpha = await view.findByRole("treeitem", { name: "alpha" });
+		await waitFor(() => expect(alpha.getAttribute("aria-selected")).toBe("true"));
+		const bravo = view.getByRole("treeitem", { name: "bravo" });
+		act(() => bravo.focus());
+		await waitFor(() => expect(bravo.hasAttribute("data-focused")).toBe(true));
+
+		fireEvent.keyDown(bravo, { key: "Control", code: "ControlLeft", ctrlKey: true });
+		fireEvent.keyDown(bravo, { key: " ", code: "Space", ctrlKey: true });
+		fireEvent.keyUp(bravo, { key: " ", code: "Space", ctrlKey: true });
+		fireEvent.keyUp(bravo, { key: "Control", code: "ControlLeft" });
+		expect(alpha.getAttribute("aria-selected")).toBe("true");
+		expect(bravo.getAttribute("aria-selected")).toBe("true");
+	});
+
 	test("a multi-select archive that holds a read-only item asks for every selected item and then clears the selection", async () => {
 		treeState.nodes = [
 			...treeState.nodes,

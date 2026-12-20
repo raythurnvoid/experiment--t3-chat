@@ -2659,6 +2659,12 @@ const FilesSidebarTreeRow = memo(
 				return;
 			}
 
+			// Leave Control+Space to the tree's own toggle hotkey. Running the row click too would toggle
+			// the row twice, and toggle a second row when the tree's focused item is another row.
+			if (event.key === " " && (event.ctrlKey || event.metaKey)) {
+				return;
+			}
+
 			// Keep Space from scrolling the tree.
 			event.preventDefault();
 			itemProps.onClick?.(event);
