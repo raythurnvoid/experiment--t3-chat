@@ -71,7 +71,7 @@ function children_key(args: {
 
 	return watch_key(getFunctionName(app_convex_api.files_tree.list_tree_children), {
 		...streamArgs.children(restricted),
-		...(cursor === null ? {} : { pageView: args.pageView ?? null }),
+		...(cursor === null && args.stream !== "cohort" ? {} : { pageView: args.pageView ?? null }),
 		paginationOpts: { cursor },
 	});
 }
@@ -95,6 +95,7 @@ function shared_roots_key(args: {
 	return watch_key(getFunctionName(app_convex_api.files_tree.list_tree_shared_roots), {
 		membershipId: "membership_1",
 		principalIndex,
+		reportViewChange: true,
 		savedStream: args.savedStream ?? { kind: "normal", generation: 0 },
 		paginationOpts: { cursor },
 	});
@@ -193,7 +194,6 @@ beforeEach(() => {
 	// Keep the real pagination and subscription hooks. Only replace the server watches.
 	vi.spyOn(client, "watchQuery").mockImplementation((query, args?, _options?) => {
 		const key = watch_key(getFunctionName(query), args as Record<string, unknown>);
-		const page = args?.paginationOpts as { cursor?: string | null; endCursor?: string | null } | undefined;
 		return {
 			onUpdate: (callback) => {
 				subscriptions.push({ name: getFunctionName(query), args: args as Record<string, unknown> });
@@ -202,15 +202,7 @@ beforeEach(() => {
 				listeners.set(key, callbacks);
 				return () => callbacks.delete(callback);
 			},
-			localQueryResult: () =>
-				(results.has(key)
-					? results.get(key)
-					: getFunctionName(query) === "files_tree:list_tree_children" &&
-						  args?.stream === "cohort" &&
-						  page?.cursor === null &&
-						  page.endCursor == null
-						? IDLE_DIRECTORY_PAGE
-						: undefined) as never,
+			localQueryResult: () => results.get(key) as never,
 			localQueryLogs: () => undefined,
 			journal: () => undefined,
 		};
@@ -240,6 +232,7 @@ describe("FilesTreeProvider.useFolders", () => {
 			kind: "folder",
 			restricted: false,
 			stream: "normal",
+			reportViewChange: true,
 			paginationOpts: { cursor: null },
 		});
 		expect(listeners.get(key)?.size, "directory pages do not wait for the workspace Move view").toBe(1);
@@ -325,16 +318,73 @@ describe("FilesTreeProvider.useFolders", () => {
 		},
 	);
 
+	test("a cold tree and picker follow each normal tag through rollback and access loss", () => {
+		const membershipId = "membership_1" as app_convex_Id<"organizations_workspaces_users">;
+		const { result } = renderHook(
+			() => ({
+				tree: FilesTreeProvider.useFolders({ folderIds: [], pinnedNodeIds: [] }),
+				picker: FilesTreeProvider.usePickerFolder({ membershipId, folderId: "root", withFiles: true, pageSize: 2 })
+					.children,
+			}),
+			{ wrapper: ({ children }) => <TestWorkspace membershipId={membershipId}>{children}</TestWorkspace> },
+		);
+		const directoryView = { cohortId: "cohort_1" as app_convex_Id<"files_move_cohorts">, view: "before" } as const;
+		const child = { parentId: "root", kind: "file", cursor: null } as const;
+		const normal = children_key(child);
+		const cohort = children_key({ ...child, stream: "cohort", pageView: directoryView });
+		const reads = () =>
+			subscriptions.filter(({ name }) => name === getFunctionName(app_convex_api.files_tree.list_tree_children));
+		expect(reads(), "both lists start their three normal pages together").toHaveLength(6);
+		receive(normal, { ...EMPTY_PAGE, directoryView, page: [row("b")] });
+		expect(listeners.get(cohort)?.size, "the file stream does not wait for folders").toBe(2);
+		for (const restricted of [false, true]) {
+			const folder = { ...child, kind: "folder", restricted } as const;
+			receive(children_key(folder), { ...EMPTY_PAGE, directoryView });
+			receive(children_key({ ...folder, stream: "cohort", pageView: directoryView }), { ...EMPTY_PAGE, directoryView });
+		}
+		expect(reads(), "each active list adds only the three selected pages").toHaveLength(12);
+		expect(result.current.picker.status).toBe("loading");
+		receive(cohort, { ...EMPTY_PAGE, directoryView, page: [row("a")] });
+		expect(result.current.picker.status).toBe("done");
+		receive(cohort, { ...EMPTY_PAGE, directoryView: null, viewChanged: true });
+		receive(
+			cohort,
+			new ConvexError({
+				message: "InvalidCursor: The saved directory Move view changed.",
+				isConvexSystemError: true,
+				paginationError: "InvalidCursor",
+				reason: "saved_directory_view_changed",
+			}),
+		);
+		expect(reads()).toHaveLength(12);
+		expect(result.current.tree.rows?.map((node) => node._id)).toEqual(["a", "b"]);
+		expect(result.current.picker.rows.map((node) => node._id)).toEqual(["a", "b"]);
+		expect(result.current.picker.status).toBe("loading");
+		receive(normal, { ...IDLE_DIRECTORY_PAGE, refused: true });
+		expect(result.current.tree.rows).toEqual([]);
+		expect(result.current.picker).toMatchObject({ rows: [], status: "done", refused: true });
+		expect(listeners.get(cohort)?.size).toBe(0);
+		for (const restricted of [false, true])
+			receive(children_key({ ...child, kind: "folder", restricted }), IDLE_DIRECTORY_PAGE);
+		receive(normal, { ...IDLE_DIRECTORY_PAGE, page: [row("c")] });
+		expect(result.current.tree.rows?.map((node) => node._id)).toEqual(["c"]);
+		expect(result.current.picker.rows.map((node) => node._id)).toEqual(["c"]);
+		expect(result.current.picker).toMatchObject({ status: "done", refused: false });
+	});
+
 	test("merges normal and selected rows in the tree", () => {
 		const cohortId = "cohort_1" as app_convex_Id<"files_move_cohorts">;
 		const directoryView = { cohortId, view: "before" } as const;
 		for (const stream of ["normal", "cohort"] as const) {
 			for (const kind of ["folder", "file"] as const) {
 				for (const restricted of [false, true])
-					results.set(children_key({ parentId: "root", kind, cursor: null, restricted, stream }), {
-						...EMPTY_PAGE,
-						directoryView,
-					});
+					results.set(
+						children_key({ parentId: "root", kind, cursor: null, restricted, stream, pageView: directoryView }),
+						{
+							...EMPTY_PAGE,
+							directoryView,
+						},
+					);
 			}
 		}
 		results.set(children_key({ parentId: "root", kind: "file", cursor: null }), {
@@ -342,7 +392,13 @@ describe("FilesTreeProvider.useFolders", () => {
 			directoryView,
 			page: [row("b.md")],
 		});
-		const cohortKey = children_key({ parentId: "root", kind: "file", cursor: null, stream: "cohort" });
+		const cohortKey = children_key({
+			parentId: "root",
+			kind: "file",
+			cursor: null,
+			stream: "cohort",
+			pageView: directoryView,
+		});
 		results.set(cohortKey, { ...EMPTY_PAGE, directoryView, page: [row("a.md")] });
 		render(
 			<TestWorkspace membershipId="membership_1">
@@ -350,7 +406,9 @@ describe("FilesTreeProvider.useFolders", () => {
 			</TestWorkspace>,
 		);
 		expect(screen.getByLabelText("Rows").textContent).toBe("a.md,b.md");
-		receive(cohortKey, { ...EMPTY_PAGE, directoryView: { cohortId, view: "after" }, page: [row("c.md")] });
+		expect(listeners.get(cohortKey)?.size, "the live cohort starts on its exact before tag").toBe(1);
+		const after = { cohortId, view: "after" } as const;
+		receive(cohortKey, { ...EMPTY_PAGE, viewChanged: true, directoryView: after });
 		expect(screen.getByLabelText("Rows").textContent, "different directory views never form one tree").toBe(
 			"a.md,b.md",
 		);
@@ -358,7 +416,7 @@ describe("FilesTreeProvider.useFolders", () => {
 			for (const kind of ["folder", "file"] as const) {
 				for (const restricted of [false, true]) {
 					const page = restricted || kind === "folder" ? [] : [row(stream === "normal" ? "b.md" : "c.md")];
-					receive(children_key({ parentId: "root", kind, cursor: null, restricted, stream }), {
+					receive(children_key({ parentId: "root", kind, cursor: null, restricted, stream, pageView: after }), {
 						...EMPTY_PAGE,
 						directoryView: { cohortId, view: "after" },
 						page,
@@ -367,6 +425,7 @@ describe("FilesTreeProvider.useFolders", () => {
 			}
 		}
 		expect(screen.getByLabelText("Rows").textContent).toBe("b.md,c.md");
+		expect(listeners.get(cohortKey)?.size, "the old cohort must leave the live cache").toBe(0);
 	});
 
 	test("keeps Show more rows when a Move puts them in an earlier cohort stream", async () => {
@@ -398,7 +457,13 @@ describe("FilesTreeProvider.useFolders", () => {
 			cohortId: "cohort_1" as app_convex_Id<"files_move_cohorts">,
 			view: "after",
 		};
-		const cohortFirstKey = children_key({ parentId: "root", kind: "file", stream: "cohort", cursor: null });
+		const cohortFirstKey = children_key({
+			parentId: "root",
+			kind: "file",
+			stream: "cohort",
+			cursor: null,
+			pageView: directoryView,
+		});
 		const refillKey = children_key({
 			parentId: "root",
 			kind: "file",
@@ -411,10 +476,13 @@ describe("FilesTreeProvider.useFolders", () => {
 			for (const stream of ["normal", "cohort"] as const)
 				for (const kind of ["folder", "file"] as const)
 					for (const restricted of [false, true])
-						results.set(children_key({ parentId: "root", kind, restricted, stream, cursor: null }), {
-							...EMPTY_PAGE,
-							directoryView,
-						});
+						results.set(
+							children_key({ parentId: "root", kind, restricted, stream, cursor: null, pageView: directoryView }),
+							{
+								...EMPTY_PAGE,
+								directoryView,
+							},
+						);
 			// The old normal continuation still pins the idle directory view.
 			results.set(
 				oldNextKey,
@@ -704,7 +772,7 @@ describe("FilesTreeProvider.useFolders", () => {
 		const listQueries = subscriptions.filter(
 			({ name }) => name === "files_tree:list_tree_children" || name === "files_tree:list_tree_shared_roots",
 		);
-		expect(listQueries, "a preview uses six live tree streams and three shared streams").toHaveLength(9);
+		expect(listQueries, "an idle preview uses three tree and three shared streams").toHaveLength(6);
 		expect(
 			listQueries.some(({ args }) => "archived" in args),
 			"list requests have no mixed Trash mode",
@@ -767,7 +835,7 @@ describe("FilesTreeProvider.useFolders", () => {
 		expect(rowsByRender.at(-1)).toBe(rows);
 	});
 
-	test("reads both directory views of each kind for every reader, and Shared with you for a member only", () => {
+	test("reads only normal streams while idle, and Shared with you for a member only", () => {
 		const organizations_key = watch_key(getFunctionName(app_convex_api.organizations_directory.list), {});
 		const tree_children_name = getFunctionName(app_convex_api.files_tree.list_tree_children);
 		const watched_tree_streams = () =>
@@ -778,14 +846,14 @@ describe("FilesTreeProvider.useFolders", () => {
 				<FoldersConsumer folderIds={[]} />
 			</TestWorkspace>,
 		);
-		// Each of the two views reads folders, their restricted twin, and files. A file has no twin.
-		expect(watched_tree_streams()).toBe(6);
+		// Folders, their restricted twin, and files start together.
+		expect(watched_tree_streams(), "an idle folder does not subscribe to the cohort").toBe(3);
 		expect(
 			listeners.get(children_key({ parentId: "root", kind: "folder", cursor: null, restricted: true }))?.size,
 		).toBe(1);
 
 		receive(organizations_key, { workspaceIdsPermissionsDict: { workspace_1: "all" } });
-		expect(watched_tree_streams()).toBe(6);
+		expect(watched_tree_streams()).toBe(3);
 		expect(listeners.get(shared_roots_key({ principalIndex: 0 }))?.size).toBe(0);
 		receive(children_key({ parentId: "root", kind: "folder", cursor: null }), EMPTY_PAGE);
 		receive(children_key({ parentId: "root", kind: "folder", cursor: null, restricted: true }), {
@@ -810,7 +878,7 @@ describe("FilesTreeProvider.useFolders", () => {
 			</TestWorkspace>,
 		);
 		// Each view has the same twin: it gives the folders the member cannot open as locked rows.
-		expect(watched_tree_streams()).toBe(6);
+		expect(watched_tree_streams()).toBe(3);
 		expect(
 			listeners.get(children_key({ parentId: "root", kind: "folder", cursor: null, restricted: true }))?.size,
 		).toBe(1);

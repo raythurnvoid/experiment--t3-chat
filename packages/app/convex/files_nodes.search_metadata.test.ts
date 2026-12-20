@@ -3085,7 +3085,7 @@ describe("list_tree_children_sorted field mode", () => {
 		}
 	});
 
-	test.each(["tree", "table"] as const)(
+	test.each(["tree", "opted-in tree", "table"] as const)(
 		"%s restarts after losing folder or root access between pages",
 		async (door) => {
 			for (const root of [false, true]) {
@@ -3109,8 +3109,11 @@ describe("list_tree_children_sorted field mode", () => {
 						restricted: false,
 						paginationOpts: { cursor, endCursor, numItems: 2 },
 					};
-					return door === "tree"
-						? member.as.query(api.files_tree.list_tree_children, args)
+					return door !== "table"
+						? member.as.query(api.files_tree.list_tree_children, {
+								...args,
+								reportViewChange: door === "opted-in tree" ? true : undefined,
+							})
 						: member.as.query(api.files_tree.list_tree_children_sorted, {
 								...args,
 								sort: [sort],

@@ -9,6 +9,7 @@ import type {
 	app_convex_FunctionReturnType,
 	app_convex_Id,
 } from "@/lib/app-convex-client.ts";
+import { useFilesPaginatedQuery } from "@/hooks/files-paginated-query-hooks.ts";
 import { useFilesPendingUpdates } from "@/hooks/files-pending-list-hooks.ts";
 
 type TrashRequestFixture = NonNullable<
@@ -76,7 +77,7 @@ const {
 // Keep the fixed pager results used by this component test.
 vi.mock("@/hooks/files-paginated-query-hooks.ts", async () => {
 	const { usePaginatedQuery } = await import("convex/react");
-	return { useFilesPaginatedQuery: usePaginatedQuery };
+	return { useFilesPaginatedQuery: vi.fn(usePaginatedQuery) };
 });
 
 vi.mock("convex/react", () => ({
@@ -860,6 +861,20 @@ describe("FileEditorSidebarPending", () => {
 			expect(document.activeElement?.getAttribute("aria-label")).toBe("Pending changes");
 			expect(screen.getByText("No pending changes")).toBeTruthy();
 		});
+	});
+
+	test("both Pending lists ask for Move signals on normal and selected pages", () => {
+		Object.assign(moveView, { cohortId: "cohort_1", view: "before", generation: 6 });
+		useQueryMock.mockReturnValue([]);
+		vi.mocked(useFilesPaginatedQuery).mockClear();
+		render(<FileEditorSidebarPending />);
+		for (const query of ["list_files_pending_updates", "list_files_pending_sources"])
+			for (const kind of ["normal", "cohort"])
+				expect(useFilesPaginatedQuery).toHaveBeenCalledWith(
+					query,
+					expect.objectContaining({ reportViewChange: true, savedStream: expect.objectContaining({ kind }) }),
+					expect.anything(),
+				);
 	});
 
 	test("merges normal and selected Pending rows once by the full sort key", () => {

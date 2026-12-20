@@ -87,10 +87,19 @@ export function files_tree_stream_args(args: {
 	folderId: FilesTreeFolderId;
 	kind: app_convex_Doc<"files_nodes">["kind"];
 	stream: "normal" | "cohort";
+	pageView?: files_DirectoryView;
 }) {
 	const { membershipId, folderId, kind, stream } = args;
 	return {
-		children: (restricted: boolean) => ({ membershipId, parentId: folderId, kind, restricted, stream }),
+		children: (restricted: boolean) => ({
+			membershipId,
+			parentId: folderId,
+			kind,
+			restricted,
+			stream,
+			reportViewChange: true as const,
+			...(args.pageView ? { pageView: args.pageView } : {}),
+		}),
 	};
 }
 
@@ -207,8 +216,11 @@ function useFilesTreeKindStreams(
 	},
 ) {
 	const normal = useFilesTreeKindSource({ ...args, stream: "normal" });
-	const cohort = useFilesTreeKindSource({ ...args, stream: "cohort" });
-	return args.enabled ? [...normal, ...cohort] : [];
+	// A live query can replay its old page bounds. Give each cohort range its own first page.
+	const pageView = normal[0]!.firstPage?.directoryView;
+	const cohort = useFilesTreeKindSource({ ...args, stream: "cohort", pageView, enabled: args.enabled && !!pageView });
+	if (!args.enabled) return [];
+	return pageView ? [...normal, ...cohort] : normal;
 }
 
 /**
@@ -223,8 +235,7 @@ const FilesTreeFolderPager = memo(function FilesTreeFolderPager(props: FilesTree
 
 	const streamArgs = { membershipId, folderId, pageSize: FILES_TREE_PAGE_SIZE, enabled: true };
 	const folders = useFilesTreeKindStreams({ ...streamArgs, kind: "folder" });
-	// Load the first files page together with the first folders page, so an open folder needs one round
-	// trip. The tree sorts folders first, so a later folders page only adds rows above the files.
+	// Load files and folders together. A folder with no Move needs just one round trip.
 	const files = useFilesTreeKindStreams({ ...streamArgs, kind: "file" });
 
 	useEffect(() => {
@@ -294,7 +305,9 @@ function useFilesTreeSharedRootStreams(args: {
 	const view = useFilesSavedView(membershipId, enabled);
 	const options = { initialNumItems: FILES_TREE_SHARED_ROOTS_PAGE_SIZE };
 	const sharedArgs = (principalIndex: 0 | 1 | 2, savedStream: files_SavedStream | null) =>
-		enabled && savedStream ? { membershipId, principalIndex, savedStream } : ("skip" as const);
+		enabled && savedStream
+			? { membershipId, principalIndex, savedStream, reportViewChange: true as const }
+			: ("skip" as const);
 	const normal = [
 		useFilesPaginatedQuery(app_convex_api.files_tree.list_tree_shared_roots, sharedArgs(0, view.normal), options),
 		useFilesPaginatedQuery(app_convex_api.files_tree.list_tree_shared_roots, sharedArgs(1, view.normal), options),

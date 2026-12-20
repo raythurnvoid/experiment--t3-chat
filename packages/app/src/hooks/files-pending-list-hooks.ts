@@ -14,12 +14,12 @@ export function useFilesPendingUpdates(args: {
 	const view = useFilesSavedView(args.membershipId);
 	const normal = useFilesPaginatedQuery(
 		app_convex_api.files_pending_list.list_files_pending_updates,
-		view.normal ? { ...args, savedStream: view.normal } : "skip",
+		view.normal ? { ...args, savedStream: view.normal, reportViewChange: true } : "skip",
 		{ initialNumItems: 20 },
 	);
 	const cohort = useFilesPaginatedQuery(
 		app_convex_api.files_pending_list.list_files_pending_updates,
-		view.cohort ? { ...args, savedStream: view.cohort } : "skip",
+		view.cohort ? { ...args, savedStream: view.cohort, reportViewChange: true } : "skip",
 		{ initialNumItems: 20 },
 	);
 	const streams = view.normal ? [normal, ...(view.cohort ? [cohort] : [])] : [];

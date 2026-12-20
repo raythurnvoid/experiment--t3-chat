@@ -18,8 +18,19 @@ import { useFilesPaginatedQuery } from "./files-paginated-query-hooks.ts";
 import { useFilesSortedChildren, type useFilesSortedChildren_Wanted } from "./files-search-hooks.ts";
 
 type Row = { name: string };
-type Args = { folder: string; savedStream: files_SavedStream; searchGeneration: number; value?: Value };
-type DirectoryArgs = { folder: string; stream: "normal" | "cohort"; pageView?: files_DirectoryView };
+type Args = {
+	folder: string;
+	savedStream: files_SavedStream;
+	searchGeneration: number;
+	value?: Value;
+	reportViewChange?: true;
+};
+type DirectoryArgs = {
+	folder: string;
+	stream: "normal" | "cohort";
+	pageView?: files_DirectoryView;
+	reportViewChange?: true;
+};
 type QueryArgs = (Args | DirectoryArgs) & { paginationOpts: Infer<typeof paginationOptsValidator> };
 type DirectoryPage = PaginationResult<Row> & { directoryView: files_DirectoryView };
 const query = makeFunctionReference<"query", QueryArgs, PaginationResult<Row>>("files_test:page");
@@ -97,6 +108,7 @@ function page(names: string[], isDone = false, continueCursor = "tail"): Paginat
 function changedView(
 	reason:
 		| "saved_move_view_changed"
+		| "saved_directory_view_changed"
 		| "saved_search_view_changed"
 		| "saved_index_view_changed" = "saved_move_view_changed",
 ) {
@@ -138,6 +150,145 @@ afterEach(async () => {
 	cleanup();
 	await client.close();
 	vi.restoreAllMocks();
+});
+
+describe("Move page signals", () => {
+	const stale = { ...page([], false, ""), viewChanged: true };
+
+	test("a reader without the opt-in still uses its own page", () => {
+		const hook = renderPager();
+		const ownPage = { ...page(["own"], true), viewChanged: true };
+		answer(activeWatches()[0]!, ownPage);
+		expect(hook.result.current.firstPage).toEqual(ownPage);
+		expect(hook.result.current.results).toEqual([{ name: "own" }]);
+	});
+
+	test.each(["refused", "native", "error"])("a stale split child does not hide its %s sibling", (kind) => {
+		const hook = renderHook(
+			() =>
+				useFilesPaginatedQuery(directoryQuery, { ...directoryArgs, reportViewChange: true }, { initialNumItems: 2 }),
+			{ wrapper: Wrapper },
+		);
+		const first = activeWatches()[0]!;
+		answer(first, { ...page(["old"]), directoryView: beforeView, pageStatus: "SplitRequired", splitCursor: "m" });
+		const left = activeWatches().find((watch) => watch.args.paginationOpts.endCursor === "m")!;
+		const right = activeWatches().find((watch) => watch.args.paginationOpts.cursor === "m")!;
+		const reply = () =>
+			act(() => {
+				answers.set(left.key, stale);
+				answers.set(
+					right.key,
+					kind === "refused"
+						? new ConvexError({
+								message: "InvalidCursor: The listed folder changed.",
+								isConvexSystemError: true,
+								paginationError: "InvalidCursor",
+								reason: "listed_folder_refused",
+							})
+						: new Error(kind === "native" ? "InvalidCursor: Native cursor changed." : "Permission denied"),
+				);
+				listeners.get(left.key)?.forEach((notify) => notify());
+				listeners.get(right.key)?.forEach((notify) => notify());
+			});
+		if (kind === "error") {
+			expect(reply).toThrow("Permission denied");
+			return;
+		}
+		reply();
+		expect(hook.result.current, "access loss must clear rows before the fresh page answers").toMatchObject({
+			refused: kind === "refused",
+			results: [],
+		});
+		expect(activeWatches()).toHaveLength(1);
+		const fresh = activeWatches()[0]!;
+		expect(fresh.args.paginationOpts.id).not.toBe(first.args.paginationOpts.id);
+		answer(fresh, { ...page(["new"], true), directoryView: afterView });
+		expect(hook.result.current).toMatchObject({ refused: false, results: [{ name: "new" }] });
+	});
+
+	test("a fixed page waits through rollback without using the marker cursor", () => {
+		const hook = renderPager({ ...args, reportViewChange: true });
+		const first = activeWatches()[0]!;
+		answer(first, page(["old"]));
+		const more = hook.result.current.loadMore;
+		answer(first, stale);
+		act(() => more(2));
+		expect(hook.result.current, "a stale fixed page cannot expose a cursor").toMatchObject({
+			firstPage: undefined,
+			status: "LoadingFirstPage",
+			results: [],
+		});
+		answer(first, changedView());
+		expect(activeWatches()).toEqual([first]);
+		hook.rerender({
+			args: { ...args, reportViewChange: true, savedStream: { kind: "normal", generation: "next" } },
+			query,
+		});
+		answer(activeWatches()[0]!, page(["new"], true));
+		expect(hook.result.current.results).toEqual([{ name: "new" }]);
+		expect(listeners.get(first.key)?.size).toBe(0);
+	});
+
+	test("a pinned cohort waits for its normal sibling when the server rolls back", () => {
+		const hook = renderHook(
+			(pageView: files_DirectoryView) =>
+				useFilesPaginatedQuery(
+					directoryQuery,
+					{ ...directoryArgs, stream: "cohort", pageView, reportViewChange: true },
+					{ initialNumItems: 2 },
+				),
+			{ initialProps: beforeView, wrapper: CachingWrapper },
+		);
+		const old = activeWatches()[0]!;
+		answer(old, { ...page(["old"]), directoryView: beforeView });
+		answer(old, { ...stale, directoryView: afterView });
+		expect(hook.result.current.isLoading).toBe(true);
+		answer(old, changedView("saved_directory_view_changed"));
+		expect(activeWatches(), "rollback cannot reopen the stale cohort key").toEqual([old]);
+		hook.rerender(afterView);
+		const fresh = activeWatches()[0]!;
+		expect(fresh.args).toHaveProperty("pageView", afterView);
+		answer(fresh, { ...page(["new"], true), directoryView: afterView });
+		expect(hook.result.current.results).toEqual([{ name: "new" }]);
+		expect(watches.size, "one request per tag, even during rollback").toBe(2);
+		hook.unmount();
+		expect(activeWatches(), "no pinned cohort survives in the idle cache").toHaveLength(0);
+	});
+
+	test.each([
+		{ kind: "split", rollback: false },
+		{ kind: "pinned", rollback: false },
+		{ kind: "split", rollback: true },
+		{ kind: "pinned", rollback: true },
+	])("a stale $kind normal page refills with rollback=$rollback", ({ kind, rollback }) => {
+		const hook = renderHook(
+			() =>
+				useFilesPaginatedQuery(directoryQuery, { ...directoryArgs, reportViewChange: true }, { initialNumItems: 2 }),
+			{ wrapper: Wrapper },
+		);
+		const first = activeWatches()[0]!;
+		const initial = { ...page(["a", "b"], false, "b"), directoryView: beforeView };
+		if (kind === "split") answer(first, { ...initial, pageStatus: "SplitRequired", splitCursor: "a" });
+		else {
+			answer(first, initial);
+			act(() => hook.result.current.loadMore(2));
+		}
+		const bound = activeWatches().find((watch) => watch.args.paginationOpts.endCursor)!;
+		const count = watches.size;
+		answer(bound, rollback ? changedView("saved_directory_view_changed") : { ...stale, directoryView: afterView });
+		expect(activeWatches(), "a stale bound must leave only an open normal page").toHaveLength(1);
+		expect(watches.size, "stale bounds need exactly one fresh normal request").toBe(count + 1);
+		const fresh = activeWatches()[0]!;
+		expect(fresh.args).not.toHaveProperty("pageView");
+		expect(fresh.args.paginationOpts.id).not.toBe(first.args.paginationOpts.id);
+		answer(fresh, { ...page(["c", "d"], kind === "split", "d"), directoryView: afterView });
+		if (kind === "pinned") {
+			expect(hook.result.current).toMatchObject({ isLoading: true, directoryView: undefined });
+			const later = activeWatches().find((watch) => watch.args.paginationOpts.cursor === "d")!;
+			answer(later, { ...page(["e"], true), directoryView: afterView });
+		}
+		expect(hook.result.current.results.map((row) => row.name)).toEqual(kind === "split" ? ["c", "d"] : ["c", "d", "e"]);
+	});
 });
 
 describe("directory pages", () => {
@@ -530,8 +681,9 @@ describe("useFilesPaginatedQuery", () => {
 		{ kind: "pages", viewFirst: true },
 		{ kind: "split", viewFirst: false },
 		{ kind: "split", viewFirst: true },
+		{ kind: "marker", viewFirst: false },
 	] as const)("waits before an ordinary cursor reset in $kind with viewFirst=$viewFirst", ({ kind, viewFirst }) => {
-		const hook = renderPager();
+		const hook = renderPager(kind === "marker" ? { ...args, reportViewChange: true } : args);
 		const parent = activeWatches()[0]!;
 		let first: Watch;
 		let second: Watch;
@@ -547,8 +699,9 @@ describe("useFilesPaginatedQuery", () => {
 		}
 		const count = watches.size;
 		act(() => {
-			answers.set(first.key, viewFirst ? changedView() : new Error("InvalidCursor: Native cursor changed."));
-			answers.set(second.key, viewFirst ? new Error("InvalidCursor: Native cursor changed.") : changedView());
+			const changed = kind === "marker" ? { ...page([], false, ""), viewChanged: true } : changedView();
+			answers.set(first.key, viewFirst ? changed : new Error("InvalidCursor: Native cursor changed."));
+			answers.set(second.key, viewFirst ? new Error("InvalidCursor: Native cursor changed.") : changed);
 			listeners.get(first.key)?.forEach((notify) => notify());
 			listeners.get(second.key)?.forEach((notify) => notify());
 		});

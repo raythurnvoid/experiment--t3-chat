@@ -45,7 +45,7 @@ The Files sidebar is implemented in `files-sidebar.tsx` on top of `@headless-tre
 - Tree engine: `@headless-tree/core` + `@headless-tree/react`
 - Backend data: saved lists and file/folder headers in `files_tree`; writes and content operations in `files_nodes`.
 - Primary data source: `files_tree.list_tree_children`, one open folder at a time (see Server-Driven Data)
-- Tree, table and picker directory pages choose their Move view on the server. They start together,
+- Tree, table and picker directory pages choose their Move view on the server. Normal pages start together,
   without waiting for `get_workspace_move_view`. Search and Shared with you still use that workspace
   view. Tree and table queries use `files_tree_db` for current access and public fields.
 - `files_transfer_status` owns the four public Transfer read queries. Move and Copy writers stay in `files_transfer`. `files_visible_db` owns the shared draft reader. Read queries load its actual body, without loading the Visible list or file writers.
@@ -448,9 +448,21 @@ and `find` also keep raw name order.
   `stream: "normal" | "cohort"`. Each checks folder access,
   then reads one exact parent anchor in `files_saved_places`. A folder with no anchor never
   reads the workspace Move slot. A folder with an anchor reads the slot's selected side.
-- Every page returns `directoryView`: null when idle, else `{ cohortId, view }`. A continuation
-  or split child sends that tag as `pageView`, beside its unchanged native cursor. A stale tag
-  answers InvalidCursor. Idle cohort streams return tagged empty pages. They still check access.
+- Every directory page returns `directoryView`, null when idle, else `{ cohortId, view }`. A continuation
+  or split child sends that tag as `pageView`, beside its unchanged native cursor.
+- The tree and picker start the normal streams together. Only a real first-page tag starts that
+  kind's cohort streams. Pin their first page to the tag too. Convex can replay old bounds on a
+  live first page, so one subscription must keep the same index range. An idle folder needs no
+  cohort request. Opening a folder during a Move needs one more round trip.
+- Only `list_tree_children`, `list_tree_shared_roots` and the two Pending lists accept
+  `reportViewChange: true`. After checking access, they return `viewChanged: true` for a known
+  stale view before paging. Ignore the marker's rows and cursor. Wait for a new tag or generation
+  on a pinned cohort or fixed stream. Restart a stale normal directory page without bounds.
+  Keep real errors and refusals separate. Older callers still get the existing cursor errors.
+- Deploy the server that accepts the flag and checks the first cohort tag first. Then deploy the
+  marker responses, then the UI. On rollback serve the old UI and keep at least the compatible
+  server until new tabs have closed or reloaded. It sends the old typed errors for stale views.
+  A server that rejects the flag breaks open new tabs.
 - `useFilesPaginatedQuery` checks tags across pages and split children. A mismatch or native
   InvalidCursor starts a fresh pagination ID and refills the requested rows. Tree, table and picker
   streams merge only matching tags. They keep their last complete rows while new pages load.

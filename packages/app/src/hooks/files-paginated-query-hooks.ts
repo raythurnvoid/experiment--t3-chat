@@ -274,7 +274,9 @@ export function useFilesPaginatedQuery<Query extends PaginatedQueryReference>(
 	const liveResults = useQueries(liveQueries);
 	const resultsObject = useMemo(() => ({ ...cachedResults, ...liveResults }), [cachedResults, liveResults]) as Record<
 		number,
-		(PaginationResult<PaginatedQueryItem<Query>> & { directoryView?: files_IndexDirectoryView }) | Error | undefined
+		| (PaginationResult<PaginatedQueryItem<Query>> & { directoryView?: files_IndexDirectoryView; viewChanged?: true })
+		| Error
+		| undefined
 	>;
 	const [results, lastResult, nextState, directoryView, refused] = useMemo<
 		[
@@ -288,11 +290,19 @@ export function useFilesPaginatedQuery<Query extends PaginatedQueryReference>(
 		let waitingForView = false;
 		let invalidCursor = false;
 		let refusal = false;
+		const pinnedCohort =
+			current.args.reportViewChange === true && current.args.stream === "cohort" && current.args.pageView != null;
 		let directoryView: files_IndexDirectoryView | undefined;
 		// A failed split child is defined too. Check all pages before showing rows or swapping a split.
 		for (const key of [...current.pageKeys, ...Object.values(current.ongoingSplits).flat()]) {
 			const result = resultsObject[key];
 			if (!(result instanceof Error)) {
+				if (current.args.reportViewChange === true && result?.viewChanged) {
+					// Only the normal directory stream can refresh its own view.
+					if (directory && !pinnedCohort) invalidCursor = true;
+					else waitingForView = true;
+					continue;
+				}
 				if (directory && result !== undefined) {
 					if ("refused" in result && result.refused === true) refusal = true;
 					const view = result.directoryView;
@@ -314,6 +324,7 @@ export function useFilesPaginatedQuery<Query extends PaginatedQueryReference>(
 				typeof data === "object" &&
 				"reason" in data &&
 				(data.reason === "saved_move_view_changed" ||
+					(pinnedCohort && data.reason === "saved_directory_view_changed") ||
 					data.reason === "saved_search_view_changed" ||
 					(!directory && data.reason === "saved_index_view_changed")) &&
 				"paginationError" in data &&
@@ -463,7 +474,10 @@ export function useFilesPaginatedQuery<Query extends PaginatedQueryReference>(
 	const loadMore = useFn(status.loadMore);
 	const firstPage = resultsObject[current.pageKeys[0]!];
 	return {
-		firstPage: firstPage instanceof Error ? undefined : (firstPage as FunctionReturnType<Query> | undefined),
+		firstPage:
+			firstPage instanceof Error || (current.args.reportViewChange === true && firstPage?.viewChanged)
+				? undefined
+				: (firstPage as FunctionReturnType<Query> | undefined),
 		results,
 		...status,
 		loadMore,

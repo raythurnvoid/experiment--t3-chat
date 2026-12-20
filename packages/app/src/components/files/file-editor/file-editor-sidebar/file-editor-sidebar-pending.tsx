@@ -1773,12 +1773,12 @@ export const FileEditorSidebarPending = memo(function FileEditorSidebarPending(p
 	const savedView = useFilesSavedView(membershipId);
 	const normalSources = useFilesPaginatedQuery(
 		app_convex_api.files_pending_list.list_files_pending_sources,
-		savedView.normal ? { membershipId, savedStream: savedView.normal } : "skip",
+		savedView.normal ? { membershipId, savedStream: savedView.normal, reportViewChange: true } : "skip",
 		{ initialNumItems: 20 },
 	);
 	const cohortSources = useFilesPaginatedQuery(
 		app_convex_api.files_pending_list.list_files_pending_sources,
-		savedView.cohort ? { membershipId, savedStream: savedView.cohort } : "skip",
+		savedView.cohort ? { membershipId, savedStream: savedView.cohort, reportViewChange: true } : "skip",
 		{ initialNumItems: 20 },
 	);
 	const requestSources = useFilesPaginatedQuery(
