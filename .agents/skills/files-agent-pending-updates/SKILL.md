@@ -952,8 +952,10 @@ Ordinary content-only saved proposals do not resolve an unused owner path. Whole
   `saved_search_view_changed`. Saved content and metadata also use `saved_index_view_changed`.
   They keep native page splits and stop loadMore while waiting.
   Directory pages choose their view from an exact parent anchor instead. They carry that view
-  beside native cursors. Mixed or stale directory pages restart locally and refill the requested
-  rows. The tree, folder table and picker keep their last complete rows until the views agree.
+  beside native cursors. A stale [pinned cohort](../files-explorer-tree/SKILL.md#data-path)
+  waits for the normal page's new tag. A stale normal page or a native InvalidCursor restarts
+  locally and refills the requested rows. The tree, folder table and picker keep their last
+  complete rows until the views agree.
   Pending keeps the selected chat while source pages load. It falls back to All changes
   only when the exact source summary is empty. A chat outside the loaded source pages
   keeps its selected option and title.

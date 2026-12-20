@@ -20,7 +20,7 @@ import { useCachedQueries } from "./convex-hooks.ts";
 import { useFn } from "./utils-hooks.ts";
 
 // Adapted from Convex 1.46.0 src/react/use_paginated_query.ts.
-// Global saved views wait for new args. Directory views reset their native pages locally.
+// Global saved views and pinned cohorts wait for new args. Normal directory pages reset locally.
 
 type PageQuery = {
 	query: FunctionReference<"query">;
@@ -129,7 +129,7 @@ function complete_split(key: number) {
  * rows do not blink. A page that already has an end, or is being split, needs no copy.
  *
  * The copy asks with the new page's view, `null` included. The server refuses a page with an end but no
- * view, and the first page itself asks without one.
+ * view. Only an unpinned first page asks without one.
  */
 function add_page(
 	previous: PageState,

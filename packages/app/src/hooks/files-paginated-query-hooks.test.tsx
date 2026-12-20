@@ -175,7 +175,8 @@ describe("Move page signals", () => {
 		const right = activeWatches().find((watch) => watch.args.paginationOpts.cursor === "m")!;
 		const reply = () =>
 			act(() => {
-				answers.set(left.key, stale);
+				const changed = { ...stale, directoryView: afterView };
+				answers.set(left.key, changed);
 				answers.set(
 					right.key,
 					kind === "refused"

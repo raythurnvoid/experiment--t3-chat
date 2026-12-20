@@ -346,7 +346,7 @@ describe("FilesTreeProvider.useFolders", () => {
 		expect(result.current.picker.status).toBe("loading");
 		receive(cohort, { ...EMPTY_PAGE, directoryView, page: [row("a")] });
 		expect(result.current.picker.status).toBe("done");
-		receive(cohort, { ...EMPTY_PAGE, directoryView: null, viewChanged: true });
+		receive(cohort, { ...EMPTY_PAGE, isDone: false, directoryView: null, viewChanged: true });
 		receive(
 			cohort,
 			new ConvexError({
@@ -408,7 +408,7 @@ describe("FilesTreeProvider.useFolders", () => {
 		expect(screen.getByLabelText("Rows").textContent).toBe("a.md,b.md");
 		expect(listeners.get(cohortKey)?.size, "the live cohort starts on its exact before tag").toBe(1);
 		const after = { cohortId, view: "after" } as const;
-		receive(cohortKey, { ...EMPTY_PAGE, viewChanged: true, directoryView: after });
+		receive(cohortKey, { ...EMPTY_PAGE, isDone: false, viewChanged: true, directoryView: after });
 		expect(screen.getByLabelText("Rows").textContent, "different directory views never form one tree").toBe(
 			"a.md,b.md",
 		);

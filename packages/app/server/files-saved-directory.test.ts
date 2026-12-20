@@ -110,9 +110,12 @@ describe("saved directory streams", () => {
 		expect((await read(true)).page.map((row) => row._id)).toEqual([f.nodeId]);
 		await f.publish();
 		expect((await read()).directoryView?.view).toBe("after");
-		await expect(read(true), "an old cohort first page cannot read the new range").resolves.toMatchObject({
+		await expect(read(true), "an old cohort first page cannot read the new range").resolves.toEqual({
 			viewChanged: true,
+			directoryView: { cohortId: f.cohortId, view: "after" },
 			page: [],
+			isDone: false,
+			continueCursor: "",
 		});
 	});
 

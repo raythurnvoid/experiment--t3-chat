@@ -864,7 +864,8 @@ describe("FileEditorSidebarPending", () => {
 	});
 
 	test("both Pending lists ask for Move signals on normal and selected pages", () => {
-		Object.assign(moveView, { cohortId: "cohort_1", view: "before", generation: 6 });
+		const generation = "cohort_1:before:to_cohort";
+		Object.assign(moveView, { cohortId: "cohort_1", view: "before", generation });
 		useQueryMock.mockReturnValue([]);
 		vi.mocked(useFilesPaginatedQuery).mockClear();
 		render(<FileEditorSidebarPending />);
@@ -872,7 +873,10 @@ describe("FileEditorSidebarPending", () => {
 			for (const kind of ["normal", "cohort"])
 				expect(useFilesPaginatedQuery).toHaveBeenCalledWith(
 					query,
-					expect.objectContaining({ reportViewChange: true, savedStream: expect.objectContaining({ kind }) }),
+					expect.objectContaining({
+						reportViewChange: true,
+						savedStream: expect.objectContaining({ kind, generation }),
+					}),
 					expect.anything(),
 				);
 	});
