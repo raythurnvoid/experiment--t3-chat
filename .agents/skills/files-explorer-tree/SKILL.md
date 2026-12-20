@@ -466,6 +466,9 @@ and `find` also keep raw name order.
 - `useFilesPaginatedQuery` checks tags across pages and split children. A mismatch or native
   InvalidCursor starts a fresh pagination ID and refills the requested rows. Tree, table and picker
   streams merge only matching tags. They keep their last complete rows while new pages load.
+  After a Move or deletion, Files lists may briefly show a name or location the user saw before,
+  even if access changes. Once the work settles, lists must update automatically without a reload.
+  The server must check access on every read and write and must not reveal new data after access is lost.
   Search, Shared roots and action cursors keep their existing global view rules.
 - `files_tree.list_tree_children_sorted` pages one stream of one folder: one `kind` (folder or
   file), one `segment` (`value` or `missing`), and `restricted` (the open children, or the children
