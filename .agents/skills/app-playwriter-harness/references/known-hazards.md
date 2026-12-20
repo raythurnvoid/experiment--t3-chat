@@ -1272,6 +1272,11 @@ rule that made this a user-only blocker no longer applies.
   relay. Install the route before you open any plugin page in that tab. Worked for a whole session
   on 2026-12-16. In a headless scratch Chrome attached with `session new --direct` (no relay),
   `route.fetch()` worked for an edit, a search and two moves on 2026-12-18.
+- A static preview on another localhost port (for example `vite preview` of a build on 5178) hits
+  the same R2 limit. Opening a file starts a download from `r2.cloudflarestorage.com`, and the logs
+  show `blocked by CORS policy` and `net::ERR_FAILED`. R2 does not allow that origin. This is an
+  environment limit, not an app bug. Skip file-open checks on that port, or run them on the normal
+  dev origin (5173). Seen 2026-12-20 on 5178.
 - The self-hosted backend can be slow on its first calls after an idle time. On 2026-12-16 the first
   `files_nodes_content.create_text_node` failed with `Function execution timed out (maximum duration:
   2s)` while the folder it created was already saved, and a 120-item `files/write-many` timed out
