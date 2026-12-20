@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api } from "../convex/_generated/api.js";
 import type { Doc } from "../convex/_generated/dataModel.js";
 import { list_tree_children, list_tree_children_sorted } from "../convex/files_tree.ts";
+import { seed_grant_only_member } from "../convex/files_nodes.setup.test.ts";
 import { test_convex, test_mocks_fill_db_with, test_spy_handler } from "../convex/setup.test.ts";
 import type { files_DirectoryView, files_IndexDirectoryView } from "../shared/files.ts";
 import { test_create_saved_placement_fixture as fixture } from "./files-saved-placement.test-fixtures.ts";
@@ -56,6 +57,97 @@ function read_directory(
 }
 
 describe("saved directory streams", () => {
+	test.each(["shared", "updates", "sources"])("%s reports only an opted-in stale Move view", async (door) => {
+		const f = await fixture({ signedIn: true });
+		const member = await seed_grant_only_member({ t: f.t, db: f.db, suffix: "view" });
+		const read = (generation: string | 0, reportViewChange?: true, cursor: string | null = null) => {
+			const args = {
+				membershipId: f.db.membershipId,
+				savedStream: { kind: "normal" as const, generation },
+				reportViewChange,
+				paginationOpts: { cursor, numItems: 1 },
+			};
+			if (door === "shared")
+				return member.asMember.query(api.files_tree.list_tree_shared_roots, {
+					...args,
+					membershipId: member.membershipId,
+					principalIndex: 0,
+				});
+			if (door === "updates")
+				return f.asUser.query(api.files_pending_list.list_files_pending_updates, { ...args, listKey: "all" });
+			return f.asUser.query(api.files_pending_list.list_files_pending_sources, args);
+		};
+		const view = () => f.asUser.query(api.files_tree.get_workspace_move_view, { membershipId: f.db.membershipId });
+		const before = (await view())!.generation;
+		const first = await read(before, true);
+		expect(first).not.toHaveProperty("viewChanged");
+		await f.publish();
+		await expect(read(before)).rejects.toMatchObject({ data: { reason: "saved_move_view_changed" } });
+		await expect(read(before, true), "the fixed reader reports a changed view").resolves.toMatchObject({
+			viewChanged: true,
+			page: [],
+		});
+		if (door === "sources") {
+			expect(first.isDone).toBe(false);
+			expect(await read(before, true, first.continueCursor)).toMatchObject({ viewChanged: true });
+		}
+		expect(await read((await view())!.generation, true)).not.toHaveProperty("viewChanged");
+	});
+
+	test("only an opted-in cohort first page pins its range across publication", async () => {
+		const f = await fixture();
+		const args = {
+			membershipId: f.db.membershipId,
+			parentId: "root" as const,
+			kind: "file" as const,
+			restricted: false,
+			stream: "cohort" as const,
+			pageView: { cohortId: f.cohortId, view: "before" as const },
+			paginationOpts: { cursor: null, numItems: 1 },
+		};
+		const read = (reportViewChange?: true) =>
+			f.asUser.query(api.files_tree.list_tree_children, { ...args, reportViewChange });
+		expect((await read(true)).page.map((row) => row._id)).toEqual([f.nodeId]);
+		await f.publish();
+		expect((await read()).directoryView?.view).toBe("after");
+		await expect(read(true), "an old cohort first page cannot read the new range").resolves.toMatchObject({
+			viewChanged: true,
+			page: [],
+		});
+	});
+
+	test("a changed normal range releases pinned pages and split children", async () => {
+		const f = await fixture({ normalPaths: ["/a.txt", "/b.txt"] });
+		const args = {
+			membershipId: f.db.membershipId,
+			parentId: "root" as const,
+			kind: "file" as const,
+			restricted: false,
+			stream: "normal" as const,
+			reportViewChange: true as const,
+		};
+		const first = () =>
+			f.asUser.query(api.files_tree.list_tree_children, { ...args, paginationOpts: { cursor: null, numItems: 1 } });
+		const page = await first();
+		expect(page.isDone).toBe(false);
+		await f.publish();
+		for (const paginationOpts of [
+			{ cursor: page.continueCursor, numItems: 1 },
+			{ cursor: null, endCursor: page.continueCursor, numItems: 1 },
+		]) {
+			await expect(
+				f.asUser.query(api.files_tree.list_tree_children, { ...args, pageView: page.directoryView, paginationOpts }),
+				"stale bounds request a fresh normal page",
+			).resolves.toMatchObject({ viewChanged: true, page: [] });
+			await expect(
+				f.asUser.query(api.files_tree.list_tree_children, { ...args, paginationOpts }),
+			).rejects.toMatchObject({
+				data: { reason: "saved_directory_view_changed" },
+			});
+		}
+		expect((await first()).directoryView?.view).toBe("after");
+	});
+
 	test("tags an idle directory page", async () => {
 		const t = test_convex({ transactionLimits: true });
 		const scope = await t.run((ctx) => test_mocks_fill_db_with.membership(ctx));

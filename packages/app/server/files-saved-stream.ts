@@ -13,6 +13,14 @@ import {
 
 export type files_saved_stream_Source = files_SavedStream;
 
+// The pager discards this page before reading its rows or cursor.
+export const files_saved_stream_changed_page = {
+	viewChanged: true as const,
+	page: [],
+	isDone: false,
+	continueCursor: "",
+};
+
 type SavedUpperRange<Field extends keyof Doc<"files_nodes">> = IndexRange & {
 	lt(field: Field, value: Doc<"files_nodes">[Field]): IndexRange;
 	lte(field: Field, value: Doc<"files_nodes">[Field]): IndexRange;
@@ -428,20 +436,21 @@ export async function files_saved_stream_db_create(
 	db: QueryCtx["db"],
 	scope: Pick<Doc<"files_nodes">, "organizationId" | "workspaceId">,
 	source?: files_saved_stream_Source,
+	reportViewChange?: true,
 ) {
 	const view = await files_saved_placement_db_get_view(db, scope);
-	if (
-		source &&
+	const viewChanged =
+		source !== undefined &&
 		(source.generation !== view.generation ||
-			(source.kind === "cohort" && (source.cohortId !== view.cohortId || source.view !== view.view)))
-	) {
+			(source.kind === "cohort" && (source.cohortId !== view.cohortId || source.view !== view.view)));
+	if (viewChanged && !reportViewChange) {
 		// Retrying the same view cannot fix this error.
 		throw convex_invalid_cursor_error("The saved Move view changed.", "saved_move_view_changed");
 	}
 	if (!source && view.cohortId !== null) {
 		throw should_never_happen("A saved listing has no Move view", scope);
 	}
-	return { ...create_stream(db, scope, source?.kind === "cohort" ? source : null), view };
+	return { ...create_stream(db, scope, source?.kind === "cohort" ? source : null), view, viewChanged };
 }
 
 /**
@@ -459,17 +468,18 @@ export async function files_saved_stream_db_create_directory(
 	},
 ) {
 	const directoryView = await files_saved_placement_db_get_directory_view(db, { ...scope, parentId: args.parentId });
-	if (
+	const viewChanged =
 		((args.reportViewChange && args.stream === "cohort") ||
 			args.paginationOpts.cursor !== null ||
 			args.paginationOpts.endCursor != null) &&
 		(args.pageView === undefined ||
 			args.pageView?.cohortId !== directoryView?.cohortId ||
-			args.pageView?.view !== directoryView?.view)
-	)
+			args.pageView?.view !== directoryView?.view);
+	if (viewChanged && (!args.reportViewChange || args.pageView === undefined))
 		throw convex_invalid_cursor_error("The saved directory Move view changed.", "saved_directory_view_changed");
 	return {
 		...create_stream(db, scope, args.stream === "cohort" ? directoryView : null),
+		viewChanged,
 		directoryView,
 		empty: args.stream === "cohort" && directoryView === null,
 	};

@@ -39,7 +39,11 @@ import app_convex_schema, {
 import { files_archive_runs_parent_in_trash_message } from "../server/files-archive-runs.ts";
 import { files_trash_entries_db_range } from "../server/files-trash-entries.ts";
 import { files_saved_placement_db_get_node } from "../server/files-saved-placement.ts";
-import { files_saved_stream_db_create, files_saved_stream_db_create_directory } from "../server/files-saved-stream.ts";
+import {
+	files_saved_stream_changed_page,
+	files_saved_stream_db_create,
+	files_saved_stream_db_create_directory,
+} from "../server/files-saved-stream.ts";
 import {
 	files_saved_index_db_get_range_directory,
 	files_saved_index_db_get_range_stream,
@@ -825,6 +829,7 @@ export const list_tree_children = query({
 		...paginationResultValidator(v.union(v.object(tree_open_row_fields), v.object(files_tree_locked_row_fields)))
 			.fields,
 		directoryView: files_directory_view_validator,
+		viewChanged: v.optional(v.literal(true)),
 		/**
 		 * True when the caller cannot open the folder. The client then clears the rows it shows.
 		 */
@@ -866,6 +871,7 @@ export const list_tree_children = query({
 		}
 
 		const saved = await files_saved_stream_db_create_directory(ctx.db, membership, args);
+		if (saved.viewChanged) return { ...files_saved_stream_changed_page, directoryView: saved.directoryView };
 		if (saved.empty) return { page: [], isDone: true, continueCursor: "", directoryView: saved.directoryView };
 
 		const baseGuard =
@@ -1666,7 +1672,9 @@ export const list_tree_shared_roots = query({
 		principalIndex: v.union(v.literal(0), v.literal(1), v.literal(2)),
 		paginationOpts: paginationOptsValidator,
 	},
-	returns: paginationResultValidator(v.object(tree_open_row_fields)),
+	returns: paginationResultValidator(v.object(tree_open_row_fields)).extend({
+		viewChanged: v.optional(v.literal(true)),
+	}),
 	handler: async (ctx, args) => {
 		const refused = { page: [], isDone: true, continueCursor: "" };
 
@@ -1678,7 +1686,13 @@ export const list_tree_shared_roots = query({
 		if (!principalKey) {
 			return refused;
 		}
-		const { tag } = await files_saved_stream_db_create(ctx.db, reader.membership, args.savedStream);
+		const { tag, viewChanged } = await files_saved_stream_db_create(
+			ctx.db,
+			reader.membership,
+			args.savedStream,
+			args.reportViewChange,
+		);
+		if (viewChanged) return files_saved_stream_changed_page;
 		const guard = await db_shrink_split_guard(ctx, TREE_SHARE_PAGE_MAX_ITEMS);
 
 		const result = await ctx.db

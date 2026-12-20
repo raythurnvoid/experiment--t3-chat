@@ -9,7 +9,7 @@ import type { app_convex_Doc } from "../src/lib/app-convex-client.ts";
 import { server_convex_get_user_fallback_to_anonymous } from "../server/server-utils.ts";
 import { convex_error } from "../server/convex-utils.ts";
 import app_convex_schema, { files_pending_target_validator, files_saved_stream_validator } from "./schema.ts";
-import { files_saved_stream_db_create } from "../server/files-saved-stream.ts";
+import { files_saved_stream_changed_page, files_saved_stream_db_create } from "../server/files-saved-stream.ts";
 import {
 	files_saved_placement_db_get_proposal,
 	files_saved_placement_db_get_view,
@@ -94,7 +94,7 @@ export const list_files_pending_updates = query({
 			// Ready content to review, for the editor's review pager. Same rule as the view's `readiness`.
 			hasReadyContent: v.boolean(),
 		}),
-	),
+	).extend({ viewChanged: v.optional(v.literal(true)) }),
 	handler: async (ctx, args) => {
 		const userAuth = await server_convex_get_user_fallback_to_anonymous(ctx);
 		if (!userAuth) {
@@ -111,8 +111,13 @@ export const list_files_pending_updates = query({
 
 		const listKey = files_pending_list_normalize_key(ctx, args.listKey);
 		if (listKey === null) return { page: [], isDone: true, continueCursor: "" };
-		await files_saved_stream_db_create(ctx.db, membership, args.savedStream);
-		const tag = args.savedStream?.kind === "cohort" ? args.savedStream : undefined;
+		const { tag, viewChanged } = await files_saved_stream_db_create(
+			ctx.db,
+			membership,
+			args.savedStream,
+			args.reportViewChange,
+		);
+		if (viewChanged) return files_saved_stream_changed_page;
 
 		// The overlay flush keeps one list row per listed proposal and list key.
 		const result = await ctx.db
@@ -206,7 +211,7 @@ export const list_files_pending_sources = query({
 			keyCreationTime: v.number(),
 			keyId: v.id("files_pending_list_keys"),
 		}),
-	),
+	).extend({ viewChanged: v.optional(v.literal(true)) }),
 	handler: async (ctx, args) => {
 		const userAuth = await server_convex_get_user_fallback_to_anonymous(ctx);
 		if (!userAuth) throw convex_error({ message: "Unauthenticated" });
@@ -215,8 +220,13 @@ export const list_files_pending_sources = query({
 			membershipId: args.membershipId,
 		});
 		if (!membership) return { page: [], isDone: true, continueCursor: "" };
-		await files_saved_stream_db_create(ctx.db, membership, args.savedStream);
-		const tag = args.savedStream?.kind === "cohort" ? args.savedStream : undefined;
+		const { tag, viewChanged } = await files_saved_stream_db_create(
+			ctx.db,
+			membership,
+			args.savedStream,
+			args.reportViewChange,
+		);
+		if (viewChanged) return files_saved_stream_changed_page;
 
 		const result = await ctx.db
 			.query("files_pending_list_keys")
