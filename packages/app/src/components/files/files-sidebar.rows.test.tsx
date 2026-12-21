@@ -736,21 +736,50 @@ describe("FilesSidebar", () => {
 		expect(bravo.getAttribute("aria-selected")).toBe("true");
 	});
 
-	test("Control+Space on a focused row adds that row to the selection once", async () => {
+	test.each(["Control", "Meta", "held Control"])("%s+Space on a focused row toggles once", async (key) => {
 		const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory() });
-		const view = render(<CreateSidebar router={router} selectedNodeId="alpha" />);
+		const open = vi.fn();
+		const view = render(<CreateSidebar router={router} selectedNodeId="alpha" onPrimaryAction={open} />);
 		const alpha = await view.findByRole("treeitem", { name: "alpha" });
 		await waitFor(() => expect(alpha.getAttribute("aria-selected")).toBe("true"));
 		const bravo = view.getByRole("treeitem", { name: "bravo" });
+		const modifier = key === "Meta" ? { key: "Meta", code: "MetaLeft" } : { key: "Control", code: "ControlLeft" };
+		const flags = key === "Meta" ? { metaKey: true } : { ctrlKey: true };
+		if (key === "held Control") fireEvent.keyDown(document.body, { ...modifier, ...flags });
 		act(() => bravo.focus());
 		await waitFor(() => expect(bravo.hasAttribute("data-focused")).toBe(true));
 
-		fireEvent.keyDown(bravo, { key: "Control", code: "ControlLeft", ctrlKey: true });
-		fireEvent.keyDown(bravo, { key: " ", code: "Space", ctrlKey: true });
-		fireEvent.keyUp(bravo, { key: " ", code: "Space", ctrlKey: true });
-		fireEvent.keyUp(bravo, { key: "Control", code: "ControlLeft" });
+		if (key !== "held Control") fireEvent.keyDown(bravo, { ...modifier, ...flags });
+		fireEvent.keyDown(bravo, { key: " ", code: "Space", ...flags });
+		expect(bravo.getAttribute("aria-selected")).toBe("true");
+		fireEvent.keyDown(bravo, { key: " ", code: "Space", repeat: true, ...flags });
+		fireEvent.keyUp(bravo, { key: " ", code: "Space", ...flags });
+		fireEvent.keyUp(bravo, modifier);
 		expect(alpha.getAttribute("aria-selected")).toBe("true");
 		expect(bravo.getAttribute("aria-selected")).toBe("true");
+		expect(open).not.toHaveBeenCalled();
+		fireEvent.keyDown(bravo, { key: " ", code: "Space" });
+		fireEvent.keyUp(bravo, { key: " ", code: "Space" });
+		expect(open).toHaveBeenCalledOnce();
+	});
+
+	test("keeps the Shift anchor after deselection and a replay on Home", async () => {
+		const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory() });
+		const view = render(<CreateSidebar router={router} selectedNodeId={files_ROOT_ID} />);
+		const bravo = await view.findByRole("treeitem", { name: "bravo" });
+		const charlie = view.getByRole("treeitem", { name: "charlie" });
+		const row = bravo.querySelector(".FilesSidebarTreeItemPrimaryAction")!;
+		fireEvent.click(row, { altKey: true });
+		expect(bravo.getAttribute("aria-selected")).toBe("true");
+		fireEvent.click(row, { ctrlKey: true });
+		expect(bravo.getAttribute("aria-selected")).toBe("false");
+		act(() => {
+			treeState.nodes = treeState.nodes.map((node) => ({ ...node }));
+			for (const listener of treeState.listeners) listener();
+		});
+		fireEvent.click(charlie.querySelector(".FilesSidebarTreeItemPrimaryAction")!, { shiftKey: true });
+		expect(charlie.getAttribute("aria-selected")).toBe("true");
+		expect(bravo.getAttribute("aria-selected"), "Shift starts at the last anchor").toBe("true");
 	});
 
 	test("keeps the latest selection when a reconnect repeats the same rows", async () => {

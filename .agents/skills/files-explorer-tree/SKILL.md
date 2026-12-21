@@ -993,6 +993,8 @@ Backend rules, limits, billing, cleanup, and Activity privacy are in
 ## Selection And Primary Action
 
 - Primary click implements single select, toggle-select, and shift-range.
+- Ctrl+Space or Meta+Space on a tree row toggles it once, even if the modifier was down before
+  focus entered the tree. Plain Space opens the row.
 - A pointer down or focus outside the tree's selection areas (`FILES_SIDEBAR_SELECTION_CONTEXT_EVENTS`) drops the multi-selection and selects the open file's row again. The reset is skipped while a tree menu or the Move to Trash dialog is open, so a cancelled move of a selection to Trash keeps its selection.
 - Non-modifier click runs primary action for node items.
 - File primary action navigates to the file.
@@ -1489,6 +1491,7 @@ row whose indent is cut makes deep levels look like siblings.
   focuses its node; a removed or filtered row falls back to the visible route node or first row.
   Never focus the synthetic root: it has no rendered row and its Headless Tree index is -1.
 - A reconnect that repeats the same rows on the same route keeps the current selection and anchor.
+  Even after deselecting the last row, Shift still starts at that anchor.
   Never restore a saved selection over a newer choice. Changed rows or permissions reset selection
   to the route row and keep the keyboard target. Outside clicks and drag cleanup still reset focus.
 - If a create action changes the route before its node reaches the tree query, keep valid keyboard

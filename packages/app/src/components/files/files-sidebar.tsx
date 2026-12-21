@@ -2659,9 +2659,10 @@ const FilesSidebarTreeRow = memo(
 				return;
 			}
 
-			// Leave Control+Space to the tree's own toggle hotkey. Running the row click too would toggle
-			// the row twice, and toggle a second row when the tree's focused item is another row.
+			// The tree handles Control+Space only if it saw Control go down. It skips Meta+Space.
 			if (event.key === " " && (event.ctrlKey || event.metaKey)) {
+				if (!event.defaultPrevented && !event.repeat) item.toggleSelect();
+				event.preventDefault();
 				return;
 			}
 
@@ -7516,8 +7517,9 @@ export const FilesSidebar = memo(function FilesSidebar(props: FilesSidebar_Props
 		const followsRoute = selectableNavigatedNodeId
 			? selected.length === 1 && selected[0] === selectableNavigatedNodeId
 			: selected.length === 0;
+		const anchor = tree().getDataRef<SelectionDataRef>().current.selectUpToAnchorId ?? null;
 		if (
-			!followsRoute &&
+			(!followsRoute || anchor !== selectableNavigatedNodeId) &&
 			previous?.items &&
 			treeItems &&
 			previous.membershipId === membershipId &&
