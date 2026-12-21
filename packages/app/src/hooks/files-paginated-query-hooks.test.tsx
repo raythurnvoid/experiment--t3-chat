@@ -81,13 +81,10 @@ function renderPager(initialArgs: Args | "skip" = args) {
 	);
 }
 
-function renderDirectoryPager(stream: DirectoryArgs["stream"] = "normal") {
-	return renderHook(
-		() => useFilesPaginatedQuery(directoryQuery, { ...directoryArgs, stream }, { initialNumItems: 2 }),
-		{
-			wrapper: Wrapper,
-		},
-	);
+function renderDirectoryPager(initialArgs: DirectoryArgs = directoryArgs) {
+	return renderHook(() => useFilesPaginatedQuery(directoryQuery, initialArgs, { initialNumItems: 2 }), {
+		wrapper: Wrapper,
+	});
 }
 
 function activeWatches() {
@@ -164,11 +161,7 @@ describe("Move page signals", () => {
 	});
 
 	test.each(["refused", "native", "error"])("a stale split child does not hide its %s sibling", (kind) => {
-		const hook = renderHook(
-			() =>
-				useFilesPaginatedQuery(directoryQuery, { ...directoryArgs, reportViewChange: true }, { initialNumItems: 2 }),
-			{ wrapper: Wrapper },
-		);
+		const hook = renderDirectoryPager({ ...directoryArgs, reportViewChange: true });
 		const first = activeWatches()[0]!;
 		answer(first, { ...page(["old"]), directoryView: beforeView, pageStatus: "SplitRequired", splitCursor: "m" });
 		const left = activeWatches().find((watch) => watch.args.paginationOpts.endCursor === "m")!;
@@ -262,11 +255,7 @@ describe("Move page signals", () => {
 		{ kind: "split", rollback: true },
 		{ kind: "pinned", rollback: true },
 	])("a stale $kind normal page refills with rollback=$rollback", ({ kind, rollback }) => {
-		const hook = renderHook(
-			() =>
-				useFilesPaginatedQuery(directoryQuery, { ...directoryArgs, reportViewChange: true }, { initialNumItems: 2 }),
-			{ wrapper: Wrapper },
-		);
+		const hook = renderDirectoryPager({ ...directoryArgs, reportViewChange: true });
 		const first = activeWatches()[0]!;
 		const initial = { ...page(["a", "b"], false, "b"), directoryView: beforeView };
 		if (kind === "split") answer(first, { ...initial, pageStatus: "SplitRequired", splitCursor: "a" });
@@ -318,7 +307,7 @@ describe("directory pages", () => {
 	);
 
 	test("settles an empty idle cohort with its null directory view", () => {
-		const hook = renderDirectoryPager("cohort");
+		const hook = renderDirectoryPager({ ...directoryArgs, stream: "cohort" });
 		answer(activeWatches()[0]!, { ...page([], true, ""), directoryView: null });
 		expect(hook.result.current, "an idle cohort is settled with an explicit null tag").toMatchObject({
 			results: [],

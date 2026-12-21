@@ -137,38 +137,6 @@ describe("saved directory streams", () => {
 		expect(page).toEqual({ page: [], isDone: true, continueCursor: "", directoryView: null, refused: true });
 	});
 
-	test("a changed normal range releases pinned pages and split children", async () => {
-		const f = await fixture({ normalPaths: ["/a.txt", "/b.txt"] });
-		const args = {
-			membershipId: f.db.membershipId,
-			parentId: "root" as const,
-			kind: "file" as const,
-			restricted: false,
-			stream: "normal" as const,
-			reportViewChange: true as const,
-		};
-		const first = () =>
-			f.asUser.query(api.files_tree.list_tree_children, { ...args, paginationOpts: { cursor: null, numItems: 1 } });
-		const page = await first();
-		expect(page.isDone).toBe(false);
-		await f.publish();
-		for (const paginationOpts of [
-			{ cursor: page.continueCursor, numItems: 1 },
-			{ cursor: null, endCursor: page.continueCursor, numItems: 1 },
-		]) {
-			await expect(
-				f.asUser.query(api.files_tree.list_tree_children, { ...args, pageView: page.directoryView, paginationOpts }),
-				"stale bounds request a fresh normal page",
-			).resolves.toMatchObject({ viewChanged: true, page: [] });
-			await expect(
-				f.asUser.query(api.files_tree.list_tree_children, { ...args, paginationOpts }),
-			).rejects.toMatchObject({
-				data: { reason: "saved_directory_view_changed" },
-			});
-		}
-		expect((await first()).directoryView?.view).toBe("after");
-	});
-
 	test("tags an idle directory page", async () => {
 		const t = test_convex({ transactionLimits: true });
 		const scope = await t.run((ctx) => test_mocks_fill_db_with.membership(ctx));
@@ -276,8 +244,18 @@ describe("saved directory streams", () => {
 			).rejects.toMatchObject({ data: { reason: "saved_directory_view_changed", paginationError: "InvalidCursor" } });
 			await expect(
 				read_directory(f, door, { ...args, reportViewChange: true, pageView: first.directoryView, paginationOpts }),
+				"stale bounds request a fresh normal page",
 			).resolves.toMatchObject({ viewChanged: true, page: [] });
+			await expect(read_directory(f, door, { ...args, reportViewChange: true, paginationOpts })).rejects.toMatchObject({
+				data: { reason: "saved_directory_view_changed", paginationError: "InvalidCursor" },
+			});
 		}
+		const unpinned = await read_directory(f, door, {
+			...args,
+			reportViewChange: true,
+			paginationOpts: { cursor: null, numItems: 1 },
+		});
+		expect(unpinned.directoryView?.view).toBe("after");
 		await expect(
 			read_directory(f, door, { ...args, paginationOpts: { cursor: first.continueCursor, numItems: 1 } }),
 			"a continuation must carry its directory view",

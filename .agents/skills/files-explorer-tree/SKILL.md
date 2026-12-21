@@ -457,7 +457,8 @@ and `find` also keep raw name order.
   needs one more round trip. Field mode keeps its parallel streams and its own index view.
 - Both directory readers, `list_tree_shared_roots` and the two Pending lists accept
   `reportViewChange: true`. After checking access, they return `viewChanged: true` for a known
-  stale view before paging. Ignore the marker's rows and cursor. Wait for a new tag or generation
+  stale view before paging. Custom-field pages use their own range view and skip this marker.
+  Ignore the marker's rows and cursor. Wait for a new tag or generation
   on a pinned cohort or fixed stream. Restart a stale normal directory page without bounds.
   Keep real errors and refusals separate. Older callers still get the existing cursor errors.
 - First deploy the server that accepts the flag and checks the first cohort tag on both directory
