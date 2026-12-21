@@ -18,6 +18,7 @@ import {
 	test_spy_move_ranges,
 } from "./setup.test.ts";
 import { r2_confirmed_object_delete, r2_server_side_copy } from "./r2_client.ts";
+import { r2_enqueue_object_deletion_job } from "./r2_assets.ts";
 import {
 	files_MAX_TEXT_CONTENT_BYTES,
 	files_ROOT_ID,
@@ -1616,6 +1617,74 @@ describe("restore_snapshot_r2", () => {
 });
 
 describe("copy_transfer_file saved replacement", () => {
+	test.each(["new", "earlier", "later"] as const)(
+		"keeps the last write deadline on upload cancellation (%s deletion job)",
+		async (existing) => {
+			vi.useFakeTimers();
+			const fixture = await create_file_fixture();
+			const { t, asUser, db } = fixture;
+			const upload = await asUser.mutation(api.files_nodes.create_upload_node, {
+				membershipId: db.membershipId,
+				parentId: files_ROOT_ID,
+				filename: "waiting.txt",
+				contentType: "text/plain",
+				size: 12,
+			});
+			if (upload._nay) throw new Error(upload._nay.message);
+			const { nodeId } = upload._yay;
+			const copy = await prepare_agent_replacement({ ...fixture, nodeId }, fixture.nodeId);
+			const asset = await t.run((ctx) => ctx.db.get("files_r2_assets", copy.pendingReplacement!.assetId));
+			if (!asset?.r2Key || !asset.putMayArriveUntil) throw new Error("Missing replacement write deadline");
+			const { r2Key, putMayArriveUntil } = asset;
+			const deadline = existing === "later" ? putMayArriveUntil + 1000 : putMayArriveUntil;
+			if (existing !== "new") {
+				await t.run((ctx) =>
+					r2_enqueue_object_deletion_job(ctx, {
+						organizationId: db.organizationId,
+						workspaceId: db.workspaceId,
+						r2Key,
+						reason: "discarded_replacement",
+						putMayArriveUntil: existing === "earlier" ? putMayArriveUntil - 1000 : deadline,
+					}),
+				);
+			}
+			const discarded = await asUser.mutation(api.files_nodes.discard_failed_upload_node, {
+				membershipId: db.membershipId,
+				nodeId,
+			});
+			expect(discarded._yay).toEqual({ removed: true });
+			const job = await t.run((ctx) =>
+				ctx.db
+					.query("files_r2_object_deletion_jobs")
+					.withIndex("by_r2_key", (q) => q.eq("r2Key", r2Key))
+					.unique(),
+			);
+			if (!job?.privateStorageReservationId) throw new Error("Missing replacement hold");
+			const holdId = job.privateStorageReservationId;
+			const settle = (deletedAt: number) =>
+				t.mutation(internal.r2_client.settle_object_deletion_job, {
+					jobId: job._id,
+					generation: job.generation,
+					deletedAt,
+				});
+			await settle(deadline - 1);
+			const hold = await t.run((ctx) => ctx.db.get("files_private_storage_reservations", holdId));
+			expect(hold).toMatchObject({ resource: { id: asset._id, r2Key }, settlement: { kind: "held" } });
+			expect(await t.run((ctx) => ctx.db.get("files_r2_object_deletion_jobs", job._id))).toMatchObject({
+				putMayArriveUntil: deadline,
+				nextAttemptAt: deadline,
+			});
+			await settle(deadline);
+			await settle(deadline);
+			expect(await t.run((ctx) => ctx.db.get("files_r2_object_deletion_jobs", job._id))).toBeNull();
+			expect((await t.run((ctx) => ctx.db.get("files_private_storage_reservations", holdId)))?.settlement).toEqual({
+				kind: "deleted",
+				settledAt: deadline,
+				proof: { kind: "r2", jobId: job._id, generation: job.generation },
+			});
+		},
+	);
+
 	test.each([false, true])(
 		"keeps destination identity, metadata, and collaboration %s",
 		async (collaborationEnabled) => {

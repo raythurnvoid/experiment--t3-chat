@@ -202,6 +202,7 @@ import { files_transfer_db_start_rename } from "./files_transfer.ts";
 import { public_api_service_uploads_db_get_target_by_asset } from "./public_api_service_uploads.ts";
 import { public_api_credentials_db_get_write_context } from "./public_api_credentials_db.ts";
 import { files_pending_nodes_db_create } from "./files_pending_nodes.ts";
+import { files_pending_update_db_release_replacement_asset } from "./files_pending_updates_db.ts";
 import {
 	files_pending_nodes_db_get_ancestry,
 	files_pending_nodes_db_resolve_read_target,
@@ -1735,10 +1736,14 @@ export async function files_nodes_db_hard_delete_node(
 		assetIds.add(task.supersededYjsAssetId);
 		await files_nodes_db_handoff_yjs_cleanup_task(ctx, task);
 	}
-	// A staged whole-file replacement (`cp` onto this file) owns a published object of its own.
+	// A proposed copy has its own write deadline and storage hold.
 	for (const pendingUpdate of pendingUpdates) {
 		if (pendingUpdate.pendingReplacement) {
-			assetIds.add(pendingUpdate.pendingReplacement.assetId);
+			await files_pending_update_db_release_replacement_asset(ctx, {
+				organizationId: args.organizationId,
+				workspaceId: args.workspaceId,
+				assetId: pendingUpdate.pendingReplacement.assetId,
+			});
 		}
 	}
 
