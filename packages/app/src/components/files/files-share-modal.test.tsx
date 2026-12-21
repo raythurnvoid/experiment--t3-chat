@@ -11,6 +11,8 @@ const { queryMock, pageMock, mutationMock, anagraphicsMock, toastSuccessMock, to
 	toastErrorMock: vi.fn(),
 }));
 
+vi.mock("@/lib/files-invitations.ts", () => ({ files_INVITATIONS_ENABLED: true }));
+
 vi.mock("convex/react", () => ({
 	useQuery: (...args: unknown[]) => queryMock(...args),
 	usePaginatedQuery: (...args: unknown[]) => pageMock(...args),
@@ -53,6 +55,7 @@ import { FilesShareModal } from "./files-share-modal.tsx";
 const SHARE = {
 	nodeId: "node_1",
 	nodeName: "Reports",
+	nodeUpdatedAt: 123,
 	nodePath: "/Reports",
 	nodeKind: "folder",
 	organizationOwnerUserId: "owner_1",
@@ -241,6 +244,30 @@ afterEach(() => {
 });
 
 describe("FilesShareModal", () => {
+	test("Add acknowledges the exact name and version shown to a personal sharer", async () => {
+		renderModal();
+		await openPicker();
+		fireEvent.click(await screen.findByRole("option", { name: /Ada/ }));
+		expect(screen.getByText(/will keep the name “Reports” even if you rename/)).toBeTruthy();
+		fireEvent.click(screen.getByRole("button", { name: "Add" }));
+		expect(mutationMock).toHaveBeenCalledWith(
+			"set_grant",
+			expect.objectContaining({
+				principal: { kind: "user", userId: "user_1" },
+				acknowledgedInvitationName: { name: "Reports", updatedAt: 123 },
+			}),
+		);
+	});
+
+	test.each(["Report bot", "Member"])("no invitation name for %s", async (name) => {
+		renderModal();
+		await openPicker();
+		fireEvent.click(await screen.findByRole("option", { name }));
+		expect(screen.queryByText(/will keep the name/)).toBeNull();
+		fireEvent.click(screen.getByRole("button", { name: "Add" }));
+		expect(mutationMock.mock.calls[0]![1]).not.toHaveProperty("acknowledgedInvitationName");
+	});
+
 	test("renders while the share state is still loading", () => {
 		queryMock.mockImplementation(() => undefined);
 		renderModal();

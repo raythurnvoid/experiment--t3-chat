@@ -43,6 +43,7 @@ import {
 	type app_convex_Id,
 } from "@/lib/app-convex-client.ts";
 import { AppTenantProvider } from "@/lib/app-tenant-context.tsx";
+import { files_INVITATIONS_ENABLED } from "@/lib/files-invitations.ts";
 import { format_time } from "@/lib/date.ts";
 import { url_path_file_by_node_id, url_share_link } from "@/lib/urls.ts";
 import { cn, compute_fallback_user_name } from "@/lib/utils.ts";
@@ -800,6 +801,7 @@ type FilesShareModalChange =
 			level: access_control_FileShareLevel;
 			/** The add picker started it, so a yes clears the picker. */
 			fromPicker: boolean;
+			acknowledgedInvitationName?: { name: string; updatedAt: number };
 	  }
 	| { kind: "remove"; principal: PrincipalPicker_Principal };
 
@@ -1085,6 +1087,7 @@ export const FilesShareModal = memo(function FilesShareModal(props: FilesShareMo
 					nodeId: viewNodeId,
 					principal: change.principal,
 					level: change.level,
+					...(change.acknowledgedInvitationName && { acknowledgedInvitationName: change.acknowledgedInvitationName }),
 				}),
 				successMessage: change.fromPicker ? "Access granted" : "Access updated",
 				onDone: change.fromPicker ? resetPicker : fromConfirm ? focusDialog : undefined,
@@ -1412,10 +1415,20 @@ export const FilesShareModal = memo(function FilesShareModal(props: FilesShareMo
 		}
 	};
 
+	const selectedPrincipal = PrincipalPicker.fromValue(addPrincipalValue);
+	const invitationName =
+		files_INVITATIONS_ENABLED && selectedPrincipal?.kind === "user" && shareState
+			? { name: shareState.nodeName, updatedAt: shareState.nodeUpdatedAt }
+			: undefined;
 	const handleAdd = () => {
-		const principal = PrincipalPicker.fromValue(addPrincipalValue);
-		if (principal) {
-			requestChange({ kind: "set", principal, level: addLevelValue, fromPicker: true });
+		if (selectedPrincipal) {
+			requestChange({
+				kind: "set",
+				principal: selectedPrincipal,
+				level: addLevelValue,
+				fromPicker: true,
+				acknowledgedInvitationName: invitationName,
+			});
 		}
 	};
 
@@ -1447,7 +1460,6 @@ export const FilesShareModal = memo(function FilesShareModal(props: FilesShareMo
 		.map((role) => ({ role, name: roleName(role) }))
 		.sort((a, b) => a.name.localeCompare(b.name));
 
-	const selectedPrincipal = PrincipalPicker.fromValue(addPrincipalValue);
 	const addDisabled =
 		!canEditList ||
 		addPrincipalValue === "" ||
@@ -1652,6 +1664,13 @@ export const FilesShareModal = memo(function FilesShareModal(props: FilesShareMo
 										</MyButton>
 									</div>
 								) : null}
+
+								{canEditList && invitationName && (
+									<p className={"FilesShareModal-section-text" satisfies FilesShareModal_ClassNames}>
+										When you click Add, this person’s invitation will keep the name “{invitationName.name}” even if you
+										rename this {nodeKindText}.
+									</p>
+								)}
 
 								{trash && shareState.canManage && !canEditList ? (
 									<p className={"FilesShareModal-section-text" satisfies FilesShareModal_ClassNames}>

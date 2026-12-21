@@ -191,6 +191,8 @@ export function useFilesPaginatedQuery<Query extends PaginatedQueryReference>(
 	args: PaginatedQueryArgs<Query> | "skip",
 	options: {
 		initialNumItems: number;
+		/** A new invitation subject or search must not reuse a previous first page or its error. */
+		fresh?: boolean;
 		/**
 		 * Let the first page of a `savedStream` use the query cache too. Pass it only for a few queries
 		 * per stream, like the page a menu shows when it closes. Each old Move generation then stays
@@ -241,14 +243,16 @@ export function useFilesPaginatedQuery<Query extends PaginatedQueryReference>(
 			},
 		[argsObject, queryReference, options.initialNumItems, skip],
 	);
-	const [state, setState] = useState<PageState>(() => createInitialState(FIRST_PAGINATION_ID));
+	const [state, setState] = useState<PageState>(() =>
+		createInitialState(options.fresh ? next_pagination_id() : FIRST_PAGINATION_ID),
+	);
 	let current = state;
 	if (
 		getFunctionName(query) !== getFunctionName(state.query) ||
 		argsJson !== JSON.stringify(convexToJson(state.args)) ||
 		skip !== state.skip
 	) {
-		current = createInitialState(FIRST_PAGINATION_ID);
+		current = createInitialState(options.fresh ? next_pagination_id() : FIRST_PAGINATION_ID);
 		setState(current);
 	}
 	// Keep reusable first pages in the idle cache. Old view and cursor queries must stop with their pager.

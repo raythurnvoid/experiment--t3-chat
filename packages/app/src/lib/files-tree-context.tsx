@@ -4,6 +4,7 @@ import type { FunctionReturnType } from "convex/server";
 import { compareValues } from "convex/values";
 import { app_convex_api, type app_convex_Doc, type app_convex_Id } from "@/lib/app-convex-client.ts";
 import { files_ROOT_ID } from "@/lib/files.ts";
+import { files_INVITATIONS_ENABLED } from "@/lib/files-invitations.ts";
 import { files_merge_sorted_streams } from "@/hooks/files-search-hooks.ts";
 import { files_sort_text_key } from "../../shared/files-sort.ts";
 import type { files_DirectoryView, files_SavedStream } from "../../shared/files.ts";
@@ -463,7 +464,7 @@ const FilesTreeProvider = Object.assign(
 		// Every share of a member, for the "Shared with you" group. Its pagers report like a folder pager,
 		// so the group keeps its rows through a page split like a folder. The owner has no shares to read.
 		const sharedRoots: FilesTreeFolderResult =
-			isOwner === true
+			files_INVITATIONS_ENABLED || isOwner === true
 				? { rows: [], status: "done", loadMore: () => {} }
 				: (sharedRootResult ?? { rows: [], status: "loading", loadMore: () => {} });
 
@@ -488,7 +489,7 @@ const FilesTreeProvider = Object.assign(
 						onExpire={handleFolderExpire}
 					/>
 				))}
-				{isOwner !== true && folderRequests.size > 0 && (
+				{!files_INVITATIONS_ENABLED && isOwner !== true && folderRequests.size > 0 && (
 					<FilesTreeSharedRootsPager membershipId={membershipId} onResult={handleSharedRootsResult} />
 				)}
 				{[...pinnedNodeIds].map((nodeId) => (

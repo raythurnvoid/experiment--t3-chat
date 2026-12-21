@@ -9,6 +9,13 @@ import { AppTenantProvider } from "./app-tenant-context.tsx";
 import { FilesTreeProvider, files_tree_stream_args } from "./files-tree-context.tsx";
 import type { files_DirectoryView, files_SavedStream } from "../../shared/files.ts";
 
+const invitations = vi.hoisted(() => ({ enabled: false }));
+vi.mock("./files-invitations.ts", () => ({
+	get files_INVITATIONS_ENABLED() {
+		return invitations.enabled;
+	},
+}));
+
 vi.mock("@/components/files/files-clipboard.tsx", () => ({
 	FilesClipboardProvider: (props: { children: ReactNode }) => props.children,
 }));
@@ -210,6 +217,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+	invitations.enabled = false;
 	vi.useRealTimers();
 	cleanup();
 	await client.close();
@@ -833,6 +841,23 @@ describe("FilesTreeProvider.useFolders", () => {
 		});
 		expect(screen.getByLabelText("Shared").textContent).toBe("alpha");
 		expect(rowsByRender.at(-1)).toBe(rows);
+	});
+
+	test("invitations stop the old sidebar streams but keep the picker and tree", () => {
+		invitations.enabled = true;
+		const membershipId = "membership_1" as app_convex_Id<"organizations_workspaces_users">;
+		const { result } = renderHook(
+			() => ({
+				tree: FilesTreeProvider.useFolders({ folderIds: [], pinnedNodeIds: [] }),
+				picker: FilesTreeProvider.usePickerFolder({ membershipId, folderId: "root", withFiles: true, pageSize: 2 }),
+			}),
+			{ wrapper: ({ children }) => <TestWorkspace membershipId={membershipId}>{children}</TestWorkspace> },
+		);
+		expect(result.current.tree.sharedRoots.status).toBe("done");
+		expect(listeners.get(children_key({ parentId: "root", kind: "file", cursor: null }))?.size).toBe(2);
+		for (const principalIndex of [0, 1, 2] as const) {
+			expect(listeners.get(shared_roots_key({ principalIndex }))?.size, "only the picker reads shares").toBe(1);
+		}
 	});
 
 	test("reads only normal streams while idle, and Shared with you for a member only", () => {
