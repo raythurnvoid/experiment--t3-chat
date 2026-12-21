@@ -166,6 +166,26 @@ async function seed_restricted(f: Fixture) {
 
 const member = (f: Fixture) => ({ kind: "user", userId: f.memberId, plugin: null }) as const;
 
+test("invitations open a direct root without listing its locked parent or account grants", async () => {
+	const f = await fixture();
+	const { restrictedId, folderId } = await seed_restricted(f);
+	const account = await create_account(f);
+	expect((await share_with_account(f, folderId, account, "read"))._nay).toBeUndefined();
+	expect((await share_with(f, folderId, "read"))._nay).toBeUndefined();
+	const subject = { membershipId: f.memberMembershipId, role: null };
+	const result = await f.asMember.query(api.files_tree.list_invitations, {
+		...subject,
+		prefix: "",
+		paginationOpts: { cursor: null, numItems: 50 },
+	});
+	expect(result.page).toEqual([{ id: expect.any(String), label: "Shared item", date: expect.any(Number) }]);
+	const opened = await f.asMember.query(api.files_tree.open_invitation, { ...subject, grantId: result.page[0].id });
+	expect(opened).toEqual({ nodeId: folderId, kind: "folder" });
+	expect(await can(f, member(f), restrictedId)).toBe(false);
+	const grants = await f.t.run((ctx) => ctx.db.query("access_control_permission_grants").collect());
+	expect(grants.filter((g) => g.invitedAt !== undefined).map((g) => g._id)).toEqual([result.page[0].id]);
+});
+
 test("adding a person to a folder inside a restricted folder lets them read everything inside it", async () => {
 	const f = await fixture();
 	const { restrictedId, folderId, fileId, otherId } = await seed_restricted(f);

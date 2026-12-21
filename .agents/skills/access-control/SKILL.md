@@ -443,6 +443,10 @@ Fields: `organizationId`, `workspaceId`, `resourceKind` (`organization` | `works
 `serviceAccountId`, `permission`, `createdAt`, `updatedAt`. A run-as grant also pins the user's
 membership id, lifetime and API scopes in `runAs`.
 
+A new file `content.read` grant for a user or role also stores `invitedAt`, `invitationLabel` and
+`invitationKey` together. Older grants can have none. Never return these through general permission
+or share responses. See "File invitations" below.
+
 `files_sharing.ts`, `plugins_data.ts`, service account doors, and `plugins_access.ts` write grants.
 System role permissions live in code. File shares use one doc per permission per principal, with
 the **restricted scope node** as `resourceId`. Plugin setup uses the exact workspace; plugin
@@ -1537,6 +1541,27 @@ page allows. Index reads per query (limit 4,096), final check / detail read:
 - The worst case, a person's detail read during a Move at depth 64, uses 97% of the limit. So the
   10-item queries fit. Folders deeper than 64 can pass the limit for a person during a Move. A
   cheaper chain walk for people during a Move is the fix. Not fixed yet.
+
+### File invitations
+
+The invitation ID is the Read grant ID. Creating a personal Read can keep the published name only
+when the sharer acknowledges that it will stay. Send `acknowledgedInvitationName` with the displayed
+`name` and `updatedAt` from `get_node_share_state` (`nodeName`, `nodeUpdatedAt`). The writer compares
+both and uses the authorized node's own name. Missing or stale confirmation, role grants and
+automatic self-Manage use "Shared item". Level changes and renames leave the invitation alone.
+Revocation deletes it. A later Read gets its own ID. No service, workspace or plugin invitation.
+
+`files_tree.list_invitations` returns only ID, label and date, 50 at a time. Use `role: null` for the
+signed-in person or a current role reference for that role. Recheck membership, owner exclusion
+and role on every call. Refused continuations raise InvalidCursor. Follow the native cursor until
+`isDone`, even when the last full page needs one more request. Use `by_invitation_date` newest first
+for an empty folded prefix. Otherwise use `by_invitation_label` and the exclusive Unicode successor.
+`files_sort_invitation_key` folds accents and case per character. It preserves digits and the full key.
+
+A list entry gives no authority. `files_tree.open_invitation` checks the same subject and the exact
+stamped Read, tenant, published placement, current direct root and access. A retired extended root,
+Trash, purge, missing node or stale grant gives null. Success returns only node ID and kind.
+The sidebar still uses the share rows below. Keep their sync until the client changes.
 
 ### Share rows
 

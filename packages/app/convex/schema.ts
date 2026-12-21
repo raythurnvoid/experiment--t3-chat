@@ -10351,6 +10351,10 @@ const app_convex_schema = defineSchema({
 		role: v.optional(access_control_role_ref_validator),
 		serviceAccountId: v.optional(v.id("access_control_service_accounts")),
 		permission: access_control_grant_permission_validator,
+		// Set together on new file Read grants for people and roles. Older grants stay unstamped.
+		invitedAt: v.optional(v.number()),
+		invitationLabel: v.optional(v.string()),
+		invitationKey: v.optional(v.string()),
 		/**
 		 * A user's own consent to scheduled runs. Other grants never carry this field.
 		 */
@@ -10374,6 +10378,26 @@ const app_convex_schema = defineSchema({
 		createdAt: v.number(),
 		updatedAt: v.number(),
 	})
+		.index("by_invitation_date", [
+			"organizationId",
+			"workspaceId",
+			"resourceKind",
+			"permission",
+			"principalKind",
+			"userId",
+			"role",
+			"invitedAt",
+		])
+		.index("by_invitation_label", [
+			"organizationId",
+			"workspaceId",
+			"resourceKind",
+			"permission",
+			"principalKind",
+			"userId",
+			"role",
+			"invitationKey",
+		])
 		.index("by_organization_user_workspace_resource_permission", [
 			"organizationId",
 			"userId",

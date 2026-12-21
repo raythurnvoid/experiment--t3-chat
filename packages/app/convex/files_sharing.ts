@@ -74,6 +74,7 @@ import {
 	type access_control_RoleRef,
 } from "../shared/access-control.ts";
 import { files_is_inline_media_content_type } from "../shared/files.ts";
+import { files_sort_invitation_key } from "../shared/files-sort.ts";
 
 // Make Convex reuse the loaded module between calls, so warm calls skip the module load cost.
 // Does NOT work for http actions (see http.ts). No mutable module-level state allowed here.
@@ -399,6 +400,7 @@ async function db_set_principal_level(
 		principal: Exclude<FileSharePrincipal, { kind: "service_account" }> | { kind: "workspace" };
 		/** `null` removes the principal from the share list. */
 		level: access_control_FileShareLevel | null;
+		confirmedName?: string;
 		grants: Doc<"access_control_permission_grants">[];
 		now: number;
 	},
@@ -422,6 +424,8 @@ async function db_set_principal_level(
 		const existing = existingByPermission.get(permission);
 		if (wanted.has(permission)) {
 			if (!existing) {
+				const invitationLabel =
+					args.principal.kind === "user" && args.confirmedName ? args.confirmedName : "Shared item";
 				await ctx.db.insert("access_control_permission_grants", {
 					organizationId: args.organizationId,
 					workspaceId: args.workspaceId,
@@ -434,6 +438,9 @@ async function db_set_principal_level(
 							? { role: args.principal.role }
 							: {}),
 					permission,
+					...(permission === "content.read" && args.principal.kind !== "workspace"
+						? { invitedAt: args.now, invitationLabel, invitationKey: files_sort_invitation_key(invitationLabel) }
+						: {}),
 					createdAt: args.now,
 					updatedAt: args.now,
 				});
@@ -566,6 +573,7 @@ export const get_node_share_state = query({
 		v.object({
 			nodeId: v.id("files_nodes"),
 			nodeName: v.string(),
+			nodeUpdatedAt: v.number(),
 			/** The node's path. The dialog shows it and copies it. */
 			nodePath: v.string(),
 			nodeKind: doc(app_convex_schema, "files_nodes").fields.kind,
@@ -1116,6 +1124,7 @@ export const get_node_share_state = query({
 			return {
 				nodeId: node._id,
 				nodeName: node.name,
+				nodeUpdatedAt: node.updatedAt,
 				nodePath: node.path,
 				nodeKind: node.kind,
 				scope: null,
@@ -1144,6 +1153,7 @@ export const get_node_share_state = query({
 		return {
 			nodeId: node._id,
 			nodeName: node.name,
+			nodeUpdatedAt: node.updatedAt,
 			nodePath: node.path,
 			nodeKind: node.kind,
 			scope: {
@@ -1188,6 +1198,8 @@ export const set_node_share_grant = mutation({
 		nodeId: v.id("files_nodes"),
 		principal: share_principal_validator,
 		level: share_level_validator,
+		// Sent only after the sharer sees that the invitation keeps this name.
+		acknowledgedInvitationName: v.optional(v.object({ name: v.string(), updatedAt: v.number() })),
 	},
 	returns: v_result({ _yay: v.null() }),
 	handler: async (ctx, args) => {
@@ -1372,6 +1384,11 @@ export const set_node_share_grant = mutation({
 			scopeNodeId: node._id,
 			principal: args.principal,
 			level: args.level,
+			confirmedName:
+				args.acknowledgedInvitationName?.updatedAt === node.updatedAt &&
+				args.acknowledgedInvitationName.name === node.name
+					? node.name
+					: undefined,
 			grants,
 			now,
 		});

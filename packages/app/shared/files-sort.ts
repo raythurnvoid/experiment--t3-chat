@@ -64,6 +64,11 @@ export function files_sort_is_valid(sort: files_sort_Sort) {
 	);
 }
 
+// Fold each character separately so a prefix stays a prefix, even for Greek sigma and digit runs.
+export function files_sort_invitation_key(text: string) {
+	return Array.from(text, (char) => char.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase()).join("");
+}
+
 /**
  * The alphabetical key of a text. Case and accents are ignored, and digit runs compare by value, so
  * `file2` sorts before `file10`.
