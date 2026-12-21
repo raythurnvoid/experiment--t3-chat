@@ -396,6 +396,14 @@ describe("files_nodes.discard_failed_upload_node", () => {
 			for (const hold of holds) {
 				const released = await ctx.db.get("files_private_storage_reservations", hold._id);
 				expect(released?.settlement).toMatchObject({ kind: "deleted", proof: { kind: "database" } });
+				if (hold.resource.kind !== "state") throw new Error("Expected a state reservation");
+				const stateId = hold.resource.id;
+				expect(await ctx.db.get("files_pending_update_yjs_states", stateId)).toBeNull();
+				const page = await ctx.db
+					.query("files_pending_update_yjs_state_pages")
+					.withIndex("by_state_pageIndex", (q) => q.eq("stateId", stateId))
+					.first();
+				expect(page).toBeNull();
 				expect((await ctx.db.get("quotas", hold.userQuotaId))?.usedCount).toBe(0);
 				expect((await ctx.db.get("quotas", hold.workspaceQuotaId!))?.usedCount).toBe(0);
 			}
