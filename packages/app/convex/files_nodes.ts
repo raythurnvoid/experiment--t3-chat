@@ -1742,37 +1742,12 @@ export async function files_nodes_db_hard_delete_node(
 		}
 	}
 
-	// Delete every pending doc's canonical paged state family beside its other children.
+	// Delete only proposal-owned states. Batch expiry, transfer and retirement cleanup
+	// need their state IDs to release the storage holds after deleting the last page.
 	await Promise.all(
 		pendingUpdates.map((pendingUpdate) =>
 			files_db_delete_pending_update_yjs_states(ctx, { pendingUpdateId: pendingUpdate._id }),
 		),
-	);
-
-	// Also drain every remaining node-scoped state family (temporary and retired owners included)
-	// — the by-node index reaches them cheaply. Operation batches, text inputs and trusted-update
-	// stages have no by-node index (their indexes lead with the user), so a hard delete leaves
-	// them to the 30-minute TTL sweep on purpose: they carry no committed content, expire on
-	// their own, and a new index only for this path is not worth its write cost.
-	const nodeScopedStates = await ctx.db
-		.query("files_pending_update_yjs_states")
-		.withIndex("by_organization_workspace_target", (q) =>
-			q
-				.eq("organizationId", args.organizationId)
-				.eq("workspaceId", args.workspaceId)
-				.eq("target.kind", "saved")
-				.eq("target.id", node._id),
-		)
-		.collect();
-	await Promise.all(
-		nodeScopedStates.map(async (stateDoc) => {
-			const pages = await ctx.db
-				.query("files_pending_update_yjs_state_pages")
-				.withIndex("by_state_pageIndex", (q) => q.eq("stateId", stateDoc._id))
-				.collect();
-			await Promise.all(pages.map((page) => ctx.db.delete("files_pending_update_yjs_state_pages", page._id)));
-			await ctx.db.delete("files_pending_update_yjs_states", stateDoc._id);
-		}),
 	);
 
 	await Promise.all([

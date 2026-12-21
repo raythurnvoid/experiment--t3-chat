@@ -1775,6 +1775,12 @@ describe("r2 asset content", () => {
 			eventId: "event_markdown",
 		});
 
+		const discarded = await asUser.mutation(api.files_nodes.discard_failed_upload_node, {
+			membershipId: db.membershipId,
+			nodeId: upload._yay.nodeId,
+		});
+		expect(discarded._yay).toEqual({ removed: false });
+
 		const docs = await t.run(async (ctx) => {
 			const fileNode = await ctx.db.get("files_nodes", upload._yay.nodeId);
 			const asset = await ctx.db.get("files_r2_assets", upload._yay.assetId);

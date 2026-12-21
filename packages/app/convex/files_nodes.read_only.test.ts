@@ -36,7 +36,7 @@ import {
 import { files_yjs_doc_create_from_text } from "../shared/files-tiptap.ts";
 import { r2_confirmed_object_delete } from "./r2_client.ts";
 import { r2_create_asset_key } from "./r2_assets.ts";
-import type { Id } from "./_generated/dataModel.js";
+import type { Doc, Id } from "./_generated/dataModel.js";
 import { users_SYSTEM_AUTHOR } from "../shared/users.ts";
 import { files_sort_text_key } from "../shared/files-sort.ts";
 import {
@@ -49,6 +49,7 @@ import {
 	expected_ledger_keys,
 } from "./files_nodes.setup.test.ts";
 import { accept_move_proposals_for_test } from "./files_nodes.move_nodes.setup.test.ts";
+import { fixture as share_fixture } from "./files_share_links.setup.test.ts";
 
 const generateTextMock = vi.hoisted(() => vi.fn());
 const streamTextMock = vi.hoisted(() => vi.fn());
@@ -319,6 +320,91 @@ describe("files_nodes.get_upload_conflicts", () => {
 });
 
 describe("files_nodes.discard_failed_upload_node", () => {
+	test.each(["owner", "both writers"])("releases unsealed pages on expiry for %s", async (scope) => {
+		vi.useFakeTimers();
+		const { t, db, asOwner, asMember, memberId, memberMembershipId, nodeId } = await share_fixture();
+		const unrelated = await propose_move_for_test(t, {
+			...db,
+			nodeId,
+			destParent: { kind: "root" },
+			destName: "keep.md",
+		});
+		const upload = await asOwner.mutation(api.files_nodes.create_upload_node, {
+			membershipId: db.membershipId,
+			parentId: files_ROOT_ID,
+			filename: "waiting.pdf",
+			contentType: "application/pdf",
+			size: 12,
+		});
+		if (upload._nay) throw new Error(upload._nay.message);
+		const target = { kind: "saved" as const, id: upload._yay.nodeId };
+		const writers = [{ actor: asOwner, membershipId: db.membershipId }];
+		if (scope === "both writers") {
+			const shared = await asOwner.mutation(api.files_sharing.set_node_share_grant, {
+				membershipId: db.membershipId,
+				nodeId: target.id,
+				principal: { kind: "user", userId: memberId },
+				level: "write",
+			});
+			expect(shared._nay).toBeUndefined();
+			writers.push({ actor: asMember, membershipId: memberMembershipId });
+		}
+
+		const node = await t.run((ctx) => ctx.db.get("files_nodes", target.id));
+		const holds: Doc<"files_private_storage_reservations">[] = [];
+		let expiresAt = 0;
+		for (const { actor, membershipId } of writers) {
+			const batch = await actor.mutation(api.files_pending_updates.create_file_pending_update_operation_batch, {
+				membershipId,
+				target,
+				expectedPendingContentVersion: node!.pendingContentVersion,
+			});
+			if (batch._nay) throw new Error(batch._nay.message);
+			const { operationBatchId } = batch._yay;
+			expiresAt = batch._yay.expiresAt;
+			const staged = await actor.mutation(api.files_pending_updates.stage_file_pending_update_state_page, {
+				membershipId,
+				operationBatchId,
+				role: "base",
+				pageIndex: 0,
+				bytes: new Uint8Array([0, 0]).buffer,
+			});
+			expect(staged._nay).toBeUndefined();
+			const hold = await t.run(async (ctx) => {
+				const state = await ctx.db
+					.query("files_pending_update_yjs_states")
+					.withIndex("by_owner_operationBatch", (q) => q.eq("owner.operationBatchId", operationBatchId))
+					.unique();
+				return await ctx.db
+					.query("files_private_storage_reservations")
+					.withIndex("by_resource", (q) => q.eq("resource.kind", "state").eq("resource.id", state!._id))
+					.unique();
+			});
+			expect(hold).toMatchObject({ byteCount: 2, settlement: { kind: "held" } });
+			holds.push(hold!);
+		}
+
+		const discarded = await asOwner.mutation(api.files_nodes.discard_failed_upload_node, {
+			membershipId: db.membershipId,
+			nodeId: target.id,
+		});
+		expect(discarded._yay).toEqual({ removed: true });
+		vi.setSystemTime(expiresAt + 1);
+		await t.mutation(internal.files_pending_updates.cleanup_expired_pending_state_rows, {});
+		await t.mutation(internal.files_pending_updates.cleanup_expired_pending_state_rows, {});
+		await t.run(async (ctx) => {
+			for (const hold of holds) {
+				const released = await ctx.db.get("files_private_storage_reservations", hold._id);
+				expect(released?.settlement).toMatchObject({ kind: "deleted", proof: { kind: "database" } });
+				expect((await ctx.db.get("quotas", hold.userQuotaId))?.usedCount).toBe(0);
+				expect((await ctx.db.get("quotas", hold.workspaceQuotaId!))?.usedCount).toBe(0);
+			}
+			expect(await ctx.db.get("files_pending_updates", unrelated.pendingUpdateId)).toMatchObject({
+				revision: unrelated.reviewedRevision,
+			});
+		});
+	});
+
 	test("removes an unfinalized upload and keeps its exact-key job through URL expiry", async () => {
 		const t = test_convex();
 		const db = await t.run(async (ctx) => test_mocks_fill_db_with.membership(ctx));
