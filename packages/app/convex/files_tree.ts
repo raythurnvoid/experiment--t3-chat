@@ -938,6 +938,7 @@ export const list_tree_children = query({
 export const list_tree_children_sorted = query({
 	args: {
 		membershipId: v.id("organizations_workspaces_users"),
+		reportViewChange: v.optional(v.literal(true)),
 		stream: v.union(v.literal("normal"), v.literal("cohort")),
 		pageView: v.optional(files_index_directory_view_validator),
 		parentId: doc(app_convex_schema, "files_nodes").fields.parentId,
@@ -1052,6 +1053,7 @@ export const list_tree_children_sorted = query({
 		const pageMoveId = args.pageView ? ctx.db.normalizeId("files_move_cohorts", args.pageView.cohortId) : null;
 		const saved = await files_saved_stream_db_create_directory(ctx.db, membership, {
 			...args,
+			reportViewChange: index ? undefined : args.reportViewChange,
 			pageView: index
 				? undefined
 				: args.pageView && pageMoveId
