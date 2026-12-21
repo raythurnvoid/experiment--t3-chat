@@ -235,7 +235,15 @@ test("opening follows the published Move placement and refuses a retired extende
 			scopeOpId: _scope,
 			...header
 		} = (await ctx.db.get("files_nodes", f.nodeId))!;
-		const place = { ...header, cohortId, nodeId: _id, nodeCreationTime: _creationTime, contentId: null };
+		const place = {
+			...header,
+			organizationId: f.db.organizationId,
+			workspaceId: f.db.workspaceId,
+			cohortId,
+			nodeId: _id,
+			nodeCreationTime: _creationTime,
+			contentId: null,
+		};
 		await ctx.db.insert("files_saved_places", { ...place, view: "before" });
 		const afterId = await ctx.db.insert("files_saved_places", {
 			...place,
@@ -350,7 +358,8 @@ test("date and prefix pages keep every tie and distinguish digits, accents and U
 				membershipId: f.memberMembershipId,
 				role: null,
 				prefix,
-				paginationOpts: { cursor: null, numItems: 50 },
+				// A scan would spend this test budget before reaching the last label.
+				paginationOpts: { cursor: null, numItems: 50, maximumRowsRead: 2 },
 			});
 			return { page: result.page, cost: transaction_cost(before, await ctx.meta.getTransactionMetrics()) };
 		});

@@ -289,6 +289,25 @@ test("restricting an extended folder keeps its people and apps", async () => {
 	expect(await account_levels(f, folderId)).toEqual(["content.read", "content.write"]);
 });
 
+test("automatic self-Manage gets one neutral invitation and workspace view gets none", async () => {
+	const f = await fixture({ memberRole: "admin" });
+	const nodeId = await seed_folder(f, "/private");
+	const membershipId = f.memberMembershipId;
+	expect((await f.asMember.mutation(api.files_sharing.restrict_node, { membershipId, nodeId }))._nay).toBeUndefined();
+	expect((await set_workspace_view(f, nodeId, true))._nay).toBeUndefined();
+	const grants = await f.t.run((ctx) => ctx.db.query("access_control_permission_grants").collect());
+	const invitations = grants.filter((grant) => grant.invitedAt !== undefined);
+	expect(invitations).toMatchObject([
+		{ principalKind: "user", userId: f.memberId, permission: "content.read", invitationLabel: "Shared item" },
+	]);
+	const opened = await f.asMember.query(api.files_tree.open_invitation, {
+		membershipId,
+		role: null,
+		grantId: invitations[0]._id,
+	});
+	expect(opened).toEqual({ nodeId, kind: "folder" });
+});
+
 test("an admin who is already listed restricts and gets each manage permission once", async () => {
 	const f = await fixture({ memberRole: "admin" });
 	const folderId = await seed_folder(f, "/open");
