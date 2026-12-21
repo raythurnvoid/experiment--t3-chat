@@ -35,6 +35,7 @@ function read_directory(
 	args: {
 		parentId: Doc<"files_nodes">["parentId"];
 		stream: "normal" | "cohort";
+		reportViewChange?: true;
 		pageView?: files_IndexDirectoryView;
 		paginationOpts: { cursor: string | null; numItems: number; endCursor?: string };
 	},
@@ -94,19 +95,15 @@ describe("saved directory streams", () => {
 		expect(await read((await view())!.generation, true)).not.toHaveProperty("viewChanged");
 	});
 
-	test("only an opted-in cohort first page pins its range across publication", async () => {
+	test.each(["tree", "sorted"] as const)("%s pins an opted-in cohort first page", async (door) => {
 		const f = await fixture();
 		const args = {
-			membershipId: f.db.membershipId,
 			parentId: "root" as const,
-			kind: "file" as const,
-			restricted: false,
 			stream: "cohort" as const,
 			pageView: { cohortId: f.cohortId, view: "before" as const },
 			paginationOpts: { cursor: null, numItems: 1 },
 		};
-		const read = (reportViewChange?: true) =>
-			f.asUser.query(api.files_tree.list_tree_children, { ...args, reportViewChange });
+		const read = (reportViewChange?: true) => read_directory(f, door, { ...args, reportViewChange });
 		expect((await read(true)).page.map((row) => row._id)).toEqual([f.nodeId]);
 		await f.publish();
 		expect((await read()).directoryView?.view).toBe("after");
@@ -117,6 +114,27 @@ describe("saved directory streams", () => {
 			isDone: false,
 			continueCursor: "",
 		});
+	});
+
+	test("a stale sorted request cannot reveal the view of a refused folder", async () => {
+		const f = await fixture({ signedIn: true });
+		const member = await seed_grant_only_member({ t: f.t, db: f.db, suffix: "sorted" });
+		await f.publish();
+		const page = await member.asMember.query(api.files_tree.list_tree_children_sorted, {
+			membershipId: member.membershipId,
+			parentId: "root",
+			kind: "file",
+			restricted: false,
+			stream: "cohort",
+			sort: [{ field: "name", direction: "asc" }],
+			filter: null,
+			namePrefix: null,
+			segment: "value",
+			reportViewChange: true,
+			pageView: { cohortId: f.cohortId, view: "before" },
+			paginationOpts: { cursor: null, numItems: 1 },
+		});
+		expect(page).toEqual({ page: [], isDone: true, continueCursor: "", directoryView: null, refused: true });
 	});
 
 	test("a changed normal range releases pinned pages and split children", async () => {
@@ -251,11 +269,15 @@ describe("saved directory streams", () => {
 		for (const paginationOpts of [
 			{ cursor: first.continueCursor, numItems: 1 },
 			{ cursor: null, endCursor: first.continueCursor, numItems: 1 },
-		])
+		]) {
 			await expect(
 				read_directory(f, door, { ...args, pageView: first.directoryView, paginationOpts }),
 				"a continuation or split child cannot use an older directory view",
 			).rejects.toMatchObject({ data: { reason: "saved_directory_view_changed", paginationError: "InvalidCursor" } });
+			await expect(
+				read_directory(f, door, { ...args, reportViewChange: true, pageView: first.directoryView, paginationOpts }),
+			).resolves.toMatchObject({ viewChanged: true, page: [] });
+		}
 		await expect(
 			read_directory(f, door, { ...args, paginationOpts: { cursor: first.continueCursor, numItems: 1 } }),
 			"a continuation must carry its directory view",

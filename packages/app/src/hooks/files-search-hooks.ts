@@ -392,6 +392,7 @@ type FilesSortedChildrenStreamStatus = "inactive" | "loading" | "more" | "done";
 type FilesSortedChildrenStream = {
 	rows: FilesSortedChildrenRow[];
 	status: FilesSortedChildrenStreamStatus;
+	firstPageView: files_IndexDirectoryView | undefined;
 	directoryView: files_IndexDirectoryView | undefined;
 	refused: boolean;
 	loadMore: () => void;
@@ -497,6 +498,7 @@ export type useFilesSortedChildren_Wanted = {
 };
 
 type FilesSortedChildrenSegment_Props = {
+	fieldMode: boolean;
 	membershipId: app_convex_Id<"organizations_workspaces_users">;
 	folderId: app_convex_Doc<"files_nodes">["parentId"];
 	sort: files_sort_Sort | null;
@@ -513,14 +515,26 @@ type FilesSortedChildrenSegment_Props = {
  * its own restricted root, so a file segment reads no twin.
  */
 function useFilesSortedChildrenSource(
-	props: FilesSortedChildrenSegment_Props & { stream: "normal" | "cohort" },
+	props: FilesSortedChildrenSegment_Props & { stream: "normal" | "cohort"; pageView?: files_IndexDirectoryView },
 ): FilesSortedChildrenStream[] {
 	const { membershipId, folderId, sort, filter, namePrefix, kind, segment, active, stream } = props;
 	const withTwin = kind === "folder";
 	const sortedArgs = (restricted: boolean) =>
 		!active || sort === null || (restricted && !withTwin)
 			? ("skip" as const)
-			: { membershipId, parentId: folderId, kind, sort, filter, namePrefix, restricted, segment, stream };
+			: {
+					membershipId,
+					parentId: folderId,
+					kind,
+					sort,
+					filter,
+					namePrefix,
+					restricted,
+					segment,
+					stream,
+					...(!props.fieldMode && { reportViewChange: true as const }),
+					...(props.pageView && { pageView: props.pageView }),
+				};
 	const options = { initialNumItems: FILES_SORTED_CHILDREN_PAGE_SIZE };
 
 	const open = useFilesPaginatedQuery(app_convex_api.files_tree.list_tree_children_sorted, sortedArgs(false), options);
@@ -552,6 +566,7 @@ function useFilesSortedChildrenSource(
 				: result.status === "CanLoadMore"
 					? "more"
 					: "loading",
+		firstPageView: result.firstPage?.directoryView,
 		directoryView: result.directoryView,
 		refused: result.refused,
 		loadMore: () => result.loadMore(FILES_SORTED_CHILDREN_PAGE_SIZE),
@@ -564,8 +579,11 @@ function useFilesSortedChildrenSource(
  */
 function useFilesSortedChildrenSegment(props: FilesSortedChildrenSegment_Props) {
 	const normal = useFilesSortedChildrenSource({ ...props, stream: "normal" });
-	const cohort = useFilesSortedChildrenSource({ ...props, stream: "cohort" });
-	return [...normal, ...cohort];
+	// A live Move page can replay old bounds. Field lists use their own index view.
+	const pageView = props.fieldMode ? undefined : normal[0]!.firstPageView;
+	const active = props.active && (props.fieldMode || !!pageView);
+	const cohort = useFilesSortedChildrenSource({ ...props, stream: "cohort", pageView, active });
+	return active ? [...normal, ...cohort] : normal;
 }
 
 /**
@@ -741,7 +759,7 @@ export function useFilesSortedChildren(props: useFilesSortedChildren_Props) {
 
 	// Load the first folders page and the first files page together, like the Files tree, so a normal
 	// folder needs one round trip.
-	const segmentProps = { membershipId, folderId, segment: "value" as const, active: sort !== null };
+	const segmentProps = { membershipId, folderId, fieldMode, segment: "value" as const, active: sort !== null };
 	const folderValue = useFilesSortedChildrenSegment({
 		...segmentProps,
 		kind: "folder",
@@ -763,6 +781,7 @@ export function useFilesSortedChildren(props: useFilesSortedChildren_Props) {
 	const missingProps = {
 		membershipId,
 		folderId,
+		fieldMode,
 		sort,
 		filter,
 		namePrefix,

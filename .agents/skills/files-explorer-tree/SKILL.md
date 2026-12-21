@@ -450,18 +450,19 @@ and `find` also keep raw name order.
   reads the workspace Move slot. A folder with an anchor reads the slot's selected side.
 - Every directory page returns `directoryView`, null when idle, else `{ cohortId, view }`. A continuation
   or split child sends that tag as `pageView`, beside its unchanged native cursor.
-- The tree and picker start the normal streams together. Only a real first-page tag starts that
-  kind's cohort streams. Pin their first page to the tag too. Convex can replay old bounds on a
-  live first page, so one subscription must keep the same index range. An idle folder needs no
-  cohort request. Opening a folder during a Move needs one more round trip.
-- Only `list_tree_children`, `list_tree_shared_roots` and the two Pending lists accept
+- The tree, picker and ordinary folder table start the normal streams together. A first-page
+  Move tag starts the cohort streams for the same kind and segment. Pin their first page to that
+  tag too. Convex can replay old bounds on a live first page, so one subscription must keep the
+  same index range. An idle folder needs no cohort request. Opening a folder during a Move
+  needs one more round trip. Field mode keeps its parallel streams and its own index view.
+- Both directory readers, `list_tree_shared_roots` and the two Pending lists accept
   `reportViewChange: true`. After checking access, they return `viewChanged: true` for a known
   stale view before paging. Ignore the marker's rows and cursor. Wait for a new tag or generation
   on a pinned cohort or fixed stream. Restart a stale normal directory page without bounds.
   Keep real errors and refusals separate. Older callers still get the existing cursor errors.
-- Deploy the server that accepts the flag and checks the first cohort tag first. Then deploy the
-  marker responses, then the UI. On rollback serve the old UI and keep at least the compatible
-  server until new tabs have closed or reloaded. It sends the old typed errors for stale views.
+- First deploy the server that accepts the flag and checks the first cohort tag on both directory
+  readers. Then deploy the marker responses, then the UI. On rollback serve the old UI and keep
+  the compatible server until new tabs close or reload. It sends the old typed errors for stale views.
   A server that rejects the flag breaks open new tabs.
 - `useFilesPaginatedQuery` checks tags across pages and split children. A mismatch or native
   InvalidCursor starts a fresh pagination ID and refills the requested rows. Tree, table and picker

@@ -944,6 +944,7 @@ export const list_tree_children = query({
 export const list_tree_children_sorted = query({
 	args: {
 		membershipId: v.id("organizations_workspaces_users"),
+		reportViewChange: v.optional(v.literal(true)),
 		stream: v.union(v.literal("normal"), v.literal("cohort")),
 		pageView: v.optional(files_index_directory_view_validator),
 		parentId: doc(app_convex_schema, "files_nodes").fields.parentId,
@@ -982,6 +983,7 @@ export const list_tree_children_sorted = query({
 			),
 		).fields,
 		directoryView: files_index_directory_view_validator,
+		viewChanged: v.optional(v.literal(true)),
 		/**
 		 * True when the caller cannot open the folder, like `list_tree_children`.
 		 */
@@ -993,7 +995,7 @@ export const list_tree_children_sorted = query({
 	): Promise<
 		PaginationResult<
 			Awaited<ReturnType<typeof files_tree_db_get_list_rows>>[number] & { sortKey: files_sort_RowKey }
-		> & { directoryView: files_IndexDirectoryView; refused?: true }
+		> & { directoryView: files_IndexDirectoryView; refused?: true; viewChanged?: true }
 	> => {
 		// Saved rows only: UI lists never show drafts. Drafts show in the Pending tab and to the agent
 		// (files-explorer-tree skill, "Saved-only lists").
@@ -1058,6 +1060,7 @@ export const list_tree_children_sorted = query({
 		const pageMoveId = args.pageView ? ctx.db.normalizeId("files_move_cohorts", args.pageView.cohortId) : null;
 		const saved = await files_saved_stream_db_create_directory(ctx.db, membership, {
 			...args,
+			reportViewChange: index ? undefined : args.reportViewChange,
 			pageView: index
 				? undefined
 				: args.pageView && pageMoveId
@@ -1068,6 +1071,7 @@ export const list_tree_children_sorted = query({
 			paginationOpts: index ? { ...args.paginationOpts, cursor: null, endCursor: undefined } : args.paginationOpts,
 		});
 		const directoryView = index ? index.directoryView : saved.directoryView;
+		if (saved.viewChanged) return { ...files_saved_stream_changed_page, directoryView };
 		const empty = empty_page(directoryView);
 		if (index ? index.empty : saved.empty) return empty;
 

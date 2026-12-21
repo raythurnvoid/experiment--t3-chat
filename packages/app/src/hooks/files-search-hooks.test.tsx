@@ -182,6 +182,7 @@ vi.mock("convex/react", async (importOriginal) => {
 				: null;
 			const key = args === "skip" ? "skip" : sorted_key(args, directoryView);
 			const reportedView = sorted.directoryViews.has(key) ? sorted.directoryViews.get(key)! : directoryView;
+			const firstPage = { directoryView: reportedView };
 			if (args !== "skip" && !isSaved) paginatedArgsSeen.push(args);
 			const [loaded, setLoaded] = useState({ key, numItems: options.initialNumItems, pageCount: 1 });
 			if (args !== "skip" && isSaved) {
@@ -214,6 +215,7 @@ vi.mock("convex/react", async (importOriginal) => {
 				if (pageCount > 1 && sorted.splitting.has(key)) {
 					return {
 						results: pages.slice(0, pageCount - 1).flat(),
+						firstPage,
 						status: "LoadingMore",
 						directoryView: undefined,
 						loadMore: countLoadMore,
@@ -221,6 +223,7 @@ vi.mock("convex/react", async (importOriginal) => {
 				}
 				return {
 					results: pages.slice(0, pageCount).flat(),
+					firstPage,
 					status: pageCount >= pages.length ? "Exhausted" : "CanLoadMore",
 					directoryView: reportedView,
 					loadMore,
@@ -231,6 +234,7 @@ vi.mock("convex/react", async (importOriginal) => {
 			const rows = sorted.rows.get(key) ?? [];
 			return {
 				results: rows.slice(0, numItems),
+				firstPage,
 				status: numItems >= rows.length ? "Exhausted" : "CanLoadMore",
 				directoryView: reportedView,
 				loadMore,

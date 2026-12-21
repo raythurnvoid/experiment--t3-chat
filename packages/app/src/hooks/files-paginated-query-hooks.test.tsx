@@ -419,6 +419,48 @@ describe("directory pages", () => {
 });
 
 describe("useFilesSortedChildren", () => {
+	test("pins the three name-sorted cohort requests to each Move view", () => {
+		const hook = renderHook(
+			() =>
+				useFilesSortedChildren({
+					membershipId: "member" as app_convex_Id<"organizations_workspaces_users">,
+					folderId: "root",
+					sort: [{ field: "name", direction: "asc" }],
+					filter: null,
+					namePrefix: null,
+					sortRefused: false,
+					wanted: { main: null, folders: null },
+					onWantedChange: vi.fn(),
+				}),
+			{ wrapper: Wrapper },
+		);
+		const normal = activeWatches().filter(({ args }) => "stream" in args && args.stream === "normal");
+		expect(normal).toHaveLength(3);
+		for (const directoryView of [beforeView, afterView]) {
+			for (const watch of normal) answer(watch, { ...page([], true), directoryView });
+			const cohort = activeWatches().filter(({ args }) => "stream" in args && args.stream === "cohort");
+			expect(cohort).toHaveLength(3);
+			for (const watch of cohort) {
+				expect(watch.args, "a live first page must stay on one side of the Move").toMatchObject({
+					pageView: directoryView,
+					reportViewChange: true,
+				});
+				answer(watch, { ...page([], true), directoryView });
+			}
+			expect(hook.result.current.isBusy).toBe(false);
+			if (directoryView === beforeView) {
+				// The rollback server sends the old typed error. Both replies wait for the next view.
+				answer(cohort[0]!, changedView("saved_directory_view_changed"));
+				const changed = { ...page([], false, ""), directoryView: afterView, viewChanged: true };
+				answer(cohort[1]!, changed);
+				expect(activeWatches().filter(({ args }) => "stream" in args && args.stream === "cohort")).toEqual(cohort);
+				expect(hook.result.current.isBusy).toBe(true);
+			}
+		}
+		for (const watch of normal) answer(watch, { ...page([], true), directoryView: null });
+		expect(activeWatches(), "an idle table needs no cohort reads").toEqual(normal);
+	});
+
 	test("clears the root on a refused sort change and restores both requested pages", () => {
 		const updated: files_sort_Sort = [{ field: "updated", direction: "desc" }];
 		const hook = renderHook(
@@ -472,8 +514,8 @@ describe("useFilesSortedChildren", () => {
 			}
 			hook.rerender({ sort: [{ field: "name", direction: "asc" }], sortRefused: true });
 		});
-		// Folders read the open stream and the restricted twin, files only the open stream. Each has a normal and a cohort stream.
-		expect(activeWatches()).toHaveLength(6);
+		// Open folders, restricted folders and files start together. No Move view has answered yet.
+		expect(activeWatches()).toHaveLength(3);
 		for (const { args, key } of activeWatches()) {
 			expect(args).toMatchObject({ sort: [{ field: "name", direction: "asc" }] });
 			expect(answers.has(key)).toBe(false);
