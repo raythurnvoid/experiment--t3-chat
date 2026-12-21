@@ -35,7 +35,7 @@ beforeEach(() => {
 	client = new ConvexReactClient("http://127.0.0.1:1");
 	vi.spyOn(client, "query").mockImplementation(openInvitation.mockReset().mockResolvedValue(null));
 	// Drive the real Convex hooks. Keep each session and each saved range separate.
-	vi.spyOn(client, "watchQuery").mockImplementation((ref, args?) => {
+	vi.spyOn(client, "watchQuery").mockImplementation((ref, args?, _options?) => {
 		const name = getFunctionName(ref);
 		const key = JSON.stringify(convexToJson({ name, args }));
 		const watch: Watch = watches.get(key) ?? { name, args: args ?? {}, listeners: new Set() };
