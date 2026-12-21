@@ -203,6 +203,7 @@ export function useFilesPaginatedQuery<Query extends PaginatedQueryReference>(
 ): UsePaginatedQueryResult<PaginatedQueryItem<Query>> & {
 	firstPage: FunctionReturnType<Query> | undefined;
 	directoryView: QueryDirectoryView<Query> | undefined;
+	splitting: boolean;
 	/**
 	 * True while the caller cannot open the listed folder: from the refusal until a first page answers
 	 * without one. Clear the rows of the folder then, and keep the wanted row count.
