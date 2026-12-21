@@ -387,7 +387,11 @@ test("date and prefix pages keep every tie and distinguish digits, accents and U
 	const newest = [ids[0], ...ids.slice(1).reverse()];
 	expect(await matches("")).toEqual(newest);
 	expect(await matches(String.fromCodePoint(769))).toEqual(newest);
+});
 
+test("a late invitation prefix reads only the matching grant", async () => {
+	const f = await fixture();
+	const ids = await seed_invitations(f, [...Array<string>(50).fill("File10"), "Zebra"], 1);
 	// The last match adds only its own document to the membership checks.
 	const read = (prefix: string) =>
 		f.asMember.run(async (ctx) => {
@@ -402,8 +406,8 @@ test("date and prefix pages keep every tie and distinguish digits, accents and U
 			return { page: result.page, cost: transaction_cost(before, await ctx.meta.getTransactionMetrics()) };
 		});
 	const empty = await read("absent");
-	const late = await read(max);
-	expect(late.page.map((x) => x.id)).toEqual([ids[59]]);
+	const late = await read("z");
+	expect(late.page.map((x) => x.id)).toEqual([ids[50]]);
 	expect(late.cost.documentsRead).toBe(empty.cost.documentsRead + 1);
 	expect(late.cost.documentsRead).toBeLessThan(12);
 	expect(late.cost.databaseQueries).toBe(empty.cost.databaseQueries);
