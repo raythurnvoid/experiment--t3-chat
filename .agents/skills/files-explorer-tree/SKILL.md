@@ -1487,8 +1487,9 @@ row whose indent is cut makes deep levels look like siblings.
 - Live node updates keep the current keyboard focus when its row is still visible. A changed route
   focuses its node; a removed or filtered row falls back to the visible route node or first row.
   Never focus the synthetic root: it has no rendered row and its Headless Tree index is -1.
-- Query updates still reset Ctrl/Shift selection to the route row, but keep the keyboard target.
-  Outside clicks and drag cleanup keep their normal focus reset.
+- A reconnect that repeats the same rows on the same route keeps the current selection and anchor.
+  Never restore a saved selection over a newer choice. Changed rows or permissions reset selection
+  to the route row and keep the keyboard target. Outside clicks and drag cleanup still reset focus.
 - If a create action changes the route before its node reaches the tree query, keep valid keyboard
   focus while waiting and focus the new node when it arrives. Search filters do not make a known node new.
 - Keep Headless Tree's ref and ARIA props on the inner `treeitem`. The absolute outer row has

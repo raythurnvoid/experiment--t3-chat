@@ -175,7 +175,7 @@ import {
 	type files_YjsRootKind,
 } from "@/lib/files.ts";
 import { format_relative_time } from "@/lib/date.ts";
-import { objects_equal_shallow } from "@/lib/object.ts";
+import { objects_equal_deep, objects_equal_shallow } from "@/lib/object.ts";
 import { files_search_query_parse } from "../../../shared/files-search-query.ts";
 import { files_sort_text_key } from "../../../shared/files-sort.ts";
 import { async_all_settled_with_limit } from "../../../shared/async-utils.ts";
@@ -6381,12 +6381,9 @@ export const FilesSidebar = memo(function FilesSidebar(props: FilesSidebar_Props
 	);
 
 	const isInternalTreeDragActiveRef = useRef(false);
+	const selectableNavigatedNodeId = selectedNodeId !== files_ROOT_ID && hasSelectedFileInTree ? selectedNodeId : null;
 	const reconcileTreeSelectionToNavigatedNode = useFn(
 		(treeInstance: TreeInstance<FilesSidebarItem>, focusNavigatedNode = true) => {
-			const selectableNavigatedNodeId =
-				selectedNodeId && selectedNodeId !== files_ROOT_ID && visibleFileIds.has(selectedNodeId)
-					? selectedNodeId
-					: null;
 			const selectionDataRef = treeInstance.getDataRef<SelectionDataRef>();
 			const selectedItemIds = treeInstance.getState().selectedItems ?? [];
 
@@ -7506,11 +7503,34 @@ export const FilesSidebar = memo(function FilesSidebar(props: FilesSidebar_Props
 		setRevealRequest(null);
 	}, [revealRequest, isSearchActive, isArchiveViewOpen, visibleFileIds, expandedItems]);
 
-	// Keep the URL-owned selected node as the single selected tree row; root/home means no tree row is selected.
+	// A reconnect can send the same rows again. Leave the user's current selection and anchor alone.
+	const lastSelectionTreeRef = useRef<{
+		membershipId: typeof membershipId;
+		selectedNodeId: string | null;
+		items: typeof treeItems;
+	} | null>(null);
 	useLayoutEffect(() => {
+		const previous = lastSelectionTreeRef.current;
+		lastSelectionTreeRef.current = { membershipId, selectedNodeId, items: treeItems };
+		const selected = tree().getState().selectedItems ?? [];
+		const followsRoute = selectableNavigatedNodeId
+			? selected.length === 1 && selected[0] === selectableNavigatedNodeId
+			: selected.length === 0;
+		if (
+			!followsRoute &&
+			previous?.items &&
+			treeItems &&
+			previous.membershipId === membershipId &&
+			previous.selectedNodeId === selectedNodeId &&
+			previous.items.itemsIds.size === visibleFileIds.size &&
+			previous.items.itemsIds.isSubsetOf(visibleFileIds) &&
+			objects_equal_deep(previous.items.list, treeItems.list)
+		) {
+			return;
+		}
 		// The focus effect above handles route and visibility changes.
 		reconcileTreeSelectionToNavigatedNode(tree(), false);
-	}, [selectedNodeId, visibleFileIds]);
+	}, [membershipId, selectedNodeId, selectableNavigatedNodeId, treeItems, visibleFileIds]);
 
 	// The `aside` gets a name because the app sidebar is also a `complementary` landmark. Two landmarks
 	// of the same type with no name sound identical to a screen reader moving between them.

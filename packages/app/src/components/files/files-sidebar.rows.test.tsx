@@ -753,6 +753,68 @@ describe("FilesSidebar", () => {
 		expect(bravo.getAttribute("aria-selected")).toBe("true");
 	});
 
+	test("keeps the latest selection when a reconnect repeats the same rows", async () => {
+		const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory() });
+		const view = render(<CreateSidebar router={router} selectedNodeId="alpha" />);
+		const alpha = await view.findByRole("treeitem", { name: "alpha" });
+		await waitFor(() => expect(alpha.getAttribute("aria-selected")).toBe("true"));
+		const bravo = view.getByRole("treeitem", { name: "bravo" });
+		const toggle = () => fireEvent.click(bravo.querySelector(".FilesSidebarTreeItemPrimaryAction")!, { ctrlKey: true });
+		const replay = () => {
+			act(() => {
+				treeState.nodes = treeState.nodes.map((node) => ({ ...node }));
+				for (const listener of treeState.listeners) listener();
+			});
+		};
+
+		toggle();
+		expect(bravo.getAttribute("aria-selected")).toBe("true");
+		replay();
+		expect(bravo.getAttribute("aria-selected")).toBe("true");
+		expect(alpha.getAttribute("aria-selected")).toBe("true");
+		toggle();
+		replay();
+		expect(bravo.getAttribute("aria-selected")).toBe("false");
+		toggle();
+		view.rerender(<CreateSidebar router={router} selectedNodeId="charlie" />);
+		expect(view.getByRole("treeitem", { name: "charlie" }).getAttribute("aria-selected")).toBe("true");
+		expect(bravo.getAttribute("aria-selected")).toBe("false");
+		expect(alpha.getAttribute("aria-selected")).toBe("false");
+	});
+
+	test("a replay cannot reselect a row after access changes or the row disappears", async () => {
+		const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory() });
+		const view = render(<CreateSidebar router={router} selectedNodeId="alpha" />);
+		const alpha = await view.findByRole("treeitem", { name: "alpha" });
+		await waitFor(() => expect(alpha.getAttribute("aria-selected")).toBe("true"));
+		const bravo = view.getByRole("treeitem", { name: "bravo" });
+		const original = treeState.nodes;
+		const update = (nodes: files_VisibleTreeNode[]) => {
+			act(() => {
+				treeState.nodes = nodes;
+				for (const listener of treeState.listeners) listener();
+			});
+		};
+		fireEvent.click(bravo.querySelector(".FilesSidebarTreeItemPrimaryAction")!, { ctrlKey: true });
+		expect(bravo.getAttribute("aria-selected")).toBe("true");
+		update(
+			original.map((node) =>
+				node.name === "bravo" ? { ...node, canWrite: false, writeBlockedReason: "permission" } : node,
+			),
+		);
+		expect(bravo.getAttribute("aria-selected")).toBe("false");
+		update(original);
+		expect(bravo.getAttribute("aria-selected")).toBe("false");
+
+		fireEvent.click(bravo.querySelector(".FilesSidebarTreeItemPrimaryAction")!, { ctrlKey: true });
+		expect(bravo.getAttribute("aria-selected")).toBe("true");
+		update(original.filter((node) => node.name !== "bravo"));
+		expect(view.queryByRole("treeitem", { name: "bravo" })).toBeNull();
+		update(original);
+		expect(view.getByRole("treeitem", { name: "bravo" }).getAttribute("aria-selected")).toBe("false");
+		expect(alpha.getAttribute("aria-selected")).toBe("true");
+	});
+
 	test("a multi-select archive that holds a read-only item asks for every selected item and then clears the selection", async () => {
 		treeState.nodes = [
 			...treeState.nodes,
