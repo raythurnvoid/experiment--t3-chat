@@ -3,7 +3,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { ConvexProvider, ConvexReactClient } from "convex/react";
 import { getFunctionName } from "convex/server";
 import { convexToJson } from "convex/values";
-import { createContext, useContext } from "react";
+import { createContext, createRef, useContext } from "react";
+import { createPortal } from "react-dom";
+import { MyContextMenuPopover } from "@/components/my-context-menu.tsx";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { userEvent } from "vitest/browser";
 import { ConvexQueryCacheProvider } from "@/hooks/convex-hooks.ts";
@@ -27,7 +29,9 @@ type Watch = {
 	value?: unknown;
 };
 const watches = new Map<string, Watch>();
+const opening = createRef<HTMLButtonElement>();
 const onOpen = vi.fn();
+const menuAction = vi.fn();
 const openInvitation = vi.fn();
 let client: ConvexReactClient;
 
@@ -59,6 +63,7 @@ afterEach(async () => {
 	await client.close();
 	watches.clear();
 	onOpen.mockClear();
+	menuAction.mockClear();
 });
 
 function active(name = "files_tree:list_invitations") {
@@ -93,19 +98,27 @@ function role(workspaceId = "work") {
 }
 
 const editor = { kind: "custom", name: "Editors", roleId: "role1" };
-function sidebar(membershipId = "member", owner = false) {
+function sidebar(membershipId = "member", owner = false, selectedNodeId: string | null = null) {
 	return (
 		<Tenant value={{ membershipId, owner }}>
 			<div style={{ width: 220, height: 640 }}>
 				<ConvexProvider client={client}>
 					<ConvexQueryCacheProvider maxIdleEntries={0}>
 						<FilesInvitations
+							selectedNodeId={selectedNodeId}
+							openingRef={opening}
 							onOpen={onOpen}
-							renderMenu={(node) => (
-								<MyMenuPopoverContent>
-									<MyMenuItem>{node.name}</MyMenuItem>
-								</MyMenuPopoverContent>
-							)}
+							renderMenu={(node, _button, host) =>
+								createPortal(
+									<MyContextMenuPopover>
+										<MyMenuPopoverContent>
+											<MyMenuItem disabled>Cut</MyMenuItem>
+											<MyMenuItem onClick={menuAction}>{node.name}</MyMenuItem>
+										</MyMenuPopoverContent>
+									</MyContextMenuPopover>,
+									host,
+								)
+							}
 						/>
 					</ConvexQueryCacheProvider>
 				</ConvexProvider>
@@ -278,6 +291,127 @@ test("Retry replaces the failed page session", () => {
 	expect(range().args.paginationOpts!.id).not.toBe(first.args.paginationOpts!.id);
 	answer(range(), page(["Recovered"]));
 	expect(screen.getByText("Recovered")).toBeTruthy();
+});
+
+test.each(["first", "last"])("only the latest invitation opens when the older reply comes %s", async (order) => {
+	mount();
+	const older = Promise.withResolvers<{ nodeId: string; kind: string }>();
+	const newer = Promise.withResolvers<{ nodeId: string; kind: string }>();
+	openInvitation.mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise);
+	answer(range(), page(["One", "Two"]));
+	fireEvent.click(screen.getByText("One"));
+	fireEvent.click(screen.getByText("Two"));
+	await act(async () => {
+		if (order === "first") older.resolve({ nodeId: "one", kind: "file" });
+		newer.resolve({ nodeId: "two", kind: "folder" });
+		if (order === "last") older.resolve({ nodeId: "one", kind: "file" });
+	});
+	expect(onOpen.mock.calls).toEqual([["two", "folder"]]);
+	expect(screen.queryByText("Opening…")).toBeNull();
+});
+
+test("a later tree selection cancels a pending open without clearing the list", async () => {
+	const { rerender } = mount();
+	const pending = Promise.withResolvers<{ nodeId: string; kind: string }>();
+	openInvitation.mockReturnValueOnce(pending.promise);
+	answer(range(), page(["Waiting"]));
+	fireEvent.click(screen.getByText("Waiting"));
+	rerender(sidebar("member", false, "tree-file"));
+	await act(async () => {
+		pending.resolve({ nodeId: "old", kind: "file" });
+	});
+	expect(onOpen).not.toHaveBeenCalled();
+	expect(screen.getByText("Waiting")).toBeTruthy();
+});
+
+test("a required split keeps a later row and its open until both halves arrive", async () => {
+	mount();
+	const pending = Promise.withResolvers<{ nodeId: string; kind: string }>();
+	openInvitation.mockReturnValueOnce(pending.promise);
+	answer(range(), page(["One"], false, "pivot"));
+	fireEvent.click(screen.getByText("Show more"));
+	answer(range("pivot"), page(["Two"]));
+	const row = screen.getByText("Two").closest("button")!;
+	fireEvent.click(row);
+	answer(range(), { ...page([], false, "pivot"), pageStatus: "SplitRequired", splitCursor: "mid" });
+	answer(range(null, "mid"), page(["New"], false, "mid"));
+	expect(row.isConnected).toBe(true);
+	expect(screen.queryByText("New")).toBeNull();
+	answer(range("mid", "pivot"), page(["One"], false, "pivot"));
+	await act(async () => {
+		pending.resolve({ nodeId: "two", kind: "file" });
+	});
+	expect(onOpen).toHaveBeenCalledWith("two", "file");
+	answer(range("pivot"), new Error("InvalidCursor"));
+	expect(screen.queryByText("Two")).toBeNull();
+});
+
+test("role loss moves focus back to the Personal tab", () => {
+	mount();
+	fireEvent.click(screen.getByRole("tab", { name: "Roles" }));
+	answer(range(), page(["Shared item"]));
+	screen.getByText("Shared item").closest("button")!.focus();
+	answer(role(), null);
+	expect(document.activeElement).toBe(screen.getByRole("tab", { name: "Personal" }));
+});
+
+test("retry restores keyboard focus to the invitation", async () => {
+	mount();
+	answer(range(), page(["Report"]));
+	const row = screen.getByText("Report").closest("button")!;
+	fireEvent.click(row);
+	(await screen.findByText("Retry")).focus();
+	await userEvent.keyboard("{Enter}");
+	expect(document.activeElement).toBe(row);
+});
+
+test("a delayed keyboard menu activates its first action and Enter runs it", async () => {
+	mount();
+	answer(range(), page(["Report"]));
+	screen.getByText("Report").closest("button")!.focus();
+	await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+	await waitFor(() => expect(document.activeElement?.getAttribute("role")).toBe("menu"));
+	answer(active("files_tree:open_invitation")[0]!, { nodeId: "node", kind: "file" });
+	answer(active("files_tree:get_file_node_for_membership")[0]!, {
+		_id: "node",
+		name: "Current",
+		archiveOperationId: null,
+	});
+	await waitFor(() => expect(screen.getByText("Current").hasAttribute("data-active-item")).toBe(true));
+	await userEvent.keyboard("{Enter}");
+	expect(menuAction).toHaveBeenCalledOnce();
+});
+
+test("a pointer menu keeps no active action and Escape returns to its row", async () => {
+	mount();
+	answer(range(), page(["Report"]));
+	const row = screen.getByText("Report").closest("button")!;
+	row.focus();
+	fireEvent.contextMenu(row, { button: 2, clientX: 35, clientY: 82 });
+	await waitFor(() => expect(document.activeElement?.getAttribute("role")).toBe("menu"));
+	answer(active("files_tree:open_invitation")[0]!, { nodeId: "node", kind: "file" });
+	answer(active("files_tree:get_file_node_for_membership")[0]!, {
+		_id: "node",
+		name: "Current",
+		archiveOperationId: null,
+	});
+	await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("menu")));
+	expect(screen.getByText("Current").hasAttribute("data-active-item")).toBe(false);
+	await userEvent.keyboard("{Escape}");
+	expect(document.activeElement).toBe(row);
+	expect(active("files_tree:open_invitation")).toHaveLength(0);
+});
+
+test("the invitation date uses the stronger foreground when focused", async () => {
+	mount();
+	answer(range(), page(["Report"]));
+	const row = screen.getByText("Report").closest("button")!;
+	row.focus();
+	const date = row.querySelector("time")!;
+	const sample = document.createElement("span");
+	sample.style.color = "var(--color-fg-09)";
+	row.append(sample);
+	await waitFor(() => expect(getComputedStyle(date).color).toBe(getComputedStyle(sample).color));
 });
 
 test("a narrow sidebar shows menu actions only for the current authorized target", async () => {

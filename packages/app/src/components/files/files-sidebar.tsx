@@ -1356,7 +1356,39 @@ type FilesSidebarTreeItemMenuPopover_Props = {
 const FilesSidebarTreeItemMenuPopover = memo(function FilesSidebarTreeItemMenuPopover(
 	props: FilesSidebarTreeItemMenuPopover_Props,
 ) {
-	const { menusPortalHost, isLocked, onCopy, onProperties } = props;
+	const {
+		nodeId,
+		kind,
+		label,
+		isLocked,
+		canCreate,
+		canRename,
+		canShare,
+		archiveDisabledReason,
+		canExpandSubtree,
+		canCollapseSubtree,
+		expandedFolderActionsVisible,
+		menusPortalHost,
+		clipboardSlot,
+		onCreateFile,
+		onCreateFolder,
+		onCopy,
+		onCopyLink,
+		onCopyNodeId,
+		onRename,
+		onShare,
+		onProperties,
+		onExpandSubtree,
+		onCollapseSubtree,
+		onArchive,
+	} = props;
+
+	const handleRenameClick = useFn<MyMenuItem_Props["onClick"]>(() => {
+		// Let the menu finish closing and give the focus back to the row before Headless Tree enters rename mode.
+		setTimeout(() => {
+			onRename();
+		}, 0);
+	});
 
 	// The menu can open only after the tree has mounted, so render nothing before the element exists.
 	if (!menusPortalHost) {
@@ -1404,180 +1436,140 @@ const FilesSidebarTreeItemMenuPopover = memo(function FilesSidebarTreeItemMenuPo
 				"data-files-sidebar-tree-context": "",
 			} satisfies Partial<CustomAttributes>)}
 		>
-			<FilesSidebarTreeItemMenuContent {...props} />
+			<MyMenuPopoverContent>
+				{kind === "folder" ? (
+					<MyMenuItemsGroup>
+						<MyMenuItem
+							className={cn(
+								"FilesSidebarTreeItemMenuPopover-create-action" satisfies FilesSidebarTreeItemMenuPopover_ClassNames,
+								expandedFolderActionsVisible &&
+									("FilesSidebarTreeItemMenuPopover-create-action-visible" satisfies FilesSidebarTreeItemMenuPopover_ClassNames),
+							)}
+							aria-label={`Add file to ${label}`}
+							disabled={!canCreate}
+							hideOnClick
+							onClick={onCreateFile}
+						>
+							<MyMenuItemContent>
+								<MyMenuItemContentIcon>
+									<FilePlus />
+								</MyMenuItemContentIcon>
+								<MyMenuItemContentPrimary>Add file</MyMenuItemContentPrimary>
+							</MyMenuItemContent>
+						</MyMenuItem>
+						<MyMenuItem
+							className={cn(
+								"FilesSidebarTreeItemMenuPopover-create-action" satisfies FilesSidebarTreeItemMenuPopover_ClassNames,
+								expandedFolderActionsVisible &&
+									("FilesSidebarTreeItemMenuPopover-create-action-visible" satisfies FilesSidebarTreeItemMenuPopover_ClassNames),
+							)}
+							aria-label={`Add folder to ${label}`}
+							disabled={!canCreate}
+							hideOnClick
+							onClick={onCreateFolder}
+						>
+							<MyMenuItemContent>
+								<MyMenuItemContentIcon>
+									<FolderPlus />
+								</MyMenuItemContentIcon>
+								<MyMenuItemContentPrimary>Add folder</MyMenuItemContentPrimary>
+							</MyMenuItemContent>
+						</MyMenuItem>
+					</MyMenuItemsGroup>
+				) : null}
+				<MyMenuItemsGroup separator={kind === "folder" && expandedFolderActionsVisible}>
+					{clipboardSlot}
+					<MyMenuItem hideOnClick onClick={onCopy}>
+						<MyMenuItemContent>
+							<MyMenuItemContentIcon>
+								<CopyPathIcon />
+							</MyMenuItemContentIcon>
+							<MyMenuItemContentPrimary>Copy path</MyMenuItemContentPrimary>
+						</MyMenuItemContent>
+					</MyMenuItem>
+					<MyMenuItem hideOnClick onClick={onCopyLink}>
+						<MyMenuItemContent>
+							<MyMenuItemContentIcon>
+								<Link2 />
+							</MyMenuItemContentIcon>
+							<MyMenuItemContentPrimary>Copy link</MyMenuItemContentPrimary>
+						</MyMenuItemContent>
+					</MyMenuItem>
+					<MyMenuItem hideOnClick onClick={onCopyNodeId}>
+						<MyMenuItemContent>
+							<MyMenuItemContentIcon>
+								<Hash />
+							</MyMenuItemContentIcon>
+							<MyMenuItemContentPrimary>Copy node id</MyMenuItemContentPrimary>
+						</MyMenuItemContent>
+					</MyMenuItem>
+					<MyMenuItem disabled={!canRename} hideOnClick onClick={handleRenameClick}>
+						<MyMenuItemContent>
+							<MyMenuItemContentIcon>
+								<Edit2 />
+							</MyMenuItemContentIcon>
+							<MyMenuItemContentPrimary>Rename</MyMenuItemContentPrimary>
+						</MyMenuItemContent>
+					</MyMenuItem>
+				</MyMenuItemsGroup>
+				{kind === "folder" ? (
+					<MyMenuItemsGroup separator>
+						<FilesOpenTrashMenuItem folderId={nodeId as app_convex_Id<"files_nodes">} />
+						<MyMenuItem disabled={!canExpandSubtree} hideOnClick onClick={onExpandSubtree}>
+							<MyMenuItemContent>
+								<MyMenuItemContentIcon>
+									<CopyPlus />
+								</MyMenuItemContentIcon>
+								<MyMenuItemContentPrimary>Expand subtree</MyMenuItemContentPrimary>
+							</MyMenuItemContent>
+						</MyMenuItem>
+						<MyMenuItem disabled={!canCollapseSubtree} hideOnClick onClick={onCollapseSubtree}>
+							<MyMenuItemContent>
+								<MyMenuItemContentIcon>
+									<CopyMinus />
+								</MyMenuItemContentIcon>
+								<MyMenuItemContentPrimary>Collapse subtree</MyMenuItemContentPrimary>
+							</MyMenuItemContent>
+						</MyMenuItem>
+					</MyMenuItemsGroup>
+				) : null}
+				<MyMenuItemsGroup separator>
+					<MyMenuItem disabled={!canShare} hideOnClick onClick={onShare}>
+						<MyMenuItemContent>
+							<MyMenuItemContentIcon>
+								<Users />
+							</MyMenuItemContentIcon>
+							<MyMenuItemContentPrimary>Share</MyMenuItemContentPrimary>
+						</MyMenuItemContent>
+					</MyMenuItem>
+					<MyMenuItem hideOnClick onClick={onProperties}>
+						<MyMenuItemContent>
+							<MyMenuItemContentIcon>
+								<Info />
+							</MyMenuItemContentIcon>
+							<MyMenuItemContentPrimary>Properties</MyMenuItemContentPrimary>
+						</MyMenuItemContent>
+					</MyMenuItem>
+				</MyMenuItemsGroup>
+				<MyMenuItemsGroup separator>
+					<MyMenuItem
+						variant="destructive"
+						disabled={archiveDisabledReason !== null}
+						tooltip={archiveDisabledReason ?? undefined}
+						hideOnClick
+						onClick={onArchive}
+					>
+						<MyMenuItemContent>
+							<MyMenuItemContentIcon>
+								<Archive />
+							</MyMenuItemContentIcon>
+							<MyMenuItemContentPrimary>Move to Trash</MyMenuItemContentPrimary>
+						</MyMenuItemContent>
+					</MyMenuItem>
+				</MyMenuItemsGroup>
+			</MyMenuPopoverContent>
 		</MyContextMenuPopover>,
 		menusPortalHost,
-	);
-});
-
-const FilesSidebarTreeItemMenuContent = memo(function FilesSidebarTreeItemMenuContent(
-	props: Omit<FilesSidebarTreeItemMenuPopover_Props, "menusPortalHost">,
-) {
-	const {
-		nodeId,
-		kind,
-		label,
-		canCreate,
-		canRename,
-		canShare,
-		archiveDisabledReason,
-		canExpandSubtree,
-		canCollapseSubtree,
-		expandedFolderActionsVisible,
-		clipboardSlot,
-		onCreateFile,
-		onCreateFolder,
-		onCopy,
-		onCopyLink,
-		onCopyNodeId,
-		onRename,
-		onShare,
-		onProperties,
-		onExpandSubtree,
-		onCollapseSubtree,
-		onArchive,
-	} = props;
-
-	const handleRenameClick = useFn<MyMenuItem_Props["onClick"]>(() => {
-		// Let the menu finish closing and give the focus back to the row before Headless Tree enters rename mode.
-		setTimeout(() => {
-			onRename();
-		}, 0);
-	});
-
-	return (
-		<MyMenuPopoverContent>
-			{kind === "folder" ? (
-				<MyMenuItemsGroup>
-					<MyMenuItem
-						className={cn(
-							"FilesSidebarTreeItemMenuPopover-create-action" satisfies FilesSidebarTreeItemMenuPopover_ClassNames,
-							expandedFolderActionsVisible &&
-								("FilesSidebarTreeItemMenuPopover-create-action-visible" satisfies FilesSidebarTreeItemMenuPopover_ClassNames),
-						)}
-						aria-label={`Add file to ${label}`}
-						disabled={!canCreate}
-						hideOnClick
-						onClick={onCreateFile}
-					>
-						<MyMenuItemContent>
-							<MyMenuItemContentIcon>
-								<FilePlus />
-							</MyMenuItemContentIcon>
-							<MyMenuItemContentPrimary>Add file</MyMenuItemContentPrimary>
-						</MyMenuItemContent>
-					</MyMenuItem>
-					<MyMenuItem
-						className={cn(
-							"FilesSidebarTreeItemMenuPopover-create-action" satisfies FilesSidebarTreeItemMenuPopover_ClassNames,
-							expandedFolderActionsVisible &&
-								("FilesSidebarTreeItemMenuPopover-create-action-visible" satisfies FilesSidebarTreeItemMenuPopover_ClassNames),
-						)}
-						aria-label={`Add folder to ${label}`}
-						disabled={!canCreate}
-						hideOnClick
-						onClick={onCreateFolder}
-					>
-						<MyMenuItemContent>
-							<MyMenuItemContentIcon>
-								<FolderPlus />
-							</MyMenuItemContentIcon>
-							<MyMenuItemContentPrimary>Add folder</MyMenuItemContentPrimary>
-						</MyMenuItemContent>
-					</MyMenuItem>
-				</MyMenuItemsGroup>
-			) : null}
-			<MyMenuItemsGroup separator={kind === "folder" && expandedFolderActionsVisible}>
-				{clipboardSlot}
-				<MyMenuItem hideOnClick onClick={onCopy}>
-					<MyMenuItemContent>
-						<MyMenuItemContentIcon>
-							<CopyPathIcon />
-						</MyMenuItemContentIcon>
-						<MyMenuItemContentPrimary>Copy path</MyMenuItemContentPrimary>
-					</MyMenuItemContent>
-				</MyMenuItem>
-				<MyMenuItem hideOnClick onClick={onCopyLink}>
-					<MyMenuItemContent>
-						<MyMenuItemContentIcon>
-							<Link2 />
-						</MyMenuItemContentIcon>
-						<MyMenuItemContentPrimary>Copy link</MyMenuItemContentPrimary>
-					</MyMenuItemContent>
-				</MyMenuItem>
-				<MyMenuItem hideOnClick onClick={onCopyNodeId}>
-					<MyMenuItemContent>
-						<MyMenuItemContentIcon>
-							<Hash />
-						</MyMenuItemContentIcon>
-						<MyMenuItemContentPrimary>Copy node id</MyMenuItemContentPrimary>
-					</MyMenuItemContent>
-				</MyMenuItem>
-				<MyMenuItem disabled={!canRename} hideOnClick onClick={handleRenameClick}>
-					<MyMenuItemContent>
-						<MyMenuItemContentIcon>
-							<Edit2 />
-						</MyMenuItemContentIcon>
-						<MyMenuItemContentPrimary>Rename</MyMenuItemContentPrimary>
-					</MyMenuItemContent>
-				</MyMenuItem>
-			</MyMenuItemsGroup>
-			{kind === "folder" ? (
-				<MyMenuItemsGroup separator>
-					<FilesOpenTrashMenuItem folderId={nodeId as app_convex_Id<"files_nodes">} />
-					<MyMenuItem disabled={!canExpandSubtree} hideOnClick onClick={onExpandSubtree}>
-						<MyMenuItemContent>
-							<MyMenuItemContentIcon>
-								<CopyPlus />
-							</MyMenuItemContentIcon>
-							<MyMenuItemContentPrimary>Expand subtree</MyMenuItemContentPrimary>
-						</MyMenuItemContent>
-					</MyMenuItem>
-					<MyMenuItem disabled={!canCollapseSubtree} hideOnClick onClick={onCollapseSubtree}>
-						<MyMenuItemContent>
-							<MyMenuItemContentIcon>
-								<CopyMinus />
-							</MyMenuItemContentIcon>
-							<MyMenuItemContentPrimary>Collapse subtree</MyMenuItemContentPrimary>
-						</MyMenuItemContent>
-					</MyMenuItem>
-				</MyMenuItemsGroup>
-			) : null}
-			<MyMenuItemsGroup separator>
-				<MyMenuItem disabled={!canShare} hideOnClick onClick={onShare}>
-					<MyMenuItemContent>
-						<MyMenuItemContentIcon>
-							<Users />
-						</MyMenuItemContentIcon>
-						<MyMenuItemContentPrimary>Share</MyMenuItemContentPrimary>
-					</MyMenuItemContent>
-				</MyMenuItem>
-				<MyMenuItem hideOnClick onClick={onProperties}>
-					<MyMenuItemContent>
-						<MyMenuItemContentIcon>
-							<Info />
-						</MyMenuItemContentIcon>
-						<MyMenuItemContentPrimary>Properties</MyMenuItemContentPrimary>
-					</MyMenuItemContent>
-				</MyMenuItem>
-			</MyMenuItemsGroup>
-			<MyMenuItemsGroup separator>
-				<MyMenuItem
-					variant="destructive"
-					disabled={archiveDisabledReason !== null}
-					tooltip={archiveDisabledReason ?? undefined}
-					hideOnClick
-					onClick={onArchive}
-				>
-					<MyMenuItemContent>
-						<MyMenuItemContentIcon>
-							<Archive />
-						</MyMenuItemContentIcon>
-						<MyMenuItemContentPrimary>Move to Trash</MyMenuItemContentPrimary>
-					</MyMenuItemContent>
-				</MyMenuItem>
-			</MyMenuItemsGroup>
-		</MyMenuPopoverContent>
 	);
 });
 // #endregion tree item menu popover
@@ -4508,8 +4500,7 @@ type FilesSidebarSharedMenu_Props = Pick<
 > & {
 	label: string;
 	buttonRef: React.RefObject<HTMLButtonElement | null>;
-	/** Invitations already have an open popover while the access check runs. */
-	menusPortalHost?: HTMLElement | null;
+	menusPortalHost: HTMLElement | null;
 };
 
 const FilesSidebarSharedMenu = memo(function FilesSidebarSharedMenu(props: FilesSidebarSharedMenu_Props) {
@@ -4551,9 +4542,8 @@ const FilesSidebarSharedMenu = memo(function FilesSidebarSharedMenu(props: Files
 
 	const handleNoAction = useFn(() => {});
 
-	const Menu = menusPortalHost === undefined ? FilesSidebarTreeItemMenuContent : FilesSidebarTreeItemMenuPopover;
 	return (
-		<Menu
+		<FilesSidebarTreeItemMenuPopover
 			nodeId={row._id}
 			kind={row.kind}
 			label={label}
@@ -4570,7 +4560,7 @@ const FilesSidebarSharedMenu = memo(function FilesSidebarSharedMenu(props: Files
 			canExpandSubtree={false}
 			canCollapseSubtree={false}
 			expandedFolderActionsVisible={false}
-			menusPortalHost={menusPortalHost ?? null}
+			menusPortalHost={menusPortalHost}
 			clipboardSlot={
 				<FilesClipboardMenuItems
 					sourceIds={[row._id]}
@@ -5256,6 +5246,7 @@ export const FilesSidebar = memo(function FilesSidebar(props: FilesSidebar_Props
 	const { openArchiveRun } = AppActivitiesProvider.useContext();
 	const { move, confirmMove, watchRun } = FilesClipboardProvider.useContext();
 
+	const openingInvitation = useRef<HTMLButtonElement>(null);
 	const [searchQuery, setSearchQuery] = useState(initialSearchQuery);
 	const [previousRouteQuery, setPreviousRouteQuery] = useState(initialSearchQuery);
 	if (previousRouteQuery !== initialSearchQuery) {
@@ -6412,6 +6403,7 @@ export const FilesSidebar = memo(function FilesSidebar(props: FilesSidebar_Props
 			const itemData = item.getItemData();
 			// A locked row opens too: its page shows the access screen.
 			if (itemData._id !== files_ROOT_ID) {
+				openingInvitation.current = null;
 				onPrimaryAction(item.getId(), itemData.kind);
 			}
 		},
@@ -7645,9 +7637,12 @@ export const FilesSidebar = memo(function FilesSidebar(props: FilesSidebar_Props
 			    both. */}
 			{!isSearchActive && !isArchiveViewOpen && files_INVITATIONS_ENABLED && (
 				<FilesInvitations
+					selectedNodeId={selectedNodeId}
+					openingRef={openingInvitation}
 					onOpen={onPrimaryAction}
-					renderMenu={(row, buttonRef) => (
+					renderMenu={(row, buttonRef, host) => (
 						<FilesSidebarSharedMenu
+							menusPortalHost={host}
 							row={row}
 							label={row.name}
 							buttonRef={buttonRef}

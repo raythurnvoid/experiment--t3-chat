@@ -188,11 +188,14 @@ Tree-item components:
     select a tab. Search invitations matches a prefix of the saved label within the selected subject.
   - Use the Files pager with a fresh session per membership, role set, tab, role or prefix. Drop old
     ranges, splits, menus and pending opens on a change. Hide the section for owners. Show more asks
-    for 50 and focuses the first added row. Only `isDone` means the end. On removal focus a neighbor
-    or the search field. Offer Retry on errors.
+    for 50 and focuses the first added row. Only `isDone` means the end. Keep the last complete rows
+    during a required split in the same scope. On removal focus a neighbor or the search field.
+    Retry returns focus to the row. A role reset inside the group returns focus to Personal.
   - Buttons carry the Read grant ID in `data-shared-row-id`. Show the stored label and date. Enter,
     Space and clicks use `open_invitation`. A menu checks that ID and subscribes to the current node
-    only while open. Use the authorized node for actions. Never infer a path from the invitation.
+    only while open. Mount actions after both checks so Shift+F10 selects the first enabled action.
+    Use the authorized node for actions. Never infer a path from the invitation. A newer open or
+    tree selection cancels an older reply.
 - Before cutover, the "Shared with you" group (`FilesSidebarSharedGroup`) sits above the tree and lists every share
   of a member: `list_tree_shared_roots`, 3 paginated streams by `principalIndex`, pages of 50, with a
   Show more button. A share inside a folder the member can open shows there too. The group is outside

@@ -282,13 +282,14 @@ export function useFilesPaginatedQuery<Query extends PaginatedQueryReference>(
 		| Error
 		| undefined
 	>;
-	const [results, lastResult, nextState, directoryView, refused] = useMemo<
+	const [results, lastResult, nextState, directoryView, refused, splitting = false] = useMemo<
 		[
 			PaginatedQueryItem<Query>[],
 			(PaginationResult<PaginatedQueryItem<Query>> & { directoryView?: files_IndexDirectoryView }) | undefined,
 			PageState | "reset" | "refuse" | null,
 			files_IndexDirectoryView | undefined,
 			boolean,
+			boolean?,
 		]
 	>(() => {
 		let waitingForView = false;
@@ -407,7 +408,7 @@ export function useFilesPaginatedQuery<Query extends PaginatedQueryReference>(
 			)
 				next = split_page(key, page.splitCursor, page.continueCursor, page.directoryView)(next ?? current);
 			// The caller keeps its previous complete display while a required split loads.
-			if (page.pageStatus === "SplitRequired") return [rows, undefined, next, undefined, false];
+			if (page.pageStatus === "SplitRequired") return [rows, undefined, next, undefined, false, true];
 			rows.push(...page.page);
 		}
 		// A directory reset refills the requested rows before it settles.
@@ -483,6 +484,7 @@ export function useFilesPaginatedQuery<Query extends PaginatedQueryReference>(
 				? undefined
 				: (firstPage as FunctionReturnType<Query> | undefined),
 		results,
+		splitting,
 		...status,
 		loadMore,
 		directoryView: directoryView as QueryDirectoryView<Query> | undefined,

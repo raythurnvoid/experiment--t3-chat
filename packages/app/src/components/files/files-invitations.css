@@ -58,7 +58,7 @@
 		gap: 2px 6px;
 
 		& time {
-			color: var(--color-fg-08);
+			color: var(--color-fg-09);
 			font-size: 0.8125rem;
 		}
 	}
