@@ -352,7 +352,7 @@ function FilesInvitationTabs(
 									ref={searchRef}
 									type="search"
 									aria-label="Search invitations"
-									placeholder="Search invitations"
+									placeholder="Search"
 									value={prefix}
 									onChange={(event) => setPrefix(event.currentTarget.value)}
 								/>

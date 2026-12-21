@@ -420,6 +420,7 @@ test("a narrow sidebar shows menu actions only for the current authorized target
 	answer(range(), page([label]));
 	const section = container.querySelector("section")!;
 	section.style.zoom = "2";
+	expect(screen.getByRole("searchbox", { name: "Search invitations" }).getAttribute("placeholder")).toBe("Search");
 	expect(section.scrollWidth).toBeLessThanOrEqual(section.clientWidth);
 	section.style.zoom = "";
 	expect(active("files_tree:get_file_node_for_membership")).toHaveLength(0);
