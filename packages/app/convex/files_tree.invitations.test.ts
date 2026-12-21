@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { api } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
-import { files_sort_invitation_key, files_sort_text_key } from "../shared/files-sort.ts";
+import { files_sort_invitation_key } from "../server/server-utils.ts";
+import { files_sort_text_key } from "../shared/files-sort.ts";
 import { access_control_db_ensure_role_assignment } from "./access_control.ts";
 import { transaction_cost } from "./files_pending_overlay_limits.setup.test.ts";
 import {
@@ -270,32 +271,12 @@ test("opening follows the published Move placement and refuses a retired extende
 	expect((await list(f)).page).toEqual([invitation]);
 });
 
-test("date and prefix pages keep every tie and distinguish digits, accents and Unicode boundaries", async () => {
-	const f = await fixture();
-	const max = String.fromCodePoint(0x10ffff);
-	const long = "q".repeat(254);
-	const labels = [
-		...Array<string>(50).fill("File10"),
-		"File11",
-		"File01",
-		"Café",
-		"Cafe" + String.fromCodePoint(769),
-		"ΟΣ",
-		"ΟΣΑ",
-		"😀after",
-		"x" + max,
-		"y",
-		max + "top",
-		long + "a",
-		long + "b",
-		"z😀",
-		"z" + String.fromCodePoint(0xffff),
-	];
-	const ids = await f.t.run(async (ctx) => {
+async function seed_invitations(f: Fixture, labels: string[], date: number) {
+	return f.t.run(async (ctx) => {
 		const result = [];
 		const scope = { organizationId: f.db.organizationId, workspaceId: f.db.workspaceId };
 		for (const [i, label] of labels.entries()) {
-			const name = "renamed" + i;
+			const name = "renamed" + date + "-" + i;
 			const nodeId = await ctx.db.insert("files_nodes", {
 				...test_mocks.files.base(),
 				...scope,
@@ -318,9 +299,9 @@ test("date and prefix pages keep every tie and distinguish digits, accents and U
 					principalKind: "user",
 					userId: f.memberId,
 					permission: "content.read",
-					createdAt: 1,
-					updatedAt: 1,
-					invitedAt: i === 0 ? 2 : 1,
+					createdAt: date,
+					updatedAt: date,
+					invitedAt: i === 0 ? date + 1 : date,
 					invitationLabel: label,
 					invitationKey: files_sort_invitation_key(label),
 				}),
@@ -328,11 +309,68 @@ test("date and prefix pages keep every tie and distinguish digits, accents and U
 		}
 		return result;
 	});
+}
+
+test.each(["", "file"])("a growing invitation page splits without losing IDs for prefix '%s'", async (prefix) => {
+	const f = await fixture();
+	const ids = await seed_invitations(f, Array<string>(51).fill("File10"), 1);
+	const first = await list(f, prefix);
+	expect(first.page).toHaveLength(50);
+	const added = await seed_invitations(f, ["File01", "File02"], 3);
+	const refresh = (cursor: string | null, endCursor: string) =>
+		f.asMember.query(api.files_tree.list_invitations, {
+			membershipId: f.memberMembershipId,
+			role: null,
+			prefix,
+			paginationOpts: { cursor, endCursor, numItems: 50 },
+		});
+	const grown = await refresh(null, first.continueCursor);
+	expect(grown.pageStatus, `refreshed page returned ${grown.page.length} invitations`).toBe("SplitRequired");
+	expect(grown.page).toEqual([]);
+	expect(grown.continueCursor).toBe(first.continueCursor);
+	expect(grown.splitCursor).toBeTruthy();
+	const left = await refresh(null, grown.splitCursor!);
+	const right = await refresh(grown.splitCursor!, grown.continueCursor);
+	const last = await list(f, prefix, null, grown.continueCursor);
+	expect(last.isDone).toBe(true);
+	const original = prefix ? ids : [ids[0], ...ids.slice(1).reverse()];
+	expect([...left.page, ...right.page, ...last.page].map((x) => x.id)).toEqual([...added, ...original]);
+});
+
+test("date and prefix pages keep every tie and distinguish digits, accents and Unicode boundaries", async () => {
+	const f = await fixture();
+	const max = String.fromCodePoint(0x10ffff);
+	const long = "q".repeat(254);
+	const labels = [
+		...Array<string>(50).fill("File10"),
+		"File11",
+		"File01",
+		"Café",
+		"Cafe" + String.fromCodePoint(769),
+		"ΟΣ",
+		"ΟΣΑ",
+		"😀after",
+		"x" + max,
+		"y",
+		max + "top",
+		long + "a",
+		long + "b",
+		"z😀",
+		"z" + String.fromCodePoint(0xffff),
+		...Array<string>(50).fill("tied"),
+	];
+	const ids = await seed_invitations(f, labels, 1);
 	const matches = async (prefix: string) => {
-		const first = await list(f, prefix, null, null, 100);
-		expect(first.page.length).toBeLessThanOrEqual(50);
-		const second = first.isDone ? [] : (await list(f, prefix, null, first.continueCursor)).page;
-		return [...first.page, ...second].map((x) => x.id);
+		const found = [];
+		let cursor: string | null = null;
+		for (let i = 0; i < 10; i++) {
+			const page: Awaited<ReturnType<typeof list>> = await list(f, prefix, null, cursor, 100);
+			expect(page.page.length).toBeLessThanOrEqual(50);
+			found.push(...page.page.map((x) => x.id));
+			if (page.isDone) return found;
+			cursor = page.continueCursor;
+		}
+		throw new Error("Invitation pages did not finish");
 	};
 	expect(await matches("renamed")).toEqual([]);
 	expect(await matches("file10")).toEqual(ids.slice(0, 50));

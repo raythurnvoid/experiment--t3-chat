@@ -9,11 +9,14 @@ import {
 	type PaginationResult,
 	type RegisteredQuery,
 } from "convex/server";
-import { server_convex_get_user_fallback_to_anonymous, string_prefix_upper_bound } from "../server/server-utils.ts";
+import {
+	files_sort_invitation_key,
+	server_convex_get_user_fallback_to_anonymous,
+	string_prefix_upper_bound,
+} from "../server/server-utils.ts";
 import { v, type Infer, type Value } from "convex/values";
 import { files_ROOT_ID, type files_IndexDirectoryView } from "../shared/files.ts";
 import {
-	files_sort_invitation_key,
 	files_sort_is_valid,
 	files_sort_text_key,
 	files_sort_value_key,
@@ -88,6 +91,7 @@ import { files_nodes_db_require_user_writable } from "../server/files-write-poli
 export const experimental_reuseContext = true;
 
 const TREE_CHILDREN_MAX_ITEMS = 200;
+const INVITATION_PAGE_MAX_ITEMS = 50;
 
 // The index ranges one call may read. Each split guard below is this budget divided by its worst row.
 const TREE_PAGE_MAX_RANGES = 3000;
@@ -1678,7 +1682,10 @@ async function db_get_invitation_reader(
 	return reader;
 }
 
-/** A personal invitation or one for a current role. Only opening it reads the target. */
+/**
+ * List invitations for the signed-in person or one current role.
+ * Only opening an invitation reads the target.
+ */
 export const list_invitations = query({
 	args: {
 		membershipId: v.id("organizations_workspaces_users"),
@@ -1716,7 +1723,15 @@ export const list_invitations = query({
 				return end === null ? start : start.lt("invitationKey", end);
 			})
 			.order(prefix ? "asc" : "desc")
-			.paginate({ ...args.paginationOpts, numItems: Math.min(args.paginationOpts.numItems, 50) });
+			.paginate({
+				...args.paginationOpts,
+				numItems: Math.min(args.paginationOpts.numItems, INVITATION_PAGE_MAX_ITEMS),
+			});
+
+		// A saved cursor range can grow when new invitations arrive.
+		if (files_tree_db_page_needs_split(result, INVITATION_PAGE_MAX_ITEMS)) {
+			return files_tree_db_page_split_required(result);
+		}
 
 		// All three fields are written together. Unstamped grants sort below both ranges.
 		return {

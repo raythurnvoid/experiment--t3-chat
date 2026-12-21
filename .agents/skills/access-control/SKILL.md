@@ -1551,7 +1551,9 @@ both and uses the authorized node's own name. Missing or stale confirmation, rol
 automatic self-Manage use "Shared item". Level changes and renames leave the invitation alone.
 Revocation deletes it. A later Read gets its own ID. No service, workspace or plugin invitation.
 
-`files_tree.list_invitations` returns only ID, label and date, 50 at a time. Use `role: null` for the
+`files_tree.list_invitations` returns only ID, label and date. Request up to 50 at a time. A saved
+range can grow. When Convex provides a split cursor for an oversized page, the query returns
+`SplitRequired`. Read both halves before replacing the old page. Use `role: null` for the
 signed-in person or a current role reference for that role. Recheck membership, owner exclusion
 and role on every call. Refused continuations raise InvalidCursor. Follow the native cursor until
 `isDone`, even when the last full page needs one more request. Use `by_invitation_date` newest first

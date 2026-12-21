@@ -57,7 +57,7 @@ import { rate_limiter_limit_by_key } from "./rate_limiter.ts";
 import app_convex_schema from "./schema.ts";
 import { convex_error, v_result } from "../server/convex-utils.ts";
 import { files_share_links_db_is_selected } from "../server/files-share-links.ts";
-import { server_convex_get_user_fallback_to_anonymous } from "../server/server-utils.ts";
+import { files_sort_invitation_key, server_convex_get_user_fallback_to_anonymous } from "../server/server-utils.ts";
 import { files_saved_placement_db_get_node } from "../server/files-saved-placement.ts";
 import { Result } from "common/errors-as-values-utils.ts";
 import {
@@ -74,7 +74,6 @@ import {
 	type access_control_RoleRef,
 } from "../shared/access-control.ts";
 import { files_is_inline_media_content_type } from "../shared/files.ts";
-import { files_sort_invitation_key } from "../shared/files-sort.ts";
 
 // Make Convex reuse the loaded module between calls, so warm calls skip the module load cost.
 // Does NOT work for http actions (see http.ts). No mutable module-level state allowed here.
