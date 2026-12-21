@@ -261,8 +261,9 @@ export function saved_copy_id(item: Doc<"files_transfer_items"> | null) {
 }
 
 export async function start_agent_copy(args: {
-	fixture: Awaited<ReturnType<typeof create_file_fixture>>;
+	fixture: Pick<Awaited<ReturnType<typeof create_file_fixture>>, "t" | "db" | "nodeId">;
 	source?: Doc<"files_transfer_items">["source"];
+	targetFolder?: Doc<"files_nodes">;
 	targetName?: string;
 }) {
 	const { fixture, source = { kind: "saved", id: fixture.nodeId }, targetName = "copied.txt" } = args;
@@ -292,8 +293,8 @@ export async function start_agent_copy(args: {
 		kind: "copy",
 		expectedSourceCount: 1,
 		sources: [source],
-		targetParent: { kind: "root" },
-		targetPath: "/",
+		targetParent: args.targetFolder ? { kind: "saved", id: args.targetFolder._id } : { kind: "root" },
+		targetPath: args.targetFolder?.path ?? "/",
 		targetName,
 		missingParentNames: [],
 		conflictPolicy: { file: "replace", folder: "error" },
@@ -321,13 +322,16 @@ export async function start_agent_copy(args: {
 }
 
 export async function prepare_agent_replacement(
-	fixture: Awaited<ReturnType<typeof create_file_fixture>>,
+	fixture: Pick<Awaited<ReturnType<typeof create_file_fixture>>, "t" | "db" | "nodeId">,
 	sourceId: Id<"files_nodes">,
 ) {
 	const destination = await fixture.t.run((ctx) => ctx.db.get("files_nodes", fixture.nodeId));
+	const parentId = destination!.parentId;
 	const copy = await start_agent_copy({
 		fixture,
 		source: { kind: "saved", id: sourceId },
+		targetFolder:
+			parentId === files_ROOT_ID ? undefined : (await fixture.t.run((ctx) => ctx.db.get("files_nodes", parentId)))!,
 		targetName: destination!.name,
 	});
 	await fixture.t.action(internal.files_nodes_content.copy_transfer_file, {

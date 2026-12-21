@@ -10,6 +10,7 @@ import {
 } from "./access_control.ts";
 import { files_metadata_db_read_entry } from "./files_metadata.ts";
 import { files_nodes_db_create_node_recursively_at_path } from "./files_nodes_create_db.ts";
+import { mock_nodes_content_storage, prepare_agent_replacement } from "./files_nodes_content.setup.test.ts";
 import { quotas_db_ensure } from "./quotas.ts";
 import { organizations_membership_lifetimes_db_ensure } from "./organizations_membership_lifetimes.ts";
 import { plugins_file_grants_db_ensure_pair } from "../server/plugins-file-grants.ts";
@@ -17,6 +18,7 @@ import { quotas } from "../shared/quotas.ts";
 import { public_api_service_uploads_db_drain_batch } from "./public_api_service_uploads.ts";
 import {
 	test_convex,
+	test_create_saved_text_file,
 	test_run_with_flush,
 	test_finish_file_index,
 	test_finish_archive_jobs,
@@ -3544,6 +3546,68 @@ describe("service upload delete", () => {
 			"string",
 		);
 	});
+
+	test.each(["alone", "after another pending upload"])(
+		"keeps an accepted replacement on service delete (%s)",
+		async (order) => {
+			const t = test_convex();
+			const fixture = await seed_installation(t);
+			const bearer = await seal_token({ t, fixture });
+			if (order !== "alone") {
+				const body = target_body({ idempotencyKey: "first" });
+				expect((await call({ t, path: CREATE_TARGET_PATH, bearer, body })).status).toBe(200);
+			}
+			const body = target_body({ path: "/meetings/meeting-1/waiting.txt", contentType: "text/plain", size: 12 });
+			expect((await call({ t, path: CREATE_TARGET_PATH, bearer, body })).status).toBe(200);
+			const target = (await read_targets(t)).at(-1)!;
+			expect(target.path).toBe(body.path);
+
+			mock_nodes_content_storage();
+			onTestFinished(() => {
+				vi.restoreAllMocks();
+				vi.unstubAllGlobals();
+			});
+			const { membershipId } = fixture;
+			const source = await test_create_saved_text_file(t, {
+				membershipId,
+				path: "/copy.txt",
+				textContent: "Saved copy",
+			});
+			const staged = await prepare_agent_replacement({ t, db: fixture, nodeId: target.nodeId }, source);
+			const owner = t.withIdentity({ issuer: "https://clerk.test", external_id: fixture.userId });
+			const accepted = await owner.action(api.files_pending_updates.accept_file_pending_replacement, {
+				membershipId,
+				target: { kind: "saved", id: target.nodeId },
+				pendingUpdateId: staged._id,
+				reviewedRevision: staged.revision,
+			});
+			expect(accepted._nay).toBeUndefined();
+			const read = () =>
+				t.run(async (ctx) => ({
+					targets: await ctx.db.query("plugin_service_storage_targets").collect(),
+					nodes: await ctx.db.query("files_nodes").collect(),
+					assets: await ctx.db.query("files_r2_assets").collect(),
+					jobs: await ctx.db.query("files_r2_object_deletion_jobs").collect(),
+					holds: await ctx.db.query("files_private_storage_reservations").collect(),
+					quotas: await ctx.db.query("quotas").collect(),
+				}));
+			const before = await read();
+			expect(before.targets.at(-1)).toMatchObject({ state: "pending", assetId: target.assetId });
+			const saved = before.nodes.find((node) => node._id === target.nodeId)!;
+			expect(saved.assetId).not.toBe(target.assetId);
+			const response = await call({
+				t,
+				path: DELETE_PATH,
+				bearer,
+				body: { idempotencyKey: "delete", targetKey: body.targetKey },
+			});
+			const after = await read();
+			expect(after.nodes, "the accepted file survives service delete").toContainEqual(saved);
+			expect(after).toEqual(before);
+			expect(response.status).toBe(409);
+			expect(await response.json()).toEqual({ message: "This file's content changed", errorCode: "conflict" });
+		},
+	);
 
 	test("cancels a target that is still uploading and deletes its empty placeholder", async () => {
 		const t = test_convex();
