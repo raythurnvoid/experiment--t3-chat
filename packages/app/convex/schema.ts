@@ -10377,7 +10377,7 @@ const app_convex_schema = defineSchema({
 		role: v.optional(access_control_role_ref_validator),
 		serviceAccountId: v.optional(v.id("access_control_service_accounts")),
 		permission: access_control_grant_permission_validator,
-		// Set together on new file Read grants for people and roles. Older grants stay unstamped.
+		// Set together on new file Read grants for people and roles. Older grants have none until a reissue.
 		invitedAt: v.optional(v.number()),
 		invitationLabel: v.optional(v.string()),
 		invitationKey: v.optional(v.string()),

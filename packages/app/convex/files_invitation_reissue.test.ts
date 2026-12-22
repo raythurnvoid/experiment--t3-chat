@@ -3,7 +3,6 @@ import type { FunctionArgs } from "convex/server";
 import { api, internal } from "./_generated/api.js";
 import type { Doc, Id } from "./_generated/dataModel.js";
 import { files_sort_invitation_key } from "../server/server-utils.ts";
-import { transaction_cost } from "./files_pending_overlay_limits.setup.test.ts";
 import { quotas_db_ensure } from "./quotas.ts";
 import { test_create_saved_text_file, test_mocks_fill_db_with } from "./setup.test.ts";
 import { fixture, mock_share_storage, reset_rate_limits, type Fixture } from "./files_share_links.setup.test.ts";
@@ -46,7 +45,9 @@ async function unshare(f: Fixture, principal: Principal) {
 	expect(result._nay).toBeUndefined();
 }
 
-/** Share the fixture file with Can edit, then remove the invitation, like a grant from release 5. */
+/**
+ * Share the fixture file with Can edit, then remove the invitation, like a grant from before invitations.
+ */
 async function older_grant(f: Fixture, principal: Principal = { kind: "user", userId: f.memberId }) {
 	await share(f, principal, "write");
 	const grant = (await read_grants(f)).find((grant) => grant.invitedAt !== undefined)!;
@@ -87,7 +88,9 @@ function list(f: Fixture) {
 	});
 }
 
-/** Everything a reissue could change by accident. */
+/**
+ * Read everything a reissue could change by accident.
+ */
 function read_state(f: Fixture) {
 	return f.t.run(async (ctx) => ({
 		grants: await ctx.db.query("access_control_permission_grants").collect(),
@@ -370,7 +373,9 @@ describe("reissue", () => {
 });
 
 describe("audit", () => {
-	/** Insert file Reads directly. The audit reads only the grant docs. */
+	/**
+	 * Insert file Reads directly. The audit reads only the grant docs.
+	 */
 	function insert_grants(f: Fixture, values: Partial<Doc<"access_control_permission_grants">>[]) {
 		return f.t.run(async (ctx) => {
 			const ids: GrantId[] = [];
@@ -441,24 +446,30 @@ describe("audit", () => {
 		});
 	});
 
-	test("reads no grant of another kind", async () => {
+	test("visits no grant of another kind", async () => {
 		const f = await fixture();
-		const serviceAccount = { principalKind: "service_account", userId: undefined } as const;
+		const noise = { ...undated, resourceId: "noise" };
+		const noiseCount = 900;
 		await insert_grants(f, [
-			...Array.from({ length: 250 }, () => ({ ...undated, permission: "content.write" as const })),
-			...Array.from({ length: 250 }, () => ({ ...undated, ...serviceAccount })),
-			...Array.from({ length: 250 }, () => ({ ...undated, resourceKind: "workspace" as const })),
+			...Array.from({ length: noiseCount / 3 }, () => ({ ...noise, permission: "content.write" as const })),
+			...Array.from({ length: noiseCount / 3 }, () => ({
+				...noise,
+				principalKind: "service_account" as const,
+				userId: undefined,
+			})),
+			...Array.from({ length: noiseCount / 3 }, () => ({ ...noise, resourceKind: "workspace" as const })),
 			{},
 		]);
-		const { result, cost } = await f.t.run(async (ctx) => {
-			const before = await ctx.meta.getTransactionMetrics();
-			const result = await ctx.runQuery(internal.files_invitation_reissue.audit, {
-				principalKind: "user",
-				cursor: null,
-			});
-			return { result, cost: transaction_cost(before, await ctx.meta.getTransactionMetrics()) };
+		await audit(f, "user");
+		// The metrics count returned docs only. Count field reads on the other docs too.
+		const getPrototypeOf = Object.getPrototypeOf;
+		let noiseVisits = 0;
+		vi.spyOn(Object, "getPrototypeOf").mockImplementation((value: unknown) => {
+			if (value !== null && typeof value === "object" && "resourceId" in value && value.resourceId === "noise")
+				noiseVisits++;
+			return getPrototypeOf(value);
 		});
-		expect(result).toMatchObject({ checkedCount: 1, undatedGrantId: null, cursor: null });
-		expect(cost.documentsRead).toBeLessThanOrEqual(2);
+		expect(await audit(f, "user")).toMatchObject({ checkedCount: 1, undatedGrantId: null, cursor: null });
+		expect(noiseVisits, "the index serves the whole range").toBeLessThan(noiseCount / 10);
 	});
 });

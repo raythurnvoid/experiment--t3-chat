@@ -1,6 +1,6 @@
 // Temporary operator tools for the switch to invitations. No app code calls them.
 //
-// Delete this file, its test and the `by_invitation_audit` index after the switch.
+// Delete this file, its test and the `by_invitation_audit` index after the switch, then regenerate `_generated/api.d.ts`.
 
 import { v } from "convex/values";
 import { doc } from "convex-helpers/validators";
@@ -25,6 +25,9 @@ const grant_fields = doc(app_convex_schema, "access_control_permission_grants").
  * approved for it. Any difference refuses and writes nothing.
  *
  * Never look for a similar grant here. A revoked grant must stay revoked.
+ *
+ * A person who deleted their account is refused, but can still come back for some days with the same grants.
+ * So never skip such a grant in the audit. Wait until the person is back or the grant is deleted.
  */
 export const reissue = internalMutation({
 	args: {

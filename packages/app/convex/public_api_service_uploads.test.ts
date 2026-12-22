@@ -3117,38 +3117,40 @@ describe("service upload targets", () => {
 			const { t, fixture, owner, target, staged } = await stage_replacement();
 			const check = vi.spyOn(files_nodes_db, "files_nodes_db_check_replacement_upload").mockResolvedValue(null);
 			let publishSteps = 0;
+			let added: Id<"files_move_cohort_content">[] = [];
 			test_spy_handler(run_move, async (handler, ctx, args) => {
 				const { cohortId } = args as { cohortId: Id<"files_move_cohorts"> };
 				const step = () => handler(ctx, { ...(args as object), mode: "step" });
-				const cohort = await t.run((ctx) => ctx.db.get("files_move_cohorts", cohortId));
-				if (cohort?.workPhase !== "publish") return await step();
+				const read_phase = () => t.run(async (ctx) => (await ctx.db.get("files_move_cohorts", cohortId))?.workPhase);
+				if ((await read_phase()) !== "publish") return await step();
 				publishSteps++;
-				if (publishSteps > 1) return await step();
-
 				check.mockRestore();
-				// Fill the first page with docs that sort before the real one, only for this step.
-				const added = await t.run(async (ctx) => {
-					const { _id, _creationTime, ...content } = (await ctx.db
-						.query("files_move_cohort_content")
-						.withIndex("by_cohort_node", (q) => q.eq("cohortId", cohortId))
-						.unique())!;
-					const ids: Id<"files_move_cohort_content">[] = [];
-					for (let index = 0; index < files_move_content_PAGE_SIZE; index++)
-						ids.push(
-							await ctx.db.insert("files_move_cohort_content", {
-								...content,
-								nodeId: target.nodeId.replace(/^\d+/, (digits) =>
-									String(index).padStart(digits.length, "0"),
-								) as Id<"files_nodes">,
-								prepared: null,
-							}),
-						);
-					return ids;
-				});
+				// Fill the first page with docs that sort before the real one.
+				if (publishSteps === 1)
+					added = await t.run(async (ctx) => {
+						const { _id, _creationTime, ...content } = (await ctx.db
+							.query("files_move_cohort_content")
+							.withIndex("by_cohort_node", (q) => q.eq("cohortId", cohortId))
+							.unique())!;
+						const ids: Id<"files_move_cohort_content">[] = [];
+						for (let index = 0; index < files_move_content_PAGE_SIZE; index++)
+							ids.push(
+								await ctx.db.insert("files_move_cohort_content", {
+									...content,
+									nodeId: target.nodeId.replace(/^\d+/, (digits) =>
+										String(index).padStart(digits.length, "0"),
+									) as Id<"files_nodes">,
+									prepared: null,
+								}),
+							);
+						return ids;
+					});
 				const result = await step();
-				await t.run(async (ctx) => {
-					for (const id of added) await ctx.db.delete("files_move_cohort_content", id);
-				});
+				// Keep them for the second step, so it must start after the first page. The cleanup must not see them.
+				if (publishSteps === 2 || (await read_phase()) !== "publish")
+					await t.run(async (ctx) => {
+						for (const id of added.splice(0)) await ctx.db.delete("files_move_cohort_content", id);
+					});
 				return result;
 			});
 			await accept_through_review_run({ asUser: owner, db: fixture }, staged);
