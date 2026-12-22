@@ -70,7 +70,20 @@ function tree(f: Fixture, cursor: string | null = null, actor = f.asOwner, membe
 	});
 }
 
-async function seek(f: Fixture, lastKey: (string | number | boolean)[] | null = null, userId = f.db.userId, phase = 0) {
+async function seek(
+	f: Fixture,
+	{
+		lastKey = null,
+		userId = f.db.userId,
+		phase = 0,
+		order = "asc",
+	}: {
+		lastKey?: (string | number | boolean)[] | null;
+		userId?: Id<"users">;
+		phase?: number;
+		order?: "asc" | "desc";
+	} = {},
+) {
 	const { organizationId, workspaceId } = f.db;
 	const base = { organizationId, workspaceId, folderId: null, field: "metadata.status" };
 	const view = await f.t.query(internal.files_visible.internal_get_range_index_view, {
@@ -83,7 +96,7 @@ async function seek(f: Fixture, lastKey: (string | number | boolean)[] | null = 
 		...base,
 		subject: { kind: "user", userId, plugin: null },
 		match: null,
-		order: "asc",
+		order,
 		source: { kind: "normal", generation: view.generation },
 		seek: { lastKey, phase },
 		numItems: 1,
@@ -106,7 +119,7 @@ test("the tree skips a removed upload and keeps the cursor for the next file", a
 	expect([...member.page, ...next.page].map((row) => row._id)).toEqual([replacement.nodeId]);
 });
 
-test("field seek keeps the skipped ID in the frontier and returns the next live file", async () => {
+test("field seek keeps the skipped ID and visits a same-name replacement once in either order", async () => {
 	const f = await fixture();
 	const old = await indexed(f, "a.pdf");
 	const live = await indexed(f, "z.pdf");
@@ -115,11 +128,30 @@ test("field seek keeps the skipped ID in the frontier and returns the next live 
 	expect(first?.rows).toEqual([]);
 	expect(first?.isDone).toBe(false);
 	expect(first?.frontier?.at(-1)).toBe(old.nodeId);
-	let next = await seek(f, first?.frontier);
-	for (let phase = 1; next && !next.frontier && phase < next.phaseCount; phase++) {
-		next = await seek(f, first?.frontier, f.db.userId, phase);
+	const replacement = await indexed(f, "a.pdf");
+	for (const order of ["asc", "desc"] as const) {
+		const ids = [];
+		const seen = new Set();
+		let lastKey = null;
+		for (;;) {
+			let page = await seek(f, { lastKey, order });
+			for (let phase = 1; page && !page.frontier && phase < page.phaseCount; phase++) {
+				page = await seek(f, { lastKey, order, phase });
+			}
+			if (!page || page.split) throw new Error("Expected a readable page");
+			ids.push(...page.rows.map((row) => row.nodeId));
+			if (!page.frontier) {
+				expect(page.isDone).toBe(true);
+				break;
+			}
+			lastKey = page.frontier;
+			const id = lastKey.at(-1);
+			expect(seen.has(id)).toBe(false);
+			seen.add(id);
+		}
+		expect(seen).toEqual(new Set([old.nodeId, replacement.nodeId, live.nodeId]));
+		expect(ids).toEqual(order === "asc" ? [replacement.nodeId, live.nodeId] : [live.nodeId, replacement.nodeId]);
 	}
-	expect(next?.rows.map((row) => row.nodeId)).toEqual([live.nodeId]);
 });
 
 test("only exact removal proof excuses a missing field target", async () => {
@@ -134,7 +166,7 @@ test("only exact removal proof excuses a missing field target", async () => {
 	};
 	const proof = await remove(f, old);
 	expect((await tree(f, null, outsider)).refused).toBe(true);
-	expect(await seek(f, null, other.userId)).toBeNull();
+	expect(await seek(f, { userId: other.userId })).toBeNull();
 	for (const bad of [
 		{ organizationId: other.organizationId },
 		{ workspaceId: other.workspaceId },
@@ -256,36 +288,53 @@ test("folder replacement waits for removed uploads and still protects a live inc
 	).not.toBeNull();
 });
 
-test("workspace purge drops only its own failed upload removal records", async () => {
+test("workspace purge drops only its own removals before organization purge drains the sibling", async () => {
 	const f = await fixture();
-	const file = await upload(f, "old.pdf");
-	const proof = await remove(f, file);
+	await remove(f, await upload(f, "a.pdf"));
+	await remove(f, await upload(f, "b.pdf"));
+	const { organizationId, workspaceId, userId } = f.db;
+	const home = await f.t.run(async (ctx) => {
+		const id = (await ctx.db.get("organizations", organizationId))?.defaultWorkspaceId;
+		if (!id || id === workspaceId) throw new Error("Missing sibling workspace");
+		const membership = await ctx.db
+			.query("organizations_workspaces_users")
+			.withIndex("by_workspace_user_active", (q) => q.eq("workspaceId", id).eq("userId", userId).eq("active", true))
+			.unique();
+		if (!membership) throw new Error("Missing sibling membership");
+		return { ...f.db, workspaceId: id, membershipId: membership._id };
+	});
+	const sibling = await remove(f, await upload({ ...f, db: home }, "sibling.pdf"));
 	const other = await f.t.run((ctx) => test_mocks_fill_db_with.membership(ctx, { organizationName: "other-org" }));
-	const sibling = await f.t.run((ctx) =>
-		ctx.db.insert("files_failed_upload_removals", {
-			...file,
-			organizationId: other.organizationId,
-			workspaceId: other.workspaceId,
-		}),
-	);
-	const requestId = await f.t.run((ctx) =>
-		data_deletion_db_request(ctx, {
-			userId: f.db.userId,
-			organizationId: f.db.organizationId,
-			workspaceId: f.db.workspaceId,
-			scope: "workspace",
-			eligibleAt: 0,
-		}),
-	);
-	let done = false;
-	for (let i = 0; i < 100 && !done; i++) {
-		const step = await f.t.mutation(internal.data_deletion.process_workspace_deletion_request, {
-			requestId,
-			_test_batchSize: 1,
-		});
-		done = step.done;
+	const asOwner = f.t.withIdentity({ issuer: "https://clerk.test", external_id: other.userId });
+	const control = await remove(f, await upload({ ...f, db: other, asOwner }, "control.pdf"));
+	const remaining = () => f.t.run((ctx) => ctx.db.query("files_failed_upload_removals").collect());
+	for (const scope of ["workspace", "organization"] as const) {
+		const requestId = await f.t.run((ctx) =>
+			data_deletion_db_request(ctx, {
+				userId,
+				organizationId,
+				workspaceId: scope === "workspace" ? workspaceId : undefined,
+				scope,
+				eligibleAt: 0,
+			}),
+		);
+		const processRequest =
+			scope === "workspace"
+				? internal.data_deletion.process_workspace_deletion_request
+				: internal.data_deletion.process_organization_deletion_request;
+		let records = await remaining();
+		let done = false;
+		for (let i = 0; i < 100 && !done; i++) {
+			const step = await f.t.mutation(processRequest, { requestId, _test_batchSize: 1 });
+			const next = await remaining();
+			if (next.length !== records.length) {
+				expect(records.length - next.length).toBe(1);
+				expect(step).toEqual({ done: false, deletedCount: 1 });
+			}
+			records = next;
+			done = step.done;
+		}
+		expect(done).toBe(true);
+		expect(records.map((row) => row._id)).toEqual(scope === "workspace" ? [sibling, control] : [control]);
 	}
-	expect(done).toBe(true);
-	expect(await f.t.run((ctx) => ctx.db.get("files_failed_upload_removals", proof))).toBeNull();
-	expect(await f.t.run((ctx) => ctx.db.get("files_failed_upload_removals", sibling))).not.toBeNull();
 });
