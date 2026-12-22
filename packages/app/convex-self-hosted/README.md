@@ -560,7 +560,8 @@ After a limit change, recreate only the backend; its data volume stays:
 `docker compose -f convex-self-hosted/docker-compose.yml --env-file .env.self-hosted.local up -d --no-deps backend`. The four function threads share that CPU
 limit with database work. Each tunnel gets one CPU and 96 MiB (22–31 MiB measured).
 The dashboard gets one CPU and 128 MiB (41 MiB measured). The Gmail and Chitchat backends
-each get one CPU and 384 MiB (201 and 231 MiB measured). The daily setup runs the built frontend,
+each get one CPU and 384 MiB (Gmail: 201 MiB measured. Chitchat: 277 MiB with two open pages, 321 MiB with
+six). Chitchat caps its pool at 8 workers. Its compose file says why. The daily setup runs the built frontend,
 the three backends and their three tunnels. The dashboard is optional.
 
 To measure bundle sizes, run `convex deploy --debug-bundle-path <folder>` as its own step. It
