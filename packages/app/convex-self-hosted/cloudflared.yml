@@ -2,7 +2,12 @@
 # tunnel (first PC: bonobo-senate-dev, laptop rt0: bonobo-senate-laptop-rt0). TUNNEL_TOKEN picks the
 # tunnel, so a PC never gets a request for the other PC's hosts.
 # "backend" and "frontend" are the compose service names in docker-compose.yml.
+# Restart the tunnel container after a change in this file: "up -d" does not do it.
 ingress:
+  # The counters of the backend need no login. Keep this rule first: it closes the page on every public host.
+  # Read the page on 127.0.0.1.
+  - path: ^/metrics$
+    service: http_status:404
   - hostname: dev-api.bonobo-senate.com
     service: http://backend:3210
   - hostname: dev-site.bonobo-senate.com

@@ -554,6 +554,7 @@ at 64 workers. After one hour idle, or one hour of life, a worker gets a fresh J
 worker stays, and its cached JS state is reset. Do not raise the memory
 limit again for this. First read `http://127.0.0.1:3210/metrics`: live JS isolates are
 `convex_local_backend_create_isolate_seconds_count` minus `convex_local_backend_destroy_isolate_seconds_count`.
+This page needs no login, so the first rule in `cloudflared.yml` answers 404 for it on the public hosts.
 
 After a limit change, recreate only the backend; its data volume stays:
 `docker compose -f convex-self-hosted/docker-compose.yml --env-file .env.self-hosted.local up -d --no-deps backend`. The four function threads share that CPU
