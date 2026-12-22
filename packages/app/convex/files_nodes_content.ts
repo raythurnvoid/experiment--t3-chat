@@ -2170,14 +2170,18 @@ export const finalize_transfer_file_copy = internalMutation({
 			const fileNode = existing.node;
 			if (!fileNode.assetId) return Result({ _nay: { message: "The destination file is still saving" } });
 			// The upload event finds a file by its asset. After a replace it would find none and drop the
-			// uploaded bytes. An expired upload has nothing left to lose.
+			// uploaded bytes. An expired upload has no bytes, so its history version would point to nothing,
+			// and the daily history cleanup would stop on it.
 			const destinationAsset = await ctx.db.get("files_r2_assets", fileNode.assetId);
-			if (
-				destinationAsset?.kind === "upload" &&
-				destinationAsset.r2Key === undefined &&
-				destinationAsset.uploadRetiredAt === undefined
-			)
-				return Result({ _nay: { message: "The destination file is still uploading. Wait for it, then try again." } });
+			if (destinationAsset?.kind === "upload" && destinationAsset.r2Key === undefined)
+				return Result({
+					_nay: {
+						message:
+							destinationAsset.uploadRetiredAt === undefined
+								? "The destination file is still uploading. Wait for it, then try again."
+								: "The upload of the destination file expired. Delete that file, then paste again.",
+					},
+				});
 
 			const user = await ctx.db.get("users", run.userId);
 			if (!user) return Result({ _nay: { message: "Unauthenticated" } });

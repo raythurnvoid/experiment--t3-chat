@@ -1313,7 +1313,7 @@ describe("advance", () => {
 });
 
 describe("resolve_conflicts", () => {
-	test("Copy does not replace a file that is still uploading", async () => {
+	test.each([false, true])("Copy does not replace a file with an unfinished upload (expired: %s)", async (expired) => {
 		const fixture = await create_folder_fixture([]);
 		const { t, db, asUser } = fixture;
 		const [source, destination] = await Promise.all(
@@ -1340,6 +1340,8 @@ describe("resolve_conflicts", () => {
 			});
 		};
 		await finish_upload(source!);
+		if (expired)
+			await t.run((ctx) => ctx.db.patch("files_r2_assets", destination!.assetId, { uploadRetiredAt: Date.now() }));
 		vi.spyOn(r2_server_side_copy, "copy_object").mockResolvedValue({ outcome: "copied", size: 8, etag: "copy" });
 
 		const runId = await start_copy(fixture, [source!.nodeId]);
@@ -1368,8 +1370,11 @@ describe("resolve_conflicts", () => {
 		expect(resolved._nay).toBeUndefined();
 		await finish_copy_with_workers(fixture, runId);
 		expect((await items())!.page[0]).toMatchObject({
-			errorMessage: "The destination file is still uploading. Wait for it, then try again.",
+			errorMessage: expired
+				? "The upload of the destination file expired. Delete that file, then paste again."
+				: "The destination file is still uploading. Wait for it, then try again.",
 		});
+		if (expired) return;
 
 		// Without the refusal, this event finds no file for the asset and deletes the uploaded bytes.
 		await finish_upload(destination!);
