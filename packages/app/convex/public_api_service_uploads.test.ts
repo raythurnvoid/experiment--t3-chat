@@ -3021,7 +3021,8 @@ describe("service upload targets", () => {
 				}));
 			const before = await read();
 			const meter = await read_meter(t, fixture);
-			const message = "The original upload hasn't finished. Try again after it completes.";
+			const message =
+				"The original upload hasn't finished. Wait for it, then accept again. If the copy is still refused, discard it and copy again.";
 			const accept = () =>
 				owner.action(api.files_pending_updates.accept_file_pending_replacement, {
 					membershipId,
@@ -3098,7 +3099,11 @@ describe("service upload targets", () => {
 				paginationOpts: { cursor: null, numItems: 1 },
 			});
 			expect(items.page, "the last step checks the original again").toMatchObject([
-				{ status: "needs_review", message: "The original upload hasn't finished. Try again after it completes." },
+				{
+					status: "needs_review",
+					message:
+						"The original upload hasn't finished. Wait for it, then accept again. If the copy is still refused, discard it and copy again.",
+				},
 			]);
 			expect(await t.run((ctx) => ctx.db.get("files_pending_updates", staged._id))).toEqual(staged);
 

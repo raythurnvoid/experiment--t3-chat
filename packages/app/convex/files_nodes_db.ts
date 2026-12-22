@@ -57,7 +57,14 @@ export async function files_nodes_db_check_replacement_upload(ctx: MutationCtx, 
 	if (asset?.kind === "upload" && asset.r2Key === undefined) {
 		if (asset.uploadRetiredAt !== undefined)
 			return Result({ _nay: { message: "The original upload expired. This copy can't replace it." } });
-		return Result({ _nay: { message: "The original upload hasn't finished. Try again after it completes." } });
+		// A stored file can take the copy once its upload finishes. A text file is converted after the
+		// upload, which gives it a new version, so it needs a new copy. The message is true for both.
+		return Result({
+			_nay: {
+				message:
+					"The original upload hasn't finished. Wait for it, then accept again. If the copy is still refused, discard it and copy again.",
+			},
+		});
 	}
 	return null;
 }
