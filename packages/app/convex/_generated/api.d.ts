@@ -63,6 +63,7 @@ import type * as files_failed_upload_removals_db from "../files_failed_upload_re
 import type * as files_folder_sorts from "../files_folder_sorts.js";
 import type * as files_index from "../files_index.js";
 import type * as files_ingestion from "../files_ingestion.js";
+import type * as files_invitation_reissue from "../files_invitation_reissue.js";
 import type * as files_media_dependencies from "../files_media_dependencies.js";
 import type * as files_media_validation from "../files_media_validation.js";
 import type * as files_metadata from "../files_metadata.js";
@@ -285,6 +286,7 @@ declare const fullApi: ApiFromModules<{
   files_folder_sorts: typeof files_folder_sorts;
   files_index: typeof files_index;
   files_ingestion: typeof files_ingestion;
+  files_invitation_reissue: typeof files_invitation_reissue;
   files_media_dependencies: typeof files_media_dependencies;
   files_media_validation: typeof files_media_validation;
   files_metadata: typeof files_metadata;

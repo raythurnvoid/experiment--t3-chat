@@ -10424,6 +10424,8 @@ const app_convex_schema = defineSchema({
 			"role",
 			"invitationKey",
 		])
+		// Temporary: only the invitation audit reads it. Delete it with `files_invitation_reissue.ts`.
+		.index("by_invitation_audit", ["resourceKind", "permission", "principalKind", "invitedAt"])
 		.index("by_organization_user_workspace_resource_permission", [
 			"organizationId",
 			"userId",
