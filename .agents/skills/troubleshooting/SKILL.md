@@ -304,7 +304,7 @@ The Worker config is `packages/app/wrangler.jsonc`. Cloudflare serves from the d
 
 The workflow needs GitHub secrets `CLOUDFLARE_API_TOKEN` (Workers edit permission) and `CLOUDFLARE_ACCOUNT_ID`. It reads the same `VITE_*` variables as Pages. It reads `CF_VITE_APP_BASE_URL` instead of `VITE_APP_BASE_URL`.
 
-Every new origin must be in Convex `ALLOWED_ORIGINS` and in the R2 CORS file `packages/r2-upload-finalizer/r2-files-cors.json`. Convex `APP_BASE_URL` takes one value. It stays on the Pages host, so the MCP OAuth sign-in only works from Pages until you switch it.
+Every new origin must be in Convex `ALLOWED_ORIGINS` and in the R2 CORS file `packages/r2-upload-finalizer/r2-files-cors.json`. The public address of a self-hosted PC does not belong there. It has [its own list](../../../packages/app/convex-self-hosted/README.md#public-app-address). Convex `APP_BASE_URL` takes one value. It stays on the Pages host, so the MCP OAuth sign-in only works from Pages until you switch it.
 
 To deploy by hand, build with `pnpm exec vite build --base /` in `packages/app`, then run `vp env exec pnpm dlx wrangler deploy` there.
 

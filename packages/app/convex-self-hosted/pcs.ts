@@ -7,6 +7,8 @@
 // To add a PC, add an entry here, its hosts in `cloudflared.yml`, and an env with the same `wranglerEnv` name
 // in the `wrangler.jsonc` of the plugin runner, media transformer and upload finalizer. Add one in the browser
 // runner too when the PC has its own.
+//
+// A PC with an `appUrl` needs that address in more places. See "Public app address" in `README.md`.
 
 export const PCS = [
 	{
@@ -15,6 +17,8 @@ export const PCS = [
 		dataFrom: "cloud",
 		apiUrl: "https://dev-api.bonobo-senate.com",
 		siteUrl: "https://dev-site.bonobo-senate.com",
+		// The public address of the built app. Null means that it opens only on this PC, at `http://localhost:4173`.
+		appUrl: null,
 		filesBucket: "bonobo-senate-local-files",
 		wranglerEnv: "local",
 		pluginRunnerUrl: "https://bonobo-senate-local-plugin-runner.ray-thurne-void.workers.dev",
@@ -36,6 +40,7 @@ export const PCS = [
 		dataFrom: "rt0n",
 		apiUrl: "https://laptop-rt0-api.bonobo-senate.com",
 		siteUrl: "https://laptop-rt0-site.bonobo-senate.com",
+		appUrl: "https://laptop-rt0-app.bonobo-senate.com",
 		filesBucket: "bonobo-senate-laptop-rt0-files",
 		wranglerEnv: "laptop-rt0",
 		pluginRunnerUrl: "https://laptop-rt0-plugin-runner.bonobo-senate.com",

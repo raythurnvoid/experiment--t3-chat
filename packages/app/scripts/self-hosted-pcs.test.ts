@@ -29,6 +29,7 @@ describe("PCS", () => {
 			pc.computerName,
 			pc.apiUrl,
 			pc.siteUrl,
+			pc.appUrl,
 			pc.filesBucket,
 			pc.wranglerEnv,
 			pc.pluginRunnerUrl,
@@ -53,5 +54,19 @@ describe("PCS", () => {
 			env("r2-upload-finalizer").vars.R2_FILES_BUCKET,
 		];
 		expect(buckets).toEqual([pc.filesBucket, pc.filesBucket, pc.filesBucket]);
+	});
+
+	// Each list serves another part of the app, so a missing address is easy to overlook.
+	test.each(PCS.filter((pc) => pc.appUrl !== null))("$label allows its public app address in every list", (pc) => {
+		const read = (path: string) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
+		const corsOrigins = (file: string) => JSON.parse(read(`r2-upload-finalizer/${file}`)).rules[0].allowed.origins;
+
+		expect(read("app/convex-self-hosted/cloudflared.yml")).toContain(
+			`- hostname: ${new URL(pc.appUrl).host}\n    service: http://frontend:80\n`,
+		);
+		expect(read_worker_env("browser-runner", pc.wranglerEnv).vars.BROWSER_APP_ORIGINS.split(",")).toContain(pc.appUrl);
+		expect(corsOrigins(`r2-files-cors.${pc.wranglerEnv}.json`)).toContain(pc.appUrl);
+		// The cloud bucket and the other PCs' buckets use this file.
+		expect(corsOrigins("r2-files-cors.json")).not.toContain(pc.appUrl);
 	});
 });

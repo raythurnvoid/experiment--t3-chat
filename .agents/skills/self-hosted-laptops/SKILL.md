@@ -9,6 +9,8 @@ The [runbook](../../../packages/app/convex-self-hosted/README.md) describes the 
 
 **Target settings.** [pcs.ts](../../../packages/app/convex-self-hosted/pcs.ts) holds the public names of every PC: hosts, bucket, Workers, Polar endpoint ID and plugin backends. The [resync script](../../../packages/app/convex-self-hosted/resync.mjs) picks the PC that `.env.self-hosted.local` names and refuses to run when the computer name does not match. To add a laptop, follow the comment at the top of `pcs.ts`. `scripts/self-hosted-pcs.test.ts` fails when two PCs share a name.
 
+**Public app address.** A laptop can serve the built app to other devices when it has an `appUrl` in `pcs.ts`. The runbook lists every place that needs the address: [Public app address](../../../packages/app/convex-self-hosted/README.md#public-app-address).
+
 **Two ways to get data.** From a cloud snapshot, follow this page. From another PC that keeps running (`dataFrom` in `pcs.ts`), follow [Copy the data of another PC](../../../packages/app/convex-self-hosted/README.md#copy-the-data-of-another-pc). That way has more risks, because both databases then hold the same users, plans and jobs. So such a PC never gets the shared Clerk key, Polar token or Polar endpoint of step 2 below. Its endpoint ID stays `null` in `pcs.ts`, and its credit balance stays as on the day of the copy.
 
 ## First setup
@@ -41,10 +43,10 @@ Run each command from `packages/app` and check its result before continuing. On 
 | 8. Register plugins | `vp env exec node convex-self-hosted/resync.mjs registrations`. Check which app and plugin env files received the rotated secrets. |
 | 9. Prepare plugin backends | Run `vp env exec node convex-self-hosted/resync.mjs plugin-backends`. Record each verified volume backup. The runbook gives the restore commands. |
 | 10. Council | `vp env exec node convex-self-hosted/resync.mjs council` after confirming its Worker belongs only to the target laptop. |
-| 11. Plugin versions | `vp env exec node convex-self-hosted/resync.mjs plugin-versions`. Verify installed versions route to this laptop's plugin origins. |
+| 11. Plugin versions | Open the target tunnel first (command below). Then run `vp env exec node convex-self-hosted/resync.mjs plugin-versions`. Verify installed versions route to this laptop's plugin origins. |
 | 12. Files | `vp env exec node convex-self-hosted/resync.mjs r2`. Confirm the source is read-only and the destination is this laptop's separate bucket. Follow the runbook for copy credentials, ETag checks and token expiry. |
 
-Open the target tunnel with `docker compose -f convex-self-hosted/docker-compose.yml --env-file .env.self-hosted.local up -d tunnel`. Check a known file and its bytes, a Clerk sign-in and a matching Polar customer. Verify one signed webhook, upload callback and plugin read on this laptop. With two laptops online, use a distinct QA file on each. Check the other database and bucket for unintended changes. Record snapshot hash, commit, laptop label, queue counts and outcomes before reopening normal traffic.
+Open the target tunnel before step 11 with `docker compose -f convex-self-hosted/docker-compose.yml --env-file .env.self-hosted.local up -d tunnel`. Test from outside that only this laptop's hosts answer. After step 12, check a known file and its bytes, a Clerk sign-in and a matching Polar customer. Verify one signed webhook, upload callback and plugin read on this laptop. With two laptops online, use a distinct QA file on each. Check the other database and bucket for unintended changes. Record snapshot hash, commit, laptop label, queue counts and outcomes before reopening normal traffic.
 
 ## Hosted accounts after replacement
 

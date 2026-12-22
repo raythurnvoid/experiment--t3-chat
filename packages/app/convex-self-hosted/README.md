@@ -11,6 +11,7 @@ page names the first PC (`rt0n`). On another PC, read its names from `pcs.ts`.
 | Backend API         | `https://dev-api.bonobo-senate.com` (tunnel) and `http://127.0.0.1:3210` (this PC)                                                                                  |
 | Backend HTTP routes | `https://dev-site.bonobo-senate.com` (tunnel) and `http://127.0.0.1:3211`                                                                                           |
 | Dashboard           | `http://127.0.0.1:6791` (log in with `CONVEX_SELF_HOSTED_ADMIN_KEY`)                                                                                                |
+| Built app           | `http://localhost:4173`. A PC with an `appUrl` in `pcs.ts` also has a public one (see "Public app address")                                                         |
 | Cloudflare tunnel   | `bonobo-senate-dev`, runs as the `tunnel` container                                                                                                                 |
 | Files bucket        | R2 `bonobo-senate-local-files`                                                                                                                                      |
 | Workers             | `bonobo-senate-local-r2-upload-finalizer`, `bonobo-senate-local-r2-media-transformer`, `bonobo-senate-local-plugin-runner` (`--env local` in each `wrangler.jsonc`) |
@@ -31,9 +32,10 @@ The backend's Convex env (`convex env list --env-file .env.self-hosted.local`) i
 with these changes: its own `R2_*` keys and bucket, `LIST_CURSOR_SECRET`, `CLOUDFLARE_EVENTS_SECRET`,
 plugin runner and media transformer URLs and secrets, `POLAR_ORGANIZATION_TOKEN`, `POLAR_WEBHOOK_SECRET`, `CLERK_SECRET_KEY` and
 `CLERK_FRONTEND_API_URL` (the local Clerk instance), `MCP_DENIED_HOSTS` (adds the cloud plugin backends),
-`VITE_CONVEX_HTTP_URL` (the tunnel site URL) and `APP_BASE_URL` (`http://localhost:4173`). The
-built app's origin is also in `ALLOWED_ORIGINS` for HTTP requests, plugin frames and Polar returns. Liveblocks
-names are left out. `resync.mjs fence` and `resync.mjs live` write this env (see "Re-sync from the cloud").
+`VITE_CONVEX_HTTP_URL` (the tunnel site URL) and `APP_BASE_URL` (this PC's `appUrl`, or
+`http://localhost:4173` without one). The built app's origins are also in `ALLOWED_ORIGINS` for HTTP requests,
+plugin frames and Polar returns. Liveblocks names are left out. `resync.mjs fence` and `resync.mjs live` write
+this env (see "Re-sync from the cloud").
 
 The Chitchat and Gmail backends keep their secrets in `.env.self-hosted.local` in their own plugin repo,
 because the Convex CLI reads one env file per backend and the names would clash.
@@ -114,10 +116,10 @@ VITE_CONVEX_BROWSER_HTTP_URL=http://127.0.0.1:3211
 ```
 
 The app sends Convex queries to port 3210 and HTTP requests such as sign-in and chat to port 3211.
-Omit both overrides when testing from another device. Keep `VITE_CONVEX_URL` and
-`VITE_CONVEX_HTTP_URL` on their public tunnel addresses. Plugin frames use these exact origins for
-their connection policy, session tokens and backend selection. Copied API examples and external
-callbacks also need an address reachable outside this PC.
+The app uses both values only on `localhost`. On the public app address the same build uses the public hosts.
+Keep `VITE_CONVEX_URL` and `VITE_CONVEX_HTTP_URL` on their public tunnel addresses. Plugin frames use these
+exact origins for their connection policy, session tokens and backend selection. Copied API examples and
+external callbacks also need an address reachable outside this PC.
 
 Every other Convex CLI command needs `--env-file .env.self-hosted.local`, for example
 `vp env exec pnpm --dir packages/app exec convex logs --env-file .env.self-hosted.local`. Without it,
@@ -134,6 +136,45 @@ that take more than 100 seconds, so large pushes, imports and exports must not g
 
 The push rules from the `convex-admin-ops` skill still apply: the watcher pushes the whole working tree,
 so run it only while every uncommitted change is yours.
+
+## Public app address
+
+A PC with an `appUrl` in [pcs.ts](pcs.ts) also serves the built app on that address, through its tunnel. The
+container port stays on `127.0.0.1`. Anybody can open the address and gets an anonymous account, like on the
+published sites.
+
+The address must be in all of these places:
+
+| Place                                                                                                         | What breaks without it                                 |
+| ------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| The DNS record of the host, to this PC's tunnel. `cloudflared.yml` does not make it.                          | The name does not open.                                |
+| [cloudflared.yml](cloudflared.yml), to `http://frontend:80`. Restart the tunnel after a change.               | The page answers 404.                                  |
+| `ALLOWED_ORIGINS` of the backend. `fence` and `live` add it.                                                  | Sign-in, chat, plugin pages and the return from Polar. |
+| `r2-files-cors.<wranglerEnv>.json`, set on the files bucket ([command](../../r2-upload-finalizer/README.md)). | Documents, images and uploads.                         |
+| `BROWSER_APP_ORIGINS` in the `wrangler.jsonc` of this PC's browser runner. Deploy it after a change.          | Uploads from the computer into the cloud browser.      |
+| `VITE_APP_BASE_URL` in `.env.self-hosted.local`, the same value as `APP_BASE_URL`. Then build, before `live`. | MCP sign-ins, also on `localhost`.                     |
+
+An MCP sign-in always returns to `APP_BASE_URL`, also when it started on `localhost`. Log in on the public
+address with the same account to finish it. Clerk needs no change, because the shared local instance is a
+development instance.
+
+Before you change `APP_BASE_URL` on a PC, check that the table `plugins_mcp_oauth_clients` is empty. An MCP
+server that does not read `client.json` knows the old return address of each client in it and refuses the new
+one. Delete such rows. Their members then connect again.
+
+## What needs the tunnel, also on localhost
+
+With the tunnel off, sign-in with Clerk, Files and documents work on `http://localhost:4173`. These parts do not:
+
+- **Node actions.** A Convex file that starts with `"use node"` calls the backend at its public address
+  (`CONVEX_CLOUD_ORIGIN`), not inside Docker. The agent's shell is one of them. With the tunnel off, such a call
+  fails, and the function log shows Cloudflare's "Tunnel error" page.
+- **`plugin-versions`.** A publish runs a plugin review, and the review is a Node action. Without the tunnel the
+  step stops with "Plugin review model step failed; try again".
+- **Anonymous accounts and plugin pages.** The backend reads the keys for their tokens from its public HTTP
+  address. Plugin pages also load from there.
+- **Callbacks.** Uploads finish, and runners answer, through the public addresses.
+- **MCP sign-ins** on a PC with a public app address. They return to that address.
 
 ## Shared with the cloud
 
@@ -286,6 +327,14 @@ Run from `packages/app`, in this order. `E` is the env file, `Z` the app export,
 | `registrations`                    | Only for the plugins that have a backend on this PC.                                                                                          |
 | `plugin-backends --chitchat-zip C` | Imports `C` before the Chitchat tunnel starts, without the Files connections. Press Connect Files again on the Chitchat page.                 |
 | `plugin-versions`                  | Same as below.                                                                                                                                |
+
+If `import` stops with "convex import failed", look for `TableNumberConflict` in the `docker logs` of the
+backend. If it is there, run `import` once more.
+
+Start the app tunnel after `live` and before `plugin-versions` (see "What needs the tunnel, also on localhost").
+
+A plugin schedule that is due can start in the same second as `resume`, before `schedules-off`. The fence makes it
+fail, and it writes nothing.
 
 `compare` ends with an error when anything is different. If only files are missing, check if they are
 missing on the source PC too.

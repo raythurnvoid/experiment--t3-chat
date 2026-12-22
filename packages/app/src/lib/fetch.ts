@@ -94,7 +94,10 @@ export async function app_fetch_ai_docs_contextual_prompt(
 }
 
 // #region Core
-const base_url_main = import.meta.env?.VITE_CONVEX_BROWSER_HTTP_URL || app_fetch_public_http_url;
+// Use the local URL only on `localhost`. See `browserUrl` in `app-convex-client.ts`.
+const base_url_main =
+	(window.location.hostname === "localhost" && import.meta.env?.VITE_CONVEX_BROWSER_HTTP_URL) ||
+	app_fetch_public_http_url;
 
 export function app_fetch_main_api_url(
 	path: api_schemas_Main_Path,

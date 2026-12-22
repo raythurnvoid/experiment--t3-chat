@@ -400,7 +400,14 @@ async function list_objects(client, bucket) {
  * The hosts of a PC that no other PC may call.
  */
 function pc_hosts(pc) {
-	return [pc.apiUrl, pc.siteUrl, pc.pluginRunnerUrl, pc.mediaTransformerUrl, ...Object.values(pc.pluginOrigins)]
+	return [
+		pc.apiUrl,
+		pc.siteUrl,
+		pc.appUrl,
+		pc.pluginRunnerUrl,
+		pc.mediaTransformerUrl,
+		...Object.values(pc.pluginOrigins),
+	]
 		.filter(Boolean)
 		.map((url) => new URL(url).host);
 }
@@ -598,7 +605,8 @@ else if (step === "fence" || step === "live") {
 	}
 	Object.assign(out, {
 		VITE_CONVEX_HTTP_URL: LOCAL_SITE,
-		APP_BASE_URL: "http://localhost:4173",
+		// An MCP sign-in returns to this address. Another device cannot open this PC's `localhost`.
+		APP_BASE_URL: PC.appUrl ?? "http://localhost:4173",
 		R2_BUCKET_FILES: PC.filesBucket,
 		R2_ACCESS_KEY_ID: need("R2_ACCESS_KEY_ID"),
 		R2_SECRET_ACCESS_KEY: need("R2_SECRET_ACCESS_KEY"),
@@ -630,6 +638,7 @@ else if (step === "fence" || step === "live") {
 			.filter((host) => !pc_hosts(PC).includes(host))
 			.join(","),
 	});
+	if (PC.appUrl) out.ALLOWED_ORIGINS += `,${PC.appUrl}`;
 	if (COPIES_ANOTHER_PC) {
 		// The first two are secrets of the source PC, and nothing here reads them. With the alert address, both
 		// PCs would send each billing alert.

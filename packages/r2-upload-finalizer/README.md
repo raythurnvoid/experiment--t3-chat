@@ -158,6 +158,13 @@ vp env exec pnpx wrangler r2 bucket cors set bonobo-senate-press-files --file pa
 vp env exec pnpx wrangler r2 bucket cors list bonobo-senate-press-files
 ```
 
+A self-hosted PC with a public app address has its own file, `r2-files-cors.<wranglerEnv>.json`. The shared file
+is for the cloud bucket and for PCs without such an address. Laptop rt0:
+
+```powershell
+vp env exec pnpx wrangler r2 bucket cors set bonobo-senate-laptop-rt0-files --file packages/r2-upload-finalizer/r2-files-cors.laptop-rt0.json --force
+```
+
 List notifications:
 
 ```powershell

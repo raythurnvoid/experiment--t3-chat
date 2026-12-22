@@ -83,6 +83,7 @@ Env values:
 
 - Convex: `APP_BASE_URL` (the app origin plus its base path), `MCP_SECRETS_ENCRYPTION_KEY`, optional `MCP_TRUSTED_ISSUERS` and `MCP_DENIED_HOSTS`.
 - GitHub Pages build: the repository variable `VITE_APP_BASE_URL`, written into `client.json`. Keep it equal to `APP_BASE_URL`. When the app moves, change both.
+- Self-hosted build: `VITE_APP_BASE_URL` in `packages/app/.env.self-hosted`. On a PC with a public app address, `.env.self-hosted.local` overrides it.
 
 # Fixtures And QA
 

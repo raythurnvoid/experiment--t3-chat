@@ -1,0 +1,17 @@
+{
+	"rules": [
+		{
+			"allowed": {
+				"origins": [
+					"http://localhost:5173",
+					"http://localhost:4173",
+					"https://laptop-rt0-app.bonobo-senate.com"
+				],
+				"methods": ["GET", "PUT", "HEAD"],
+				"headers": ["Content-Type", "If-None-Match"]
+			},
+			"exposeHeaders": ["ETag"],
+			"maxAgeSeconds": 3600
+		}
+	]
+}

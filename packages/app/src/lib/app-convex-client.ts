@@ -20,8 +20,11 @@ if (!app_convex_deployment_url) {
 	throw new Error("`VITE_CONVEX_URL` env var is not set");
 }
 
-// A local browser can reach Docker directly. Plugin frames use the public deployment URL above.
-const browserUrl = import.meta.env?.VITE_CONVEX_BROWSER_URL || app_convex_deployment_url;
+// A browser on the backend's own PC can reach Docker directly. The same build also serves the public app
+// address. There, `127.0.0.1` is the visitor's own device, which can run another Bonobo Senate backend. So use
+// this URL only on `localhost`. Plugin frames use the public deployment URL above.
+const browserUrl =
+	(window.location.hostname === "localhost" && import.meta.env?.VITE_CONVEX_BROWSER_URL) || app_convex_deployment_url;
 export const app_convex = new ConvexReactClient(browserUrl, {
 	logger: {
 		error: console.error,
