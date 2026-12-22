@@ -9,7 +9,7 @@ The [runbook](../../../packages/app/convex-self-hosted/README.md) describes the 
 
 **Target settings.** [pcs.ts](../../../packages/app/convex-self-hosted/pcs.ts) holds the public names of every PC: hosts, bucket, Workers, Polar endpoint ID and plugin backends. The [resync script](../../../packages/app/convex-self-hosted/resync.mjs) picks the PC that `.env.self-hosted.local` names and refuses to run when the computer name does not match. To add a laptop, add an entry there, an env with the same name in the plugin runner, media transformer, upload finalizer and browser runner `wrangler.jsonc`, and its hosts in `cloudflared.yml`. `scripts/self-hosted-pcs.test.ts` fails when two PCs share a name.
 
-**Two ways to get data.** From a cloud snapshot, follow this page. From another PC that keeps running (`dataFrom` in `pcs.ts`), follow [Copy the data of another PC](../../../packages/app/convex-self-hosted/README.md#copy-the-data-of-another-pc). That way has more risks, because both databases then hold the same users, plans and jobs.
+**Two ways to get data.** From a cloud snapshot, follow this page. From another PC that keeps running (`dataFrom` in `pcs.ts`), follow [Copy the data of another PC](../../../packages/app/convex-self-hosted/README.md#copy-the-data-of-another-pc). That way has more risks, because both databases then hold the same users, plans and jobs. So such a PC never gets the shared Clerk key or Polar token of step 2 below, and its Polar endpoint ID stays `null` in `pcs.ts`.
 
 ## First setup
 

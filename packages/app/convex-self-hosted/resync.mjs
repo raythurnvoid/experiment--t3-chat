@@ -12,7 +12,11 @@
 //   export          Export the cloud deployment to --zip (read-only on the cloud, costs money).
 //   fence           Local env = cloud env with local overrides, and outside credentials replaced,
 //                   so imported queued work cannot reach shared services before the queue check.
+//   files           Copy the files of the PC this data comes from, inside R2 (needs R2_COPY_* keys).
+//   pause           Stop all functions and crons of the local backend. Export and import still work.
 //   import          Replace all local data with --zip.
+//   compare         Check that every table and stored file equals --zip, and that the bucket has its files.
+//   resume          End `pause`.
 //   queue-check     Print the queued work the import brought. Read it before `live`.
 //   t3code-off      Only for data copied from another PC: turn off the T3 Code plugin.
 //   live            Local env with real values.
@@ -25,7 +29,7 @@
 //   r2              Copy new objects from the cloud files bucket (needs R2_COPY_SOURCE_* keys).
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { createReadStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { createRequire } from "node:module";
 import { hostname, tmpdir } from "node:os";
@@ -44,6 +48,8 @@ const PC = select_pc(read_env(APP_ENV_FILE), hostname());
 const COPIES_ANOTHER_PC = PC.dataFrom !== "cloud";
 const LOCAL_SITE = PC.siteUrl;
 const CLOUD_FILES_BUCKET = "bonobo-senate-press-files";
+// The bucket that the rows of an export name.
+const SOURCE_FILES_BUCKET = PCS.find((pc) => pc.label === PC.dataFrom)?.filesBucket ?? CLOUD_FILES_BUCKET;
 const POLAR_LOCAL_ORG = "9e2dade1-72b7-46ca-a556-f5f1f72b0ab2";
 // Only the plugins whose backend runs on this PC.
 const PLUGINS = Object.fromEntries(
@@ -141,20 +147,31 @@ async function check_polar_endpoint(local) {
 /**
  * Two PCs with the same users must not both write their Polar customers and plans. The app deletes a customer
  * that has the right email but an unknown user id, for example one the other PC created later. It also creates
- * a Free plan when the last plan ends, and both PCs would do that.
+ * a Free plan when the last plan ends, and both PCs would do that. A member could also end the shared plan on
+ * Polar's customer page, or start a second one with a checkout.
+ *
+ * No call here can change anything. Nothing has this id, and an empty body creates nothing. Polar answers 403
+ * when the token lacks the right, and 404 or 422 when it has it.
  */
-async function check_polar_token_cannot_write_accounts(token) {
-	for (const resource of ["customers", "subscriptions"]) {
-		// Nothing has this id. Polar answers 404 when the token may delete, and 403 when it may not.
-		const response = await fetch(`https://sandbox-api.polar.sh/v1/${resource}/00000000-0000-4000-8000-000000000000`, {
-			method: "DELETE",
+async function check_polar_token_is_limited(token) {
+	const nobody = "00000000-0000-4000-8000-000000000000";
+	for (const [right, method, path] of [
+		["customers:write", "DELETE", `customers/${nobody}`],
+		["subscriptions:write", "DELETE", `subscriptions/${nobody}`],
+		["products:write", "PATCH", `products/${nobody}`],
+		["checkouts:write", "POST", "checkouts/"],
+		["customer_sessions:write", "POST", "customer-sessions/"],
+		// With this right, the token could read the webhook signing secret of the other PC.
+		["webhooks:read or webhooks:write", "GET", `webhooks/endpoints/${nobody}`],
+	]) {
+		const response = await fetch(`https://sandbox-api.polar.sh/v1/${path}`, {
+			method,
 			redirect: "error",
-			headers: { Authorization: `Bearer ${token}` },
+			headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+			body: ["PATCH", "POST"].includes(method) ? "{}" : undefined,
 		});
 		if (response.status !== 403) {
-			throw new Error(
-				`the Polar token of ${PC.label} must not have ${resource}:write (HTTP ${response.status}, expected 403)`,
-			);
+			throw new Error(`the Polar token of ${PC.label} must not have ${right} (HTTP ${response.status}, expected 403)`);
 		}
 	}
 }
@@ -236,25 +253,114 @@ function set_backend_env(values, cwd) {
 	return names.filter((n) => /^[A-Z0-9_]+$/.test(n)).length;
 }
 
+function tar(...args) {
+	const r = spawnSync(join(process.env.SystemRoot, "System32/tar.exe"), args);
+	if (r.status !== 0) throw new Error(`tar failed (exit ${r.status})`);
+}
+
+function sha256(value) {
+	return createHash("sha256").update(value).digest("hex");
+}
+
 /**
- * Replace all data of a local backend with a zip, without the entries that match `leaveOut`.
- * `--replace-all` empties the tables that the zip leaves out.
+ * Replace all data of a local backend with a zip. `--replace-all` empties the tables that the zip leaves out.
  */
-function import_zip(file, leaveOut, cwd) {
-	const filtered = `${file}.${randomUUID()}.zip`;
-	try {
-		const tar = spawnSync(join(process.env.SystemRoot, "System32/tar.exe"), [
-			"-a",
-			"-cf",
-			filtered,
-			...leaveOut.flatMap((pattern) => ["--exclude", pattern]),
-			`@${file}`,
-		]);
-		if (tar.status !== 0) throw new Error(`tar failed (exit ${tar.status})`);
-		convex(["import", "--replace-all", "--yes", ...LOCAL, filtered], { cwd });
-	} finally {
-		rmSync(filtered, { force: true });
+function import_zip(file, cwd) {
+	convex(["import", "--replace-all", "--yes", ...LOCAL, file], { cwd });
+}
+
+/**
+ * Write the zip that `import` loads into `dir`: the export without the job queues, and with this PC's bucket
+ * name in the file rows.
+ *
+ * Leave out the queues of the job components. Their jobs point at function ids of the old backend, so they can
+ * never run here, and a queue saved as "running" would ignore every new job. The retry queue of R2 can also
+ * hold the old backend's R2 key.
+ */
+function make_import_zip(file, dir) {
+	const queues = ["_components/*_workpool*", "_components/r2/_components/actionRetrier"];
+	const edited = [
+		["files_r2_assets/documents.jsonl", "r2Bucket"],
+		["_components/r2/metadata/documents.jsonl", "bucket"],
+	];
+	const paths = edited.map(([path]) => path);
+	tar("-xf", file, "-C", dir, ...paths);
+	for (const [path, field] of edited) {
+		let named = 0;
+		const rows = readFileSync(join(dir, path), "utf8").replace(new RegExp(`"${field}":\\s*"([^"]*)"`, "g"), (_, bucket) => {
+			if (bucket === SOURCE_FILES_BUCKET) named++;
+			return `"${field}":"${PC.filesBucket}"`;
+		});
+		// Only an export of the right backend has rows that name its bucket.
+		if (named === 0) throw new Error(`${path} never names ${SOURCE_FILES_BUCKET}, so this is not an export of ${PC.dataFrom}`);
+		writeFileSync(join(dir, path), rows);
 	}
+	const [kept, files, out] = ["kept.zip", "files.zip", "import.zip"].map((name) => join(dir, name));
+	tar("-a", "-cf", kept, ...[...queues, ...paths].flatMap((pattern) => ["--exclude", pattern]), `@${file}`);
+	tar("-a", "-cf", files, "-C", dir, ...paths);
+	tar("-a", "-cf", out, `@${kept}`, `@${files}`);
+	return out;
+}
+
+/**
+ * Run `work` with a new folder next to `file`, and remove the folder after it. It holds plain data, so keep it
+ * out of the shared temp folder.
+ */
+async function with_folder(file, work) {
+	const dir = mkdtempSync(`${file}.tmp-`);
+	try {
+		return await work(dir);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+}
+
+/**
+ * Unpack an export and give each table and each stored file one digest. The digest of a table is the sum of
+ * its row hashes, so the row order does not matter.
+ */
+async function export_digests(file, dir, onAsset = () => {}) {
+	tar("-xf", file, "-C", dir);
+	const digests = new Map();
+	for (const entry of readdirSync(dir, { recursive: true, withFileTypes: true })) {
+		const path = join(entry.parentPath, entry.name);
+		const name = path.slice(dir.length + 1).replaceAll("\\", "/");
+		// The schema files are only a summary, and `_tables` lists the queues that the import left out.
+		if (!entry.isFile() || !name.includes("/") || name.endsWith("generated_schema.jsonl") || name.includes("_tables/")) continue;
+		if (!name.endsWith("/documents.jsonl")) {
+			digests.set(name, sha256(readFileSync(path)));
+			continue;
+		}
+		let [rows, sum, rest] = [0, 0n, Buffer.alloc(0)];
+		const add = (row) => {
+			if (row.length === 0) return;
+			rows++;
+			sum += BigInt(`0x${sha256(row)}`);
+			if (name === "files_r2_assets/documents.jsonl") onAsset(JSON.parse(row));
+		};
+		for await (const chunk of createReadStream(path)) {
+			const bytes = Buffer.concat([rest, chunk]);
+			let start = 0;
+			for (let end; (end = bytes.indexOf(10, start)) >= 0; start = end + 1) add(bytes.subarray(start, end));
+			rest = bytes.subarray(start);
+		}
+		add(rest);
+		// An export can leave out an empty table.
+		if (rows > 0) digests.set(name, `${rows} rows, ${(sum % 2n ** 256n).toString(16)}`);
+	}
+	return digests;
+}
+
+async function list_objects(client, bucket) {
+	const { ListObjectsV2Command } = require("@aws-sdk/client-s3");
+	const out = new Map();
+	let token;
+	do {
+		const page = await client.send(new ListObjectsV2Command({ Bucket: bucket, ContinuationToken: token }));
+		for (const o of page.Contents || []) out.set(o.Key, { size: o.Size, etag: (o.ETag || "").replaceAll('"', "") });
+		token = page.IsTruncated ? page.NextContinuationToken : undefined;
+	} while (token);
+	return out;
 }
 
 /**
@@ -275,6 +381,10 @@ function t3code_installations() {
 
 // The value of an outside credential while the fence is on.
 const FENCED = "fenced-until-queue-check";
+// This PC and the one it copies share the Clerk users. The app needs the Clerk key only to delete the shared
+// user and to change the user id stored there, and both would lock people out of the other PC. Sign-in works
+// without the key. So a PC that copies another PC never gets a real one.
+const NO_CLERK_KEY = "no-clerk-key-on-a-copied-pc";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // The plugins_manage rate limit holds 2 calls and adds one every 10 s, per user.
@@ -301,11 +411,47 @@ if (step === "export") {
 	if (!zip || !existsSync(zip)) throw new Error("pass --zip <export file>");
 	// Imported jobs start as soon as the rows are in, so the outside credentials must be off before.
 	if (convex(["env", "get", "CLERK_SECRET_KEY", ...LOCAL]).stdout.trim() !== FENCED) throw new Error("run fence first");
-	// Leave out the queues of the job components. Their jobs point at function ids of the old backend, so
-	// they can never run here, and a queue saved as "running" would ignore every new job. The retry queue of
-	// R2 can also hold the old backend's R2 key.
-	import_zip(zip, ["_components/*_workpool*", "_components/r2/_components/actionRetrier"], APP);
+	await with_folder(zip, (dir) => import_zip(make_import_zip(zip, dir), APP));
 	console.log(JSON.stringify({ imported: zip }));
+} else if (step === "pause" || step === "resume") {
+	const { CONVEX_SELF_HOSTED_URL, CONVEX_SELF_HOSTED_ADMIN_KEY } = read_env(APP_ENV_FILE);
+	const response = await fetch(`${CONVEX_SELF_HOSTED_URL.replace(/\/$/, "")}/api/v1/${step === "pause" ? "pause" : "unpause"}_deployment`, {
+		method: "POST",
+		headers: { Authorization: `Convex ${CONVEX_SELF_HOSTED_ADMIN_KEY}` },
+	});
+	if (!response.ok) throw new Error(`${step} failed (HTTP ${response.status})`);
+	console.log(JSON.stringify({ [step]: true }));
+} else if (step === "compare") {
+	if (!zip || !existsSync(zip)) throw new Error("pass --zip <the imported file>");
+	const env = read_env(APP_ENV_FILE);
+	const keys = new Set();
+	const [want, got] = await with_folder(zip, async (dir) => {
+		const [wanted, exported, now] = ["wanted", "exported", "now.zip"].map((name) => join(dir, name));
+		mkdirSync(wanted);
+		mkdirSync(exported);
+		const wantedZip = make_import_zip(zip, dir);
+		convex(["export", ...LOCAL, "--include-file-storage", "--path", now]);
+		return [
+			await export_digests(wantedZip, wanted, (asset) => asset.r2Key && keys.add(asset.r2Key)),
+			await export_digests(now, exported),
+		];
+	});
+	const differs = [...new Set([...want.keys(), ...got.keys()])].filter((name) => want.get(name) !== got.get(name));
+	for (const name of differs) console.log(JSON.stringify({ name, zip: want.get(name) ?? null, here: got.get(name) ?? null }));
+
+	const { S3Client } = require("@aws-sdk/client-s3");
+	const objects = await list_objects(
+		new S3Client({
+			region: "auto",
+			endpoint: convex(["env", "get", "R2_ENDPOINT", ...LOCAL]).stdout.trim(),
+			credentials: { accessKeyId: env.R2_ACCESS_KEY_ID, secretAccessKey: env.R2_SECRET_ACCESS_KEY },
+		}),
+		PC.filesBucket,
+	);
+	const missing = [...keys].filter((key) => !objects.has(key));
+	for (const key of missing.slice(0, 50)) console.log(JSON.stringify({ rowWithoutFile: key }));
+	console.log(JSON.stringify({ checked: want.size, differs: differs.length, fileRows: keys.size, rowsWithoutFile: missing.length }));
+	if (differs.length) process.exitCode = 1;
 } else if (step === "queue-check") {
 	// Small, bounded counts. Anything above zero needs a look before `live`.
 	const count = "async (t) => (await ctx.db.query(t).take(2000)).length";
@@ -382,7 +528,7 @@ else if (step === "fence" || step === "live") {
 	const out = { ...cloudEnv };
 	// Liveblocks is no longer used. The previous cursor secret belongs to the cloud only.
 	for (const name of Object.keys(out)) {
-		if (name.startsWith("LIVEBLOCKS_") || name === "LIST_CURSOR_SECRET_PREVIOUS") delete out[name];
+		if (name.startsWith("LIVEBLOCKS_") || name === "LIST_CURSOR_SECRET_PREVIOUS" || name.endsWith("_SHA256")) delete out[name];
 	}
 	// Nothing reads the first two. With the alert address, both PCs would send each billing alert.
 	for (const name of COPIES_ANOTHER_PC ? ["R2_TOKEN", "CLERK_WEBHOOK_SECRET", "BILLING_ALERT_WEBHOOK_URL"] : []) {
@@ -402,7 +548,7 @@ else if (step === "fence" || step === "live") {
 		CLOUDFLARE_MEDIA_TRANSFORMER_URL: PC.mediaTransformerUrl,
 		CLOUDFLARE_MEDIA_TRANSFORMER_SECRET: need("LOCAL_MEDIA_TRANSFORMER_SECRET"),
 		// Own Clerk instance, so a local account delete never deletes a cloud user.
-		CLERK_SECRET_KEY: need("CLERK_SECRET_KEY"),
+		CLERK_SECRET_KEY: COPIES_ANOTHER_PC ? NO_CLERK_KEY : need("CLERK_SECRET_KEY"),
 		CLERK_FRONTEND_API_URL: need("CLERK_FRONTEND_API_URL"),
 		POLAR_SERVER: "sandbox",
 		POLAR_ORGANIZATION_TOKEN: step === "live" ? local.POLAR_ORGANIZATION_TOKEN : FENCED,
@@ -425,6 +571,11 @@ else if (step === "fence" || step === "live") {
 				.map((url) => new URL(url).host),
 		]
 			.filter(Boolean)
+			.join(",")
+			.split(",")
+			// The other PC blocks this PC's hosts, and its env comes from there.
+			.filter((host) => ![PC.apiUrl, PC.siteUrl, PC.pluginRunnerUrl, PC.mediaTransformerUrl, ...Object.values(PC.pluginOrigins)]
+				.some((url) => url && new URL(url).host === host))
 			.join(","),
 	});
 	if (COPIES_ANOTHER_PC) {
@@ -440,6 +591,11 @@ else if (step === "fence" || step === "live") {
 			out[name] = need(name);
 		}
 		out.BROWSER_RUNNER_URL = PC.browserRunnerUrl;
+		// The other PC keeps these secrets and sends `<NAME>_SHA256` instead. With the tunnel token of that PC,
+		// this PC would get a part of its traffic and save the work of its users here.
+		const own = { ...out, TUNNEL_TOKEN: need("TUNNEL_TOKEN") };
+		own.CHITCHAT_TUNNEL_TOKEN = read_env(join(PLUGINS.chitchat.repo, ".env.self-hosted.local")).TUNNEL_TOKEN;
+		if (!own.CHITCHAT_TUNNEL_TOKEN) throw new Error("missing TUNNEL_TOKEN in the Chitchat env file");
 		for (const name of [
 			"MCP_SECRETS_ENCRYPTION_KEY",
 			"BROWSER_REMOTE_SECRETS_ENCRYPTION_KEY",
@@ -451,8 +607,13 @@ else if (step === "fence" || step === "live") {
 			"PLUGIN_RUNNER_SECRET",
 			"PLUGIN_RUNNER_HOST_SECRET",
 			"CLOUDFLARE_MEDIA_TRANSFORMER_SECRET",
+			"TUNNEL_TOKEN",
+			"CHITCHAT_TUNNEL_TOKEN",
+			...(step === "live" ? ["POLAR_ORGANIZATION_TOKEN", "POLAR_WEBHOOK_SECRET"] : []),
 		]) {
-			if (out[name] === cloudEnv[name]) throw new Error(`${name} must not be the one of ${PC.dataFrom}`);
+			if (cloudEnv[name]) throw new Error(`--base-env must hold ${name}_SHA256, never ${name} itself`);
+			if (!/^[0-9a-f]{64}$/.test(cloudEnv[`${name}_SHA256`] ?? "")) throw new Error(`--base-env has no ${name}_SHA256`);
+			if (sha256(own[name]) === cloudEnv[`${name}_SHA256`]) throw new Error(`${name} must not be the one of ${PC.dataFrom}`);
 		}
 		// All PCs share one Clerk instance.
 		if (out.CLERK_FRONTEND_API_URL !== cloudEnv.CLERK_FRONTEND_API_URL) throw new Error("the Clerk instance differs");
@@ -462,12 +623,13 @@ else if (step === "fence" || step === "live") {
 	await check_r2_key(local, out.R2_ENDPOINT);
 	if (step === "live") {
 		for (const name of ["POLAR_ORGANIZATION_TOKEN", "POLAR_WEBHOOK_SECRET"]) {
-			if (!COPIES_ANOTHER_PC && !cloudEnv[name]) throw new Error(`missing ${name} in the cloud env for comparison`);
+			if (COPIES_ANOTHER_PC) continue;
+			if (!cloudEnv[name]) throw new Error(`missing ${name} in the cloud env for comparison`);
 			if (out[name] === cloudEnv[name]) throw new Error(`local ${name} equals the one of ${PC.dataFrom}`);
 		}
-		await check_polar_endpoint(local);
-		if (COPIES_ANOTHER_PC) {
-			await check_polar_token_cannot_write_accounts(local.POLAR_ORGANIZATION_TOKEN);
+		if (!COPIES_ANOTHER_PC) await check_polar_endpoint(local);
+		else {
+			await check_polar_token_is_limited(local.POLAR_ORGANIZATION_TOKEN);
 			if (t3code_installations().length) throw new Error("run t3code-off first");
 		}
 	}
@@ -824,6 +986,10 @@ else if (step === "registrations") {
 	for (const [name, port] of backends) {
 		const env = read_env(join(PLUGINS[name].repo, ".env.self-hosted.local"));
 		check_local_target(env, port);
+		// Without these two names, the compose file uses the first PC's public URLs.
+		if (COPIES_ANOTHER_PC && (env.CHITCHAT_SITE_URL !== PLUGINS.chitchat.localOrigin || !env.CHITCHAT_API_URL)) {
+			throw new Error(`set CHITCHAT_SITE_URL to ${PLUGINS.chitchat.localOrigin} and CHITCHAT_API_URL in the Chitchat env file`);
+		}
 		if (name === "gmail" && Boolean(env.GMAIL_PUSH_TOPIC) !== Boolean(env.GMAIL_PUSH_TOKEN)) {
 			throw new Error("set both local Gmail push values or neither before resetting the plugins");
 		}
@@ -897,7 +1063,13 @@ else if (step === "registrations") {
 		convex(["deploy", ...LOCAL, "--typecheck", "disable", "--codegen", "disable", "-y"], { cwd: repo });
 		// The Files connections are locked with the other PC's grant key, so leave them out. A member
 		// connects Files again on the Chitchat page.
-		if (name === "chitchat" && chitchatZip) import_zip(chitchatZip, ["host_grants"], repo);
+		if (name === "chitchat" && chitchatZip) {
+			await with_folder(chitchatZip, (dir) => {
+				const filtered = join(dir, "import.zip");
+				tar("-a", "-cf", filtered, "--exclude", "host_grants", `@${chitchatZip}`);
+				import_zip(filtered, repo);
+			});
+		}
 		docker([...compose, "up", "-d", "--wait", "tunnel"]);
 		console.log(JSON.stringify({ plugin: name, emptied: true, imported: name === "chitchat" && Boolean(chitchatZip), envNames }));
 	}
@@ -1013,7 +1185,122 @@ else if (step === "registrations") {
 // #endregion plugins
 
 // #region r2
-else if (step === "r2") {
+else if (step === "files") {
+	if (!COPIES_ANOTHER_PC) throw new Error("this PC copies its files with the r2 step");
+	const {
+		S3Client,
+		CopyObjectCommand,
+		HeadObjectCommand,
+		CreateMultipartUploadCommand,
+		UploadPartCopyCommand,
+		CompleteMultipartUploadCommand,
+		AbortMultipartUploadCommand,
+	} = require("@aws-sdk/client-s3");
+	const SOURCE = SOURCE_FILES_BUCKET;
+	const DEST = PC.filesBucket;
+	const baseEnvFile = path_option("--base-env");
+	const env = read_env(APP_ENV_FILE);
+	if (!baseEnvFile || !env.R2_COPY_ACCESS_KEY_ID || !env.R2_COPY_SECRET_ACCESS_KEY) {
+		throw new Error(`pass --base-env, and add the R2_COPY_* key that reads ${SOURCE} and writes ${DEST}`);
+	}
+	const client = new S3Client({
+		region: "auto",
+		endpoint: read_env(baseEnvFile).R2_ENDPOINT,
+		credentials: { accessKeyId: env.R2_COPY_ACCESS_KEY_ID, secretAccessKey: env.R2_COPY_SECRET_ACCESS_KEY },
+	});
+
+	// This upload does not exist, so nothing changes. R2 answers 403 only when the key cannot write there.
+	const status = await client.send(new AbortMultipartUploadCommand({ Bucket: SOURCE, Key: "write-check", UploadId: "none" })).then(
+		() => 200,
+		(error) => error.$metadata?.httpStatusCode,
+	);
+	if (status !== 403) throw new Error(`the copy key must not write ${SOURCE} (HTTP ${status}, expected 403)`);
+
+	const head = (bucket, key, partNumber) =>
+		client.send(new HeadObjectCommand({ Bucket: bucket, Key: key, PartNumber: partNumber }));
+	const meta_of = (o) => ({
+		ContentType: o.ContentType,
+		ContentDisposition: o.ContentDisposition,
+		ContentEncoding: o.ContentEncoding,
+		ContentLanguage: o.ContentLanguage,
+		CacheControl: o.CacheControl,
+		Metadata: o.Metadata,
+	});
+
+	// R2 copies inside Cloudflare, so no file passes through this PC.
+	const copy_one = async (key, { size, etag }) => {
+		const CopySource = `${SOURCE}/${key.split("/").map(encodeURIComponent).join("/")}`;
+		if (!etag.includes("-")) {
+			await client.send(new CopyObjectCommand({ Bucket: DEST, Key: key, CopySource }));
+			return;
+		}
+		// The ETag of an object uploaded in parts depends on the part size. Copy with the same size to keep it.
+		const partSize = (await head(SOURCE, key, 1)).ContentLength;
+		const { UploadId } = await client.send(
+			new CreateMultipartUploadCommand({ Bucket: DEST, Key: key, ...meta_of(await head(SOURCE, key)) }),
+		);
+		try {
+			const Parts = [];
+			for (let start = 0, PartNumber = 1; start < size; start += partSize, PartNumber++) {
+				const part = await client.send(
+					new UploadPartCopyCommand({
+						Bucket: DEST,
+						Key: key,
+						UploadId,
+						PartNumber,
+						CopySource,
+						CopySourceRange: `bytes=${start}-${Math.min(start + partSize, size) - 1}`,
+					}),
+				);
+				Parts.push({ PartNumber, ETag: part.CopyPartResult.ETag });
+			}
+			await client.send(new CompleteMultipartUploadCommand({ Bucket: DEST, Key: key, UploadId, MultipartUpload: { Parts } }));
+		} catch (error) {
+			await client.send(new AbortMultipartUploadCommand({ Bucket: DEST, Key: key, UploadId }));
+			throw error;
+		}
+	};
+	const each = async (items, work) => {
+		let [next, failed] = [0, 0];
+		const worker = async () => {
+			while (next < items.length) {
+				const [key, o] = items[next++];
+				try {
+					await work(key, o);
+				} catch (error) {
+					failed++;
+					console.log(JSON.stringify({ key, error: String(error?.name || error) }));
+				}
+			}
+		};
+		await Promise.all(Array.from({ length: 16 }, worker));
+		return failed;
+	};
+
+	// Start again at any time: only new and changed objects are copied. Never delete the extra objects here.
+	// After `live`, they can be this PC's own new files.
+	const source = await list_objects(client, SOURCE);
+	const before = await list_objects(client, DEST);
+	const same = (a, b) => a?.etag === b.etag && a.size === b.size;
+	const todo = [...source].filter(([key, o]) => !same(before.get(key), o));
+	console.log(JSON.stringify({ source: source.size, toCopy: todo.length }));
+	const failed = await each(todo, copy_one);
+
+	const after = await list_objects(client, DEST);
+	const different = [...source].filter(([key, o]) => !same(after.get(key), o));
+	for (const [key] of different.slice(0, 50)) console.log(JSON.stringify({ different: key }));
+	// A list has no content type. Check it on every object with parts and on 200 others.
+	const parts = [...source].filter(([, o]) => o.etag.includes("-"));
+	const others = [...source].filter(([, o]) => !o.etag.includes("-"));
+	const sample = [...parts, ...others.filter((_, index) => index % Math.ceil(others.length / 200) === 0)];
+	const wrongType = await each(sample, async (key) => {
+		const [a, b] = await Promise.all([head(SOURCE, key), head(DEST, key)]);
+		if (!isDeepStrictEqual(meta_of(a), meta_of(b))) throw new Error("content type or metadata differs");
+	});
+	const extra = [...after.keys()].filter((key) => !source.has(key)).length;
+	console.log(JSON.stringify({ failed, different: different.length, typesChecked: sample.length, wrongType, extra }));
+	if (failed || different.length || wrongType) process.exitCode = 1;
+} else if (step === "r2") {
 	const {
 		S3Client,
 		ListObjectsV2Command,
@@ -1152,6 +1439,6 @@ else if (step === "r2") {
 // #endregion r2
 else {
 	throw new Error(
-		`unknown step ${step}. Steps: export fence import queue-check t3code-off live clerk-relink polar-relink registrations plugin-backends council plugin-versions r2`,
+		`unknown step ${step}. Steps: export fence files pause import compare resume queue-check t3code-off live clerk-relink polar-relink registrations plugin-backends council plugin-versions r2`,
 	);
 }

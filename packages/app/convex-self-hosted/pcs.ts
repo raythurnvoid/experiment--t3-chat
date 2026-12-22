@@ -42,7 +42,8 @@ export const PCS = [
 		// The runner stores saved logins by user and workspace id, and these ids are the same on both PCs.
 		// With a shared runner, this PC could delete or replace the logins the other PC saved.
 		browserRunnerUrl: "https://laptop-rt0-browser-runner.bonobo-senate.com",
-		// Polar gives this id when the endpoint for this PC is created. The Polar steps refuse to run without it.
+		// Not checked on this PC. Its Polar token cannot read webhooks, because it could then read the signing
+		// secret of the other PC.
 		polarEndpointId: null,
 		pluginOrigins: {
 			chitchat: "https://laptop-rt0-chitchat-site.bonobo-senate.com",

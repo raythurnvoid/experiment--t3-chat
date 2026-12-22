@@ -181,7 +181,7 @@ from the **cloud sandbox organization** as a separate approved cleanup.
 
 ## New laptop
 
-For several laptops running at once, use the [self-hosted laptops skill](../../../.agents/skills/self-hosted-laptops/SKILL.md). It covers shared local Clerk and Polar accounts, one signed endpoint per laptop and owner-run manual refreshes. To give a second PC the data of the first one while both keep running, follow "Copy the data of another PC". The transfer below assumes one active writer.
+For several laptops running at once, use the [self-hosted laptops skill](../../../.agents/skills/self-hosted-laptops/SKILL.md). It covers shared local Clerk and Polar accounts, one signed endpoint per laptop and owner-run manual refreshes. To give a second PC the data of the first one while both keep running, follow "Copy the data of another PC", and never put the shared Clerk key or Polar token on that PC. The transfer below assumes one active writer.
 
 Back up the local Clerk key, Polar organization token and Polar webhook secret in the NordPass
 item **Bonobo Senate local — self-hosted credentials**. The account holder must save this item.
@@ -214,38 +214,66 @@ damaging the other:
 
 - **Own files bucket and R2 key.** Imported jobs delete files. `fence` and `live` check that this PC's key
   opens its own bucket and no other one.
+- **Own secrets and tunnels.** `fence` and `live` compare this PC's secrets with hashes of the source PC's
+  values and stop when two are equal. With the source PC's tunnel token, this PC would get a part of its traffic. With
+  its MCP key, a token refresh here could end a sign-in there. With its own MCP key, this PC shows "needs
+  reconnect" for the imported sign-ins.
 - **Own browser runner.** The runner stores saved logins by user and workspace id. With a shared runner,
   one PC could delete the logins the other PC saved.
-- **Own MCP key.** With the same key, a token refresh here can end a sign-in the other PC still uses.
-  With its own key, this PC shows "needs reconnect" for the imported sign-ins.
-- **A Polar token that cannot write customers or subscriptions.** The app deletes a Polar customer that has
-  the right email but an unknown user id. It also creates a Free plan when the last plan ends. Give the
-  token the read scopes and `events:write` only. `live` checks it. Change plans on the first PC.
+- **No Clerk secret key.** The app uses it only to delete the shared Clerk user and to change the user id
+  stored there. `live` writes a placeholder. Imported accounts sign in without the key. An account made after
+  the export gets an error here. "Delete account" removes only this PC's data.
+- **A Polar token with few rights.** The app deletes a Polar customer that has the right email but an unknown
+  user id. It also creates a Free plan when the last plan ends. Give the token these scopes only:
+  `products:read customers:read customer_meters:read meters:read subscriptions:read events:read events:write`.
+  `live` checks that it cannot write accounts, open the customer page or read webhook secrets. Change plans
+  on the first PC. Before you ever give this PC a stronger token, empty the queue of Polar cancel jobs: a
+  waiting job would end the shared plan.
 - **T3 Code off.** Its automations start work on the user's PC through one shared relay, so they would run
   twice. Leave the plugin off on this PC.
 - **No Gmail backend.** Two PCs must not sync the same mailbox. The mails are files in `/emails`, so they
   can still be read.
-- **Only imported accounts.** Do not sign in with an account that was made after the export, and do not
-  delete accounts.
 
-Files needed from the source PC, all encrypted: the app export (with `--include-file-storage`), the
-Chitchat export, the backend env without that PC's own secrets, and a list of its bucket (key, size, ETag).
-Export Chitchat first and the app second. If the Chitchat copy is newer than the app copy, its page says
-"Chitchat access expired" until the app catches up.
+The source PC sends these files encrypted:
+
+| File | Content |
+| --- | --- |
+| Env | Its backend env (`convex env list`) without its own secrets and without the Clerk key. For each secret that must differ, `<NAME>_SHA256` with the hash of its value. `fence` and `live` name a missing one. |
+| App export | `convex export --include-file-storage`, without `_components/*_workpool*` and `_components/r2/_components/actionRetrier`. The second one can hold the R2 key as plain text. |
+| Chitchat export | `convex export` of its Chitchat backend |
+
+The source PC must not write between the export and the end of the file copy. An edit deletes an old file, and
+the exported rows would still name it. So copy the files once while it runs, which takes long. Then pause it,
+export Chitchat first and the app second, copy the difference, and resume it.
+
+Run from `packages/app`, in this order. `E` is the env file, `Z` the app export, `C` the Chitchat export.
 
 | Step | What it does |
 | --- | --- |
-| `fence --base-env E` | Starts from the source PC's env file `E` instead of the cloud env. Deploy the app code after this step. |
-| `import --zip Z` | Same as below. Refuses to run while the fence is off. |
+| `files --base-env E` | R2 copies the files into this PC's bucket. They do not pass through this PC. Run it again to copy the difference. It checks size and ETag of every file, and the content type of a part of them. |
+| `fence --base-env E` | Starts from the source PC's env instead of the cloud env. Deploy the app code after this step. |
+| `pause` | Stops all functions and crons of this backend, so nothing changes the data before `compare`. |
+| `import --zip Z` | Same as below. Refuses an export that does not name the source PC's bucket. |
+| `compare --zip Z` | Exports this backend and compares every table and stored file with `Z`. Also lists rows whose file is not in the bucket. |
+| `resume` | Starts functions and crons again. The fence is still on. |
 | `queue-check` | Same as below. |
 | `t3code-off` | Turns the T3 Code plugin off in every workspace. |
-| `live --base-env E` | Also needs this PC's Polar endpoint id in `pcs.ts`. |
+| `live --base-env E` | Refuses while T3 Code is on. |
 | `registrations` | Only for the plugins that have a backend on this PC. |
-| `plugin-backends --chitchat-zip C` | Imports the Chitchat export `C` before its tunnel starts, without the Files connections. Press Connect Files again on the Chitchat page. |
+| `plugin-backends --chitchat-zip C` | Imports `C` before the Chitchat tunnel starts, without the Files connections. Press Connect Files again on the Chitchat page. |
 | `plugin-versions` | Same as below. |
 
-Copy the files inside R2 before you turn on the upload events of the new bucket. An event for an object
-without a row deletes that object, and an event for an imported row answers 404.
+The `files` step needs a key that reads the source bucket and writes this PC's bucket. Make it with the
+Cloudflare API and two policies, for 24 hours. A key from the dashboard has one right for all its buckets, and
+the step refuses a key that can write the source bucket. Save it as `R2_COPY_ACCESS_KEY_ID` and
+`R2_COPY_SECRET_ACCESS_KEY`. Remove both lines and delete the key after the last copy.
+
+Turn on the upload events of the new bucket after the last copy. An event for an object without a row deletes
+that object, and an event for an imported row answers 404.
+
+A second copy replaces the work that was done on this PC. Export this PC's own data first.
+
+A stopped step can leave a folder `<zip>.tmp-…` next to the zip. It holds plain data. Delete it.
 
 ## Re-sync from the cloud
 
@@ -279,7 +307,7 @@ Before you start:
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `export --zip Z`  | Exports the cloud to `Z` and writes `Z.sha256`. Read-only on the cloud. No pending scheduled functions and no file storage.                                                     |
 | `fence`           | Sets the local env with outside credentials replaced (Clerk, Polar, AI providers, runners, GitHub, Modal), so imported queued work cannot act on shared services.               |
-| `import --zip Z`  | `convex import --replace-all`, only while the fence is on. Ids stay the same. Leaves the Workpool queues and the R2 retry queue empty: their jobs point at functions of the old backend and can never run. |
+| `import --zip Z`  | `convex import --replace-all`, only while the fence is on. Ids stay the same. Leaves the Workpool queues and the R2 retry queue empty: their jobs point at functions of the old backend and can never run. Writes this PC's bucket name in the file rows. |
 | `queue-check`     | Prints queued work: due deletions, Polar cancel jobs, the usage outbox, R2 deletion jobs, chat runs, browser wipes, plugin schedules, MCP sign-ins, access notice hosts, scheduled functions. |
 | `live`            | Sets the local env with real values. Requires the local sandbox token and webhook secret.                                                                                        |
 | `clerk-relink`    | Creates missing users in the local Clerk instance and points `users.clerkUserId` at them. Run it before anybody signs in: it replaces the `users` table.                        |
