@@ -1,3 +1,5 @@
+import { writeFileSync } from "node:fs";
+
 import { describe, expect, test } from "vitest";
 
 type Kind = "file" | "folder";
@@ -16,7 +18,7 @@ type Row = Place & {
 	writing: Bytes | null;
 	sending: string | null;
 	skipped: boolean;
-	localPlace: (Place & { parked?: boolean }) | null;
+	localPlace: (Place & { parked?: boolean; aside?: boolean }) | null;
 };
 type Item = Place & {
 	id: string;
@@ -51,6 +53,9 @@ type Action = {
 	hash?: string;
 	expect?: string | null;
 	fileId?: string | null;
+	folderFileId?: string | null;
+	there?: string | null;
+	localPlace?: Row["localPlace"];
 };
 type Change = { in: "base" | "cloud"; id: string; row: (Row & Item) | null };
 type Done = { id?: string; version?: string | null; hash?: string; fileId?: string | null };
@@ -74,6 +79,7 @@ const { plan_sync, before_action, after_action, action_key } = (await import(
 		refused?: Map<string, string>;
 		unsure?: string[];
 		skippedFileIds?: Set<string>;
+		caseSensitive?: boolean;
 		conflict_name: (name: string, kind: Kind, attempt: number) => string;
 		park_name: (id: string) => string;
 	}) => Plan;
@@ -82,8 +88,9 @@ const { plan_sync, before_action, after_action, action_key } = (await import(
 	action_key: (action: Action) => string | null;
 };
 
-// #region model
-/** A file or folder on the model disk. Like Windows: one item for each name, upper and lower case are the same. */
+/**
+ * A file or folder on the model disk. Each folder holds one item for each name.
+ */
 type DiskNode = {
 	name: string;
 	kind: Kind;
@@ -91,10 +98,15 @@ type DiskNode = {
 	content: string;
 	parent: DiskNode | null;
 	children: Map<string, DiskNode>;
-	/** The cloud item that sync put here. */
+	/**
+	 * The cloud item that sync put here.
+	 */
 	id?: string;
 	movedByUser?: boolean;
-	goneBy?: "user" | "sync";
+	/**
+	 * Sync stopped, and the row has another path. Now only the file id tells which item this is.
+	 */
+	isUnsaved?: boolean;
 };
 
 /**
@@ -133,8 +145,16 @@ class Cloud {
 		if (!item) return "away";
 		const parent = this.standing(item.parentId);
 		if (item.state === "away" || item.state === "locked" || parent === "away" || parent === "locked") return "away";
-		if (item.state === "trash" && item.restricted) return "away";
-		return item.state === "trash" || parent === "trash" ? "trash" : item.state;
+		if (item.state !== "trash" && parent !== "trash") return item.state;
+		return item.restricted ? "away" : "trash";
+	}
+
+	/**
+	 * The caller may not open this item or a folder above it any more.
+	 */
+	is_lost(id: string | null): boolean {
+		const item = id === null ? undefined : this.items.get(id);
+		return item !== undefined && (item.state === "away" || item.state === "locked" || this.is_lost(item.parentId));
 	}
 
 	inside(parentId: string | null) {
@@ -187,7 +207,9 @@ class Cloud {
 		return item.parentId === null ? item.name : `${this.path(item.parentId)}/${item.name}`;
 	}
 
-	/** The tree that the caller can see, without the names that this disk cannot hold. */
+	/**
+	 * The tree that the caller can see, without the names that this disk cannot hold.
+	 */
 	visible() {
 		const tree = new Map<string, string>();
 		for (const item of this.items.values()) {
@@ -205,8 +227,18 @@ class Cloud {
 class Pc {
 	root: DiskNode = { name: "", kind: "folder", fileId: "root", content: "", parent: null, children: new Map() };
 	safety: string[] = [];
-	/** Bytes that the user took from one file to another place. Sync cannot know where they came from. */
+	/**
+	 * Bytes that the user took from one file to another place. Sync cannot know where they came from.
+	 */
 	moved = new Set<string>();
+	/**
+	 * What the user deleted here. An undo brings it back.
+	 */
+	deleted: DiskNode[] = [];
+	/**
+	 * The last file id that sync saved for each item. It stays when the row goes.
+	 */
+	savedFileIds = new Map<string, string | null>();
 	base = new Map<string, Row>();
 	view = new Map<string, Item>();
 	fetched = new Map<string, { version: string; hash: string }>();
@@ -215,21 +247,44 @@ class Pc {
 	count = 0;
 	denied = new Set<string>();
 	skippedName: string | null = null;
+	wasSkipped = new Set<string>();
 	rootLost = false;
 	firstSend = false;
 	lastDay = { deletes: 0, sends: 0 };
 	wasOneWay = false;
-	/** Something changed after the last look, so an action may not fit any more. */
+	/**
+	 * Something changed after the last look, so an action may not fit any more.
+	 */
 	stale = false;
+	wasStopped = false;
+	/**
+	 * The items that sync expected at each path when it made the last plan.
+	 */
+	expected = new Map<string, string[]>();
+	/**
+	 * The path of each known file at the last plan.
+	 */
+	planned = new Map<string, string>();
+	/**
+	 * What was in a skipped folder at the last plan.
+	 */
+	outside = new Set<DiskNode>();
 
 	constructor(
 		public cloud: Cloud,
-		public options: { device: string; twoWay: boolean; fileIds: boolean },
+		public options: { device: string; twoWay: boolean; fileIds: boolean; caseSensitive?: boolean },
 	) {}
+
+	/**
+	 * Like Windows, upper and lower case are the same, except on a disk that is `caseSensitive`.
+	 */
+	fold(name: string) {
+		return this.options.caseSensitive ? name : name.toLowerCase();
+	}
 
 	find(path: string) {
 		let node: DiskNode | undefined = this.root;
-		for (const name of path === "" ? [] : path.split("/")) node = node?.children.get(name.toLowerCase());
+		for (const name of path === "" ? [] : path.split("/")) node = node?.children.get(this.fold(name));
 		return node;
 	}
 
@@ -241,13 +296,25 @@ class Pc {
 		return name.toLowerCase() === this.skippedName;
 	}
 
-	/** The user adds or removes a skip rule. */
+	is_outside(node: DiskNode) {
+		return this.path(node)
+			.split("/")
+			.some((name) => this.is_skipped(name));
+	}
+
+	/**
+	 * The user adds or removes a skip rule.
+	 */
 	skip(name: string | null) {
 		this.skippedName = name;
-		for (const row of this.base.values()) row.skipped = false;
+		for (const row of this.base.values()) {
+			if (row.skipped) this.wasSkipped.add(row.id);
+			row.skipped = false;
+		}
 		for (const row of [...this.base.values(), ...this.base.values()]) {
 			const parent = this.base.get((row.localPlace ?? row).parentId ?? "");
-			if (parent?.skipped || row.name.split("/").some((part) => this.is_skipped(part))) row.skipped = true;
+			const names = [row.name, ...(row.localPlace?.name.split("/") ?? [])];
+			if (parent?.skipped || names.some((name) => this.is_skipped(name))) row.skipped = true;
 		}
 	}
 
@@ -265,20 +332,23 @@ class Pc {
 			children: new Map(),
 			id,
 		};
-		parent.children.set(name.toLowerCase(), node);
+		parent.children.set(this.fold(name), node);
 		return node;
 	}
 
-	drop(node: DiskNode, by: "user" | "sync") {
-		for (const child of [...this.all(node), node]) child.goneBy = by;
-		node.parent!.children.delete(node.name.toLowerCase());
+	drop(node: DiskNode) {
+		node.parent!.children.delete(this.fold(node.name));
+	}
+
+	put_back(node: DiskNode) {
+		node.parent!.children.set(this.fold(node.name), node);
 	}
 
 	move(node: DiskNode, parent: DiskNode, name: string) {
-		node.parent!.children.delete(node.name.toLowerCase());
+		node.parent!.children.delete(this.fold(node.name));
 		node.parent = parent;
 		node.name = name;
-		parent.children.set(name.toLowerCase(), node);
+		parent.children.set(this.fold(name), node);
 	}
 
 	scan(): Entry[] {
@@ -296,20 +366,18 @@ class Pc {
 		}));
 	}
 
-	/** Read the cloud the way the feed does: nothing new about items that the caller cannot open. */
+	/**
+	 * Read the cloud the way the feed does: nothing new about items that the caller cannot open.
+	 */
 	read_cloud() {
 		for (const item of this.cloud.items.values()) {
 			const { id, kind, parentId, name, version, readOnly, restricted, hidden } = item;
 			const facts = { id, kind, parentId, name, restricted, hidden: this.is_skipped(name) ? "skipped" : hidden };
-			const standing = this.cloud.standing(id);
 			const known = this.view.get(id);
-			const parentVisible = parentId === null || ["ready", "trash"].includes(this.cloud.standing(parentId));
-			if (standing === "away" && item.state === "trash" && parentVisible) {
-				this.view.set(id, { ...facts, state: "trash", version, readOnly });
-			} else if (item.state === "locked" && parentVisible) {
-				this.view.set(id, { ...facts, state: "locked", version: null, readOnly: false });
-			} else if (standing === "away") {
+			if (item.state === "away" || this.cloud.is_lost(parentId)) {
 				if (known) this.view.set(id, { ...known, state: "away" });
+			} else if (item.state === "locked") {
+				this.view.set(id, { ...facts, state: "locked", version: null, readOnly: false });
 			} else {
 				this.view.set(id, { ...facts, state: item.state, version, readOnly });
 			}
@@ -317,23 +385,22 @@ class Pc {
 		this.stale = false;
 	}
 
-	/** The item that sync expected at each path when it made the last plan. */
-	expected = new Map<string, string>();
-
-	/** The path of each known file at the last plan. */
-	planned = new Map<string, string>();
-
 	plan(extra: { confirmed?: string[]; unsure?: string[]; busy?: string } = {}) {
 		const local = this.scan();
-		this.planned = new Map(this.all().flatMap((node) => (node.id ? [[node.id, this.path(node).toLowerCase()]] : [])));
+		this.planned = new Map(this.all().flatMap((node) => (node.id ? [[node.id, this.fold(this.path(node))]] : [])));
+		this.outside = new Set(this.all().filter((node) => this.is_outside(node)));
 		this.expected.clear();
-		for (const row of this.base.values()) if (row.here) this.expected.set(this.row_path(row).toLowerCase(), row.id);
+		for (const row of this.base.values()) {
+			const path = this.fold(this.row_path(row));
+			if (row.here) this.expected.set(path, [...(this.expected.get(path) ?? []), row.id]);
+		}
 		for (const entry of local) if (entry.path === extra.busy) entry.busy = true;
 		return plan_sync({
 			base: this.base,
 			cloud: this.view,
 			local,
 			twoWay: this.options.twoWay,
+			caseSensitive: this.options.caseSensitive,
 			confirmed: extra.confirmed ?? ["mass-delete", "many-sends"],
 			rootLost: this.rootLost,
 			wasOneWay: this.wasOneWay,
@@ -359,10 +426,16 @@ class Pc {
 			const table = this[change.in === "base" ? "base" : "view"] as Map<string, Row | Item>;
 			if (change.row) table.set(change.id, change.row);
 			else table.delete(change.id);
+			if (change.in === "base" && !(change.row as Row | null)?.leaving) {
+				for (const node of this.all()) if (node.id === change.id) node.isUnsaved = false;
+			}
+			if (change.in === "base" && change.row) this.savedFileIds.set(change.id, (change.row as Row).fileId ?? null);
 		}
 	}
 
-	/** What a download would give now: `null` when the server refuses it. */
+	/**
+	 * What a download would give now: `null` when the server refuses it.
+	 */
 	download(action: Action): Bytes | null {
 		const item = this.cloud.items.get(action.id!)!;
 		if (this.cloud.standing(item.id) !== "ready") return null;
@@ -370,42 +443,61 @@ class Pc {
 		return { version: item.version!, hash: item.content, fileId };
 	}
 
-	/** The server refuses a write. The client remembers that and plans again. */
+	/**
+	 * The server refuses a write. The client remembers that and plans again.
+	 */
 	deny(id: string) {
 		this.denied.add(id);
 		this.stale = true;
 		return null;
 	}
 
-	/** Do one action like the real client: check first, and answer `null` when it does not fit any more. */
+	/**
+	 * Do one action like the real client: check first, and answer `null` when it does not fit any more.
+	 */
 	run(action: Action): Done | null {
 		const { cloud } = this;
 		const parent = (path: string) => this.find(path.slice(0, Math.max(0, path.lastIndexOf("/"))));
 		const last = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 		const file_id = (node: DiskNode) => (this.options.fileIds ? node.fileId : null);
 		const item = action.id === undefined ? undefined : cloud.items.get(action.id);
-		// A file is checked by its bytes, a folder by its file id.
 		const fits = (node: DiskNode | undefined): node is DiskNode =>
 			node?.kind === action.kind &&
-			(node?.kind === "file" ? node.content === action.expect : file_id(node!) === action.fileId);
+			file_id(node!) === action.fileId &&
+			(node?.kind === "folder" || node?.content === action.expect);
+		// The user can have swapped two folders after the plan.
+		const fits_folder = (folder: DiskNode | undefined): folder is DiskNode =>
+			folder?.kind === "folder" && (folder === this.root || file_id(folder) === action.folderFileId);
 
 		switch (action.do) {
 			case "forget": {
 				// An edit of a file in the Trash becomes a new file.
 				const node = this.all().find((each) => each.id === action.id);
 				if (node && this.view_standing(action.id!) === "trash") node.id = undefined;
+				if (node) this.leave_sync(node);
+				// The user deleted it and took that back after the plan. Nobody can know that it is the same file.
+				if (node && !this.planned.has(action.id!)) node.id = undefined;
 				return {};
 			}
-			case "settle":
+			case "settle": {
+				const node = this.all().find((each) => each.id === action.id);
+				if (node?.kind === "folder" && !this.planned.has(action.id!)) node.id = undefined;
 				return {};
-			case "join":
+			}
+			case "join": {
 				if (!this.find(action.path!)) return null;
-				this.find(action.path!)!.id = action.id;
+				// The user can have put another entry there after the plan. The row has the file id of the planned one.
+				const is_planned = (node: DiskNode) => file_id(node) === (action.fileId ?? null);
+				const node = [this.find(action.path!)!, ...this.all()].find(is_planned);
+				if (node) node.id = action.id;
 				return {};
+			}
 			case "make-folder": {
 				const folder = parent(action.path!);
-				if (folder?.kind !== "folder" || this.find(action.path!)) return null;
-				return { fileId: file_id(this.add(folder, last(action.path!), "folder", "", action.id)) };
+				if (!fits_folder(folder) || this.find(action.path!)) return null;
+				const node = this.add(folder, last(action.path!), "folder");
+				this.set_id(node, action.id!);
+				return { fileId: file_id(node) };
 			}
 			case "fetch":
 				if (!item || cloud.standing(item.id) !== "ready") return null;
@@ -414,10 +506,14 @@ class Pc {
 			case "write": {
 				const folder = parent(action.path!);
 				const old = this.find(action.path!);
-				if (!item || cloud.standing(item.id) !== "ready" || folder?.kind !== "folder") return null;
+				if (!item || cloud.standing(item.id) !== "ready" || !fits_folder(folder)) return null;
 				if (action.expect === null ? old : old?.kind !== "file" || old.content !== action.expect) return null;
-				if (old) this.drop(old, "sync");
-				const node = this.add(folder, old?.name ?? last(action.path!), "file", item.content, item.id);
+				if (old && file_id(old) !== action.fileId) return null;
+				if (old) this.drop(old);
+				const node = this.add(folder, old?.name ?? last(action.path!), "file", item.content);
+				this.set_id(node, item.id);
+				node.movedByUser = old?.movedByUser;
+				if (node.movedByUser) this.moved.add(node.content);
 				return { version: item.version, hash: item.content, fileId: file_id(node) };
 			}
 			case "rename":
@@ -427,7 +523,8 @@ class Pc {
 				const folder = parent(action.to!);
 				const target = this.find(action.to!);
 				if (!fits(node) || folder?.kind !== "folder" || (target && target !== node)) return null;
-				if (action.do === "set-aside") {
+				if (action.do === "rename" && !fits_folder(folder)) return null;
+				if (action.do === "set-aside" && !action.localPlace) {
 					node.id = undefined;
 				} else {
 					this.take_as(node, action.id!);
@@ -440,19 +537,19 @@ class Pc {
 			case "remove-folder": {
 				const node = this.find(action.path!);
 				if (!fits(node) || node.children.size > 0) return null;
-				this.drop(node, "sync");
+				this.drop(node);
 				return {};
 			}
 			case "to-safety": {
 				const node = this.find(action.path!);
 				if (!fits(node)) return null;
 				for (const saved of [node, ...this.all(node)]) if (saved.kind === "file") this.safety.push(saved.content);
-				this.drop(node, "sync");
+				this.drop(node);
 				return {};
 			}
 			case "save": {
 				const node = this.find(action.path!);
-				if (node?.content !== action.hash || !item || cloud.standing(item.id) !== "ready") return null;
+				if (!node || node.content !== action.hash || !item || cloud.standing(item.id) !== "ready") return null;
 				if (item.readOnly || item.version !== action.version) return null;
 				if (item.denies) return this.deny(item.id);
 				this.take_as(node, item.id);
@@ -464,6 +561,7 @@ class Pc {
 				const node = this.find(action.path!);
 				const parentId = action.parentId!;
 				if (node?.kind !== (action.do === "send-new" ? "file" : "folder")) return null;
+				if (file_id(node) !== action.fileId) return null;
 				if (node.kind === "file" && node.content !== action.hash) return null;
 				if (cloud.standing(parentId) !== "ready" || !cloud.free(parentId, action.name!)) return null;
 				expect(is_clean(action.name!)).toBe(true);
@@ -473,10 +571,13 @@ class Pc {
 					this.stale = true;
 					return null;
 				}
+				this.check_folder(node, parentId);
 				// A private edit must not become a new file in a place that is open for others.
-				if (node.id !== undefined && !node.movedByUser) {
+				if (node.id !== undefined && (!node.movedByUser || this.savedFileIds.get(node.id) === node.fileId)) {
 					const known = this.view.get(node.id);
-					if (known) expect(this.view_standing(node.id), "an edit of a lost file was sent again").not.toBe("away");
+					// A file that only has a skipped name is not lost.
+					if (known)
+						expect(this.view_standing(node.id, false), "an edit of a lost file was sent again").not.toBe("away");
 				}
 				const id = cloud.add(node.kind, parentId, action.name!, without_line_ends(node.content));
 				node.id = id;
@@ -490,6 +591,17 @@ class Pc {
 				if (cloud.standing(parentId) !== "ready" || !cloud.free(parentId, name)) return null;
 				if (cloud.is_inside(parentId, item.id)) return null;
 				expect(this.wasOneWay, "a rename from the one-way time was sent").toBe(false);
+				const node = this.find(action.path!);
+				if (!node || file_id(node) !== action.fileId) return null;
+				// The user can put a new file at the place that they gave to the old one before.
+				const { localPlace } = this.base.get(item.id)!;
+				const isSamePlace = localPlace?.parentId === parentId && this.fold(localPlace.name) === this.fold(name);
+				// While its name was skipped, its folder can go to the Trash and be sent again as a new one. That looks like
+				// a move by the user.
+				const hasNewFolder = this.wasSkipped.has(item.id) && this.base.get(item.id)!.name === name;
+				const isByUser = node.movedByUser || isSamePlace || hasNewFolder;
+				expect(isByUser, `${action.path} moved in the cloud, but the user did not move it`).toBe(true);
+				this.check_folder(node, parentId);
 				if (item.denies) return this.deny(item.id);
 				Object.assign(item, { parentId, name });
 				cloud.count++;
@@ -497,6 +609,9 @@ class Pc {
 			}
 			case "trash": {
 				if (!item || cloud.standing(item.id) !== "ready") return null;
+				// The user can take the delete back after the plan.
+				const there = action.path === undefined ? undefined : this.find(action.path);
+				if (there?.kind === action.kind && file_id(there!) !== action.there) return null;
 				// The real client lists a folder before it deletes it.
 				const inside = (id: string): CloudNode[] => cloud.inside(id).flatMap((child) => [child, ...inside(child.id)]);
 				const all = [item, ...inside(item.id)];
@@ -511,6 +626,7 @@ class Pc {
 				expect(restricted, "a restricted folder went to the Trash").toEqual([]);
 				if (all.some((each) => each.restricted)) return null;
 				for (const each of all) this.check_user_deleted(each);
+				for (const node of this.all()) if (all.some((each) => each.id === node.id)) this.leave_sync(node);
 				item.state = "trash";
 				cloud.count++;
 				return {};
@@ -520,59 +636,100 @@ class Pc {
 		}
 	}
 
-	view_standing(id: string | null): State {
+	view_standing(id: string | null, skipCounts = true): State {
 		if (id === null) return "ready";
 		const item = this.view.get(id);
 		if (!item) return "away";
-		const parent = this.view_standing(item.parentId);
-		if (item.state === "away" || item.state === "locked" || item.hidden || parent === "away") return "away";
-		if (item.state === "trash" && item.restricted) return "away";
-		return item.state === "trash" || parent === "trash" ? "trash" : item.state;
+		const parent = this.view_standing(item.parentId, skipCounts);
+		const isHidden = item.hidden && (skipCounts || item.hidden !== "skipped");
+		if (item.state === "away" || item.state === "locked" || isHidden || parent === "away") return "away";
+		if (item.state !== "trash" && parent !== "trash") return item.state;
+		return item.restricted ? "away" : "trash";
 	}
 
-	/** Sync may take a file for an item only when it has the file id or the path of that item. */
+	/**
+	 * A file that the user moved into a skipped folder is not synced any more. Later it is a new file.
+	 */
+	leave_sync(node: DiskNode) {
+		if (!this.outside.has(node)) return;
+		node.id = undefined;
+		this.moved.add(node.content);
+	}
+
+	/**
+	 * Sync may take a file for an item only when it has the file id or the path of that item.
+	 */
 	take_as(node: DiskNode, id: string) {
-		const isExpected = this.expected.get(this.path(node).toLowerCase()) === id;
+		const isExpected = this.expected.get(this.fold(this.path(node)))?.includes(id);
 		if (node.id === id) return;
 		if (this.options.fileIds && !isExpected && this.base.get(id)?.fileId !== node.fileId)
 			throw new Error(`${this.path(node)} is not ${id}`);
+		this.set_id(node, id);
+	}
+
+	folders_of(node: DiskNode) {
+		const above: DiskNode[] = [];
+		for (let folder = node.parent; folder; folder = folder.parent) above.push(folder);
+		return above;
+	}
+
+	set_id(node: DiskNode, id: string) {
 		for (const other of this.all()) if (other.id === id) other.id = undefined;
 		node.id = id;
 	}
 
-	/** Only a delete by the user may put a cloud item into the Trash. */
+	/**
+	 * A file of a restricted folder must not go to another folder that only has the same path now.
+	 */
+	check_folder(node: DiskNode, parentId: string | null) {
+		const id = node.parent!.id;
+		if (id !== undefined) expect(parentId, `${this.path(node)} went to another folder`).toBe(id);
+	}
+
+	/**
+	 * Only a delete by the user may put a cloud item into the Trash.
+	 */
 	check_user_deleted(item: CloudNode) {
 		const node = this.all().find((each) => each.id === item.id);
 		if (!node) return;
 		// The user moved it, and then a program replaced it. That is a delete plus a new file.
 		if (node.movedByUser && node.fileId !== this.base.get(item.id)?.fileId) return;
 		// Sync does not look into a skipped folder, so a move into it is a delete.
-		if (
-			this.path(node.parent!)
-				.split("/")
-				.some((name) => this.is_skipped(name))
-		)
+		const path = this.planned.get(item.id);
+		if (path === undefined) {
+			// The user renamed it, deleted it, and took the delete back after the plan. It is a new file now.
+			node.id = undefined;
 			return;
+		}
+		const folders = path.split("/").slice(0, -1);
+		if (folders.some((name) => this.is_skipped(name))) return;
 		// The user put this file over another known file. Sync then reads it as an edit of that file.
-		const path = this.planned.get(item.id)!;
-		const replaces = this.expected.get(path);
-		expect(
-			(replaces !== undefined && replaces !== item.id) || node.kind !== item.kind,
-			`${item.id} went to the Trash, but it is at ${path}`,
-		).toBe(true);
+		const replaces = this.expected.get(path)?.find((id) => id !== item.id);
+		const replaced = replaces === undefined ? undefined : this.base.get(replaces);
+		// A row whose file never landed here is not known to the user.
+		const isReplaced = replaced !== undefined && (replaced.kind === "folder" || replaced.localHash !== null);
+		expect(isReplaced || node.kind !== item.kind, `${item.id} went to the Trash, but it is at ${path}`).toBe(true);
 	}
 
-	/** The path where sync expects an item. A folder can be a new one that the user put at the old path. */
-	row_path(row: Row): string {
+	/**
+	 * The path where sync expects an item. A folder can be a new one that the user put at the old path.
+	 */
+	row_path(row: Row, below: Row[] = []): string {
 		const { parentId, name } = row.localPlace ?? row;
 		if (parentId === null) return name;
-		const folder = this.all().find((node) => node.id === parentId);
 		const parent = this.base.get(parentId);
-		return `${folder ? this.path(folder) : parent ? this.row_path(parent) : "?"}/${name}`;
+		const is_folder = (node: DiskNode) =>
+			node.id === parentId || (this.options.fileIds && node.fileId === parent?.fileId);
+		const folder = this.all().find(is_folder);
+		// Two folders can name each other as parent when sync stopped while the user turned them inside out.
+		const isKnown = parent !== undefined && !below.includes(parent);
+		return `${folder ? this.path(folder) : isKnown ? this.row_path(parent, [...below, row]) : "?"}/${name}`;
 	}
 }
 
-/** What happened in the last seed, to read a failure. */
+/**
+ * What happened in the last seed, to read a failure.
+ */
 let story: string[] = [];
 let last_state = () => "";
 
@@ -587,7 +744,9 @@ function describe_pc(pc: Pc) {
 	].join("\n");
 }
 
-/** Every text that the user wrote and that is on this disk or in its safety folder. */
+/**
+ * Every text that the user wrote and that is on this disk or in its safety folder.
+ */
 function user_texts(pc: Pc) {
 	return [...pc.all().map((node) => node.content), ...pc.safety].filter((content) => content.startsWith("user"));
 }
@@ -602,13 +761,15 @@ function has_text(pcs: Pc[], cloud: Cloud, text: string) {
 
 type Chaos = { random: Random; between: () => void; stops: boolean };
 
-/** Run plans until nothing is left to do. `chaos` changes things between two actions and stops the client. */
-function sync(pc: Pc, chaos?: Chaos) {
+/**
+ * Run plans until nothing is left to do. `chaos` changes things between two actions and stops the client.
+ */
+function sync(pc: Pc, chaos?: Chaos, unsure?: string[]) {
 	pc.read_cloud();
 	for (let turn = 0; ; turn++) {
 		if (turn > 300) throw new Error(`The plan never becomes empty. Last actions:\n${pc.log.slice(-12).join("\n")}`);
 		const calm = !chaos || turn > 60;
-		const extra: Parameters<Pc["plan"]>[0] = {};
+		const extra: Parameters<Pc["plan"]>[0] = { unsure };
 		if (!calm && chaos.random.chance(0.1)) {
 			const node = chaos.random.pick([pc.root, ...pc.all()]);
 			if (chaos.random.chance(0.5)) extra.busy = pc.path(node);
@@ -616,7 +777,7 @@ function sync(pc: Pc, chaos?: Chaos) {
 		}
 		const plan = pc.plan(extra);
 		if (plan.actions.length === 0) {
-			if (extra.busy !== undefined || extra.unsure || pc.stale) {
+			if (extra.busy !== undefined || extra.unsure !== unsure || pc.stale) {
 				pc.read_cloud();
 				continue;
 			}
@@ -631,7 +792,9 @@ function sync(pc: Pc, chaos?: Chaos) {
 			const stop = !calm && chaos.stops && chaos.random.chance(0.12) ? chaos.random.pick(["before", "after"]) : null;
 			const texts = user_texts(pc);
 			const bytes = action.do === "write" ? pc.download(action) : undefined;
-			if (bytes !== null) pc.save_changes(before_action(action, pc.base, pc.view, bytes));
+			const changes = bytes === null ? [] : before_action(action, pc.base, pc.view, bytes);
+			const oldRows = changes.map((change) => ({ ...change, row: pc.base.get(change.id) ?? null }) as Change);
+			pc.save_changes(changes);
 			pc.log.push(`${pc.options.device} ${stop ? `[stop ${stop}] ` : ""}${JSON.stringify(action)}`);
 			story.push(pc.log.at(-1)!);
 			const done = stop === "before" ? null : pc.run(action);
@@ -646,8 +809,23 @@ function sync(pc: Pc, chaos?: Chaos) {
 			if (done === null || stop) {
 				// A stopped client starts from its saved state and reads the cloud again.
 				if (stop) pc.fetched.clear();
+				else pc.save_changes(oldRows);
 				// Without the answer, sync cannot know which cloud file this is.
-				if (stop && action.do.startsWith("send-") && done) pc.find(action.path!)!.id = undefined;
+				if (stop && (action.do.startsWith("send-") || action.do === "join") && done)
+					pc.find(action.path!)!.id = undefined;
+				// The next download gets another file id.
+				if (stop === "before" && action.do === "write") pc.count++;
+				// `before_action` saves the parked name.
+				const unsaved =
+					stop === "after" && action.do === "rename" && done
+						? pc.find(action.to!)
+						: stop === "before" && action.do === "park"
+							? pc.find(action.from!)
+							: undefined;
+				if (unsaved) unsaved.isUnsaved = true;
+				// Things also change while the client is off.
+				if (stop) pc.wasStopped = true;
+				if (stop) for (let index = chaos!.random.int(4); index > 0; index--) chaos!.between();
 				pc.read_cloud();
 				break;
 			}
@@ -655,10 +833,9 @@ function sync(pc: Pc, chaos?: Chaos) {
 		}
 	}
 }
-// #endregion model
-
-// #region case table
-/** A synced folder "d" with two files. */
+/**
+ * A synced folder "d" with two files.
+ */
 function start(twoWay: boolean) {
 	const cloud = new Cloud();
 	const d = cloud.add("folder", null, "d");
@@ -682,7 +859,14 @@ function rename(pc: Pc, from: string, name: string) {
 }
 
 function remove(pc: Pc, path: string) {
-	pc.drop(pc.find(path)!, "user");
+	pc.drop(pc.find(path)!);
+}
+
+/**
+ * What sync did, from its log.
+ */
+function actions(pc: Pc) {
+	return pc.log.map((line) => (JSON.parse(line.slice(line.indexOf("{"))) as Action).do);
 }
 
 const without_count = (path: string) => path.replace(/-pc1-\d+/u, "");
@@ -710,7 +894,9 @@ const SAVED = ["d/", "d/a.md=cloud-a2", "d/b.md=cloud-b"];
 const RENAMED = ["d/", "d/b.md=cloud-b", "d/c.md=cloud-a"];
 const CONFLICT = ["d/", "d/a.conflict.md=user-a", "d/a.md=cloud-a2", "d/b.md=cloud-b"];
 
-/** The rows of the case table in the sync plan. Without `twoWay` both directions end the same. */
+/**
+ * The rows of the case table in the sync plan. Without `twoWay` both directions end the same.
+ */
 const cases: Case[] = [
 	{
 		title: "1: changed in the cloud",
@@ -780,6 +966,18 @@ const cases: Case[] = [
 		twoWay: { disk: ["d/", "d/new.md=user-new"] },
 	},
 	{
+		title: "9: a restricted folder inside a folder that is in the Trash, changed here",
+		change: ({ cloud, pc, d }) => {
+			const secret = cloud.add("folder", d, "secret");
+			cloud.items.get(secret)!.restricted = true;
+			cloud.add("file", secret, "plan.md", "cloud-plan");
+			sync(pc);
+			cloud.items.get(d)!.state = "trash";
+			edit(pc, "d/secret/plan.md", "user-plan");
+		},
+		oneWay: { disk: [], safety: ["user-plan"] },
+	},
+	{
 		title: "10: another file took the path",
 		change: ({ cloud, a, d }) => {
 			cloud.items.get(a)!.state = "trash";
@@ -804,6 +1002,15 @@ const cases: Case[] = [
 		twoWay: { disk: ONLY_B },
 	},
 	{
+		title: "11: a folder deleted here, with a skipped file inside",
+		change: ({ pc }) => {
+			pc.skip("b.md");
+			remove(pc, "d");
+		},
+		oneWay: { disk: ["d/", "d/a.md=cloud-a"], cloud: BOTH },
+		twoWay: { disk: ["d/"], cloud: ONLY_B },
+	},
+	{
 		title: "12: deleted here, changed in the cloud",
 		change: ({ cloud, pc, a }) => {
 			remove(pc, "d/a.md");
@@ -818,6 +1025,14 @@ const cases: Case[] = [
 			cloud.items.get(a)!.name = "c.md";
 		},
 		oneWay: { disk: RENAMED },
+	},
+	{
+		title: "12: a folder deleted here, renamed in the cloud",
+		change: ({ cloud, pc, d }) => {
+			remove(pc, "d");
+			cloud.items.get(d)!.name = "e";
+		},
+		oneWay: { disk: ["e/", "e/a.md=cloud-a", "e/b.md=cloud-b"] },
 	},
 	{
 		title: "13: deleted on both sides",
@@ -849,6 +1064,20 @@ const cases: Case[] = [
 		},
 		oneWay: { disk: EDITED, cloud: BOTH, why: ["changed-here"] },
 		twoWay: { disk: ["d/", "d/My a.md=user-a", "d/b.md=cloud-b"], cloud: EDITED, why: ["bad-name"] },
+	},
+	{
+		title: "17: moved here into a new folder with a name that the cloud refuses",
+		change: ({ pc, folder }) => {
+			const node = pc.find("d/a.md")!;
+			pc.move(node, pc.add(folder, "New folder", "folder"), "a.md");
+			node.movedByUser = true;
+		},
+		oneWay: { disk: ["d/", "d/New folder/", ...BOTH.slice(1)], cloud: BOTH, why: ["only-here"] },
+		twoWay: {
+			disk: ["d/", "d/New folder/", "d/New folder/a.md=cloud-a", "d/b.md=cloud-b"],
+			cloud: BOTH,
+			why: ["bad-name", "only-here"],
+		},
 	},
 	{
 		title: "18: renamed here to a path that another cloud item has now",
@@ -891,6 +1120,14 @@ const cases: Case[] = [
 			why: ["only-here"],
 		},
 		twoWay: { disk: [...BOTH, "d/c.conflict.md=user-c", "d/c.md=cloud-c"] },
+	},
+	{
+		title: "20: new on both sides, only other line ends",
+		change: ({ cloud, pc, d, folder }) => {
+			pc.add(folder, "c.md", "file", "cloud-c|crlf");
+			cloud.add("file", d, "c.md", "cloud-c");
+		},
+		oneWay: { disk: [...BOTH, "d/c.md=cloud-c|crlf"], cloud: [...BOTH, "d/c.md=cloud-c"] },
 	},
 	{
 		title: "21: a file here, a folder with the same path in the cloud",
@@ -951,6 +1188,14 @@ const cases: Case[] = [
 		oneWay: { disk: BOTH, cloud: ONLY_B, why: ["pending"] },
 	},
 	{
+		title: "27: access lost while a new file with its path is still uploading",
+		change: ({ cloud, a, d }) => {
+			cloud.items.get(a)!.state = "away";
+			cloud.add("file", d, "a.md", "cloud-a2", "pending");
+		},
+		oneWay: { disk: ONLY_B, why: ["pending"] },
+	},
+	{
 		title: "29: the cloud refuses the save",
 		change: ({ cloud, pc, a }) => {
 			cloud.items.get(a)!.denies = true;
@@ -989,11 +1234,223 @@ describe("plan_sync with the case table", () => {
 
 	test("24: files of a lost folder go before anything is downloaded", () => {
 		const { cloud, pc, d } = start(false);
-		cloud.add("file", null, "big.md", "cloud-big");
+		const big = cloud.add("file", null, "big.md", "cloud-big");
+		sync(pc);
+		cloud.save(big, "cloud-big2");
 		cloud.items.get(d)!.state = "locked";
 		pc.read_cloud();
 
 		expect(pc.plan().actions.map((action) => action.do)).toEqual(["remove", "remove", "write"]);
+	});
+
+	test("2: other line ends are not sent", () => {
+		const { pc } = start(true);
+		edit(pc, "d/a.md", "cloud-a|crlf");
+		sync(pc);
+
+		expect(actions(pc)).not.toContain("save");
+	});
+
+	test("9: a folder in the Trash stays while it holds a link", () => {
+		const { cloud, pc, d } = start(true);
+		cloud.items.get(d)!.state = "trash";
+		remove(pc, "d/a.md");
+		remove(pc, "d/b.md");
+		sync(pc, undefined, ["d/link"]);
+
+		// The scan does not list a link, so only this path tells that the folder is not empty.
+		expect(on_disk(pc)).toEqual(["d/"]);
+	});
+
+	test("15: a program replaced a file, and then the user renamed it", () => {
+		const { pc, folder, a } = start(true);
+		remove(pc, "d/a.md");
+		pc.add(folder, "a.md", "file", "cloud-a", a);
+		sync(pc);
+		rename(pc, "d/a.md", "c.md");
+		pc.log = [];
+		sync(pc);
+
+		expect(actions(pc)).toEqual(["move"]);
+	});
+
+	test("15: two folders turned inside out here", () => {
+		const { cloud, pc, d } = start(true);
+		cloud.add("folder", d, "e");
+		sync(pc);
+		const [outer, inner] = [pc.find("d")!, pc.find("d/e")!];
+		pc.move(inner, pc.root, "e");
+		pc.move(outer, inner, "d");
+		outer.movedByUser = inner.movedByUser = true;
+		sync(pc);
+
+		expect(in_cloud(cloud)).toEqual(["e/", "e/d/", "e/d/a.md=cloud-a", "e/d/b.md=cloud-b"]);
+		expect(on_disk(pc)).toEqual(in_cloud(cloud));
+	});
+
+	test("28: a file that is still written is not sent", () => {
+		const { pc } = start(true);
+		edit(pc, "d/a.md", "user-half");
+		pc.read_cloud();
+
+		expect(pc.plan({ busy: "d/a.md" }).actions).toEqual([]);
+	});
+
+	test("28: a new file that is still written keeps its name when the cloud gets a file with it", () => {
+		const { cloud, pc, d, folder } = start(true);
+		pc.add(folder, "c.md", "file", "user-half");
+		const c = cloud.add("file", d, "c.md", "cloud-c");
+		pc.read_cloud();
+		pc.fetched.set(c, { version: cloud.items.get(c)!.version!, hash: "cloud-c" });
+
+		expect(pc.plan({ busy: "d/c.md" }).actions).toEqual([]);
+	});
+
+	test("a file keeps its name while the folder that it goes to has a skipped name here", () => {
+		const { cloud, pc, d, a } = start(true);
+		const c = cloud.add("file", null, "c.md", "cloud-c");
+		sync(pc);
+		pc.skip("x");
+		rename(pc, "d", "x");
+		cloud.items.get(c)!.parentId = d;
+		cloud.items.get(a)!.name = "e.md";
+		cloud.add("folder", null, "c.md");
+		sync(pc);
+
+		expect(on_disk(pc)).toEqual(["c.md=cloud-c", "x/", "x/a.md=cloud-a", "x/b.md=cloud-b"]);
+	});
+
+	test.each([true, false])("a file renamed to a skipped name does not go to the Trash (two-way %s)", (twoWay) => {
+		const { cloud, pc, a } = start(twoWay);
+		pc.skip("a.tmp");
+		rename(pc, "d/a.md", "a.tmp");
+		const { notes } = sync(pc);
+
+		expect(in_cloud(cloud)).toEqual(BOTH);
+		// One-way brings the file back, as after a delete. Two-way cannot know what the user wants.
+		expect(on_disk(pc)).toEqual(
+			twoWay
+				? ["d/", "d/a.tmp=cloud-a", "d/b.md=cloud-b"]
+				: [...ONLY_B, ...["d/a.md=cloud-a", "d/a.tmp=cloud-a"]].sort(),
+		);
+		expect(notes).toEqual(twoWay ? [{ why: "skipped", id: a }] : []);
+	});
+
+	test.each(["d/a.md", "d"])("a delete of %s that the user takes back before its turn is not sent", (path) => {
+		const { cloud, pc, d } = start(true);
+		// The folder stays in the cloud because of this file, so each deleted file has its own action.
+		cloud.add("file", d, "new.md", "cloud-new");
+		const node = pc.find(path)!;
+		pc.drop(node);
+		pc.read_cloud();
+		const trash = pc.plan().actions.find((action) => action.do === "trash")!;
+		expect(trash).toMatchObject({ path: "d/a.md", there: null });
+		pc.put_back(node);
+
+		expect(pc.run(trash)).toBeNull();
+	});
+
+	test("15: a folder goes back when the folder that it went into cannot leave it", () => {
+		const { cloud, pc, d } = start(true);
+		const inner = cloud.add("folder", d, "e");
+		cloud.items.get(inner)!.readOnly = true;
+		sync(pc);
+		pc.move(pc.find("d/e")!, pc.root, "e");
+		pc.move(pc.find("d")!, pc.find("e")!, "d");
+		sync(pc);
+
+		expect(on_disk(pc)).toEqual([...BOTH, "d/e/"]);
+		expect(in_cloud(cloud)).toEqual([...BOTH, "d/e/"]);
+	});
+
+	test("17: a folder comes out of a refused folder when the folder around that one moves into it", () => {
+		const { cloud, pc, d, folder } = start(true);
+		const other = cloud.add("folder", null, "e");
+		sync(pc);
+		const node = pc.find("e")!;
+		pc.move(node, pc.add(folder, "My folder", "folder"), "e");
+		node.movedByUser = true;
+		cloud.items.get(d)!.parentId = other;
+		sync(pc);
+
+		expect(on_disk(pc)).toEqual(["e/", "e/d/", "e/d/My folder/", "e/d/a.md=cloud-a", "e/d/b.md=cloud-b"]);
+	});
+
+	test("a file that the user put over another one keeps its item while the delete waits", () => {
+		const { cloud, pc, a, b, folder } = start(true);
+		remove(pc, "d/b.md");
+		pc.move(pc.find("d/a.md")!, folder, "b.md");
+		pc.find("d/b.md")!.movedByUser = true;
+		pc.lastDay = { deletes: 200, sends: 0 };
+		pc.read_cloud();
+		for (;;) {
+			const action = pc.plan({ confirmed: [] }).actions[0];
+			if (!action) break;
+			pc.save_changes(before_action(action, pc.base, pc.view, undefined));
+			pc.save_changes(after_action(action, pc.run(action)!, pc.base, pc.view));
+		}
+		rename(pc, "d/b.md", "c.md");
+		sync(pc);
+
+		expect(cloud.items.get(a)!.state).toBe("trash");
+		expect(cloud.items.get(b)).toMatchObject({ state: "ready", name: "c.md", content: "cloud-a" });
+	});
+
+	test("8: a lost edit is not set aside when a new cloud file has its name", () => {
+		const { cloud, pc, d, a } = start(false);
+		edit(pc, "d/a.md", "user-a");
+		cloud.items.get(a)!.state = "away";
+		cloud.add("folder", d, "a.md");
+		sync(pc);
+
+		expect(on_disk(pc)).toEqual(["d/", "d/a.md/", "d/b.md=cloud-b"]);
+		expect(pc.safety).toEqual(["user-a"]);
+	});
+
+	test("8: a new file in a lost folder is not sent when sync stops after the first action", () => {
+		const { cloud, pc } = start(true);
+		const lost = cloud.add("folder", null, "e");
+		sync(pc);
+		pc.add(pc.find("e")!, "new.md", "file", "user-new");
+		cloud.items.get(lost)!.state = "locked";
+		stop_at_first_action(pc, "saved");
+		sync(pc);
+
+		expect(in_cloud(cloud)).toEqual(BOTH);
+		expect(pc.safety).toEqual(["user-new"]);
+	});
+
+	test("15: a file that the user moved into a lost folder goes back", () => {
+		const { cloud, pc } = start(true);
+		const lost = cloud.add("folder", null, "e");
+		sync(pc);
+		pc.move(pc.find("d/a.md")!, pc.find("e")!, "a.md");
+		cloud.items.get(lost)!.state = "locked";
+		sync(pc);
+
+		expect(on_disk(pc)).toEqual(BOTH);
+		expect(in_cloud(cloud)).toEqual(BOTH);
+	});
+
+	test("15: a rename from the one-way time is undone after the change to two-way", () => {
+		const { cloud, pc } = start(false);
+		rename(pc, "d/a.md", "c.md");
+		Object.assign(pc, { wasOneWay: true });
+		pc.options.twoWay = true;
+		sync(pc);
+
+		expect(on_disk(pc)).toEqual(BOTH);
+		expect(in_cloud(cloud)).toEqual(BOTH);
+	});
+
+	test("13: a file that gets a free name and new bytes", () => {
+		const { cloud, pc, a, b } = start(false);
+		cloud.items.get(a)!.name = "c.md";
+		cloud.items.get(b)!.name = "a.md";
+		cloud.save(b, "cloud-b2");
+		sync(pc);
+
+		expect(on_disk(pc)).toEqual(["d/", "d/a.md=cloud-b2", "d/c.md=cloud-a"]);
 	});
 
 	test("28: files in a folder that cannot be read are not deleted", () => {
@@ -1007,21 +1464,126 @@ describe("plan_sync with the case table", () => {
 	});
 });
 
-/** Do the first action of the next plan and stop before its result is saved. */
-function stop_after_first_action(pc: Pc) {
+/**
+ * Do the first action of the next plan and stop: before the work, before its result is saved, or after that.
+ */
+function stop_at_first_action(pc: Pc, moment: "before" | "unsaved" | "saved" = "unsaved") {
 	pc.read_cloud();
 	const action = pc.plan().actions[0]!;
 	const bytes = action.do === "write" ? pc.download(action)! : undefined;
 	pc.save_changes(before_action(action, pc.base, pc.view, bytes));
-	expect(pc.run(action)).not.toBeNull();
+	const done = moment === "before" ? null : pc.run(action);
+	expect(done === null).toBe(moment === "before");
+	if (done && moment === "saved") pc.save_changes(after_action(action, done, pc.base, pc.view));
+	pc.fetched.clear();
 	return action.do;
 }
 
 describe("plan_sync after a stop", () => {
+	test("a file that sync wrote right before a stop can be renamed", () => {
+		const { cloud, pc, a } = start(true);
+		cloud.save(a, "cloud-a2");
+		expect(stop_at_first_action(pc)).toBe("write");
+		rename(pc, "d/a.md", "c.md");
+		sync(pc);
+
+		expect(cloud.items.get(a)).toMatchObject({ state: "ready", name: "c.md", content: "cloud-a2" });
+		expect(in_cloud(cloud)).toEqual(["d/", "d/b.md=cloud-b", "d/c.md=cloud-a2"]);
+	});
+
+	test("without file ids, a new file that sync wrote right before a stop is not loaded again", () => {
+		const cloud = new Cloud();
+		cloud.add("file", null, "a.md", "cloud-a");
+		const pc = new Pc(cloud, { device: "pc1", twoWay: false, fileIds: false });
+		expect(stop_at_first_action(pc)).toBe("write");
+		pc.log = [];
+		sync(pc);
+
+		expect(actions(pc)).toEqual(["settle"]);
+	});
+
+	test("a conflict copy of a file with a free name gets the real name", () => {
+		const { cloud, pc, a, b } = start(false);
+		cloud.items.get(a)!.name = "b.md";
+		cloud.items.get(b)!.name = "a.md";
+		expect(stop_at_first_action(pc, "saved")).toBe("park");
+		const parked = pc.all().find((node) => node.name.startsWith(".parked"))!;
+		parked.content = "user-edit";
+		cloud.items.get(parked.id!)!.state = "trash";
+		sync(pc);
+
+		const copy = pc.all().find((node) => node.content === "user-edit")!;
+		expect(["a.conflict.md", "b.conflict.md"]).toContain(without_count(copy.name));
+	});
+
+	test("a new file at the old place of a file that sync moved is no edit of it", () => {
+		const { cloud, pc, a, folder } = start(true);
+		cloud.items.get(a)!.name = "c.md";
+		expect(stop_at_first_action(pc)).toBe("rename");
+		pc.add(folder, "a.md", "file", "user-new");
+		cloud.items.get(a)!.state = "trash";
+		sync(pc);
+
+		expect(on_disk(pc)).toEqual(["d/", "d/a.md=user-new", "d/b.md=cloud-b"]);
+		expect(in_cloud(cloud)).toEqual(on_disk(pc));
+	});
+
+	test("a new file at the old place of a file that sync moved can be an edit of it when the access is lost", () => {
+		const { cloud, pc, a, folder } = start(true);
+		cloud.items.get(a)!.name = "c.md";
+		expect(stop_at_first_action(pc)).toBe("rename");
+		pc.add(folder, "a.md", "file", "user-a");
+		cloud.items.get(a)!.state = "locked";
+		sync(pc);
+
+		expect(on_disk(pc)).toEqual(ONLY_B);
+		expect(in_cloud(cloud)).toEqual(ONLY_B);
+		expect(pc.safety).toEqual(["user-a"]);
+	});
+
+	test("the same when the file went into a restricted folder that is in the Trash now", () => {
+		const { cloud, pc, a, folder, secret } = start_with_secret();
+		cloud.items.get(a)!.parentId = secret;
+		expect(stop_at_first_action(pc)).toBe("rename");
+		pc.add(folder, "a.md", "file", "user-a");
+		cloud.items.get(secret)!.state = "trash";
+		sync(pc);
+
+		expect(in_cloud(cloud)).toEqual(ONLY_B);
+		expect(pc.safety).toEqual(["user-a"]);
+	});
+
+	test("a folder that did not get its free name gets it in the next plan", () => {
+		const { cloud, pc, d } = start(false);
+		const inner = cloud.add("folder", d, "e");
+		sync(pc);
+		Object.assign(cloud.items.get(inner)!, { parentId: null, name: "d" });
+		Object.assign(cloud.items.get(d)!, { parentId: inner, name: "e" });
+		expect(stop_at_first_action(pc, "before")).toBe("park");
+		sync(pc);
+
+		expect(on_disk(pc)).toEqual(in_cloud(cloud));
+	});
+
+	test("a note tells when a file keeps the free name because its place is on hold", () => {
+		const { cloud, pc, a, b } = start(true);
+		cloud.items.get(a)!.name = "b.md";
+		cloud.items.get(b)!.name = "a.md";
+		expect(stop_at_first_action(pc, "saved")).toBe("park");
+		const other = pc.find("d/a.md") ? "a.md" : "b.md";
+		rename(pc, "d/" + other, "draft.tmp");
+		pc.skip("draft.tmp");
+		const { notes } = sync(pc);
+
+		const parked = pc.all().find((node) => node.name.startsWith(".parked"))!;
+		const taken = notes.filter((note) => note.why === "name-taken");
+		expect(taken).toEqual([{ why: "name-taken", id: parked.id, path: pc.path(parked) }]);
+	});
+
 	test("a file that sync removed comes back after a restore, and does not go to the Trash", () => {
 		const { cloud, pc, a } = start(true);
 		cloud.items.get(a)!.state = "trash";
-		expect(stop_after_first_action(pc)).toBe("remove");
+		expect(stop_at_first_action(pc)).toBe("remove");
 		cloud.items.get(a)!.state = "ready";
 		sync(pc);
 
@@ -1032,22 +1594,579 @@ describe("plan_sync after a stop", () => {
 	test("a file that sync wrote is not sent as a new one after the access is lost", () => {
 		const { cloud, pc, d } = start(true);
 		const id = cloud.add("file", d, "secret.md", "cloud-secret");
-		expect(stop_after_first_action(pc)).toBe("write");
+		expect(stop_at_first_action(pc)).toBe("write");
 		cloud.items.get(id)!.state = "away";
 		sync(pc);
 
 		expect(on_disk(pc)).toEqual(BOTH);
 		expect(in_cloud(cloud)).toEqual(BOTH);
 	});
+
+	test("new bytes that sync wrote are not kept as an edit after the access is lost", () => {
+		const { cloud, pc, a } = start(true);
+		cloud.save(a, "cloud-a2");
+		expect(stop_at_first_action(pc)).toBe("write");
+		cloud.items.get(a)!.state = "away";
+		sync(pc);
+
+		expect(on_disk(pc)).toEqual(ONLY_B);
+		expect(pc.safety).toEqual([]);
+	});
+
+	test.each(["before", "unsaved", "saved"] as const)(
+		"a folder deleted here comes back with its files after a restore (stop: %s)",
+		(moment) => {
+			const { cloud, pc, d } = start(true);
+			remove(pc, "d");
+			expect(stop_at_first_action(pc, moment)).toBe("trash");
+			cloud.items.get(d)!.state = "ready";
+			sync(pc);
+
+			expect(on_disk(pc)).toEqual(BOTH);
+			expect(in_cloud(cloud)).toEqual(BOTH);
+		},
+	);
+
+	test("a file deleted here does not go to the Trash again after a restore", () => {
+		const { cloud, pc, a } = start(true);
+		remove(pc, "d/a.md");
+		expect(stop_at_first_action(pc)).toBe("trash");
+		cloud.items.get(a)!.state = "ready";
+		sync(pc);
+
+		expect(on_disk(pc)).toEqual(BOTH);
+		expect(in_cloud(cloud)).toEqual(BOTH);
+	});
+
+	test("the name of a conflict copy is not sent as a rename", () => {
+		const { cloud, pc, a } = start(true);
+		cloud.save(a, "cloud-a2");
+		edit(pc, "d/a.md", "user-a");
+		pc.read_cloud();
+		pc.fetched.set(a, { version: cloud.items.get(a)!.version!, hash: "cloud-a2" });
+		expect(stop_at_first_action(pc)).toBe("set-aside");
+		sync(pc);
+
+		expect(on_disk(pc)).toEqual(CONFLICT);
+		expect(cloud.items.get(a)).toMatchObject({ name: "a.md", content: "cloud-a2" });
+	});
+
+	test("the next edit after a save is no conflict", () => {
+		const { cloud, pc } = start(true);
+		edit(pc, "d/a.md", "user-a1");
+		expect(stop_at_first_action(pc)).toBe("save");
+		edit(pc, "d/a.md", "user-a");
+		sync(pc);
+
+		expect(on_disk(pc)).toEqual(EDITED);
+		expect(in_cloud(cloud)).toEqual(EDITED);
+	});
+
+	test("an edit that the user takes back after a save is saved again", () => {
+		const { cloud, pc } = start(true);
+		edit(pc, "d/a.md", "user-a");
+		expect(stop_at_first_action(pc)).toBe("save");
+		edit(pc, "d/a.md", "cloud-a");
+		sync(pc);
+
+		expect(on_disk(pc)).toEqual(BOTH);
+		expect(in_cloud(cloud)).toEqual(BOTH);
+	});
+
+	test("a new cloud folder keeps its name when a folder in the Trash still has it here", () => {
+		const { cloud, pc, d } = start(true);
+		const e = cloud.add("folder", null, "e");
+		sync(pc);
+		cloud.items.get(d)!.name = "e";
+		cloud.items.get(e)!.name = "d";
+		expect(stop_at_first_action(pc, "before")).toBe("park");
+		cloud.items.get(e)!.state = "trash";
+		cloud.items.get(d)!.name = "f";
+		const next = cloud.add("folder", null, "e");
+		// The cloud refuses this name, so the folder in the Trash stays here.
+		pc.add(pc.find("e")!, "My folder", "folder");
+		sync(pc);
+
+		expect(cloud.items.get(next)).toMatchObject({ state: "ready", name: "e" });
+	});
+
+	test("a file renamed to the name of a file that never arrived stays the same file", () => {
+		const { cloud, pc, d, a } = start(true);
+		cloud.add("file", d, "new.md", "cloud-new");
+		expect(stop_at_first_action(pc, "before")).toBe("write");
+		rename(pc, "d/a.md", "new.md");
+		sync(pc);
+
+		expect(cloud.items.get(a)).toMatchObject({ state: "ready", content: "cloud-a" });
+		expect(on_disk(pc)).toEqual([...BOTH, "d/new.md=cloud-new"]);
+	});
+
+	test("files of a restricted folder do not go to a new open folder with its new name", () => {
+		const { cloud, pc, secret, plan } = start_with_secret();
+		cloud.add("folder", null, "reports");
+		expect(stop_at_first_action(pc, "before")).toBe("make-folder");
+		rename(pc, "secret", "reports");
+		sync(pc);
+
+		expect(cloud.items.get(plan)!.parentId).toBe(secret);
+	});
+
+	test("a file that sync moved out of a restricted folder goes back, also when the user deleted that folder", () => {
+		const { cloud, pc, secret, plan } = start_with_secret();
+		cloud.items.get(plan)!.parentId = null;
+		expect(stop_at_first_action(pc)).toBe("rename");
+		cloud.items.get(plan)!.parentId = secret;
+		remove(pc, "secret");
+		sync(pc);
+
+		expect(cloud.items.get(plan)!.parentId).toBe(secret);
+		expect(on_disk(pc)).toEqual([...BOTH, "secret/", "secret/plan.md=cloud-plan"]);
+	});
+
+	test("a new private file does not go into a file that sync moved to an open folder", () => {
+		const { cloud, pc, d, plan } = start_with_secret();
+		cloud.items.get(plan)!.parentId = d;
+		expect(stop_at_first_action(pc)).toBe("rename");
+		pc.add(pc.find("secret")!, "plan.md", "file", "user-private");
+		sync(pc);
+
+		expect(in_cloud(cloud)).toEqual([...BOTH, "d/plan.md=cloud-plan", "secret/", "secret/plan.md=user-private"]);
+	});
+
+	test("an edit of a new file that is lost is not sent, also when a program replaced the file", () => {
+		const { cloud, pc, d, folder } = start(true);
+		const plan = cloud.add("file", d, "plan.md", "cloud-plan");
+		expect(stop_at_first_action(pc)).toBe("write");
+		remove(pc, "d/plan.md");
+		pc.add(folder, "plan.md", "file", "user-plan", plan);
+		cloud.items.get(plan)!.state = "away";
+		sync(pc);
+
+		expect(in_cloud(cloud)).toEqual(BOTH);
+		expect(pc.safety).toEqual(["user-plan"]);
+	});
+
+	test("a file that a program replaced before sync renamed it is not sent as a new one", () => {
+		const { cloud, pc, a, folder } = start(true);
+		remove(pc, "d/a.md");
+		pc.add(folder, "a.md", "file", "user-a", a);
+		cloud.items.get(a)!.name = "c.md";
+		expect(stop_at_first_action(pc)).toBe("rename");
+		cloud.items.get(a)!.state = "away";
+		sync(pc);
+
+		expect(in_cloud(cloud)).toEqual(ONLY_B);
+		expect(pc.safety).toEqual(["user-a"]);
+	});
+
+	test.each(["trash", "locked"] as const)("a new folder comes after a stop right before a park (%s)", (state) => {
+		const { cloud, pc, d, a, b } = start(false);
+		cloud.items.get(b)!.state = "trash";
+		sync(pc);
+		cloud.items.get(d)!.state = state;
+		const fresh = cloud.add("folder", null, "d");
+		cloud.items.get(a)!.parentId = fresh;
+		expect(stop_at_first_action(pc, "before")).toBe("park");
+		cloud.add("file", fresh, "later.md", "cloud-later");
+		sync(pc);
+
+		expect(on_disk(pc)).toEqual(["d/", "d/a.md=cloud-a", "d/later.md=cloud-later"]);
+	});
+
+	test("the change of another person is not undone after a save that never arrived", () => {
+		const { cloud, pc, a } = start(true);
+		edit(pc, "d/a.md", "user-a");
+		expect(stop_at_first_action(pc, "before")).toBe("save");
+		edit(pc, "d/a.md", "cloud-a");
+		sync(pc);
+		cloud.save(a, "user-a");
+		sync(pc);
+		expect(in_cloud(cloud)).toEqual(EDITED);
+
+		// The same with another save in between, with the same text on both sides.
+		edit(pc, "d/a.md", "user-1");
+		expect(stop_at_first_action(pc, "before")).toBe("save");
+		cloud.save(a, "user-2");
+		edit(pc, "d/a.md", "user-2");
+		sync(pc);
+		cloud.save(a, "user-1");
+		sync(pc);
+		expect(on_disk(pc)).toEqual(["d/", "d/a.md=user-1", "d/b.md=cloud-b"]);
+	});
+
+	test("a file that a program replaced can be renamed right after its save", () => {
+		const { cloud, pc, a, folder } = start(true);
+		remove(pc, "d/a.md");
+		pc.add(folder, "a.md", "file", "user-a", a);
+		expect(stop_at_first_action(pc, "saved")).toBe("save");
+		rename(pc, "d/a.md", "c.md");
+		sync(pc);
+
+		expect(cloud.items.get(a)).toMatchObject({ state: "ready", name: "c.md", content: "user-a" });
+	});
+
+	test("the change of another person after our own save arrives here", () => {
+		const { cloud, pc, a } = start(true);
+		edit(pc, "d/a.md", "user-a");
+		expect(stop_at_first_action(pc)).toBe("save");
+		edit(pc, "d/a.md", "cloud-a");
+		cloud.save(a, "cloud-a2");
+		sync(pc);
+
+		expect(on_disk(pc)).toEqual(SAVED);
+	});
+
+	test.each(["here", "in the cloud"])("our own save is no conflict when the file is then renamed %s", (where) => {
+		const { cloud, pc, a } = start(true);
+		edit(pc, "d/a.md", "user-a");
+		expect(stop_at_first_action(pc)).toBe("save");
+		edit(pc, "d/a.md", "user-a2");
+		if (where === "here") rename(pc, "d/a.md", "c.md");
+		else cloud.items.get(a)!.name = "c.md";
+		sync(pc);
+
+		expect(in_cloud(cloud)).toEqual(["d/", "d/b.md=cloud-b", "d/c.md=user-a2"]);
+	});
 });
 
-describe("plan_sync with folders that swap their names here", () => {
-	test("files of a restricted folder do not move to the open folder", () => {
-		const { cloud, pc } = start(true);
-		const secret = cloud.add("folder", null, "secret");
-		cloud.items.get(secret)!.restricted = true;
-		cloud.add("file", secret, "plan.md", "cloud-plan");
+describe("plan_sync with a lost file that is at another place here", () => {
+	test.each([true, false])("a renamed file goes, also when a new one has its old name (two-way %s)", (twoWay) => {
+		const { cloud, pc, a, folder } = start(twoWay);
+		rename(pc, "d/a.md", "a-old.md");
+		pc.add(folder, "a.md", "file", "user-new");
+		cloud.items.get(a)!.state = "away";
 		sync(pc);
+
+		expect(on_disk(pc)).toEqual(ONLY_B);
+		expect(in_cloud(cloud)).toEqual(ONLY_B);
+		expect(pc.safety).toEqual(["user-new"]);
+	});
+
+	test.each([true, false])("no copy of it goes to the safety folder inside a new folder (two-way %s)", (twoWay) => {
+		const { cloud, pc, d, folder } = start(twoWay);
+		const old = pc.add(folder, "old", "folder");
+		pc.move(pc.find("d/a.md")!, old, "a.md");
+		pc.add(folder, "a.md", "file", "user-new");
+		cloud.items.get(d)!.state = "locked";
+		sync(pc);
+
+		expect(on_disk(pc)).toEqual([]);
+		expect(pc.safety).toEqual(["user-new"]);
+	});
+
+	test.each(["locked", "hidden"])("the other file stays when the user swapped their names (%s)", (why) => {
+		const { cloud, pc, a } = start(true);
+		edit(pc, "d/b.md", "user-b");
+		rename(pc, "d/a.md", "tmp");
+		rename(pc, "d/b.md", "a.md");
+		rename(pc, "d/tmp", "b.md");
+		Object.assign(cloud.items.get(a)!, why === "locked" ? { state: "locked" } : { hidden: "name-refused" });
+		sync(pc);
+
+		expect(on_disk(pc)).toEqual(["d/", "d/a.md=user-b", "d/b.md=cloud-b"]);
+		expect(cloud.items.get(a)!.content).toBe("cloud-a");
+		expect(pc.safety).toEqual([]);
+	});
+
+	test.each(["a.md", "a-old.md"])("nothing happens while one of the two files is still being written (%s)", (busy) => {
+		const { cloud, pc, a, folder } = start(true);
+		rename(pc, "d/a.md", "a-old.md");
+		pc.add(folder, "a.md", "file", "user-new");
+		cloud.items.get(a)!.state = "locked";
+		pc.read_cloud();
+
+		expect(pc.plan({ busy: "d/" + busy }).actions).toEqual([]);
+	});
+
+	test("its folder is not made again when the folder is in the Trash", () => {
+		const { cloud, pc, d, a, folder } = start(true);
+		rename(pc, "d/a.md", "a-old.md");
+		pc.add(folder, "a.md", "file", "user-new");
+		cloud.items.get(a)!.state = "locked";
+		cloud.items.get(d)!.state = "trash";
+		sync(pc);
+
+		expect(in_cloud(cloud)).toEqual([]);
+		expect(on_disk(pc)).toEqual([]);
+	});
+
+	test("a new version that sync wrote right before a stop goes too", () => {
+		const { cloud, pc, a, folder } = start(true);
+		cloud.save(a, "cloud-a2");
+		expect(stop_at_first_action(pc)).toBe("write");
+		rename(pc, "d/a.md", "a-old.md");
+		pc.add(folder, "a.md", "file", "user-new");
+		cloud.items.get(a)!.state = "locked";
+		sync(pc);
+
+		expect(on_disk(pc)).toEqual(ONLY_B);
+		expect(in_cloud(cloud)).toEqual(ONLY_B);
+	});
+
+	test("a folder in the Trash is not made again for a conflict copy of a lost file", () => {
+		const { cloud, pc, d, a, b } = start(true);
+		cloud.items.get(b)!.state = "trash";
+		sync(pc);
+		edit(pc, "d/a.md", "user-a");
+		cloud.save(a, "cloud-a2");
+		pc.fetched.set(a, { version: cloud.items.get(a)!.version!, hash: "cloud-a2" });
+		expect(stop_at_first_action(pc, "saved")).toBe("set-aside");
+		cloud.items.get(a)!.state = "locked";
+		cloud.items.get(d)!.state = "trash";
+		sync(pc);
+
+		expect(in_cloud(cloud)).toEqual([]);
+		expect(pc.safety).toEqual(["user-a"]);
+	});
+
+	test("its text is not set aside for a cloud folder that wants its place", () => {
+		const { cloud, pc, d, a, folder } = start(true);
+		rename(pc, "d/a.md", "a-old.md");
+		pc.add(folder, "a.md", "file", "user-new");
+		cloud.items.get(a)!.state = "locked";
+		cloud.add("folder", d, "a-old.md");
+		sync(pc);
+
+		expect(actions(pc)).not.toContain("set-aside");
+		expect(on_disk(pc)).toEqual(["d/", "d/a-old.md/", "d/b.md=cloud-b"]);
+	});
+
+	test("two rows with one file id take it away once", () => {
+		const { cloud, pc, a, b, folder } = start(true);
+		remove(pc, "d/b.md");
+		rename(pc, "d/a.md", "c.md");
+		pc.base.get(b)!.fileId = pc.base.get(a)!.fileId;
+		cloud.items.get(a)!.state = "locked";
+		cloud.items.get(b)!.state = "locked";
+		pc.add(folder, "a.md", "file", "user-a");
+		pc.add(folder, "b.md", "file", "user-b");
+		sync(pc);
+
+		expect(on_disk(pc)).toEqual(["d/"]);
+		expect(actions(pc).filter((action) => action === "remove")).toEqual(["remove"]);
+	});
+
+	test("its edit is not sent when its folder and the folder around it change places", () => {
+		const { cloud, pc, d, a } = start(true);
+		const e = cloud.add("folder", d, "e");
+		sync(pc);
+		const node = pc.find("d/e")!;
+		pc.move(node, pc.root, "e");
+		node.movedByUser = true;
+		cloud.items.get(e)!.parentId = null;
+		cloud.items.get(e)!.name = "d";
+		cloud.items.get(d)!.parentId = e;
+		// A program saves the file as a new one.
+		edit(pc, "d/a.md", "user-a");
+		pc.find("d/a.md")!.fileId = "new";
+		cloud.items.get(a)!.state = "locked";
+		sync(pc);
+
+		expect(in_cloud(cloud).filter((path) => path.includes("user-a"))).toEqual([]);
+		expect(pc.safety).toEqual(["user-a"]);
+	});
+
+	test("a lost folder with only a link in it stays", () => {
+		const { cloud, pc, d } = start(false);
+		cloud.items.get(d)!.state = "locked";
+		const { notes } = sync(pc, undefined, ["d/link"]);
+
+		expect(on_disk(pc)).toEqual(["d/"]);
+		expect(notes.map((note) => note.why)).toContain("folder-kept");
+	});
+
+	test("an open file goes back when the user put it into a new folder inside a lost one", () => {
+		const { cloud, pc, d, folder } = start(true);
+		cloud.add("file", null, "open.md", "cloud-open");
+		sync(pc);
+		const outer = pc.add(folder, "My folder", "folder");
+		pc.move(pc.find("open.md")!, pc.add(outer, "inner", "folder"), "open.md");
+		cloud.items.get(d)!.state = "locked";
+		sync(pc);
+
+		expect(on_disk(pc)).toEqual(["open.md=cloud-open"]);
+		expect(in_cloud(cloud)).toEqual(["open.md=cloud-open"]);
+	});
+
+	test("an edit in it goes to the safety folder", () => {
+		const { cloud, pc, d, folder } = start(true);
+		edit(pc, "d/a.md", "user-a");
+		rename(pc, "d/a.md", "a-old.md");
+		pc.add(folder, "a.md", "file", "user-new");
+		cloud.items.get(d)!.state = "locked";
+		sync(pc);
+
+		expect(on_disk(pc)).toEqual([]);
+		expect(pc.safety.sort()).toEqual(["user-a", "user-new"]);
+	});
+
+	test("its text is not saved in the file that the user put it over", () => {
+		const { cloud, pc, b, folder } = start(true);
+		remove(pc, "d/a.md");
+		pc.move(pc.find("d/b.md")!, folder, "a.md");
+		cloud.items.get(b)!.state = "away";
+		sync(pc);
+
+		expect(in_cloud(cloud)).toEqual(["d/", "d/a.md=cloud-a"]);
+		expect(on_disk(pc)).toEqual(in_cloud(cloud));
+	});
+
+	test("a conflict copy goes to the safety folder when the new version cannot be loaded any more", () => {
+		const { cloud, pc, a } = start(true);
+		edit(pc, "d/a.md", "user-a");
+		cloud.save(a, "cloud-a2");
+		pc.fetched.set(a, { version: cloud.items.get(a)!.version!, hash: "cloud-a2" });
+		expect(stop_at_first_action(pc, "saved")).toBe("set-aside");
+		cloud.items.get(a)!.state = "away";
+		sync(pc);
+
+		expect(in_cloud(cloud)).toEqual(ONLY_B);
+		expect(pc.safety).toEqual(["user-a"]);
+	});
+
+	test.each(["trash", "away"] as const)("another file that the user put over it is renamed (%s)", (state) => {
+		const { cloud, pc, a, b, folder } = start(true);
+		const node = pc.find("d/b.md")!;
+		remove(pc, "d/a.md");
+		pc.move(node, folder, "a.md");
+		node.movedByUser = true;
+		cloud.items.get(a)!.state = state;
+		sync(pc);
+
+		expect(cloud.items.get(b)).toMatchObject({ state: "ready", name: "a.md", content: "cloud-b" });
+	});
+});
+
+describe("plan_sync with a folder that is gone in the cloud and stays here", () => {
+	test("a lost folder with a skipped file is not sent under another name", () => {
+		const { cloud, pc, secret } = start_with_secret();
+		pc.skip("plan.md");
+		cloud.items.get(secret)!.state = "away";
+		cloud.add("folder", null, "secret");
+		sync(pc);
+		pc.skip(null);
+		const lost = pc.all().find((node) => node.name === "plan.md")!;
+		pc.drop(lost);
+		pc.add(lost.parent!, "plan.md", "file", "user-plan");
+		sync(pc);
+
+		expect(in_cloud(cloud)).toEqual([...BOTH, "secret/"]);
+		expect(pc.safety).toEqual(["user-plan"]);
+	});
+
+	test("a folder in the Trash with a skipped file gives its name away, and gets it back after a restore", () => {
+		const { cloud, pc, d } = start(true);
+		pc.add(pc.find("d")!, "desktop.ini", "file", "junk");
+		pc.skip("desktop.ini");
+		cloud.items.get(d)!.state = "trash";
+		const next = cloud.add("file", null, "d", "cloud-d");
+		sync(pc);
+		expect(in_cloud(cloud)).toEqual(["d=cloud-d"]);
+		expect(pc.find("d")!.content).toBe("cloud-d");
+
+		cloud.items.get(next)!.state = "trash";
+		cloud.items.get(d)!.state = "ready";
+		sync(pc);
+		expect(in_cloud(cloud)).toEqual(BOTH);
+		expect(pc.find("d/desktop.ini")).toBeDefined();
+	});
+
+	test("a file in it stays known when a new folder takes its place", () => {
+		const { cloud, pc, d, a } = start(false);
+		edit(pc, "d/a.md", "user-a");
+		cloud.items.get(d)!.state = "trash";
+		sync(pc);
+		cloud.add("folder", null, "d");
+		sync(pc);
+		// A program writes the file again, and then the access is lost.
+		pc.find("d/a.md")!.fileId = "new";
+		cloud.items.get(a)!.state = "locked";
+		pc.options.twoWay = true;
+		sync(pc);
+
+		expect(in_cloud(cloud)).toEqual(["d/"]);
+		expect(pc.safety).toEqual(["user-a"]);
+	});
+
+	test("a folder in the Trash gives its name away also when only the cloud name of a file in it is skipped", () => {
+		const { cloud, pc, d } = start(false);
+		rename(pc, "d/a.md", "c.md");
+		pc.skip("a.md");
+		cloud.items.get(d)!.state = "trash";
+		cloud.add("file", null, "d", "cloud-d");
+		const { notes } = sync(pc);
+
+		expect(pc.find("d")!.content).toBe("cloud-d");
+		expect(pc.all().map((node) => node.name)).toContain("c.md");
+		expect(notes.map((note) => note.why)).toEqual(["folder-kept", "skipped"]);
+	});
+
+	test("the folder gets its name back also when sync stopped right after it gave the name away", () => {
+		const { cloud, pc, d } = start(true);
+		pc.add(pc.find("d")!, "draft.tmp", "file", "junk");
+		pc.skip("draft.tmp");
+		cloud.items.get(d)!.state = "trash";
+		const next = cloud.add("file", null, "d", "cloud-d");
+		expect(stop_at_first_action(pc, "saved")).toBe("remove");
+		expect(stop_at_first_action(pc, "saved")).toBe("remove");
+		expect(stop_at_first_action(pc)).toBe("set-aside");
+		sync(pc);
+		cloud.items.get(next)!.state = "trash";
+		cloud.items.get(d)!.state = "ready";
+		sync(pc);
+
+		expect(in_cloud(cloud)).toEqual(BOTH);
+	});
+
+	test("a lost folder that must stay does not block the folder around it", () => {
+		const { cloud, pc, d } = start(true);
+		const secret = cloud.add("folder", d, "secret");
+		cloud.items.get(secret)!.restricted = true;
+		sync(pc);
+		pc.add(pc.find("d/secret")!, "draft.tmp", "file", "junk");
+		pc.skip("draft.tmp");
+		cloud.items.get(d)!.state = "trash";
+		pc.add(pc.find("d")!, "new.md", "file", "user-new");
+		sync(pc);
+
+		expect(in_cloud(cloud)).toEqual(["d/", "d/new.md=user-new"]);
+	});
+
+	test("an edited file inside goes to its new place in the cloud, not to the safety folder", () => {
+		const { cloud, pc, d, a, folder } = start(true);
+		const e = cloud.add("folder", null, "e");
+		sync(pc);
+		// The cloud refuses this name.
+		const node = pc.find("d/a.md")!;
+		pc.move(node, pc.add(folder, "New folder", "folder"), "a.md");
+		node.movedByUser = true;
+		sync(pc);
+		edit(pc, "d/New folder/a.md", "user-a");
+		cloud.items.get(a)!.parentId = e;
+		cloud.items.get(d)!.state = "away";
+		sync(pc);
+
+		expect(in_cloud(cloud)).toEqual(["e/", "e/a.md=user-a"]);
+		expect(pc.safety).toEqual([]);
+	});
+});
+
+/**
+ * Also a restricted folder "secret" with one file.
+ */
+function start_with_secret() {
+	const state = start(true);
+	const { cloud, pc } = state;
+	const secret = cloud.add("folder", null, "secret");
+	cloud.items.get(secret)!.restricted = true;
+	const plan = cloud.add("file", secret, "plan.md", "cloud-plan");
+	sync(pc);
+	return { ...state, secret, plan };
+}
+
+describe("plan_sync with a restricted folder that changes its name here", () => {
+	test("its files do not move to an open folder that swaps the name with it", () => {
+		const { cloud, pc } = start_with_secret();
 		rename(pc, "secret", "tmp");
 		rename(pc, "d", "secret");
 		rename(pc, "tmp", "d");
@@ -1056,6 +2175,380 @@ describe("plan_sync with folders that swap their names here", () => {
 
 		expect(in_cloud(cloud)).toEqual(before);
 		expect(on_disk(pc)).toEqual(before.sort());
+	});
+
+	test("its files do not move to an open folder that was deleted here", () => {
+		const { cloud, pc, secret, plan } = start_with_secret();
+		remove(pc, "d");
+		rename(pc, "secret", "d");
+		sync(pc);
+
+		expect(cloud.items.get(plan)!.parentId).toBe(secret);
+		expect(in_cloud(cloud)).toEqual(["d/", "d/plan.md=cloud-plan"]);
+	});
+
+	test("its files do not move to a new folder with its old name", () => {
+		const { cloud, pc, secret, plan } = start_with_secret();
+		rename(pc, "secret", "old");
+		pc.add(pc.root, "secret", "folder");
+		sync(pc);
+
+		expect(cloud.items.get(plan)!.parentId).toBe(secret);
+		expect(in_cloud(cloud)).toEqual([...BOTH, "old/", "old/plan.md=cloud-plan", "secret/"]);
+	});
+
+	test("an edit of a file that went to the Trash from in there is not sent to the open folder", () => {
+		const { cloud, pc, a, secret } = start_with_secret();
+		edit(pc, "d/a.md", "user-a");
+		Object.assign(cloud.items.get(a)!, { parentId: secret, state: "trash" });
+		sync(pc);
+
+		expect(in_cloud(cloud)).toEqual([...ONLY_B, "secret/", "secret/plan.md=cloud-plan"]);
+		expect(pc.safety).toEqual(["user-a"]);
+	});
+
+	test("a skipped file stays in a folder that comes back restricted, also when a new folder had its place", () => {
+		const { cloud, pc, d, a } = start(true);
+		pc.skip("a.md");
+		cloud.items.get(d)!.state = "trash";
+		cloud.add("folder", null, "d");
+		sync(pc);
+		Object.assign(cloud.items.get(d)!, { state: "ready", name: "old", restricted: true });
+		pc.skip(null);
+		sync(pc);
+
+		expect(cloud.items.get(a)!.parentId).toBe(d);
+	});
+
+	test("a delete here sends its files to the Trash, but not the folder", () => {
+		const { cloud, pc, secret, plan } = start_with_secret();
+		remove(pc, "secret");
+		sync(pc);
+
+		expect(cloud.items.get(secret)!.state).toBe("ready");
+		expect(cloud.items.get(plan)!.state).toBe("trash");
+		expect(on_disk(pc)).toEqual([...BOTH, "secret/"]);
+	});
+
+	test("nothing new lands in an open folder that swaps the name after the plan", () => {
+		const { cloud, pc, secret, plan, a } = start_with_secret();
+		cloud.add("file", secret, "new.md", "cloud-new");
+		cloud.add("folder", secret, "sub");
+		cloud.items.get(plan)!.name = "plan-2.md";
+		cloud.save(a, "cloud-a2");
+		pc.read_cloud();
+		const { actions } = pc.plan();
+		const [open, closed] = [pc.find("d")!.fileId, pc.find("secret")!.fileId];
+		expect(actions.map((action) => [action.do, action.folderFileId]).sort()).toEqual([
+			["make-folder", closed],
+			["rename", closed],
+			["write", open],
+			["write", closed],
+		]);
+
+		rename(pc, "secret", "tmp");
+		rename(pc, "d", "secret");
+		rename(pc, "tmp", "d");
+		for (const action of actions) expect(pc.run(action), action.do).toBeNull();
+	});
+});
+
+describe("plan_sync with names and ids of the disk", () => {
+	test("two hard links are two files, and nothing is planned for ever", () => {
+		const { cloud, pc } = start(true);
+		edit(pc, "d/b.md", "cloud-a");
+		pc.find("d/b.md")!.fileId = pc.find("d/a.md")!.fileId;
+		sync(pc);
+
+		expect(in_cloud(cloud)).toEqual(["d/", "d/a.md=cloud-a", "d/b.md=cloud-a"]);
+	});
+
+	test("upper and lower case are two files on a disk that can hold both", () => {
+		const cloud = new Cloud();
+		cloud.add("file", null, "a.md", "cloud-a");
+		cloud.add("file", null, "A.md", "cloud-A");
+		const pc = new Pc(cloud, { device: "pc1", twoWay: true, fileIds: true, caseSensitive: true });
+
+		expect(sync(pc).notes).toEqual([]);
+		expect(on_disk(pc)).toEqual(["A.md=cloud-A", "a.md=cloud-a"]);
+	});
+
+	test("5,000 files that all get the next name move in one plan", () => {
+		const cloud = new Cloud();
+		const pc = new Pc(cloud, { device: "pc1", twoWay: false, fileIds: true });
+		for (let index = 0; index < 5_000; index++) {
+			const id = cloud.add("file", null, `${index}.md`, "cloud");
+			const { fileId } = pc.add(pc.root, `${index}.md`, "file", "cloud", id);
+			const { version } = cloud.items.get(id)!;
+			const bytes = { version, cloudHash: "cloud", localHash: "cloud", fileId };
+			const state = { here: true, leaving: false, localPlace: null, writing: null, sending: null, skipped: false };
+			pc.base.set(id, { id, kind: "file", parentId: null, name: `${index}.md`, ...bytes, ...state });
+			cloud.items.get(id)!.name = `${index + 1}.md`;
+		}
+		pc.read_cloud();
+
+		expect(pc.plan().actions).toHaveLength(5_000);
+	});
+
+	test("a file that gets the old name of a deleted file does not go to the Trash", () => {
+		const { cloud, pc, a, b } = start(true);
+		remove(pc, "d/a.md");
+		Object.assign(cloud.items.get(a)!, { state: "pending", name: "c.md" });
+		cloud.items.get(b)!.name = "a.md";
+		sync(pc);
+
+		expect(cloud.items.get(b)).toMatchObject({ state: "ready", name: "a.md", content: "cloud-b" });
+		expect(on_disk(pc)).toEqual(["d/", "d/a.md=cloud-b"]);
+	});
+
+	test("a file takes a name only after the file with this name could leave", () => {
+		const { cloud, pc, d } = start(false);
+		const first = cloud.add("file", null, "1.md", "cloud-1");
+		const second = cloud.add("file", null, "2.md", "cloud-2");
+		sync(pc);
+		cloud.items.get(d)!.name = "e";
+		Object.assign(cloud.items.get(first)!, { parentId: d });
+		cloud.items.get(second)!.name = "1.md";
+		sync(pc);
+
+		expect(on_disk(pc)).toEqual(in_cloud(cloud));
+	});
+});
+
+describe("plan_sync waits for what is on hold", () => {
+	test("a busy file with an edit is not set aside", () => {
+		const { cloud, pc, d, a } = start(false);
+		edit(pc, "d/a.md", "user-a");
+		cloud.items.get(a)!.state = "trash";
+		cloud.add("file", d, "a.md", "cloud-new");
+		pc.read_cloud();
+
+		expect(pc.plan({ busy: "d/a.md" }).actions).toEqual([]);
+		expect(pc.plan().actions.map((action) => action.do)).toContain("fetch");
+	});
+
+	test("a rename is not undone while the folder that had the name cannot be read", () => {
+		const { cloud, pc } = start(true);
+		cloud.add("folder", null, "e");
+		sync(pc);
+		rename(pc, "e", "f");
+		rename(pc, "d", "e");
+		pc.read_cloud();
+
+		expect(pc.plan({ unsure: ["f"] }).actions).toEqual([]);
+	});
+
+	test("a busy file that the user moved gets no other place in its row", () => {
+		const { cloud, pc, a, b } = start(true);
+		rename(pc, "d/a.md", "c.md");
+		cloud.items.get(a)!.name = "z.md";
+		cloud.items.get(b)!.name = "a.md";
+		pc.read_cloud();
+
+		expect(pc.plan({ busy: "d/c.md" }).actions).toEqual([]);
+	});
+
+	test("a long chain of renamed folders that cannot be read yet", () => {
+		const cloud = new Cloud();
+		const pc = new Pc(cloud, { device: "pc1", twoWay: true, fileIds: true });
+		const names = Array.from({ length: 5_000 }, (_, index) => `f${index}`);
+		for (const name of names) {
+			const id = cloud.add("folder", null, name);
+			const { fileId } = pc.add(pc.root, name, "folder", "", id);
+			const bytes = { version: null, cloudHash: null, localHash: null, fileId };
+			const state = { here: true, leaving: false, localPlace: null, writing: null, sending: null, skipped: false };
+			pc.base.set(id, { id, kind: "folder", parentId: null, name, ...bytes, ...state });
+		}
+		for (const [index, name] of [...names.entries()].reverse()) rename(pc, name, `f${index + 1}`);
+		pc.read_cloud();
+
+		expect(pc.plan({ unsure: names.slice(2) }).actions).toEqual([]);
+	});
+
+	test("a link here keeps its name when the cloud has a file with it", () => {
+		const { cloud, pc, d } = start(false);
+		cloud.add("file", d, "c.md", "cloud-c");
+		sync(pc, undefined, ["d/c.md"]);
+
+		expect(on_disk(pc)).toEqual(BOTH);
+	});
+
+	test("files keep their names while a link is at the place that one of them goes to", () => {
+		const { cloud, pc, a, b } = start(false);
+		cloud.items.get(a)!.name = "c.md";
+		cloud.items.get(b)!.name = "a.md";
+		sync(pc, undefined, ["d/c.md"]);
+
+		expect(on_disk(pc)).toEqual(BOTH);
+	});
+
+	test("a move is not sent while the old place cannot be read", () => {
+		const { pc } = start(true);
+		rename(pc, "d/a.md", "c.md");
+		pc.read_cloud();
+
+		expect(pc.plan({ unsure: ["d/a.md"] }).actions).toEqual([]);
+	});
+
+	test("a deleted folder goes to the Trash as one, also when one file in it is not sure yet", () => {
+		const { pc, d } = start(true);
+		remove(pc, "d");
+		pc.read_cloud();
+		expect(pc.plan({ unsure: ["d/b.md"] }).actions).toEqual([]);
+		expect(pc.plan().actions.map((action) => [action.do, action.id])).toEqual([["trash", d]]);
+	});
+
+	test("a folder that got a skipped name stays in the cloud, also when a new folder has its old name", () => {
+		const { cloud, pc } = start(true);
+		pc.skip("old");
+		rename(pc, "d", "old");
+		pc.add(pc.root, "d", "folder");
+		sync(pc);
+
+		expect(in_cloud(cloud)).toEqual(BOTH);
+	});
+
+	test.each([true, false])("a skipped file that the user puts over another one is its edit (two-way %s)", (twoWay) => {
+		const { cloud, pc, b, folder } = start(twoWay);
+		pc.skip("a.md");
+		const node = pc.find("d/a.md")!;
+		remove(pc, "d/b.md");
+		pc.move(node, folder, "b.md");
+		const { notes } = sync(pc);
+
+		expect(cloud.items.get(b)!.content).toBe(twoWay ? "cloud-a" : "cloud-b");
+		expect(notes.some((note) => note.why === "changed-here" && note.id === b)).toBe(!twoWay);
+	});
+
+	test("a note names what does not come because of a skipped name", () => {
+		const { cloud, pc, d, a } = start(false);
+		pc.skip("a.md");
+		cloud.items.get(a)!.name = "c.md";
+		expect(sync(pc).notes).toEqual([{ why: "skipped", id: a }]);
+		cloud.items.get(a)!.name = "a.md";
+
+		rename(pc, "d/a.md", "c.md");
+		const fresh = cloud.add("file", d, "c.md", "cloud-new");
+		expect(sync(pc).notes).toEqual([
+			{ why: "skipped", id: a, path: "d/c.md" },
+			{ why: "name-taken", id: fresh, path: "d/c.md" },
+		]);
+	});
+
+	test("the text of a lost file with a skipped name is not saved in the file that the user put it over", () => {
+		const { cloud, pc, a, b, folder } = start(true);
+		pc.skip("a.md");
+		const node = pc.find("d/a.md")!;
+		remove(pc, "d/b.md");
+		pc.move(node, folder, "b.md");
+		cloud.items.get(a)!.state = "locked";
+		const { notes } = sync(pc);
+
+		expect(in_cloud(cloud)).toEqual(ONLY_B);
+		expect(notes).toEqual([
+			{ why: "skipped", id: a, path: "d/b.md" },
+			{ why: "name-taken", id: b, path: "d/b.md" },
+		]);
+	});
+
+	test("a note tells that a file keeps the free name because the folder it goes into got a skipped name", () => {
+		const { cloud, pc, d } = start(true);
+		const fresh = cloud.add("folder", null, "d");
+		Object.assign(cloud.items.get(d)!, { parentId: fresh, name: "old" });
+		for (const action of ["park", "settle", "make-folder"]) expect(stop_at_first_action(pc, "saved")).toBe(action);
+		rename(pc, "d", "x");
+		pc.skip("x");
+
+		expect(sync(pc).notes.filter((note) => note.id === d)).toEqual([
+			{ why: "name-taken", id: d, path: `.parked-${d}` },
+		]);
+	});
+
+	test("a note names an item that waits for the old place of a file with a skipped name", () => {
+		const { cloud, pc, a, b } = start(true);
+		rename(pc, "d/a.md", "c.md");
+		pc.skip("c.md");
+		cloud.items.get(a)!.name = "b.md";
+		cloud.items.get(b)!.name = "a.md";
+
+		expect(sync(pc).notes).toEqual([
+			{ why: "skipped", id: a },
+			{ why: "name-taken", id: b, path: "d/b.md" },
+		]);
+	});
+
+	test("files in a folder that got a skipped name do not count as deleted", () => {
+		const { pc } = start(true);
+		rename(pc, "d", "draft.tmp");
+		pc.skip("draft.tmp");
+		pc.lastDay = { deletes: 200, sends: 0 };
+		pc.read_cloud();
+
+		expect(pc.plan({ confirmed: [] })).toMatchObject({ actions: [], asks: [] });
+	});
+
+	test("a delete that waits for an answer stays a delete when another file wants its place", () => {
+		const { cloud, pc, d, a, b } = start(true);
+		rename(pc, "d/a.md", "c.md");
+		pc.refused.set(action_key({ do: "move", id: a, parentId: d, name: "c.md" } as Action)!, "permission_denied");
+		sync(pc);
+		remove(pc, "d/c.md");
+		cloud.items.get(b)!.name = "c.md";
+		pc.lastDay = { deletes: 200, sends: 0 };
+		pc.read_cloud();
+
+		expect(pc.plan({ confirmed: [] })).toMatchObject({ actions: [], asks: [{ ask: "mass-delete", files: 201 }] });
+	});
+});
+
+describe("plan_sync with two names that are one on this disk", () => {
+	test("the file that is here keeps its name", () => {
+		const { cloud, pc, d } = start(false);
+		const older = cloud.add("file", d, "c.md", "cloud-c", "locked");
+		const newer = cloud.add("file", d, "C.md", "cloud-C");
+		sync(pc);
+		finish_upload(cloud, cloud.items.get(older)!);
+		const { notes } = sync(pc);
+		expect(on_disk(pc)).toEqual(["d/", "d/C.md=cloud-C", "d/a.md=cloud-a", "d/b.md=cloud-b"]);
+		expect(notes).toEqual([{ why: "name-clash", id: older }]);
+		expect(cloud.items.get(newer)!.state).toBe("ready");
+	});
+
+	test("the file that is here keeps its name when another one gets it in the cloud", () => {
+		const { cloud, pc, a, b } = start(false);
+		cloud.items.get(a)!.name = "B.md";
+		const { notes } = sync(pc);
+
+		expect(on_disk(pc)).toEqual(["d/", "d/b.md=cloud-b"]);
+		expect(notes).toEqual([{ why: "name-clash", id: a }]);
+		expect(cloud.items.get(b)!.state).toBe("ready");
+	});
+
+	test("a file is deleted also when another folder has the name of its folder now, in capital letters", () => {
+		const { cloud, pc, d, a } = start(true);
+		cloud.add("folder", null, "e");
+		sync(pc);
+		remove(pc, "d");
+		rename(pc, "e", "D");
+		pc.add(pc.find("D")!, "a.md", "file", "user-new");
+		cloud.add("file", d, "c.md", "cloud-c");
+		sync(pc);
+
+		expect(cloud.items.get(a)!.state).toBe("trash");
+	});
+
+	test("a conflict copy does not get the name of a cloud file", () => {
+		const { cloud, pc, d, a } = start(false);
+		edit(pc, "d/a.md", "user-a");
+		cloud.save(a, "cloud-a2");
+		pc.fetched.set(a, { version: cloud.items.get(a)!.version!, hash: "cloud-a2" });
+		pc.read_cloud();
+		const aside = () => pc.plan().actions.find((action) => action.do === "set-aside")!.to!;
+		const first = aside();
+		cloud.add("file", d, first.slice(2), "cloud-c");
+		pc.read_cloud();
+
+		expect(aside()).not.toBe(first);
 	});
 });
 
@@ -1079,13 +2572,27 @@ describe("plan_sync asks first", () => {
 		expect(second.actions.map((action) => action.do).sort()).toEqual(["send-new", "write"]);
 	});
 
+	test("more than 200 deletes wait, also when they are a small part of all files", () => {
+		const { cloud, pc, d } = start(true);
+		for (let index = 0; index < 220; index++) cloud.add("file", d, `n${index}.md`, `cloud-${index}`);
+		sync(pc);
+		remove(pc, "d/a.md");
+
+		pc.lastDay = { deletes: 199, sends: 0 };
+		expect(pc.plan({ confirmed: [] }).asks).toEqual([]);
+
+		pc.lastDay = { deletes: 200, sends: 0 };
+		expect(pc.plan({ confirmed: [] })).toMatchObject({ actions: [], asks: [{ ask: "mass-delete", files: 201 }] });
+	});
+
 	test("many sends wait, and the count is for the whole day", () => {
 		const { pc, folder } = start(true);
 		pc.add(folder, "new.md", "file", "user-new");
-		pc.lastDay = { deletes: 0, sends: 99 };
+		edit(pc, "d/a.md", "user-a");
+		pc.lastDay = { deletes: 0, sends: 98 };
 		expect(pc.plan({ confirmed: [] }).asks).toEqual([]);
 
-		pc.lastDay = { deletes: 0, sends: 100 };
+		pc.lastDay = { deletes: 0, sends: 99 };
 		expect(pc.plan({ confirmed: [] })).toMatchObject({ actions: [], asks: [{ ask: "many-sends", files: 101 }] });
 	});
 
@@ -1102,9 +2609,6 @@ describe("plan_sync asks first", () => {
 		expect(plan.actions.map((action) => action.do)).toEqual(["write"]);
 	});
 });
-// #endregion case table
-
-// #region random trees
 const cloudNames = ["a.md", "b.md", "c.md", "README.md", "readme.md", "n", "x", "y", "nul.txt"];
 const localNames = ["a.md", "b.md", "c.md", "A.md", "My a.md", "readme.md", "n", "x", "y", "X", "My folder"];
 
@@ -1178,9 +2682,9 @@ function change_disk(pc: Pc, random: Random) {
 	const folder = random.pick([pc.root, ...nodes.filter((node) => node.kind === "folder")]);
 	const node = nodes.length > 0 ? random.pick(nodes) : undefined;
 	const name = random.pick(localNames);
-	const taken = folder.children.get(name.toLowerCase());
+	const taken = folder.children.get(pc.fold(name));
 	const text = `user-${pc.options.device}-${++pc.count}`;
-	const action = random.int(11);
+	const action = random.int(12);
 	story.push(
 		`${pc.options.device} change ${action}: ${node && pc.path(node)} (${node?.id}) -> ${pc.path(folder)}/${name} ${text}`,
 	);
@@ -1197,9 +2701,9 @@ function change_disk(pc: Pc, random: Random) {
 	} else if (action === 4) {
 		// A program that writes a new file and puts it over the old one.
 		if (node.kind !== "file") return;
-		const { parent, id, movedByUser } = node;
-		pc.drop(node, "user");
-		pc.add(parent!, node.name, "file", text, id).movedByUser = movedByUser;
+		const { parent, id, movedByUser, isUnsaved } = node;
+		pc.drop(node);
+		pc.add(parent!, node.name, "file", text, isUnsaved ? undefined : id).movedByUser = movedByUser;
 	} else if (action === 5) {
 		if (node.kind === "file" && !/\|(?:crlf|bin)$/u.test(node.content)) node.content += "|crlf";
 	} else if (action <= 7) {
@@ -1210,36 +2714,78 @@ function change_disk(pc: Pc, random: Random) {
 	} else if (action === 8) {
 		// A file goes over another file.
 		if (node.kind !== "file" || !taken || taken === node || taken.kind !== "file") return;
-		pc.drop(taken, "user");
+		pc.drop(taken);
 		pc.move(node, folder, name);
 		mark_moved(node);
 	} else if (action === 9) {
-		pc.drop(node, "user");
+		pc.deleted.push(node);
+		pc.drop(node);
+	} else if (action === 10) {
+		const back = pc.deleted.pop();
+		if (!back || ![pc.root, ...pc.all()].includes(back.parent!) || back.parent!.children.has(pc.fold(back.name)))
+			return;
+		pc.put_back(back);
+		mark_moved(back);
+		for (const each of [back, ...pc.all(back)]) {
+			// Sync knows this file only while its row still waits for it.
+			const row = pc.base.get(each.id ?? "");
+			if (row?.fileId !== each.fileId || (!row.here && each.kind === "folder")) each.id = undefined;
+		}
 	} else {
 		const other = random.pick(nodes);
 		const contains = (a: DiskNode, b: DiskNode) => [a, ...pc.all(a)].includes(b);
 		if (contains(node, other) || contains(other, node)) return;
 		const [first, second] = [node.parent!, other.parent!];
 		const [firstName, secondName] = [node.name, other.name];
-		first.children.delete(firstName.toLowerCase());
-		second.children.delete(secondName.toLowerCase());
+		first.children.delete(pc.fold(firstName));
+		second.children.delete(pc.fold(secondName));
 		Object.assign(node, { parent: second, name: secondName });
 		Object.assign(other, { parent: first, name: firstName });
-		second.children.set(secondName.toLowerCase(), node);
-		first.children.set(firstName.toLowerCase(), other);
+		second.children.set(pc.fold(secondName), node);
+		first.children.set(pc.fold(firstName), other);
 		mark_moved(node);
 		mark_moved(other);
 	}
 }
 
-/** After a calm sync, the disk and the cloud must agree, except for what the notes name. */
+/**
+ * After a calm sync, the disk and the cloud must agree, except for what the notes name.
+ */
 function check_result(pc: Pc, plan: Plan) {
 	const { cloud } = pc;
 	expect(plan.actions).toEqual([]);
-	const noted = new Set(plan.notes.flatMap((note) => (note.path === undefined ? [] : [note.path.toLowerCase()])));
+	const noted = new Set(plan.notes.flatMap((note) => (note.path === undefined ? [] : [pc.fold(note.path)])));
+	const parked = pc.all().filter((node) => node.name.startsWith(".parked"));
+	// The user can skip a name while an item is parked, and then its place does not become free.
+	const waiting = pc.skippedName === null ? [] : plan.notes.filter((note) => note.why === "name-taken");
+	const is_named = ({ id, name }: DiskNode) =>
+		waiting.some((note) => note.id === id || note.path?.startsWith(`${name}/`));
+	expect(parked.filter((node) => !is_named(node)).map((node) => node.name)).toEqual([]);
+	// After the access is lost, no unchanged copy stays here.
+	for (const node of pc.all()) {
+		if (node.kind !== "file" || node.id === undefined || !node.content.startsWith("cloud")) continue;
+		// The user can copy the same bytes to another file. Sync knows a file that the user moved only by its id.
+		const isKnown = pc.options.fileIds && pc.savedFileIds.get(node.id) === node.fileId;
+		if (!isKnown && (node.movedByUser || pc.moved.has(node.content))) continue;
+		// Without file ids, a stop and a change in the cloud at the same moment can leave an old copy.
+		if (!pc.options.fileIds && pc.wasStopped) continue;
+		const isSkipped = pc.is_outside(node) || pc.base.get(node.id)?.skipped;
+		if (node.content.endsWith("|crlf") || isSkipped) continue;
+		expect(cloud.standing(node.id), `${pc.path(node)} is still here`).not.toBe("away");
+	}
 	if (pc.skippedName !== null) return;
-	const clashes = new Set(plan.notes.flatMap((note) => (note.why === "name-clash" ? [note.id!] : [])));
-	const keptNames = [...pc.base.values()].filter((row) => row.localPlace);
+	// A folder can lose its name to another item and stay, because it holds a file that exists only here.
+	const clashes = new Set(
+		plan.notes.flatMap((note) => (["name-clash", "folder-kept"].includes(note.why) ? [note.id!] : [])),
+	);
+	// An item with a place of its own explains only what is inside of it.
+	const keptNames = new Set([...pc.base.values()].flatMap((row) => (row.localPlace ? [row.id] : [])));
+	const is_kept = (id: string | null): boolean =>
+		id !== null && (keptNames.has(id) || is_kept(cloud.items.get(id)!.parentId));
+	for (const row of pc.base.values()) {
+		if (!row.localPlace?.parked) continue;
+		expect(pc.find(row.localPlace.name), `${row.id} is parked in its row and not on the disk`).toBeDefined();
+	}
 
 	const disk = new Map(pc.all().map((node) => [pc.path(node), node]));
 	const has_clash = (id: string | null): boolean =>
@@ -1249,45 +2795,35 @@ function check_result(pc: Pc, plan: Plan) {
 	for (const item of cloud.items.values()) {
 		if (!cloud.visible().has(cloud.path(item.id)) || has_clash(item.id) || cloud.standing(item.id) !== "ready")
 			continue;
+		if (is_kept(item.id)) continue;
 		wanted.set(cloud.path(item.id), item.kind === "folder" ? "/" : item.content);
 	}
 
-	if (keptNames.length === 0) {
-		for (const [path, content] of wanted) {
-			const node = disk.get(path) ?? pc.find(path);
-			expect(node, `${path} is missing on the disk`).toBeDefined();
-			if (noted.has(path.toLowerCase())) continue;
-			expect(node!.kind === "folder" ? "/" : without_line_ends(node!.content), path).toBe(content);
-		}
-		const lower = new Set([...wanted.keys()].map((path) => path.toLowerCase()));
-		for (const path of disk.keys()) {
-			const explained = path.split("/").some((_, index, names) => {
-				const above = names
-					.slice(0, index + 1)
-					.join("/")
-					.toLowerCase();
-				return noted.has(above);
-			});
-			expect(lower.has(path.toLowerCase()) || explained, `${path} is only on the disk, without a note`).toBe(true);
-		}
+	for (const [path, content] of wanted) {
+		const node = disk.get(path) ?? pc.find(path);
+		expect(node, `${path} is missing on the disk`).toBeDefined();
+		if (noted.has(pc.fold(path))) continue;
+		expect(node!.kind === "folder" ? "/" : without_line_ends(node!.content), path).toBe(content);
+	}
+	const known = new Set([...wanted.keys()].map((path) => pc.fold(path)));
+	for (const [path, node] of disk) {
+		const isExplained =
+			path.split("/").some((_, index, names) => noted.has(pc.fold(names.slice(0, index + 1).join("/")))) ||
+			[...noted].some((inside) => inside.startsWith(`${pc.fold(path)}/`)) ||
+			[node, ...pc.all(node), ...pc.folders_of(node)].some((each) => each.id !== undefined && keptNames.has(each.id));
+		expect(known.has(pc.fold(path)) || isExplained, `${path} is only on the disk, without a note`).toBe(true);
 	}
 
-	// After the access is lost, no unchanged copy stays here.
-	for (const node of pc.all()) {
-		if (node.kind !== "file" || node.id === undefined || node.movedByUser) continue;
-		if (!node.content.startsWith("cloud") || node.content.endsWith("|crlf") || pc.moved.has(node.content)) continue;
-		expect(cloud.standing(node.id), `${pc.path(node)} is still here`).not.toBe("away");
+	// Without file ids, a stop and a change in the cloud at the same moment can leave an old copy.
+	for (const node of pc.options.fileIds ? pc.all() : []) {
+		if (node.kind !== "file" || node.id !== undefined || !node.content.startsWith("cloud")) continue;
+		const mayStay = node.content.endsWith("|crlf") || pc.moved.has(node.content);
+		expect(mayStay, `${pc.path(node)} is an unchanged copy that sync does not know`).toBe(true);
 	}
-	for (const content of pc.safety) {
+	for (const content of pc.options.fileIds || !pc.wasStopped ? pc.safety : []) {
 		const mayStay = content.startsWith("user") || content.endsWith("|crlf") || pc.moved.has(content);
 		expect(mayStay, `${content} is in the safety folder`).toBe(true);
 	}
-	expect(
-		pc
-			.all()
-			.map((node) => node.name)
-			.filter((name) => name.startsWith(".parked")),
-	).toEqual([]);
 }
 
 function run_seed(seed: number) {
@@ -1299,7 +2835,10 @@ function run_seed(seed: number) {
 	// The client refuses two-way on a disk without file ids.
 	const fileIds = twoWay || random.chance(0.6);
 	const pcs = ["pc1", "pc2"].slice(0, twoWay && random.chance(0.5) ? 2 : 1);
-	const clients = pcs.map((device) => new Pc(cloud, { device, twoWay: twoWay && !startsOneWay, fileIds }));
+	const caseSensitive = seed % 4 === 0;
+	const clients = pcs.map(
+		(device) => new Pc(cloud, { device, twoWay: twoWay && !startsOneWay, fileIds, caseSensitive }),
+	);
 	last_state = () => clients.map(describe_pc).join("\n");
 	const stops = random.chance(0.6);
 
@@ -1350,18 +2889,19 @@ function run_seed(seed: number) {
 }
 
 describe("plan_sync with random trees", () => {
-	// Use SYNC_SEEDS and SYNC_FIRST_SEED for a long run or to repeat one seed.
+	// Use SYNC_SEEDS and SYNC_FIRST_SEED for a long run or to repeat one seed. SYNC_TRACE is a file that gets the
+	// number of each seed, to find one that never ends.
 	const first = Number(process.env.SYNC_FIRST_SEED ?? 1);
 	const seeds = Number(process.env.SYNC_SEEDS ?? 10_000);
 
 	test(
 		"comes to rest, loses no edit, sends no lost file, deletes only what the user deleted",
 		{ timeout: 3_600_000 },
-		async () => {
+		() => {
 			const failures: string[] = [];
 			for (let seed = first; seed < first + seeds; seed++) {
 				try {
-					if (process.env.SYNC_TRACE) (await import("node:fs")).writeFileSync(process.env.SYNC_TRACE, String(seed));
+					if (process.env.SYNC_TRACE) writeFileSync(process.env.SYNC_TRACE, String(seed));
 					run_seed(seed);
 				} catch (error) {
 					failures.push(`seed ${seed}: ${error instanceof Error ? error.message : String(error)}`);
@@ -1373,4 +2913,3 @@ describe("plan_sync with random trees", () => {
 		},
 	);
 });
-// #endregion random trees

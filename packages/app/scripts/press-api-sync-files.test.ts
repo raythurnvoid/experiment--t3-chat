@@ -1,0 +1,614 @@
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import * as path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
+
+import {
+	files_normalize_file_rename_name,
+	files_normalize_name,
+	files_normalize_special_node_path,
+} from "../shared/files.ts";
+
+type Kind = "file" | "folder";
+type Look = {
+	kind: Kind;
+	fileId: string;
+	since: number;
+	hash?: string | null;
+	textHash?: string | null;
+	problem?: string | null;
+	skippedInside?: boolean;
+	missingSince?: number;
+};
+type Looks = Map<string, Look>;
+type Change = { in: string; id: string; row: unknown };
+type Place = { root: string; tmp: string; safety: string; fileIds: boolean; links: boolean; caseSensitive: boolean };
+type Download = { file: string; hash: string; size: number; fileId: string | null };
+type Action = {
+	do: string;
+	kind?: Kind;
+	path?: string;
+	from?: string;
+	to?: string;
+	expect?: string | null;
+	fileId?: string | null;
+	folderFileId?: string | null;
+};
+type Entry = { path: string; busy: boolean; hash?: string | null; textHash?: string | null; badName: string | null };
+type State = {
+	base: Map<string, unknown>;
+	looks: Looks;
+	save: (changes: Change[]) => void;
+	add_sent: (at: number, counts: { deletes?: number; sends?: number }) => void;
+	last_day: (now: number) => { deletes: number; sends: number };
+	close: () => void;
+};
+
+const scripts = new URL("../../bonobo-senate-skills/skills/press-api/scripts/", import.meta.url);
+const files = (await import(new URL("sync-files.mjs", scripts).href)) as {
+	QUIET_MS: number;
+	SKIPPED_NAMES: string[];
+	is_skipped_name: (name: string, skipped: string[]) => boolean;
+	is_clean_name: (name: string, kind: Kind) => boolean;
+	hidden_reason: (name: string, skipped: string[]) => string | null;
+	make_conflict_name: (name: string, kind: Kind, device: string, date: Date) => string;
+	scan_folder: (
+		root: string,
+		looks: Looks,
+		now: number,
+		skipped: string[],
+	) => Promise<{ changes: Change[]; unsure: { path: string; why: string }[]; skippedFileIds: Set<string> }>;
+	local_tree: (
+		place: { fileIds: boolean },
+		looks: Looks,
+		unsure: { path: string }[],
+		now: number,
+	) => { local: Entry[]; unsure: string[] };
+	open_place: (root: string, state: string, device: string) => Place;
+	recover_tmp: (place: Place) => Promise<string[]>;
+	finish_move: (place: Place, move: { from: string; to: string }) => Promise<void>;
+	save_download: (place: Place, chunks: AsyncIterable<Buffer> | Buffer[], size?: number) => Promise<Download>;
+	do_local_action: (
+		place: Place,
+		action: Action,
+		looks: Looks,
+		download?: Download,
+	) => Promise<{ fileId: string | null; changes: Change[]; savedTo?: string; hasCopy?: boolean }>;
+};
+const { open_state } = (await import(new URL("sync-state.mjs", scripts).href)) as {
+	open_state: (file: string) => Promise<State>;
+};
+
+const repoRoot = fileURLToPath(new URL("../../..", import.meta.url));
+const scratchRoot = path.resolve(
+	repoRoot,
+	"..",
+	`${path.basename(repoRoot)}-+personal`,
+	"+ai",
+	`press-api-sync-tests-${new Date().toISOString().slice(0, 10)}`,
+);
+
+/**
+ * True when a public write route takes this name and keeps it, except for the capitals of README, AGENTS and SKILL. A
+ * bare README becomes README.md there, so it is not kept.
+ */
+function server_keeps(kind: Kind, name: string) {
+	const spelled = files_normalize_special_node_path(kind, name);
+	const normalized =
+		kind === "folder" || spelled.toLowerCase().endsWith(".md")
+			? files_normalize_name(kind, kind === "folder" ? name : spelled)
+			: files_normalize_file_rename_name(spelled);
+	return !normalized._nay && normalized._yay === spelled && spelled.toLowerCase() === name.toLowerCase();
+}
+
+const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
+
+function scratch() {
+	fs.mkdirSync(scratchRoot, { recursive: true });
+	const folder = fs.mkdtempSync(path.join(scratchRoot, "files-"));
+	onTestFinished(() => {
+		vi.restoreAllMocks();
+		fs.rmSync(folder, { recursive: true, force: true });
+	});
+	return folder;
+}
+
+/**
+ * A synced folder on the real disk, with these files. A path that ends with "/" is a folder.
+ */
+async function start(tree: Record<string, string>) {
+	const folder = scratch();
+	const root = path.join(folder, "notes");
+	fs.mkdirSync(root);
+	for (const [file, content] of Object.entries(tree)) {
+		if (file.endsWith("/")) fs.mkdirSync(path.join(root, file), { recursive: true });
+		else {
+			fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+			fs.writeFileSync(path.join(root, file), content);
+		}
+	}
+	const place = files.open_place(root, root + ".bonobo-sync", "pc");
+	const looks: Looks = new Map();
+	let now = Date.now();
+
+	function save(changes: Change[]) {
+		for (const { id, row } of changes) {
+			if (row === null) looks.delete(id);
+			else looks.set(id, row as Look);
+		}
+	}
+	async function scan(waitMs = 0, skipped = files.SKIPPED_NAMES) {
+		now += waitMs;
+		const scanned = await files.scan_folder(root, looks, now, skipped);
+		save(scanned.changes);
+		return { ...scanned, tree: files.local_tree(place, looks, scanned.unsure, now) };
+	}
+	async function act(action: Action, bytes?: string) {
+		const download = bytes === undefined ? undefined : await files.save_download(place, [Buffer.from(bytes)]);
+		const done = await files.do_local_action(place, action, looks, download);
+		save(done.changes);
+		return done;
+	}
+	const file_id = (file: string) => {
+		const entry = fs.lstatSync(path.join(root, file), { bigint: true });
+		return `${entry.ino}-${entry.birthtimeNs}`;
+	};
+	const read = (file: string) => fs.readFileSync(path.join(root, file), "utf8");
+	/** What is in `tmp/` and in `safety/`. */
+	const kept = () =>
+		fs
+			.readdirSync(root + ".bonobo-sync", { recursive: true, withFileTypes: true })
+			.filter((entry) => entry.isFile())
+			.map((entry) => fs.readFileSync(path.join(entry.parentPath, entry.name), "utf8"));
+	return { folder, root, place, looks, scan, act, file_id, read, kept, names: () => fs.readdirSync(root).sort() };
+}
+
+const changed = expect.objectContaining({ code: "changed" });
+
+describe("names", () => {
+	test("the client and the server accept the same new names", () => {
+		const parts = ["a", "readme", "README", "Agents", "skill", "9", "é", "con", "n".repeat(250)];
+		const ends = ["", ".md", ".MD", ".txt", ".tar.gz", ".", "..md", " .md"];
+		const middles = ["", "-", "_", ".", "--", "._", " ", "-b", "_b", ".b", "+b", "/b"];
+		const starts = ["", ".", "-", "_", " "];
+		const names = [".agents", ".AGENTS", ".system", ".git", "agents", "AGENTS.md", "agents.MD", "Skill.md"];
+		for (const start of starts) {
+			for (const part of parts) {
+				for (const middle of middles) for (const end of ends) names.push(start + part + middle + end);
+			}
+		}
+		expect(names.length).toBeGreaterThan(4000);
+
+		for (const kind of ["file", "folder"] as const) {
+			const wrong = names.filter((name) => {
+				// The server checks the length on its own. A slash is a path there.
+				if (name.length > 255 || name.includes("/")) return files.is_clean_name(name, kind);
+				return files.is_clean_name(name, kind) !== server_keeps(kind, name);
+			});
+			expect(wrong, kind).toEqual([]);
+		}
+	});
+
+	test("the server accepts the name of each conflict copy", () => {
+		const date = new Date(2026, 11, 22, 14, 5, 12);
+		for (const [name, kind] of [
+			["README.md", "file"],
+			["AGENTS.md", "file"],
+			["report.tar.gz", "file"],
+			["noend", "file"],
+			["n".repeat(252) + ".md", "file"],
+			["v1.2-", "folder"],
+			["plans", "folder"],
+		] as const) {
+			const copy = files.make_conflict_name(name, kind, "Ann's  PC", date);
+			expect(copy).toMatch(/\.conflict-ann-s-pc-20261222-140512-[0-9a-f]{4}/u);
+			expect(server_keeps(kind, copy), copy).toBe(true);
+			expect(copy.length).toBeLessThanOrEqual(255);
+		}
+	});
+
+	test.runIf(process.platform === "win32")("a name that Windows changes or refuses is not put on the disk", () => {
+		for (const name of ["con", "nul.txt", "com1", "a:b", "a.", "a ", "what?.md", "..", "a/b", "a\\b"]) {
+			expect(files.hidden_reason(name, []), name).toBe("name-refused");
+		}
+		expect(files.hidden_reason("console.md", [])).toBeNull();
+	});
+
+	test("skipped names ignore upper and lower case", () => {
+		const skipped = [...files.SKIPPED_NAMES, "*.Log", "ab*ba"];
+		for (const name of ["claude.md", "CLAUDE.md", "~$report.docx", "debug.LOG", "node_modules"]) {
+			expect(files.is_skipped_name(name, skipped), name).toBe(true);
+		}
+		for (const name of ["claude.md.txt", "tmp", "logs", "a.tmp.md", "aba"]) {
+			expect(files.is_skipped_name(name, skipped), name).toBe(false);
+		}
+	});
+});
+
+describe("scan_folder", () => {
+	test("a file is busy until it looked the same for 10 seconds", async () => {
+		const pc = await start({ "a.md": "one" });
+		expect((await pc.scan()).tree.local).toMatchObject([{ path: "a.md", busy: true }]);
+		fs.writeFileSync(path.join(pc.root, "a.md"), "two!");
+		expect((await pc.scan(files.QUIET_MS)).tree.local).toMatchObject([{ busy: true }]);
+		expect((await pc.scan(files.QUIET_MS)).tree.local).toMatchObject([{ busy: false, hash: sha256("two!") }]);
+	});
+
+	test("a missing file stays unsure for 10 seconds", async () => {
+		const pc = await start({ "a.md": "one" });
+		await pc.scan();
+		await pc.scan(files.QUIET_MS);
+		fs.unlinkSync(path.join(pc.root, "a.md"));
+		expect((await pc.scan()).tree).toEqual({ local: [], unsure: ["a.md"] });
+		expect((await pc.scan(files.QUIET_MS)).tree).toEqual({ local: [], unsure: [] });
+	});
+
+	test("a clock that was set back does not make files busy for hours", async () => {
+		const pc = await start({ "a.md": "one", "b.md": "two" });
+		await pc.scan();
+		await pc.scan(files.QUIET_MS);
+		fs.unlinkSync(path.join(pc.root, "b.md"));
+		await pc.scan();
+		await pc.scan(-3_600_000);
+		expect((await pc.scan(files.QUIET_MS)).tree).toMatchObject({ local: [{ path: "a.md", busy: false }], unsure: [] });
+	});
+
+	test("line ends and a byte order mark are no change for the cloud", async () => {
+		const pc = await start({ "a.md": "\uFEFFone\r\ntwo\r\n" });
+		await pc.scan();
+		const { tree } = await pc.scan(files.QUIET_MS);
+		expect(tree.local).toMatchObject([{ textHash: sha256("one\ntwo\n") }]);
+	});
+
+	test("a file that the server cannot take has the reason", async () => {
+		const big = "x".repeat(900_001);
+		const pc = await start({ "empty.png": "", "big.md": big, "big.png": big, "ok.md": "one" });
+		fs.writeFileSync(path.join(pc.root, "bytes.md"), Buffer.from([0xff, 0xfe, 0x00]));
+		await pc.scan();
+		await pc.scan(files.QUIET_MS);
+		const reasons = [...pc.looks].map(([name, look]) => [name, look.problem]);
+		expect(Object.fromEntries(reasons)).toEqual({
+			"empty.png": "empty",
+			"big.md": "text-too-big",
+			"big.png": null,
+			"bytes.md": "not-text",
+			"ok.md": null,
+		});
+	});
+
+	test("a file that changes while it is read is still busy", async () => {
+		const pc = await start({ "a.md": "one" });
+		await pc.scan();
+		const read = fs.promises.readFile;
+		vi.spyOn(fs.promises, "readFile").mockImplementationOnce((async (file: string) => {
+			const bytes = await read(file);
+			fs.writeFileSync(file, "two, longer");
+			return bytes;
+		}) as never);
+		expect((await pc.scan(files.QUIET_MS)).tree.local).toMatchObject([{ busy: true, hash: null }]);
+		await pc.scan();
+		expect((await pc.scan(files.QUIET_MS)).tree.local).toMatchObject([{ busy: false, hash: sha256("two, longer") }]);
+	});
+
+	test("a folder that cannot be read is not an empty folder", async () => {
+		const pc = await start({ "d/a.md": "one" });
+		await pc.scan();
+		await pc.scan(files.QUIET_MS);
+		const readdir = fs.promises.readdir;
+		vi.spyOn(fs.promises, "readdir").mockImplementation(((folder: string, options: { withFileTypes: true }) =>
+			path.basename(folder) === "d"
+				? Promise.reject(Object.assign(new Error("no"), { code: "EPERM" }))
+				: readdir(folder, options)) as never);
+		await pc.scan();
+		const { tree } = await pc.scan(files.QUIET_MS);
+		expect(tree.unsure).toEqual(["d"]);
+		expect(tree.local.map((entry) => entry.path)).toEqual(["d", "d/a.md"]);
+	});
+
+	test("a junction is never followed", async () => {
+		const pc = await start({ "a.md": "one" });
+		const outside = path.join(pc.folder, "outside");
+		fs.mkdirSync(outside);
+		fs.writeFileSync(path.join(outside, "private.md"), "private");
+		fs.symlinkSync(outside, path.join(pc.root, "link"), "junction");
+		const { tree, unsure } = await pc.scan();
+		expect(unsure).toEqual([{ path: "link", why: "link" }]);
+		expect(tree.local.map((entry) => entry.path)).toEqual(["a.md"]);
+	});
+});
+
+describe("do_local_action", () => {
+	test("each action changes the disk, and the next scan finds nothing new", async () => {
+		const pc = await start({ "a.md": "one", "d/b.md": "two", "e/": "" });
+		await pc.scan();
+		await pc.scan(files.QUIET_MS);
+		await pc.act({ do: "make-folder", path: "f" });
+		await pc.act({ do: "write", path: "f/new.md", expect: null, folderFileId: pc.file_id("f") }, "new");
+		const [one, two] = [sha256("one"), sha256("two")];
+		await pc.act({ do: "write", path: "a.md", expect: one, fileId: pc.file_id("a.md") }, "one, changed");
+		await pc.act({
+			do: "rename",
+			kind: "file",
+			from: "d/b.md",
+			to: "f/b.md",
+			expect: two,
+			fileId: pc.file_id("d/b.md"),
+		});
+		await pc.act({ do: "remove", kind: "file", path: "f/b.md", expect: two, fileId: pc.file_id("f/b.md") });
+		await pc.act({ do: "remove-folder", kind: "folder", path: "d", fileId: pc.file_id("d") });
+		await pc.act({ do: "rename", kind: "folder", from: "f", to: "g", fileId: pc.file_id("f") });
+
+		expect(pc.names()).toEqual(["a.md", "e", "g"]);
+		expect([pc.read("a.md"), pc.read("g/new.md")]).toEqual(["one, changed", "new"]);
+		expect((await pc.scan()).changes).toEqual([]);
+		// No bytes of a removed or replaced file stay anywhere.
+		expect(pc.kept()).toEqual([]);
+	});
+
+	test("nothing is replaced or removed when the disk is not as the plan saw it", async () => {
+		const pc = await start({ "a.md": "edited", "b.md": "two", "d/c.md": "three", "e/": "" });
+		const old = { expect: sha256("one"), fileId: pc.file_id("a.md"), kind: "file" as const };
+		await expect(pc.act({ do: "write", path: "a.md", ...old }, "new")).rejects.toEqual(changed);
+		await expect(pc.act({ do: "remove", path: "a.md", ...old })).rejects.toEqual(changed);
+		await expect(pc.act({ do: "write", path: "a.md", expect: null }, "new")).rejects.toEqual(changed);
+		const two = { expect: sha256("two"), fileId: pc.file_id("b.md"), kind: "file" as const };
+		await expect(pc.act({ do: "rename", from: "b.md", to: "a.md", ...two })).rejects.toEqual(changed);
+		const d = { kind: "folder" as const, path: "d", fileId: pc.file_id("d") };
+		await expect(pc.act({ do: "remove-folder", ...d })).rejects.toEqual(changed);
+		// Some disks have no safe file ids.
+		const noId = { path: "e", expect: sha256("one"), fileId: null };
+		await expect(pc.act({ do: "remove", kind: "file", ...noId })).rejects.toEqual(changed);
+
+		expect([pc.read("a.md"), pc.read("b.md"), pc.read("d/c.md")]).toEqual(["edited", "two", "three"]);
+	});
+
+	test("nothing lands in another folder or on another file with the same path and bytes", async () => {
+		const pc = await start({ "open/": "", "secret/": "", "a.md": "one" });
+		const secret = pc.file_id("secret");
+		const wrong = { expect: sha256("one"), fileId: pc.file_id("a.md") };
+		fs.renameSync(path.join(pc.root, "secret"), path.join(pc.root, "moved"));
+		fs.renameSync(path.join(pc.root, "open"), path.join(pc.root, "secret"));
+		const into = { path: "secret/plan.md", folderFileId: secret };
+		await expect(pc.act({ do: "write", expect: null, ...into }, "private")).rejects.toEqual(changed);
+		await expect(pc.act({ do: "make-folder", ...into })).rejects.toEqual(changed);
+		const move = { kind: "file" as const, from: "a.md", to: "secret/plan.md", folderFileId: secret, ...wrong };
+		await expect(pc.act({ do: "rename", ...move })).rejects.toEqual(changed);
+		fs.renameSync(path.join(pc.root, "a.md"), path.join(pc.root, "b.md"));
+		fs.writeFileSync(path.join(pc.root, "a.md"), "one");
+		await expect(pc.act({ do: "remove", kind: "file", path: "a.md", ...wrong })).rejects.toEqual(changed);
+
+		expect(fs.readdirSync(path.join(pc.root, "secret"))).toEqual([]);
+		expect(pc.read("a.md")).toBe("one");
+	});
+
+	test("an edit between the check and the replace becomes a conflict copy", async () => {
+		const pc = await start({ "report.md": "one" });
+		const rename = fs.renameSync;
+		vi.spyOn(fs, "renameSync").mockImplementationOnce((from, to) => {
+			fs.writeFileSync(to, "typed just now");
+			rename(from, to);
+		});
+		const target = { path: "report.md", expect: sha256("one"), fileId: pc.file_id("report.md") };
+		const done = await pc.act({ do: "write", ...target }, "from the cloud");
+
+		expect(done.hasCopy).toBe(true);
+		expect(pc.read("report.md")).toBe("from the cloud");
+		const copy = pc.names().find((name) => /^report\.conflict-pc-.*\.md$/u.test(name))!;
+		expect(pc.read(copy)).toBe("typed just now");
+	});
+
+	test("an edit between the check and the delete stays in the folder", async () => {
+		const pc = await start({ "a.md": "one" });
+		const rename = fs.renameSync;
+		vi.spyOn(fs, "renameSync").mockImplementationOnce((from, to) => {
+			fs.writeFileSync(from, "typed just now");
+			rename(from, to);
+		});
+		const target = { path: "a.md", expect: sha256("one"), fileId: pc.file_id("a.md") };
+		await expect(pc.act({ do: "remove", kind: "file", ...target })).rejects.toEqual(changed);
+		expect(pc.read("a.md")).toBe("typed just now");
+		expect(pc.kept()).toEqual([]);
+	});
+
+	test("an edit goes to the safety folder when a new file has its place", async () => {
+		const pc = await start({ "a.md": "one" });
+		const rename = fs.renameSync;
+		vi.spyOn(fs, "renameSync").mockImplementationOnce((from, to) => {
+			fs.writeFileSync(from, "typed just now");
+			rename(from, to);
+			fs.writeFileSync(from, "a new file");
+		});
+		const target = { path: "a.md", expect: sha256("one"), fileId: pc.file_id("a.md") };
+		await expect(pc.act({ do: "remove", kind: "file", ...target })).rejects.toEqual(changed);
+		expect(pc.read("a.md")).toBe("a new file");
+		expect(pc.kept()).toEqual(["typed just now"]);
+	});
+
+	test("a file that goes away right before its action is a change, not an error", async () => {
+		const pc = await start({ "a.md": "one" });
+		const rename = fs.renameSync;
+		vi.spyOn(fs, "renameSync").mockImplementationOnce((from, to) => {
+			fs.unlinkSync(from);
+			rename(from, to);
+		});
+		const target = { path: "a.md", expect: sha256("one"), fileId: pc.file_id("a.md") };
+		await expect(pc.act({ do: "remove", kind: "file", ...target })).rejects.toEqual(changed);
+	});
+
+	test("a path that leaves the synced folder is refused", async () => {
+		const pc = await start({ "d/": "" });
+		for (const place of ["../a.md", "d/../../a.md", "/a.md", "d//a.md"]) {
+			const write = pc.act({ do: "write", path: place, expect: null }, "new");
+			await expect(write, place).rejects.toMatchObject({ code: "unsafe_path" });
+		}
+		expect(fs.readdirSync(pc.folder).sort()).toEqual(["notes", "notes.bonobo-sync"]);
+	});
+
+	test.runIf(process.platform === "win32")("a file is not deleted while a program can still write to it", async () => {
+		const pc = await start({ "a.md": "one" });
+		const target = { path: "a.md", expect: sha256("one"), fileId: pc.file_id("a.md") };
+		const handle = fs.openSync(path.join(pc.root, "a.md"), "r+");
+		let clock = Date.now();
+		vi.spyOn(Date, "now").mockImplementation(() => (clock += 2_000));
+		await expect(pc.act({ do: "remove", kind: "file", ...target })).rejects.toMatchObject({ code: "busy" });
+		fs.writeSync(handle, "typed later", 0);
+		fs.closeSync(handle);
+		expect(pc.read("a.md")).toBe("typed later");
+	});
+
+	test.runIf(process.platform === "win32")(
+		"a file that another program holds open is tried again for a while, then left alone",
+		async () => {
+			const pc = await start({ "a.md": "one", "d/b.md": "two" });
+			const target = { path: "a.md", expect: sha256("one"), fileId: pc.file_id("a.md") };
+			// Windows gives this process alone the file: 0x10000000 is UV_FS_O_EXLOCK.
+			const handle = fs.openSync(path.join(pc.root, "a.md"), fs.constants.O_RDWR | 0x10000000);
+			let clock = Date.now();
+			const now = vi.spyOn(Date, "now").mockImplementation(() => (clock += 2_000));
+			for (const action of [
+				{ do: "remove", kind: "file" as const, ...target },
+				{ do: "rename", kind: "file" as const, from: "a.md", to: "c.md", ...target },
+			]) {
+				now.mockClear();
+				await expect(pc.act(action)).rejects.toMatchObject({ code: "busy" });
+				expect(now.mock.calls.length).toBeGreaterThan(3);
+			}
+			await expect(pc.act({ do: "write", ...target }, "new")).rejects.toMatchObject({ code: "busy" });
+			fs.closeSync(handle);
+			// Or the program opens it after the check.
+			const rename = vi.spyOn(fs, "renameSync").mockImplementation(() => {
+				throw Object.assign(new Error("busy"), { code: "EPERM" });
+			});
+			await expect(pc.act({ do: "write", ...target }, "new")).rejects.toMatchObject({ code: "busy" });
+			rename.mockRestore();
+			expect(pc.kept()).not.toContain("one");
+			expect(pc.names()).toEqual(["a.md", "d"]);
+			expect(pc.read("a.md")).toBe("one");
+
+			await pc.act({ do: "write", ...target }, "new");
+			expect(pc.read("a.md")).toBe("new");
+		},
+	);
+
+	test("system files go with their folder, other skipped files keep it", async () => {
+		const pc = await start({ "d/desktop.ini": "x", "e/node_modules/a.js": "x" });
+		await pc.scan();
+		const inside = (name: string) => pc.looks.get(name)!.skippedInside;
+		expect([inside("d"), inside("e")]).toEqual([false, true]);
+		await pc.act({ do: "remove-folder", kind: "folder", path: "d", fileId: pc.file_id("d") });
+		const e = { kind: "folder" as const, path: "e", fileId: pc.file_id("e") };
+		await expect(pc.act({ do: "remove-folder", ...e })).rejects.toEqual(changed);
+		expect(pc.names()).toEqual(["e"]);
+	});
+
+	test("a folder that became a junction is not written through", async () => {
+		const pc = await start({ "d/": "" });
+		const outside = path.join(pc.folder, "outside");
+		fs.renameSync(path.join(pc.root, "d"), outside);
+		fs.symlinkSync(outside, path.join(pc.root, "d"), "junction");
+		await expect(pc.act({ do: "write", path: "d/a.md", expect: null }, "new")).rejects.toEqual(changed);
+		expect(fs.readdirSync(outside)).toEqual([]);
+	});
+
+	test("an edit without a place goes to the safety folder", async () => {
+		const pc = await start({ "a.md": "edited" });
+		const target = { path: "a.md", expect: sha256("edited"), fileId: pc.file_id("a.md") };
+		const done = await pc.act({ do: "to-safety", kind: "file", ...target });
+		expect(pc.names()).toEqual([]);
+		expect(fs.readFileSync(done.savedTo!, "utf8")).toBe("edited");
+	});
+});
+
+describe("save_download", () => {
+	test("a download that stops or has another length leaves nothing behind", async () => {
+		const pc = await start({});
+		async function* broken() {
+			yield Buffer.from("half");
+			throw new Error("connection lost");
+		}
+		const stopped = expect.objectContaining({ code: "storage_interrupted" });
+		await expect(files.save_download(pc.place, broken())).rejects.toEqual(stopped);
+		await expect(files.save_download(pc.place, [Buffer.from("half")], 8)).rejects.toEqual(stopped);
+		expect(pc.kept()).toEqual([]);
+	});
+});
+
+describe("after a stop", () => {
+	test("tmp is cleaned, and an edit in it is saved", async () => {
+		const pc = await start({});
+		const write = (name: string, text: string) => fs.writeFileSync(path.join(pc.place.tmp, name), text);
+		write("download-0123456789abcdef", "half");
+		write(`user-${sha256("one")}-00000000-a.md`, "one");
+		write(`user-${sha256("one")}-11111111-b.md`, "typed just now");
+		const saved = await files.recover_tmp(pc.place);
+		expect(saved.map((file) => path.basename(file))).toEqual(["b.md"]);
+		expect(pc.kept()).toEqual(["typed just now"]);
+	});
+
+	test("a move that was cut in two is finished, and other files stay", async () => {
+		const pc = await start({ "a.md": "one", "c.md": "one", "d.md": "one" });
+		fs.linkSync(path.join(pc.root, "a.md"), path.join(pc.root, "b.md"));
+		await files.finish_move(pc.place, { from: "a.md", to: "b.md" });
+		await files.finish_move(pc.place, { from: "c.md", to: "d.md" });
+		await files.finish_move(pc.place, { from: "gone.md", to: "d.md" });
+		// Where capitals do not count, both names are one file.
+		await files.finish_move(pc.place, { from: "D.md", to: "d.md" });
+		expect(pc.names()).toEqual(["b.md", "c.md", "d.md"]);
+	});
+});
+
+describe("open_state", () => {
+	test("keeps the rows, and never half of one save", async () => {
+		const file = path.join(scratch(), "state.sqlite");
+		const state = await open_state(file);
+		state.save([
+			{ in: "base", id: "1", row: { name: "a.md" } },
+			{ in: "looks", id: "a.md", row: { since: 0 } },
+		]);
+		const loop: Record<string, unknown> = {};
+		loop.loop = loop;
+		const half = [
+			{ in: "base", id: "1", row: null },
+			{ in: "base", id: "2", row: loop },
+		];
+		expect(() => state.save(half)).toThrow("circular");
+		expect([...state.base.keys()]).toEqual(["1"]);
+		state.close();
+
+		const again = await open_state(file);
+		expect([...again.base]).toEqual([["1", { name: "a.md" }]]);
+		expect([...again.looks]).toEqual([["a.md", { since: 0 }]]);
+		again.close();
+	});
+
+	test("counts the deletes and sends of the last 24 hours, also after a restart", async () => {
+		const file = path.join(scratch(), "state.sqlite");
+		const hour = 3_600_000;
+		const state = await open_state(file);
+		state.add_sent(0, { deletes: 5 });
+		state.add_sent(2 * hour, { deletes: 1, sends: 2 });
+		expect(state.last_day(3 * hour)).toEqual({ deletes: 6, sends: 2 });
+		expect(state.last_day(25 * hour)).toEqual({ deletes: 1, sends: 2 });
+		state.close();
+		const again = await open_state(file);
+		expect(again.last_day(25 * hour)).toEqual({ deletes: 1, sends: 2 });
+		again.close();
+	});
+
+	test("refuses a state that it cannot understand and changes nothing in it", async () => {
+		const folder = scratch();
+		const newer = path.join(folder, "newer.sqlite");
+		const database = new DatabaseSync(newer);
+		database.exec("PRAGMA user_version = 99");
+		database.close();
+		const broken = path.join(folder, "broken.sqlite");
+		fs.writeFileSync(broken, "not a database".repeat(100));
+		for (const file of [newer, broken]) {
+			const before = fs.readFileSync(file);
+			await expect(open_state(file)).rejects.toMatchObject({ code: "invalid_state" });
+			expect(fs.readFileSync(file).equals(before)).toBe(true);
+		}
+	});
+});
