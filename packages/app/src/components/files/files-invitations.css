@@ -14,15 +14,9 @@
 			font-size: 1rem;
 			font-weight: 600;
 		}
-
-		& ul {
-			margin: 4px 0 0;
-			padding: 0;
-			list-style: none;
-		}
 	}
 
-	.FilesInvitations-tabs {
+	.FilesInvitationTabs {
 		display: flex;
 		flex-wrap: wrap;
 		gap: 4px;
@@ -38,18 +32,25 @@
 		}
 	}
 
-	.FilesInvitations-role,
-	.FilesInvitations-more {
+	.FilesInvitationTabs-role,
+	.FilesInvitationList-more {
 		width: 100%;
 		margin-bottom: 6px;
 	}
 
-	.FilesInvitations-state {
+	.FilesInvitationList {
+		margin: 4px 0 0;
+		padding: 0;
+		list-style: none;
+	}
+
+	.FilesInvitationList-state,
+	.FilesInvitationRow-state {
 		margin: 6px 8px;
 		overflow-wrap: anywhere;
 	}
 
-	.FilesInvitations-row {
+	.FilesInvitationRow-button {
 		width: 100%;
 		height: auto;
 		padding-block: 6px;
@@ -63,8 +64,8 @@
 		}
 	}
 
-	.FilesInvitations-label,
-	.FilesInvitations-role > span:first-child {
+	.FilesInvitationRow-label,
+	.FilesInvitationTabs-role > span:first-child {
 		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
@@ -72,7 +73,7 @@
 		text-align: start;
 	}
 
-	.FilesInvitations-label {
+	.FilesInvitationRow-label {
 		flex: 1 1 8rem;
 	}
 }

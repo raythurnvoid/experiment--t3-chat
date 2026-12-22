@@ -4508,20 +4508,20 @@ const FilesSidebarSharedMenu = memo(function FilesSidebarSharedMenu(props: Files
 	const { organizationName, workspaceName } = AppTenantProvider.useContext();
 	const handleCopyClick = useFn<FilesSidebarTreeItemMenuPopover_Props["onCopy"]>(() => {
 		copy_to_clipboard({ text: row.path }).catch((error) => {
-			console.error("[FilesSidebarSharedGroupRow.handleCopyClick] Failed to copy path", { error, nodeId: row._id });
+			console.error("[FilesSidebarSharedMenu.handleCopyClick] Failed to copy path", { error, nodeId: row._id });
 		});
 	});
 
 	const handleCopyLinkClick = useFn<FilesSidebarTreeItemMenuPopover_Props["onCopyLink"]>(() => {
 		const link = `${window.location.origin}${url_path_file_by_node_id({ organizationName, workspaceName, nodeId: row._id })}`;
 		copy_to_clipboard({ text: link }).catch((error) => {
-			console.error("[FilesSidebarSharedGroupRow.handleCopyLinkClick] Failed to copy link", { error, nodeId: row._id });
+			console.error("[FilesSidebarSharedMenu.handleCopyLinkClick] Failed to copy link", { error, nodeId: row._id });
 		});
 	});
 
 	const handleCopyNodeIdClick = useFn<FilesSidebarTreeItemMenuPopover_Props["onCopyNodeId"]>(() => {
 		copy_to_clipboard({ text: row._id }).catch((error) => {
-			console.error("[FilesSidebarSharedGroupRow.handleCopyNodeIdClick] Failed to copy node id", {
+			console.error("[FilesSidebarSharedMenu.handleCopyNodeIdClick] Failed to copy node id", {
 				error,
 				nodeId: row._id,
 			});

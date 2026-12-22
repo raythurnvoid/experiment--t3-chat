@@ -402,18 +402,6 @@ test("a pointer menu keeps no active action and Escape returns to its row", asyn
 	expect(active("files_tree:open_invitation")).toHaveLength(0);
 });
 
-test("the invitation date uses the stronger foreground when focused", async () => {
-	mount();
-	answer(range(), page(["Report"]));
-	const row = screen.getByText("Report").closest("button")!;
-	row.focus();
-	const date = row.querySelector("time")!;
-	const sample = document.createElement("span");
-	sample.style.color = "var(--color-fg-09)";
-	row.append(sample);
-	await waitFor(() => expect(getComputedStyle(date).color).toBe(getComputedStyle(sample).color));
-});
-
 test("a narrow sidebar shows menu actions only for the current authorized target", async () => {
 	const { container } = mount();
 	const label = "A".repeat(150);

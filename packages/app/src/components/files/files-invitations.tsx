@@ -20,7 +20,10 @@ import {
 import { useFilesPaginatedQuery } from "@/hooks/files-paginated-query-hooks.ts";
 import { app_convex_api, type app_convex_Id } from "@/lib/app-convex-client.ts";
 import { AppTenantProvider } from "@/lib/app-tenant-context.tsx";
+import { format_time } from "@/lib/date.ts";
+import type { AppClassName } from "@/lib/dom-utils.ts";
 import { FilesTreeProvider } from "@/lib/files-tree-context.tsx";
+import { cn } from "@/lib/utils.ts";
 import { access_control_display_role_label, type access_control_RoleRef } from "../../../shared/access-control.ts";
 
 type Invitation = FunctionReturnType<typeof app_convex_api.files_tree.list_invitations>["page"][number];
@@ -28,7 +31,9 @@ type Subject = {
 	membershipId: app_convex_Id<"organizations_workspaces_users">;
 	role: access_control_RoleRef | null;
 };
-type FilesInvitations_Props = {
+type Role = { id: access_control_RoleRef; name: string };
+
+type SharedProps = {
 	openingRef: RefObject<HTMLButtonElement | null>;
 	onOpen: (nodeId: string, kind: string) => void;
 	renderMenu: (
@@ -37,18 +42,14 @@ type FilesInvitations_Props = {
 		host: HTMLElement,
 	) => ReactNode;
 };
-type FilesInvitations_ClassNames =
-	| "FilesInvitations"
-	| "FilesInvitations-tabs"
-	| "FilesInvitations-role"
-	| "FilesInvitations-state"
-	| "FilesInvitations-row"
-	| "FilesInvitations-label"
-	| "FilesInvitations-more";
 
-const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
+function handle_list_error(error: unknown) {
+	console.error("[FilesInvitations.handle_list_error] Failed to load invitations", { error });
+}
 
-function FilesInvitationsError({ reset }: ErrorComponentProps) {
+const FilesInvitationsError = memo(function FilesInvitationsError(props: ErrorComponentProps) {
+	const { reset } = props;
+
 	return (
 		<div role="alert">
 			Could not load invitations.{" "}
@@ -57,42 +58,59 @@ function FilesInvitationsError({ reset }: ErrorComponentProps) {
 			</MyButton>
 		</div>
 	);
-}
+});
+
+type FilesInvitationMenu_CustomAttributes = {
+	"data-files-sidebar-tree-context": "";
+};
+
+type FilesInvitationMenu_Props = Pick<SharedProps, "renderMenu"> & {
+	host: HTMLElement;
+	request: Subject & { grantId: Invitation["id"] };
+	buttonRef: RefObject<HTMLButtonElement | null>;
+};
 
 // Subscribe only while the menu is open. An invitation label never supplies a name or path for an action.
-function FilesInvitationMenu(
-	props: Pick<FilesInvitations_Props, "renderMenu"> & {
-		host: HTMLElement;
-		request: Subject & { grantId: Invitation["id"] };
-		buttonRef: RefObject<HTMLButtonElement | null>;
-	},
-) {
-	const { request, buttonRef, renderMenu } = props;
+const FilesInvitationMenu = memo(function FilesInvitationMenu(props: FilesInvitationMenu_Props) {
+	const { host, request, buttonRef, renderMenu } = props;
 	const target = useQuery(app_convex_api.files_tree.open_invitation, request);
 	const node = useQuery(
 		app_convex_api.files_tree.get_file_node_for_membership,
 		target ? { membershipId: request.membershipId, fileNodeId: target.nodeId } : "skip",
 	);
 	// Mount the action menu with its items ready so a keyboard open selects the first enabled one.
-	if (target && node && node.archiveOperationId === null) return renderMenu(node, buttonRef, props.host);
+	if (target && node && node.archiveOperationId === null) return renderMenu(node, buttonRef, host);
 	return createPortal(
-		<MyContextMenuPopover unmountOnHide data-files-sidebar-tree-context="">
+		<MyContextMenuPopover
+			unmountOnHide
+			{...({ "data-files-sidebar-tree-context": "" } satisfies FilesInvitationMenu_CustomAttributes)}
+		>
 			<MyMenuPopoverContent>
 				{target === null || node === null || node?.archiveOperationId ? "Unavailable" : "Loading…"}
 			</MyMenuPopoverContent>
 		</MyContextMenuPopover>,
-		props.host,
+		host,
 		"invitation-status",
 	);
-}
+});
 
-const FilesInvitationRow = memo(function FilesInvitationRow(
-	props: FilesInvitations_Props & {
-		subject: Subject;
-		invitation: Invitation;
-		host: HTMLElement | null;
-	},
-) {
+type FilesInvitationRow_ClassNames =
+	| "FilesInvitationRow"
+	| "FilesInvitationRow-button"
+	| "FilesInvitationRow-label"
+	| "FilesInvitationRow-state";
+
+type FilesInvitationRow_CustomAttributes = {
+	"data-shared-row-id": string;
+};
+
+type FilesInvitationRow_Props = SharedProps & {
+	subject: Subject;
+	invitation: Invitation;
+	host: HTMLElement | null;
+};
+
+const FilesInvitationRow = memo(function FilesInvitationRow(props: FilesInvitationRow_Props) {
 	const { subject, invitation, host, onOpen, renderMenu, openingRef } = props;
 	const [menuOpen, setMenuOpen] = useState(false);
 	const convex = useConvex();
@@ -104,7 +122,10 @@ const FilesInvitationRow = memo(function FilesInvitationRow(
 		if (status === "opening") return;
 		openingRef.current = button;
 		setStatus("opening");
-		const target = await convex.query(app_convex_api.files_tree.open_invitation, request).catch(() => undefined);
+		const target = await convex.query(app_convex_api.files_tree.open_invitation, request).catch((error: unknown) => {
+			console.error("[FilesInvitationRow.open] Failed to open invitation", { error, grantId: invitation.id });
+			return undefined;
+		});
 		const current = openingRef.current === button;
 		if (current) openingRef.current = null;
 		// Revocation or a change of search, person or role removes the button.
@@ -117,21 +138,24 @@ const FilesInvitationRow = memo(function FilesInvitationRow(
 		if (target) onOpen(target.nodeId, target.kind);
 	};
 	return (
-		<li>
+		<li className={"FilesInvitationRow" satisfies FilesInvitationRow_ClassNames}>
 			<MyContextMenu setOpen={setMenuOpen}>
 				<MyContextMenuTrigger>
 					<MyButton
 						ref={buttonRef}
 						variant="ghost-highlightable"
-						className={"FilesInvitations-row" satisfies FilesInvitations_ClassNames}
-						data-shared-row-id={invitation.id}
+						className={"FilesInvitationRow-button" satisfies FilesInvitationRow_ClassNames}
+						{...({ "data-shared-row-id": invitation.id } satisfies FilesInvitationRow_CustomAttributes)}
 						aria-busy={status === "opening" || undefined}
 						onClick={open}
 					>
-						<span className={"FilesInvitations-label" satisfies FilesInvitations_ClassNames} title={invitation.label}>
+						<span
+							className={"FilesInvitationRow-label" satisfies FilesInvitationRow_ClassNames}
+							title={invitation.label}
+						>
 							{invitation.label}
 						</span>
-						<time dateTime={new Date(invitation.date).toISOString()}>{dateFormat.format(invitation.date)}</time>
+						<time dateTime={new Date(invitation.date).toISOString()}>{format_time(invitation.date)}</time>
 					</MyButton>
 				</MyContextMenuTrigger>
 				{host && menuOpen && (
@@ -139,7 +163,7 @@ const FilesInvitationRow = memo(function FilesInvitationRow(
 				)}
 			</MyContextMenu>
 			{status && (
-				<div role="status" className={"FilesInvitations-state" satisfies FilesInvitations_ClassNames}>
+				<div role="status" className={"FilesInvitationRow-state" satisfies FilesInvitationRow_ClassNames}>
 					{status === "opening" ? "Opening…" : status === "unavailable" ? "Unavailable" : "Could not open invitation."}
 					{status !== "opening" && (
 						<MyButton
@@ -158,14 +182,16 @@ const FilesInvitationRow = memo(function FilesInvitationRow(
 	);
 });
 
-function FilesInvitationList(
-	props: FilesInvitations_Props & {
-		subject: Subject;
-		prefix: string;
-		searchRef: RefObject<HTMLInputElement | null>;
-	},
-) {
-	const { subject, prefix, searchRef, onOpen, renderMenu } = props;
+type FilesInvitationList_ClassNames = "FilesInvitationList" | "FilesInvitationList-state" | "FilesInvitationList-more";
+
+type FilesInvitationList_Props = SharedProps & {
+	subject: Subject;
+	prefix: string;
+	searchRef: RefObject<HTMLInputElement | null>;
+};
+
+const FilesInvitationList = memo(function FilesInvitationList(props: FilesInvitationList_Props) {
+	const { subject, prefix, searchRef, openingRef, onOpen, renderMenu } = props;
 	const {
 		results: pageRows,
 		status,
@@ -187,7 +213,9 @@ function FilesInvitationList(
 	const focused = useRef<{ id: string; index: number } | null>(null);
 	useLayoutEffect(() => {
 		if (status === "LoadingMore" || status === "LoadingFirstPage") return;
-		const buttons = list.current?.querySelectorAll<HTMLButtonElement>("[data-shared-row-id]");
+		const buttons = list.current?.querySelectorAll<HTMLButtonElement>(
+			`[${"data-shared-row-id" satisfies keyof FilesInvitationRow_CustomAttributes}]`,
+		);
 		if (!buttons) return;
 		const before = previous.current;
 		previous.current = null;
@@ -208,8 +236,13 @@ function FilesInvitationList(
 		<>
 			<ul
 				ref={list}
+				className={"FilesInvitationList" satisfies FilesInvitationList_ClassNames}
 				onFocus={(event) => {
-					const index = Array.from(event.currentTarget.querySelectorAll("[data-shared-row-id]")).indexOf(event.target);
+					const index = Array.from(
+						event.currentTarget.querySelectorAll(
+							`[${"data-shared-row-id" satisfies keyof FilesInvitationRow_CustomAttributes}]`,
+						),
+					).indexOf(event.target);
 					const entry = results[index];
 					focused.current = entry ? { id: entry.id, index } : null;
 				}}
@@ -223,14 +256,14 @@ function FilesInvitationList(
 						invitation={invitation}
 						subject={subject}
 						host={host}
-						openingRef={props.openingRef}
+						openingRef={openingRef}
 						onOpen={onOpen}
 						renderMenu={renderMenu}
 					/>
 				))}
 			</ul>
 			{(status === "LoadingFirstPage" || (status === "Exhausted" && results.length === 0)) && (
-				<p role="status" className={"FilesInvitations-state" satisfies FilesInvitations_ClassNames}>
+				<p role="status" className={"FilesInvitationList-state" satisfies FilesInvitationList_ClassNames}>
 					{status === "LoadingFirstPage"
 						? "Loading invitations…"
 						: prefix
@@ -242,7 +275,7 @@ function FilesInvitationList(
 				<MyButton
 					ref={more}
 					variant="ghost"
-					className={"FilesInvitations-more" satisfies FilesInvitations_ClassNames}
+					className={"FilesInvitationList-more" satisfies FilesInvitationList_ClassNames}
 					aria-busy={status === "LoadingMore" || undefined}
 					onClick={() => {
 						if (status !== "CanLoadMore") return;
@@ -256,25 +289,19 @@ function FilesInvitationList(
 			<div ref={setHost} />
 		</>
 	);
-}
+});
 
-type Role = { id: access_control_RoleRef; name: string };
-function FilesInvitationTabs(
-	props: FilesInvitations_Props & {
-		roles: Role[];
-		membershipId: Subject["membershipId"];
-		restoreFocus: RefObject<boolean>;
-	},
-) {
-	const { roles, membershipId, onOpen, renderMenu, restoreFocus } = props;
+type FilesInvitationTabs_ClassNames = "FilesInvitationTabs" | "FilesInvitationTabs-role";
+
+type FilesInvitationTabs_Props = SharedProps & {
+	roles: Role[];
+	membershipId: Subject["membershipId"];
+	restoreFocus: RefObject<boolean>;
+};
+
+const FilesInvitationTabs = memo(function FilesInvitationTabs(props: FilesInvitationTabs_Props) {
+	const { roles, membershipId, openingRef, onOpen, renderMenu, restoreFocus } = props;
 	const personal = useRef<HTMLButtonElement>(null);
-	useLayoutEffect(() => {
-		const tab = personal.current;
-		if (restoreFocus.current) tab?.focus();
-		return () => {
-			restoreFocus.current = !!tab?.closest("section")?.contains(document.activeElement);
-		};
-	}, [restoreFocus]);
 	const [rolesTab, setRolesTab] = useState(false);
 	const [roleId, setRoleId] = useState(roles[0]?.id);
 	const [prefix, setPrefix] = useState("");
@@ -283,12 +310,19 @@ function FilesInvitationTabs(
 	const subject = { membershipId, role: rolesTab ? (role?.id ?? null) : null };
 	const scope = JSON.stringify([rolesTab, roleId, prefix]);
 	const id = useId();
+	useLayoutEffect(() => {
+		const tab = personal.current;
+		if (restoreFocus.current) tab?.focus();
+		return () => {
+			restoreFocus.current = !!tab?.closest("section")?.contains(document.activeElement);
+		};
+	}, [restoreFocus]);
 	return (
 		<>
 			<div
 				role="tablist"
 				aria-label="Invitations"
-				className={"FilesInvitations-tabs" satisfies FilesInvitations_ClassNames}
+				className={"FilesInvitationTabs" satisfies FilesInvitationTabs_ClassNames}
 			>
 				{["Personal", "Roles"].map((label, index) => {
 					const selected = rolesTab === (index === 1);
@@ -323,7 +357,7 @@ function FilesInvitationTabs(
 							<MyButton
 								variant="outline"
 								aria-label="Invitation role"
-								className={"FilesInvitations-role" satisfies FilesInvitations_ClassNames}
+								className={"FilesInvitationTabs-role" satisfies FilesInvitationTabs_ClassNames}
 							>
 								<span>{role.name}</span>
 								<MySelectOpenIndicator />
@@ -359,12 +393,17 @@ function FilesInvitationTabs(
 							</MyInputArea>
 							<MyInputBox />
 						</MyInput>
-						<CatchBoundary key={scope} getResetKey={() => scope} errorComponent={FilesInvitationsError}>
+						<CatchBoundary
+							key={scope}
+							getResetKey={() => scope}
+							onCatch={handle_list_error}
+							errorComponent={FilesInvitationsError}
+						>
 							<FilesInvitationList
 								subject={subject}
 								prefix={prefix}
 								searchRef={searchRef}
-								openingRef={props.openingRef}
+								openingRef={openingRef}
 								onOpen={onOpen}
 								renderMenu={renderMenu}
 							/>
@@ -374,9 +413,10 @@ function FilesInvitationTabs(
 			</div>
 		</>
 	);
-}
+});
 
-function FilesInvitationSubjects(props: FilesInvitations_Props) {
+const FilesInvitationSubjects = memo(function FilesInvitationSubjects(props: SharedProps) {
+	const { openingRef, onOpen, renderMenu } = props;
 	const { membershipId, organizationId, workspaceId } = AppTenantProvider.useContext();
 	const restoreFocus = useRef(false);
 	const directory = useQuery(app_convex_api.organizations_directory.list, {});
@@ -407,25 +447,41 @@ function FilesInvitationSubjects(props: FilesInvitations_Props) {
 			restoreFocus={restoreFocus}
 			roles={roles}
 			membershipId={membershipId}
-			{...props}
+			openingRef={openingRef}
+			onOpen={onOpen}
+			renderMenu={renderMenu}
 		/>
 	);
-}
+});
 
-export function FilesInvitations(props: FilesInvitations_Props & { selectedNodeId: string | null }) {
+type FilesInvitations_ClassNames = "FilesInvitations";
+
+type FilesInvitations_Props = SharedProps & {
+	selectedNodeId: string | null;
+};
+
+export const FilesInvitations = memo(function FilesInvitations(props: FilesInvitations_Props) {
+	const { openingRef, selectedNodeId, onOpen, renderMenu } = props;
 	const { membershipId } = AppTenantProvider.useContext();
 	const title = useId();
-	const { openingRef, selectedNodeId } = props;
 	useLayoutEffect(() => {
 		openingRef.current = null;
 	}, [openingRef, selectedNodeId]);
 	if (FilesTreeProvider.useIsOwner() !== false) return null;
 	return (
-		<section aria-labelledby={title} className={"FilesInvitations" satisfies FilesInvitations_ClassNames}>
+		<section
+			aria-labelledby={title}
+			className={cn("FilesInvitations" satisfies FilesInvitations_ClassNames, "app-scrollable" satisfies AppClassName)}
+		>
 			<h2 id={title}>Shared with you</h2>
-			<CatchBoundary key={membershipId} getResetKey={() => membershipId} errorComponent={FilesInvitationsError}>
-				<FilesInvitationSubjects {...props} />
+			<CatchBoundary
+				key={membershipId}
+				getResetKey={() => membershipId}
+				onCatch={handle_list_error}
+				errorComponent={FilesInvitationsError}
+			>
+				<FilesInvitationSubjects openingRef={openingRef} onOpen={onOpen} renderMenu={renderMenu} />
 			</CatchBoundary>
 		</section>
 	);
-}
+});
