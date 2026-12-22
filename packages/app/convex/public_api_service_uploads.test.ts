@@ -3102,8 +3102,8 @@ describe("service upload targets", () => {
 			]);
 			expect(await t.run((ctx) => ctx.db.get("files_pending_updates", staged._id))).toEqual(staged);
 
-			await vi.advanceTimersByTimeAsync(1);
-			await t.finishInProgressScheduledFunctions();
+			// Finish every job that is due now, so no leftover job runs during the second Review.
+			await t.finishAllScheduledFunctions(() => vi.advanceTimersByTime(0));
 			expect((await read_targets(t))[0], "the waiting event finishes the upload").toMatchObject({
 				state: "committed",
 				chargedBytes: bytes.length,
@@ -3119,32 +3119,37 @@ describe("service upload targets", () => {
 			let publishSteps = 0;
 			test_spy_handler(run_move, async (handler, ctx, args) => {
 				const { cohortId } = args as { cohortId: Id<"files_move_cohorts"> };
-				await t.run(async (ctx) => {
-					if ((await ctx.db.get("files_move_cohorts", cohortId))?.workPhase !== "publish") return;
-					publishSteps++;
-					const [first, ...rest] = await ctx.db
+				const step = () => handler(ctx, { ...(args as object), mode: "step" });
+				const cohort = await t.run((ctx) => ctx.db.get("files_move_cohorts", cohortId));
+				if (cohort?.workPhase !== "publish") return await step();
+				publishSteps++;
+				if (publishSteps > 1) return await step();
+
+				check.mockRestore();
+				// Fill the first page with docs that sort before the real one, only for this step.
+				const added = await t.run(async (ctx) => {
+					const { _id, _creationTime, ...content } = (await ctx.db
 						.query("files_move_cohort_content")
 						.withIndex("by_cohort_node", (q) => q.eq("cohortId", cohortId))
-						.collect();
-					// Fill the first page with docs that sort before the real one, then remove them for the cleanup.
-					if (publishSteps === 1) {
-						check.mockRestore();
-						const { _id, _creationTime, ...content } = first!;
-						for (let index = 0; index < files_move_content_PAGE_SIZE; index++)
+						.unique())!;
+					const ids: Id<"files_move_cohort_content">[] = [];
+					for (let index = 0; index < files_move_content_PAGE_SIZE; index++)
+						ids.push(
 							await ctx.db.insert("files_move_cohort_content", {
 								...content,
 								nodeId: target.nodeId.replace(/^\d+/, (digits) =>
 									String(index).padStart(digits.length, "0"),
 								) as Id<"files_nodes">,
 								prepared: null,
-							});
-						return;
-					}
-					expect(rest).toHaveLength(files_move_content_PAGE_SIZE);
-					for (const content of [first!, ...rest.slice(0, -1)])
-						await ctx.db.delete("files_move_cohort_content", content._id);
+							}),
+						);
+					return ids;
 				});
-				return await handler(ctx, { ...(args as object), mode: "step" });
+				const result = await step();
+				await t.run(async (ctx) => {
+					for (const id of added) await ctx.db.delete("files_move_cohort_content", id);
+				});
+				return result;
 			});
 			await accept_through_review_run({ asUser: owner, db: fixture }, staged);
 			expect(publishSteps, "a full page takes one more step").toBe(2);
