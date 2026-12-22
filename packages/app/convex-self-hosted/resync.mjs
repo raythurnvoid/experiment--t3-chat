@@ -495,7 +495,10 @@ if (step === "export") {
 	const endpoint = convex(["env", "get", "R2_ENDPOINT", ...LOCAL]).stdout.trim();
 	const objects = await list_objects(own_r2_client(env, endpoint), PC.filesBucket);
 	const missing = [...files.keys()].filter((key) => !objects.has(key));
-	const other = [...files].filter(([key, { etag }]) => etag && objects.has(key) && objects.get(key).etag !== etag);
+	// Some old rows keep the quotes of the ETag header.
+	const other = [...files].filter(
+		([key, { etag }]) => etag && objects.has(key) && objects.get(key).etag !== etag.replaceAll('"', ""),
+	);
 	for (const key of missing.slice(0, 50)) console.log(JSON.stringify({ missingFile: key }));
 	for (const [key] of other.slice(0, 50)) console.log(JSON.stringify({ otherFile: key }));
 	console.log(
