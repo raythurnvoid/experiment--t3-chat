@@ -2,7 +2,11 @@
 // everything that must stay local: env, Clerk ids, Polar billing, plugin registrations, plugin backends, Council,
 // plugin versions and the files bucket. Runbook: ./README.md ("Re-sync from the cloud").
 //
+// The script acts on the PC that .env.self-hosted.local names (see pcs.ts). A PC that copies its data from
+// another PC runs other steps: README "Copy the data of another PC".
+//
 // Usage (from packages/app): vp env exec node convex-self-hosted/resync.mjs <step> [--zip <path>]
+//   [--base-env <path>] [--chitchat-zip <path>]
 // Run the steps in this order. Each step prints names, ids and counts only, never a secret value.
 //
 //   export          Export the cloud deployment to --zip (read-only on the cloud, costs money).
@@ -10,6 +14,7 @@
 //                   so imported queued work cannot reach shared services before the queue check.
 //   import          Replace all local data with --zip.
 //   queue-check     Print the queued work the import brought. Read it before `live`.
+//   t3code-off      Only for data copied from another PC: turn off the T3 Code plugin.
 //   live            Local env with real values.
 //   clerk-relink    Point users.clerkUserId at the local Clerk instance (creates missing users there).
 //   polar-relink    Rebuild local billing links using the imported user ids.
@@ -23,9 +28,10 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { PCS, select_pc } from "./pcs.ts";
 
 const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const ROOT = resolve(APP, "../..");
@@ -34,30 +40,44 @@ const require = createRequire(join(APP, "package.json"));
 // dotenv comes with the Convex CLI. Use it, so values parse exactly as the CLI parses them.
 const dotenv = createRequire(require.resolve("convex/package.json"))("dotenv");
 
-const LOCAL_SITE = "https://dev-site.bonobo-senate.com";
+const PC = select_pc(read_env(APP_ENV_FILE), hostname());
+const COPIES_ANOTHER_PC = PC.dataFrom !== "cloud";
+const LOCAL_SITE = PC.siteUrl;
+const CLOUD_FILES_BUCKET = "bonobo-senate-press-files";
 const POLAR_LOCAL_ORG = "9e2dade1-72b7-46ca-a556-f5f1f72b0ab2";
-const POLAR_LOCAL_HOOK = "3ea24583-775d-4f16-9296-27383c352d9f";
-const PLUGINS = {
-	chitchat: {
-		repo: join(ROOT, "plugins/bonobo-plugin-chitchat"),
-		secretName: "PRESS_CHITCHAT_SERVICE_SECRET",
-		localOrigin: "https://dev-chitchat-site.bonobo-senate.com",
-	},
-	gmail: {
-		repo: join(ROOT, "plugins/bonobo-plugin-gmail"),
-		secretName: "PRESS_GMAIL_SERVICE_SECRET",
-		localOrigin: "https://dev-gmail-site.bonobo-senate.com",
-	},
-	council: {
-		repo: join(ROOT, "plugins/bonobo-plugin-council"),
-		secretName: "COUNCIL_SERVICE_EXCHANGE_SECRET",
-		localOrigin: "https://council-dev.bonobo-senate.com",
-	},
-};
+// Only the plugins whose backend runs on this PC.
+const PLUGINS = Object.fromEntries(
+	Object.entries({
+		chitchat: {
+			repo: join(ROOT, "plugins/bonobo-plugin-chitchat"),
+			secretName: "PRESS_CHITCHAT_SERVICE_SECRET",
+			localOrigin: PC.pluginOrigins.chitchat,
+		},
+		gmail: {
+			repo: join(ROOT, "plugins/bonobo-plugin-gmail"),
+			secretName: "PRESS_GMAIL_SERVICE_SECRET",
+			localOrigin: PC.pluginOrigins.gmail,
+		},
+		council: {
+			repo: join(ROOT, "plugins/bonobo-plugin-council"),
+			secretName: "COUNCIL_SERVICE_EXCHANGE_SECRET",
+			localOrigin: PC.pluginOrigins.council,
+		},
+	}).filter(([, plugin]) => plugin.localOrigin),
+);
 
 const [step, ...rest] = process.argv.slice(2);
-const zipIndex = rest.indexOf("--zip");
-const zip = zipIndex >= 0 ? resolve(rest[zipIndex + 1]) : null;
+function path_option(name) {
+	const index = rest.indexOf(name);
+	return index >= 0 ? resolve(rest[index + 1]) : null;
+}
+const zip = path_option("--zip");
+
+// These steps read the cloud, or write to the Clerk and Polar accounts that all PCs share. After a copy
+// from another PC the rows already match those accounts, and a second relink could grant a credit twice.
+if (COPIES_ANOTHER_PC && ["export", "clerk-relink", "polar-relink", "r2"].includes(step)) {
+	throw new Error(`${PC.label} copies its data from ${PC.dataFrom}, so it must not run ${step}`);
+}
 
 // #region helpers
 function read_env(file) {
@@ -112,9 +132,56 @@ function require_polar_env(local) {
 }
 
 async function check_polar_endpoint(local) {
-	const hook = await polar_request(local.POLAR_ORGANIZATION_TOKEN, `webhooks/endpoints/${POLAR_LOCAL_HOOK}`);
+	if (!PC.polarEndpointId) throw new Error(`add the Polar endpoint id of ${PC.label} to pcs.ts first`);
+	const hook = await polar_request(local.POLAR_ORGANIZATION_TOKEN, `webhooks/endpoints/${PC.polarEndpointId}`);
 	if (hook.organization_id !== POLAR_LOCAL_ORG || hook.url !== LOCAL_SITE + "/polar/events" ||
 		hook.secret !== local.POLAR_WEBHOOK_SECRET) throw new Error("local Polar endpoint or signing secret does not match");
+}
+
+/**
+ * Two PCs with the same users must not both write their Polar customers and plans. The app deletes a customer
+ * that has the right email but an unknown user id, for example one the other PC created later. It also creates
+ * a Free plan when the last plan ends, and both PCs would do that.
+ */
+async function check_polar_token_cannot_write_accounts(token) {
+	for (const resource of ["customers", "subscriptions"]) {
+		// Nothing has this id. Polar answers 404 when the token may delete, and 403 when it may not.
+		const response = await fetch(`https://sandbox-api.polar.sh/v1/${resource}/00000000-0000-4000-8000-000000000000`, {
+			method: "DELETE",
+			redirect: "error",
+			headers: { Authorization: `Bearer ${token}` },
+		});
+		if (response.status !== 403) {
+			throw new Error(
+				`the Polar token of ${PC.label} must not have ${resource}:write (HTTP ${response.status}, expected 403)`,
+			);
+		}
+	}
+}
+
+/**
+ * Check that this PC's R2 key opens only this PC's bucket. Imported jobs delete files, so a key that also
+ * opens another PC's bucket could delete files that PC still uses.
+ */
+async function check_r2_key(local, endpoint) {
+	const { S3Client, ListObjectsV2Command } = require("@aws-sdk/client-s3");
+	const client = new S3Client({
+		region: "auto",
+		endpoint,
+		credentials: { accessKeyId: local.R2_ACCESS_KEY_ID, secretAccessKey: local.R2_SECRET_ACCESS_KEY },
+	});
+	for (const bucket of [...PCS.map((pc) => pc.filesBucket), CLOUD_FILES_BUCKET]) {
+		const opens = await client.send(new ListObjectsV2Command({ Bucket: bucket, MaxKeys: 1 })).then(
+			() => true,
+			(error) => {
+				if ([403, 404].includes(error.$metadata?.httpStatusCode)) return false;
+				throw error;
+			},
+		);
+		if (opens !== (bucket === PC.filesBucket)) {
+			throw new Error(`the R2 key of ${PC.label} ${opens ? "can" : "cannot"} open the bucket ${bucket}`);
+		}
+	}
 }
 
 function local_query(body) {
@@ -169,6 +236,46 @@ function set_backend_env(values, cwd) {
 	return names.filter((n) => /^[A-Z0-9_]+$/.test(n)).length;
 }
 
+/**
+ * Replace all data of a local backend with a zip, without the entries that match `leaveOut`.
+ * `--replace-all` empties the tables that the zip leaves out.
+ */
+function import_zip(file, leaveOut, cwd) {
+	const filtered = `${file}.${randomUUID()}.zip`;
+	try {
+		const tar = spawnSync(join(process.env.SystemRoot, "System32/tar.exe"), [
+			"-a",
+			"-cf",
+			filtered,
+			...leaveOut.flatMap((pattern) => ["--exclude", pattern]),
+			`@${file}`,
+		]);
+		if (tar.status !== 0) throw new Error(`tar failed (exit ${tar.status})`);
+		convex(["import", "--replace-all", "--yes", ...LOCAL, filtered], { cwd });
+	} finally {
+		rmSync(filtered, { force: true });
+	}
+}
+
+/**
+ * The workspaces where the T3 Code plugin is on, with the member who last changed it.
+ */
+function t3code_installations() {
+	return local_query(`const out = [];
+		for (const i of await ctx.db.query("plugins_workspace_installations").collect()) {
+			const v = i.status === "enabled" ? await ctx.db.get(i.pluginVersionId) : null;
+			if (v?.name !== "t3code") continue;
+			const m = await ctx.db.query("organizations_workspaces_users").withIndex("by_workspace_user_active", (q) => q.eq("workspaceId", i.workspaceId).eq("userId", i.updatedBy).eq("active", true)).first();
+			const u = await ctx.db.get(i.updatedBy);
+			const a = u?.anagraphic ? await ctx.db.get(u.anagraphic) : null;
+			out.push({ installationId: i._id, membershipId: m?._id ?? null, userId: i.updatedBy, email: a?.email ?? null });
+		}
+		return out;`);
+}
+
+// The value of an outside credential while the fence is on.
+const FENCED = "fenced-until-queue-check";
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // The plugins_manage rate limit holds 2 calls and adds one every 10 s, per user.
 const RATE_WAIT_MS = 12_000;
@@ -192,7 +299,12 @@ if (step === "export") {
 	console.log(JSON.stringify({ zip, sha256: sha }));
 } else if (step === "import") {
 	if (!zip || !existsSync(zip)) throw new Error("pass --zip <export file>");
-	convex(["import", "--replace-all", "--yes", ...LOCAL, zip]);
+	// Imported jobs start as soon as the rows are in, so the outside credentials must be off before.
+	if (convex(["env", "get", "CLERK_SECRET_KEY", ...LOCAL]).stdout.trim() !== FENCED) throw new Error("run fence first");
+	// Leave out the queues of the job components. Their jobs point at function ids of the old backend, so
+	// they can never run here, and a queue saved as "running" would ignore every new job. The retry queue of
+	// R2 can also hold the old backend's R2 key.
+	import_zip(zip, ["_components/*_workpool*", "_components/r2/_components/actionRetrier"], APP);
 	console.log(JSON.stringify({ imported: zip }));
 } else if (step === "queue-check") {
 	// Small, bounded counts. Anything above zero needs a look before `live`.
@@ -201,8 +313,18 @@ if (step === "export") {
 		JSON.stringify(
 			local_query(`const count = ${count}; const now = Date.now();
 			const runs = {}; for (const r of await ctx.db.query("ai_chat_runs").take(5000)) runs[r.status] = (runs[r.status] || 0) + 1;
+			const deletionsDue = {}; for (const scope of ["user", "organization", "workspace"])
+				deletionsDue[scope] = (await ctx.db.query("data_deletion_requests").withIndex("by_scope_eligibleAt", (q) => q.eq("scope", scope).lte("eligibleAt", now)).take(2000)).length;
+			const schedules = []; for (const h of await ctx.db.query("plugins_workspace_event_handlers").withIndex("by_event_nextRunAt", (q) => q.eq("event", "schedule.interval.elapsed").gt("nextRunAt", undefined)).take(500)) {
+				const i = await ctx.db.get(h.installationId); const v = i ? await ctx.db.get(i.pluginVersionId) : null;
+				schedules.push((v?.name ?? "?") + " " + (i?.status ?? "?"));
+			}
 			return {
-				dataDeletionDue: (await ctx.db.query("data_deletion_requests").take(500)).filter((d) => d.eligibleAt <= now).length,
+				dataDeletionDue: deletionsDue,
+				pluginSchedules: schedules,
+				mcpSignIns: (await ctx.db.query("plugins_mcp_oauth_grants").take(2000)).filter((g) => g.status === "connected").length,
+				accessNoticeHosts: [...new Set((await ctx.db.query("plugins_service_event_receivers").take(2000)).map((r) => new URL(r.url).host))],
+				unbilledBrowserSessions: (await ctx.db.query("files_browser_sessions").withIndex("by_billing_state_updatedAt", (q) => q.eq("billing.state", "pending")).take(2000)).length,
 				polarCancelJobs: await count("billing_cancel_polar_subscription_jobs"),
 				usageOutbox: await count("billing_usage_event_outbox"),
 				r2DeletionJobs: await count("files_r2_object_deletion_jobs"),
@@ -216,6 +338,19 @@ if (step === "export") {
 			1,
 		),
 	);
+} else if (step === "t3code-off") {
+	if (!COPIES_ANOTHER_PC) throw new Error("only a PC with data copied from another PC needs this step");
+	// A saved T3 Code automation starts work on the user's PC through one shared relay. With the plugin on
+	// here and on the other PC, each automation would run twice.
+	for (const [index, item] of t3code_installations().entries()) {
+		if (index > 0) await sleep(RATE_WAIT_MS);
+		const result = local_call(identity_for(item.userId, item.email), "plugins:disable_installation", {
+			membershipId: item.membershipId,
+			installationId: item.installationId,
+		});
+		if (result._nay) throw new Error(`${item.installationId}: ${result._nay.message}`);
+	}
+	console.log(JSON.stringify({ stillOn: t3code_installations().length }));
 }
 // #endregion export and import
 
@@ -223,8 +358,22 @@ if (step === "export") {
 else if (step === "fence" || step === "live") {
 	const local = read_env(APP_ENV_FILE);
 	if (step === "live") require_polar_env(local);
-	const cloudEnv = dotenv.parse(convex(["env", "list", "--include-values"], { cloud: true }).stdout);
+	// The env to start from. A PC that copies another PC gets that PC's backend env as a file.
+	const baseEnvFile = path_option("--base-env");
+	if (COPIES_ANOTHER_PC !== Boolean(baseEnvFile)) {
+		throw new Error(
+			COPIES_ANOTHER_PC
+				? `pass --base-env <env file of ${PC.dataFrom}>`
+				: "--base-env is only for data copied from another PC",
+		);
+	}
+	const cloudEnv = baseEnvFile
+		? read_env(baseEnvFile)
+		: dotenv.parse(convex(["env", "list", "--include-values"], { cloud: true }).stdout);
 	if (Object.keys(cloudEnv).length < 20) throw new Error("too few cloud env names");
+	if (baseEnvFile && cloudEnv.VITE_CONVEX_HTTP_URL !== PCS.find((pc) => pc.label === PC.dataFrom).siteUrl) {
+		throw new Error(`--base-env is not the backend env of ${PC.dataFrom}`);
+	}
 
 	const need = (name) => {
 		if (!local[name]) throw new Error(`missing ${name} in .env.self-hosted.local`);
@@ -235,41 +384,92 @@ else if (step === "fence" || step === "live") {
 	for (const name of Object.keys(out)) {
 		if (name.startsWith("LIVEBLOCKS_") || name === "LIST_CURSOR_SECRET_PREVIOUS") delete out[name];
 	}
+	// Nothing reads the first two. With the alert address, both PCs would send each billing alert.
+	for (const name of COPIES_ANOTHER_PC ? ["R2_TOKEN", "CLERK_WEBHOOK_SECRET", "BILLING_ALERT_WEBHOOK_URL"] : []) {
+		delete out[name];
+	}
 	Object.assign(out, {
 		VITE_CONVEX_HTTP_URL: LOCAL_SITE,
 		APP_BASE_URL: "http://localhost:4173",
-		R2_BUCKET_FILES: "bonobo-senate-local-files",
+		R2_BUCKET_FILES: PC.filesBucket,
 		R2_ACCESS_KEY_ID: need("R2_ACCESS_KEY_ID"),
 		R2_SECRET_ACCESS_KEY: need("R2_SECRET_ACCESS_KEY"),
 		LIST_CURSOR_SECRET: need("LIST_CURSOR_SECRET"),
 		CLOUDFLARE_EVENTS_SECRET: need("CLOUDFLARE_EVENTS_SECRET"),
-		PLUGIN_RUNNER_URL: "https://bonobo-senate-local-plugin-runner.ray-thurne-void.workers.dev",
+		PLUGIN_RUNNER_URL: PC.pluginRunnerUrl,
 		PLUGIN_RUNNER_SECRET: need("PLUGIN_RUNNER_SECRET"),
 		PLUGIN_RUNNER_HOST_SECRET: need("PLUGIN_RUNNER_HOST_SECRET"),
-		CLOUDFLARE_MEDIA_TRANSFORMER_URL: "https://bonobo-senate-local-r2-media-transformer.ray-thurne-void.workers.dev",
+		CLOUDFLARE_MEDIA_TRANSFORMER_URL: PC.mediaTransformerUrl,
 		CLOUDFLARE_MEDIA_TRANSFORMER_SECRET: need("LOCAL_MEDIA_TRANSFORMER_SECRET"),
 		// Own Clerk instance, so a local account delete never deletes a cloud user.
 		CLERK_SECRET_KEY: need("CLERK_SECRET_KEY"),
 		CLERK_FRONTEND_API_URL: need("CLERK_FRONTEND_API_URL"),
 		POLAR_SERVER: "sandbox",
-		POLAR_ORGANIZATION_TOKEN: step === "live" ? local.POLAR_ORGANIZATION_TOKEN : "fenced-until-queue-check",
+		POLAR_ORGANIZATION_TOKEN: step === "live" ? local.POLAR_ORGANIZATION_TOKEN : FENCED,
 		POLAR_WEBHOOK_SECRET: step === "live" ? local.POLAR_WEBHOOK_SECRET : randomBytes(32).toString("base64"),
 		// Never let the local host call the cloud plugin backends. Imported data still names them (for
 		// example Chitchat's access notice URL), and every outside request checks this list first.
 		MCP_DENIED_HOSTS: [
 			cloudEnv.MCP_DENIED_HOSTS,
 			"exuberant-hippopotamus-790.convex.site,exuberant-hippopotamus-790.convex.cloud,kindhearted-mallard-511.convex.site,council.bonobo-senate.com,bonobo-council-service.ray-thurne-void.workers.dev",
+			// The same rule for the hosts of every other PC.
+			...PCS.filter((pc) => pc !== PC)
+				.flatMap((pc) => [
+					pc.apiUrl,
+					pc.siteUrl,
+					pc.pluginRunnerUrl,
+					pc.mediaTransformerUrl,
+					...Object.values(pc.pluginOrigins),
+				])
+				.filter(Boolean)
+				.map((url) => new URL(url).host),
 		]
 			.filter(Boolean)
 			.join(","),
 	});
-	if (out.CLERK_SECRET_KEY === cloudEnv.CLERK_SECRET_KEY) throw new Error("local Clerk key equals the cloud one");
+	if (COPIES_ANOTHER_PC) {
+		// Keep these keys different from the other PC's. With its own MCP key, this PC cannot open the
+		// imported MCP sign-ins, so it can never refresh or revoke a sign-in the other PC still uses.
+		for (const name of [
+			"MCP_SECRETS_ENCRYPTION_KEY",
+			"BROWSER_REMOTE_SECRETS_ENCRYPTION_KEY",
+			"BROWSER_RUNNER_SECRET",
+			"ANONYMOUS_USERS_JWT_PRIVATE_KEY_PEM",
+			"ANONYMOUS_USERS_JWT_PUBLIC_KEY_PEM",
+		]) {
+			out[name] = need(name);
+		}
+		out.BROWSER_RUNNER_URL = PC.browserRunnerUrl;
+		for (const name of [
+			"MCP_SECRETS_ENCRYPTION_KEY",
+			"BROWSER_REMOTE_SECRETS_ENCRYPTION_KEY",
+			"BROWSER_RUNNER_SECRET",
+			"ANONYMOUS_USERS_JWT_PRIVATE_KEY_PEM",
+			"R2_SECRET_ACCESS_KEY",
+			"LIST_CURSOR_SECRET",
+			"CLOUDFLARE_EVENTS_SECRET",
+			"PLUGIN_RUNNER_SECRET",
+			"PLUGIN_RUNNER_HOST_SECRET",
+			"CLOUDFLARE_MEDIA_TRANSFORMER_SECRET",
+		]) {
+			if (out[name] === cloudEnv[name]) throw new Error(`${name} must not be the one of ${PC.dataFrom}`);
+		}
+		// All PCs share one Clerk instance.
+		if (out.CLERK_FRONTEND_API_URL !== cloudEnv.CLERK_FRONTEND_API_URL) throw new Error("the Clerk instance differs");
+	} else if (out.CLERK_SECRET_KEY === cloudEnv.CLERK_SECRET_KEY) {
+		throw new Error("local Clerk key equals the cloud one");
+	}
+	await check_r2_key(local, out.R2_ENDPOINT);
 	if (step === "live") {
 		for (const name of ["POLAR_ORGANIZATION_TOKEN", "POLAR_WEBHOOK_SECRET"]) {
-			if (!cloudEnv[name]) throw new Error(`missing ${name} in the cloud env for comparison`);
-			if (out[name] === cloudEnv[name]) throw new Error(`local ${name} equals the cloud one`);
+			if (!COPIES_ANOTHER_PC && !cloudEnv[name]) throw new Error(`missing ${name} in the cloud env for comparison`);
+			if (out[name] === cloudEnv[name]) throw new Error(`local ${name} equals the one of ${PC.dataFrom}`);
 		}
 		await check_polar_endpoint(local);
+		if (COPIES_ANOTHER_PC) {
+			await check_polar_token_cannot_write_accounts(local.POLAR_ORGANIZATION_TOKEN);
+			if (t3code_installations().length) throw new Error("run t3code-off first");
+		}
 	}
 
 	const fenced = [];
@@ -290,7 +490,7 @@ else if (step === "fence" || step === "live") {
 			"T3_API_KEY",
 		]) {
 			if (name in out) {
-				out[name] = "fenced-until-queue-check";
+				out[name] = FENCED;
 				fenced.push(name);
 			}
 		}
@@ -616,7 +816,12 @@ else if (step === "registrations") {
 		console.log(JSON.stringify({ plugin: name, wrote: plugin.secretName, file }));
 	}
 } else if (step === "plugin-backends") {
-	for (const [name, port] of [["chitchat", 3220], ["gmail", 3230]]) {
+	const backends = [["chitchat", 3220], ["gmail", 3230]].filter(([name]) => PLUGINS[name]);
+	const chitchatZip = path_option("--chitchat-zip");
+	if (COPIES_ANOTHER_PC !== Boolean(chitchatZip && existsSync(chitchatZip))) {
+		throw new Error("pass --chitchat-zip <file> exactly when the data comes from another PC");
+	}
+	for (const [name, port] of backends) {
 		const env = read_env(join(PLUGINS[name].repo, ".env.self-hosted.local"));
 		check_local_target(env, port);
 		if (name === "gmail" && Boolean(env.GMAIL_PUSH_TOPIC) !== Boolean(env.GMAIL_PUSH_TOKEN)) {
@@ -629,7 +834,7 @@ else if (step === "registrations") {
 	}
 	// The local plugin backends start empty after every re-sync: their stored grants and data belong to
 	// the local data that the import just replaced.
-	for (const name of ["chitchat", "gmail"]) {
+	for (const [name] of backends) {
 		const { repo, secretName } = PLUGINS[name];
 		const env = read_env(join(repo, ".env.self-hosted.local"));
 		const compose = ["compose", "-f", "self-hosted/docker-compose.yml", "--env-file", ".env.self-hosted.local"];
@@ -690,14 +895,18 @@ else if (step === "registrations") {
 		// Convex loads them during the push.
 		const envNames = set_backend_env(values, repo);
 		convex(["deploy", ...LOCAL, "--typecheck", "disable", "--codegen", "disable", "-y"], { cwd: repo });
+		// The Files connections are locked with the other PC's grant key, so leave them out. A member
+		// connects Files again on the Chitchat page.
+		if (name === "chitchat" && chitchatZip) import_zip(chitchatZip, ["host_grants"], repo);
 		docker([...compose, "up", "-d", "--wait", "tunnel"]);
-		console.log(JSON.stringify({ plugin: name, emptied: true, envNames }));
+		console.log(JSON.stringify({ plugin: name, emptied: true, imported: name === "chitchat" && Boolean(chitchatZip), envNames }));
 	}
 } else if (step === "council") {
+	if (!PLUGINS.council) throw new Error(`${PC.label} has no Council Worker`);
 	const secret = read_env(APP_ENV_FILE).COUNCIL_SERVICE_EXCHANGE_SECRET;
 	if (!secret) throw new Error("run the registrations step first");
 	// The secret goes through stdin. `vp` is a shell shim on Windows, so run one command string.
-	const r = spawnSync("vp env exec pnpm exec wrangler secret put COUNCIL_SERVICE_EXCHANGE_SECRET --env local", {
+	const r = spawnSync("vp env exec pnpm exec wrangler secret put COUNCIL_SERVICE_EXCHANGE_SECRET --env " + PC.wranglerEnv, {
 		cwd: join(ROOT, "packages/council"),
 		input: secret,
 		encoding: "utf8",
@@ -816,8 +1025,8 @@ else if (step === "r2") {
 		CompleteMultipartUploadCommand,
 		AbortMultipartUploadCommand,
 	} = require("@aws-sdk/client-s3");
-	const SOURCE = "bonobo-senate-press-files";
-	const DEST = "bonobo-senate-local-files";
+	const SOURCE = CLOUD_FILES_BUCKET;
+	const DEST = PC.filesBucket;
 	const env = read_env(APP_ENV_FILE);
 	if (!env.R2_COPY_SOURCE_ACCESS_KEY_ID || !env.R2_COPY_SOURCE_SECRET_ACCESS_KEY) {
 		throw new Error(`add a read-only R2_COPY_SOURCE_* token for ${SOURCE} first (see README)`);
@@ -943,6 +1152,6 @@ else if (step === "r2") {
 // #endregion r2
 else {
 	throw new Error(
-		`unknown step ${step}. Steps: export fence import queue-check live clerk-relink polar-relink registrations plugin-backends council plugin-versions r2`,
+		`unknown step ${step}. Steps: export fence import queue-check t3code-off live clerk-relink polar-relink registrations plugin-backends council plugin-versions r2`,
 	);
 }

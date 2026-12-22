@@ -1,13 +1,15 @@
 ---
 name: self-hosted-laptops
-description: Set up, restore or refresh a Bonobo Senate laptop from a cloud snapshot. Use when several independent self-hosted backends may be online together.
+description: Set up, restore or refresh a Bonobo Senate laptop from a cloud snapshot or from another PC's data. Use when several independent self-hosted backends may be online together.
 ---
 
 # Self-hosted laptops
 
 The [runbook](../../../packages/app/convex-self-hosted/README.md) describes the first PC. Its “New laptop” transfer procedure assumes the old writer stops. For several active laptops, each database must have its own public routes. Never connect two independent databases behind the same tunnel or hostnames.
 
-**Current limit.** The checked-in Compose, tunnel ingress, Worker bindings and [resync script](../../../packages/app/convex-self-hosted/resync.mjs) name the first PC. Keep the shared Polar org pinned. The script still needs to select and verify the endpoint ID, URL and secret for the target laptop. The two Polar steps have offline checks only. Resolve these target settings and the missing-user webhook case below before adding laptop two.
+**Target settings.** [pcs.ts](../../../packages/app/convex-self-hosted/pcs.ts) holds the public names of every PC: hosts, bucket, Workers, Polar endpoint ID and plugin backends. The [resync script](../../../packages/app/convex-self-hosted/resync.mjs) picks the PC that `.env.self-hosted.local` names and refuses to run when the computer name does not match. To add a laptop, add an entry there, an env with the same name in the plugin runner, media transformer, upload finalizer and browser runner `wrangler.jsonc`, and its hosts in `cloudflared.yml`. `scripts/self-hosted-pcs.test.ts` fails when two PCs share a name.
+
+**Two ways to get data.** From a cloud snapshot, follow this page. From another PC that keeps running (`dataFrom` in `pcs.ts`), follow [Copy the data of another PC](../../../packages/app/convex-self-hosted/README.md#copy-the-data-of-another-pc). That way has more risks, because both databases then hold the same users, plans and jobs.
 
 ## First setup
 
