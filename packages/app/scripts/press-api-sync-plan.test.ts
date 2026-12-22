@@ -216,6 +216,8 @@ class Pc {
 	denied = new Set<string>();
 	skippedName: string | null = null;
 	rootLost = false;
+	firstSend = false;
+	lastDay = { deletes: 0, sends: 0 };
 	wasOneWay = false;
 	/** Something changed after the last look, so an action may not fit any more. */
 	stale = false;
@@ -335,6 +337,8 @@ class Pc {
 			confirmed: extra.confirmed ?? ["mass-delete", "many-sends"],
 			rootLost: this.rootLost,
 			wasOneWay: this.wasOneWay,
+			firstSend: this.firstSend,
+			lastDay: this.lastDay,
 			unsure: extra.unsure,
 			fetched: this.fetched,
 			refused: this.refused,
@@ -653,6 +657,401 @@ function sync(pc: Pc, chaos?: Chaos) {
 }
 // #endregion model
 
+// #region case table
+/** A synced folder "d" with two files. */
+function start(twoWay: boolean) {
+	const cloud = new Cloud();
+	const d = cloud.add("folder", null, "d");
+	const a = cloud.add("file", d, "a.md", "cloud-a");
+	const b = cloud.add("file", d, "b.md", "cloud-b");
+	const pc = new Pc(cloud, { device: "pc1", twoWay, fileIds: true });
+	sync(pc);
+	pc.log = [];
+	return { cloud, pc, d, a, b, folder: pc.find("d")! };
+}
+type Start = ReturnType<typeof start>;
+
+function edit(pc: Pc, path: string, content: string) {
+	pc.find(path)!.content = content;
+}
+
+function rename(pc: Pc, from: string, name: string) {
+	const node = pc.find(from)!;
+	pc.move(node, node.parent!, name);
+	node.movedByUser = true;
+}
+
+function remove(pc: Pc, path: string) {
+	pc.drop(pc.find(path)!, "user");
+}
+
+const without_count = (path: string) => path.replace(/-pc1-\d+/u, "");
+
+function on_disk(pc: Pc) {
+	return pc
+		.all()
+		.map((node) => without_count(pc.path(node)) + (node.kind === "folder" ? "/" : `=${node.content}`))
+		.sort();
+}
+
+function in_cloud(cloud: Cloud) {
+	return [...cloud.visible()]
+		.map(([path, content]) => without_count(path) + (content === "/" ? content : `=${content}`))
+		.sort();
+}
+
+type Outcome = { disk: string[]; cloud?: string[]; safety?: string[]; why?: string[] };
+type Case = { title: string; change: (start: Start) => void; oneWay: Outcome; twoWay?: Outcome };
+
+const BOTH = ["d/", "d/a.md=cloud-a", "d/b.md=cloud-b"];
+const ONLY_B = ["d/", "d/b.md=cloud-b"];
+const EDITED = ["d/", "d/a.md=user-a", "d/b.md=cloud-b"];
+const SAVED = ["d/", "d/a.md=cloud-a2", "d/b.md=cloud-b"];
+const RENAMED = ["d/", "d/b.md=cloud-b", "d/c.md=cloud-a"];
+const CONFLICT = ["d/", "d/a.conflict.md=user-a", "d/a.md=cloud-a2", "d/b.md=cloud-b"];
+
+/** The rows of the case table in the sync plan. Without `twoWay` both directions end the same. */
+const cases: Case[] = [
+	{
+		title: "1: changed in the cloud",
+		change: ({ cloud, a }) => cloud.save(a, "cloud-a2"),
+		oneWay: { disk: SAVED },
+	},
+	{
+		title: "2: changed here",
+		change: ({ pc }) => edit(pc, "d/a.md", "user-a"),
+		oneWay: { disk: EDITED, cloud: BOTH, why: ["changed-here"] },
+		twoWay: { disk: EDITED },
+	},
+	{
+		title: "3: changed on both sides, same bytes",
+		change: ({ cloud, pc, a }) => {
+			cloud.save(a, "user-a");
+			edit(pc, "d/a.md", "user-a");
+		},
+		oneWay: { disk: EDITED },
+	},
+	{
+		title: "4: changed on both sides",
+		change: ({ cloud, pc, a }) => {
+			cloud.save(a, "cloud-a2");
+			edit(pc, "d/a.md", "user-a");
+		},
+		oneWay: { disk: CONFLICT, cloud: SAVED, why: ["only-here"] },
+		twoWay: { disk: CONFLICT },
+	},
+	{
+		title: "5: deleted in the cloud",
+		change: ({ cloud, a }) => (cloud.items.get(a)!.state = "trash"),
+		oneWay: { disk: ONLY_B },
+	},
+	{
+		title: "6: in the cloud Trash, changed here",
+		change: ({ cloud, pc, a }) => {
+			cloud.items.get(a)!.state = "trash";
+			edit(pc, "d/a.md", "user-a");
+		},
+		oneWay: { disk: EDITED, cloud: ONLY_B, why: ["edited-in-trash"] },
+		twoWay: { disk: EDITED },
+	},
+	{
+		title: "7: gone without the word Trash, changed here",
+		change: ({ cloud, pc, a }) => {
+			cloud.items.get(a)!.state = "away";
+			edit(pc, "d/a.md", "user-a");
+		},
+		oneWay: { disk: ONLY_B, safety: ["user-a"] },
+	},
+	{
+		title: "8: a new file in a folder that is gone without the word Trash",
+		change: ({ cloud, pc, d, folder }) => {
+			cloud.items.get(d)!.state = "away";
+			pc.add(folder, "new.md", "file", "user-new");
+		},
+		oneWay: { disk: [], safety: ["user-new"] },
+	},
+	{
+		title: "9: a new file in a folder that is in the Trash",
+		change: ({ cloud, pc, d, folder }) => {
+			cloud.items.get(d)!.state = "trash";
+			pc.add(folder, "new.md", "file", "user-new");
+		},
+		oneWay: { disk: ["d/", "d/new.md=user-new"], cloud: [], why: ["folder-kept", "only-here"] },
+		twoWay: { disk: ["d/", "d/new.md=user-new"] },
+	},
+	{
+		title: "10: another file took the path",
+		change: ({ cloud, a, d }) => {
+			cloud.items.get(a)!.state = "trash";
+			cloud.add("file", d, "a.md", "cloud-a2");
+		},
+		oneWay: { disk: SAVED },
+	},
+	{
+		title: "10: another file took the path, changed here",
+		change: ({ cloud, pc, a, d }) => {
+			cloud.items.get(a)!.state = "trash";
+			cloud.add("file", d, "a.md", "cloud-a2");
+			edit(pc, "d/a.md", "user-a");
+		},
+		oneWay: { disk: CONFLICT, cloud: SAVED, why: ["only-here"] },
+		twoWay: { disk: CONFLICT },
+	},
+	{
+		title: "11: deleted here",
+		change: ({ pc }) => remove(pc, "d/a.md"),
+		oneWay: { disk: BOTH },
+		twoWay: { disk: ONLY_B },
+	},
+	{
+		title: "12: deleted here, changed in the cloud",
+		change: ({ cloud, pc, a }) => {
+			remove(pc, "d/a.md");
+			cloud.save(a, "cloud-a2");
+		},
+		oneWay: { disk: SAVED },
+	},
+	{
+		title: "12: deleted here, renamed in the cloud",
+		change: ({ cloud, pc, a }) => {
+			remove(pc, "d/a.md");
+			cloud.items.get(a)!.name = "c.md";
+		},
+		oneWay: { disk: RENAMED },
+	},
+	{
+		title: "13: deleted on both sides",
+		change: ({ cloud, pc, a }) => {
+			remove(pc, "d/a.md");
+			cloud.items.get(a)!.state = "trash";
+		},
+		oneWay: { disk: ONLY_B },
+	},
+	{
+		title: "15: renamed here",
+		change: ({ pc }) => rename(pc, "d/a.md", "c.md"),
+		oneWay: { disk: BOTH },
+		twoWay: { disk: RENAMED },
+	},
+	{
+		title: "16: renamed on both sides",
+		change: ({ cloud, pc, a }) => {
+			rename(pc, "d/a.md", "other.md");
+			cloud.items.get(a)!.name = "c.md";
+		},
+		oneWay: { disk: RENAMED },
+	},
+	{
+		title: "17: renamed here to a name that the cloud refuses, and changed",
+		change: ({ pc }) => {
+			rename(pc, "d/a.md", "My a.md");
+			edit(pc, "d/My a.md", "user-a");
+		},
+		oneWay: { disk: EDITED, cloud: BOTH, why: ["changed-here"] },
+		twoWay: { disk: ["d/", "d/My a.md=user-a", "d/b.md=cloud-b"], cloud: EDITED, why: ["bad-name"] },
+	},
+	{
+		title: "18: renamed here to a path that another cloud item has now",
+		change: ({ cloud, pc, d }) => {
+			rename(pc, "d/a.md", "c.md");
+			cloud.add("file", d, "c.md", "cloud-c");
+		},
+		oneWay: { disk: [...BOTH, "d/c.md=cloud-c"] },
+	},
+	{
+		title: "19: exists only here",
+		change: ({ pc, folder }) => {
+			pc.add(folder, "c.md", "file", "user-c");
+			pc.add(folder, "My c.md", "file", "user-my-c");
+		},
+		oneWay: { disk: ["d/", "d/My c.md=user-my-c", ...BOTH.slice(1), "d/c.md=user-c"], cloud: BOTH, why: ["only-here"] },
+		twoWay: {
+			disk: ["d/", "d/My c.md=user-my-c", ...BOTH.slice(1), "d/c.md=user-c"],
+			cloud: [...BOTH, "d/c.md=user-c"],
+			why: ["bad-name"],
+		},
+	},
+	{
+		title: "20: new on both sides, same bytes",
+		change: ({ cloud, pc, d, folder }) => {
+			pc.add(folder, "c.md", "file", "user-c");
+			cloud.add("file", d, "c.md", "user-c");
+		},
+		oneWay: { disk: [...BOTH, "d/c.md=user-c"] },
+	},
+	{
+		title: "20: new on both sides, other bytes",
+		change: ({ cloud, pc, d, folder }) => {
+			pc.add(folder, "c.md", "file", "user-c");
+			cloud.add("file", d, "c.md", "cloud-c");
+		},
+		oneWay: {
+			disk: [...BOTH, "d/c.conflict.md=user-c", "d/c.md=cloud-c"],
+			cloud: [...BOTH, "d/c.md=cloud-c"],
+			why: ["only-here"],
+		},
+		twoWay: { disk: [...BOTH, "d/c.conflict.md=user-c", "d/c.md=cloud-c"] },
+	},
+	{
+		title: "21: a file here, a folder with the same path in the cloud",
+		change: ({ cloud, pc, d, folder }) => {
+			pc.add(folder, "c", "file", "user-c");
+			cloud.add("folder", d, "c");
+		},
+		oneWay: { disk: [...BOTH, "d/c.conflict=user-c", "d/c/"], cloud: [...BOTH, "d/c/"], why: ["only-here"] },
+		twoWay: { disk: [...BOTH, "d/c.conflict=user-c", "d/c/"] },
+	},
+	{
+		title: "22: read-only in the cloud, changed here",
+		change: ({ cloud, pc, a }) => {
+			cloud.items.get(a)!.readOnly = true;
+			edit(pc, "d/a.md", "user-a");
+		},
+		oneWay: { disk: EDITED, cloud: BOTH, why: ["read-only"] },
+	},
+	{
+		title: "22: read-only in the cloud, changed on both sides",
+		change: ({ cloud, pc, a }) => {
+			cloud.items.get(a)!.readOnly = true;
+			cloud.save(a, "cloud-a2");
+			edit(pc, "d/a.md", "user-a");
+		},
+		oneWay: { disk: CONFLICT, cloud: SAVED, why: ["only-here"] },
+		twoWay: { disk: CONFLICT },
+	},
+	{
+		title: "23: read-only in the cloud, deleted and renamed here",
+		change: ({ cloud, pc, a, b }) => {
+			cloud.items.get(a)!.readOnly = true;
+			cloud.items.get(b)!.readOnly = true;
+			remove(pc, "d/a.md");
+			rename(pc, "d/b.md", "c.md");
+		},
+		oneWay: { disk: BOTH },
+	},
+	{
+		title: "24: access to a folder lost",
+		change: ({ cloud, d }) => (cloud.items.get(d)!.state = "locked"),
+		oneWay: { disk: [], why: ["locked"] },
+	},
+	{
+		title: "25: access to a folder lost, changed here",
+		change: ({ cloud, pc, d }) => {
+			cloud.items.get(d)!.state = "locked";
+			edit(pc, "d/a.md", "user-a");
+		},
+		oneWay: { disk: [], safety: ["user-a"], why: ["locked"] },
+	},
+	{
+		title: "27: the new cloud file is still uploading",
+		change: ({ cloud, a, d }) => {
+			cloud.items.get(a)!.state = "trash";
+			cloud.add("file", d, "a.md", "cloud-a2", "pending");
+		},
+		oneWay: { disk: BOTH, cloud: ONLY_B, why: ["pending"] },
+	},
+	{
+		title: "29: the cloud refuses the save",
+		change: ({ cloud, pc, a }) => {
+			cloud.items.get(a)!.denies = true;
+			edit(pc, "d/a.md", "user-a");
+		},
+		oneWay: { disk: EDITED, cloud: BOTH, why: ["changed-here"] },
+		twoWay: { disk: EDITED, cloud: BOTH, why: ["refused"] },
+	},
+];
+
+describe("plan_sync with the case table", () => {
+	for (const { title, change, ...outcomes } of cases) {
+		for (const twoWay of [false, true]) {
+			test(`${title} (${twoWay ? "two-way" : "one-way"})`, () => {
+				const state = start(twoWay);
+				change(state);
+				const { notes } = sync(state.pc);
+
+				const { disk, cloud = disk, safety = [], why = [] } = (twoWay && outcomes.twoWay) || outcomes.oneWay;
+				expect(on_disk(state.pc)).toEqual(disk);
+				expect(in_cloud(state.cloud)).toEqual(cloud);
+				expect(state.pc.safety).toEqual(safety);
+				expect([...new Set(notes.map((note) => note.why))].sort()).toEqual(why);
+			});
+		}
+	}
+
+	test("14: a rename in the cloud needs no download", () => {
+		const { cloud, pc, d } = start(false);
+		cloud.items.get(d)!.name = "e";
+		sync(pc);
+
+		expect(on_disk(pc)).toEqual(["e/", "e/a.md=cloud-a", "e/b.md=cloud-b"]);
+		expect(pc.log).toHaveLength(1);
+	});
+
+	test("24: files of a lost folder go before anything is downloaded", () => {
+		const { cloud, pc, d } = start(false);
+		cloud.add("file", null, "big.md", "cloud-big");
+		cloud.items.get(d)!.state = "locked";
+		pc.read_cloud();
+
+		expect(pc.plan().actions.map((action) => action.do)).toEqual(["remove", "remove", "write"]);
+	});
+
+	test("28: files in a folder that cannot be read are not deleted", () => {
+		const { cloud, pc, a } = start(true);
+		remove(pc, "d/a.md");
+		remove(pc, "d/b.md");
+		cloud.save(a, "cloud-a2");
+		pc.read_cloud();
+
+		expect(pc.plan({ unsure: ["d"] }).actions).toEqual([]);
+	});
+});
+
+describe("plan_sync asks first", () => {
+	test("a mass delete waits, also in small parts, and other actions go on", () => {
+		const { cloud, pc, a, d, folder } = start(true);
+		for (let index = 0; index < 18; index++) cloud.add("file", d, `n${index}.md`, `cloud-${index}`);
+		sync(pc);
+		cloud.save(a, "cloud-a2");
+		for (let index = 0; index < 6; index++) remove(pc, `d/n${index}.md`);
+		pc.add(folder, "new.md", "file", "user-new");
+		pc.read_cloud();
+
+		const first = pc.plan({ confirmed: [] });
+		expect(first.asks).toEqual([]);
+		expect(first.actions.filter((action) => action.do === "trash")).toHaveLength(6);
+
+		pc.lastDay = { deletes: 9, sends: 0 };
+		const second = pc.plan({ confirmed: [] });
+		expect(second.asks).toEqual([{ ask: "mass-delete", files: 15 }]);
+		expect(second.actions.map((action) => action.do).sort()).toEqual(["send-new", "write"]);
+	});
+
+	test("many sends wait, and the count is for the whole day", () => {
+		const { pc, folder } = start(true);
+		pc.add(folder, "new.md", "file", "user-new");
+		pc.lastDay = { deletes: 0, sends: 99 };
+		expect(pc.plan({ confirmed: [] }).asks).toEqual([]);
+
+		pc.lastDay = { deletes: 0, sends: 100 };
+		expect(pc.plan({ confirmed: [] })).toMatchObject({ actions: [], asks: [{ ask: "many-sends", files: 101 }] });
+	});
+
+	test("the first two-way sync does not send old local files", () => {
+		const cloud = new Cloud();
+		cloud.add("file", null, "a.md", "cloud-a");
+		const pc = new Pc(cloud, { device: "pc1", twoWay: true, fileIds: true });
+		pc.add(pc.root, "old.md", "file", "user-old");
+		pc.firstSend = true;
+		pc.read_cloud();
+
+		const plan = pc.plan({ confirmed: [] });
+		expect(plan.asks).toEqual([{ ask: "first-send", files: 1 }]);
+		expect(plan.actions.map((action) => action.do)).toEqual(["write"]);
+	});
+});
+// #endregion case table
+
 // #region random trees
 const cloudNames = ["a.md", "b.md", "c.md", "README.md", "readme.md", "n", "x", "y", "nul.txt"];
 const localNames = ["a.md", "b.md", "c.md", "A.md", "My a.md", "readme.md", "n", "x", "y", "X", "My folder"];
@@ -901,7 +1300,7 @@ function run_seed(seed: number) {
 describe("plan_sync with random trees", () => {
 	// Use SYNC_SEEDS and SYNC_FIRST_SEED for a long run or to repeat one seed.
 	const first = Number(process.env.SYNC_FIRST_SEED ?? 1);
-	const seeds = Number(process.env.SYNC_SEEDS ?? 4000);
+	const seeds = Number(process.env.SYNC_SEEDS ?? 10_000);
 
 	test(
 		"comes to rest, loses no edit, sends no lost file, deletes only what the user deleted",
