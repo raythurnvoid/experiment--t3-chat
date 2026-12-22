@@ -47,10 +47,12 @@ Load each companion skill that owns the affected boundary:
 - Node deletion removes its current content head. Existing paged cohort cleanup removes prior
   and candidate heads. Old history must never select or delete the current content owner.
   Preparing and current heads retain their content and Yjs snapshot assets until they retire.
-- Replacing a published upload can leave its original object in version history. Apply the same
-  retention slots as for text. After the write window, queue deletion of the exact key only when
-  no version, file, active content head or Move still needs it. For service uploads, keep the
-  charge and release the target only on confirmed deletion, as described below.
+- The daily history cleanup (`files_nodes.cleanup_old_snapshots`) deletes only old text versions
+  (asset kind `content_snapshot`). It keeps every old version of a stored file (`upload` and
+  `content`). A Replace writes the version of the old bytes together with the version of the new
+  ones, so the time slots would always drop the original after one day. How long to keep old stored
+  versions, and if their deletion gives storage back, is an open product decision. A file that a
+  Move holds waits for a later run.
 - MIME search cleanup deletes stream, page-receipt and resolver-work docs before `files_type_queries`. Account and workspace purge also drain sparse pending type entries and pending resolver work. The expiry cron retries partial search cleanup; each search lives at most 24 hours before cleanup becomes eligible.
 - Private storage counters survive deletion while held resources still await cleanup. `quotas_db_delete` marks them retired; cleanup indexes skip those counters. Final resource settlement releases by quota ID and deletes the last retired counter. R2 outages must neither erase accounting nor block account or tenant deletion. See the quotas spec for recovery and zero-byte holds.
 - Tenant, workspace, and account purge are named file-policy exceptions. These flows delete the whole
@@ -470,7 +472,7 @@ Current purge coverage includes:
   its queued deletion must match both the organization and workspace IDs. In either case, a late
   step or recovery clears the retry deadline and leaves the record for the tenant drain.
   A callback after the drain does nothing.
-  Each removal identifies the old node and asset in one workspace. It owns no bytes. Only offline
+  Each removal identifies the old node and asset in one workspace. It owns no bytes. Only test
   fixtures create these records today. Keep them through cleanup of all old fields and writers.
 - `files_share_links` (public "Anyone with the link" docs) after the asset pass and before file
   grants and `files_nodes`, because each doc points at a file node by id. This pass also runs for

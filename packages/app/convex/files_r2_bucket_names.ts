@@ -1,7 +1,7 @@
 // Temporary operator tool for a backend that was filled from another deployment. No app code calls it.
 //
 // The import keeps the bucket name of the other deployment in `files_r2_assets.r2Bucket`. Correct it right after
-// the deploy, or the daily cleanup of old versions stops at the first such upload.
+// the deploy, or a late upload event for such a row is dropped (`get_asset_by_r2_event_key` in `r2.ts`).
 //
 // Delete this file and its test after the switch, then regenerate `_generated/api.d.ts`.
 

@@ -32,6 +32,7 @@ import {
 	test_convex,
 	test_drain_billing_usage_event_outbox,
 	test_create_saved_text_file,
+	test_db_hold_move_source,
 	test_finish_file_index,
 	test_finish_pending_update_run,
 	test_get_file_yjs_pointers,
@@ -1534,6 +1535,16 @@ describe("files_nodes.cleanup_old_snapshots", () => {
 			const recentKept = await insertSnapshot("recent-kept", "2026-03-09T12:00:00.000Z");
 
 			vi.setSystemTime(new Date("2026-03-10T00:00:00.000Z"));
+			// A Move that holds the file refuses its deletes. The cleanup must wait, not fail.
+			await t.run((ctx) => test_db_hold_move_source(ctx, db, { kind: "saved", id: nodeId }));
+			await expect(t.mutation(internal.files_nodes.cleanup_old_snapshots, {})).resolves.toEqual({
+				deletedCount: 0,
+				done: true,
+			});
+			await t.run(async (ctx) => {
+				const reservation = await ctx.db.query("files_move_source_reservations").unique();
+				await ctx.db.delete("files_move_source_reservations", reservation!._id);
+			});
 			await t.run((ctx) => ctx.runMutation(internal.files_nodes.cleanup_old_snapshots, {}));
 
 			const remaining = await t.run(async (ctx) => {

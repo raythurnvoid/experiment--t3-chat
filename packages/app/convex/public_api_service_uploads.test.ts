@@ -17,7 +17,7 @@ import {
 	prepare_agent_replacement,
 } from "./files_nodes_content.setup.test.ts";
 import { r2_create_asset_key } from "./r2_assets.ts";
-import { r2_confirmed_object_delete, r2_server_side_copy } from "./r2_client.ts";
+import { r2_server_side_copy } from "./r2_client.ts";
 import { quotas_db_ensure } from "./quotas.ts";
 import { organizations_membership_lifetimes_db_ensure } from "./organizations_membership_lifetimes.ts";
 import { plugins_file_grants_db_ensure_pair } from "../server/plugins-file-grants.ts";
@@ -31,7 +31,6 @@ import {
 	test_finish_index_queue,
 	test_finish_archive_jobs,
 	test_finish_transfer_run,
-	test_db_hold_move_slot,
 	test_db_hold_move_source,
 	test_fill_saved_file_with_max_chunks,
 	test_LIMITS_AT_75_PERCENT,
@@ -3182,6 +3181,20 @@ describe("service upload targets", () => {
 			expect(await t.run((ctx) => ctx.db.get("files_pending_updates", staged._id))).toEqual(staged);
 		});
 
+		async function retire_heads(t: ReturnType<typeof test_convex>, assetId: Id<"files_r2_assets">) {
+			await test_finish_index_queue(t);
+			const heads = await t.run((ctx) =>
+				ctx.db
+					.query("files_saved_content_heads")
+					.withIndex("by_asset_retired", (q) => q.eq("assetId", assetId))
+					.collect(),
+			);
+			for (const head of heads) {
+				await t.mutation(internal.files_content_saves.retire, { headId: head._id });
+				await t.mutation(internal.files_content_saves.discard, { headId: head._id });
+			}
+		}
+
 		async function accept_replacement(publication: "event" | "recovery" = "event") {
 			const { t, fixture, owner, body, target, key, bytes, source, staged } = await stage_replacement();
 			const { membershipId, organizationId, workspaceId } = fixture;
@@ -3203,17 +3216,7 @@ describe("service upload targets", () => {
 				reviewedRevision: staged.revision,
 			});
 			expect(accepted._nay).toBeUndefined();
-			await test_finish_index_queue(t);
-			const heads = await t.run((ctx) =>
-				ctx.db
-					.query("files_saved_content_heads")
-					.withIndex("by_asset_retired", (q) => q.eq("assetId", assetId))
-					.collect(),
-			);
-			for (const head of heads) {
-				await t.mutation(internal.files_content_saves.retire, { headId: head._id });
-				await t.mutation(internal.files_content_saves.discard, { headId: head._id });
-			}
+			await retire_heads(t, assetId);
 			const read = () =>
 				t.run(async (ctx) => ({
 					node: await ctx.db.get("files_nodes", nodeId),
@@ -3241,8 +3244,8 @@ describe("service upload targets", () => {
 			return { t, fixture, owner, body, source, key, bytes, read, directDelete, before, version, args };
 		}
 
-		test("restores a retained original into a new object", async () => {
-			const { owner, bytes, read, before, args, fixture } = await accept_replacement();
+		test("restores a retained original into a new object, and the cleanup keeps older restored copies", async () => {
+			const { t, owner, bytes, read, before, args, fixture } = await accept_replacement();
 			const { membershipId, nodeId } = args;
 			const { organizationId, workspaceId } = fixture;
 			if (before.node?.collaborationEnabled) {
@@ -3270,108 +3273,30 @@ describe("service upload targets", () => {
 			);
 			expect(current.asset).toEqual(before.asset);
 			expect(current.jobs).toHaveLength(0);
-		});
 
-		test("keeps a Move's claim", async () => {
-			const { t, fixture, read, before, version } = await accept_replacement();
-			vi.setSystemTime(new Date("2026-01-10T12:00:00Z"));
-			await t.run(async (ctx) => {
-				const cohortId = await test_db_hold_move_slot(ctx, fixture);
-				await ctx.db.insert("files_move_asset_claims", { cohortId, assetId: version.assetId });
-			});
-			await t.mutation(internal.files_nodes.cleanup_old_snapshots, {});
-			expect(await read()).toEqual(before);
-		});
-
-		test("defers upload history while a Move holds just the file", async () => {
-			const { t, fixture, read, before, args, directDelete } = await accept_replacement();
-			vi.setSystemTime(new Date("2026-01-10T12:00:00Z"));
-			await t.run((ctx) => test_db_hold_move_source(ctx, fixture, { kind: "saved", id: args.nodeId }));
-			await expect(t.mutation(internal.files_nodes.cleanup_old_snapshots, {})).resolves.toEqual({
-				deletedCount: 0,
-				done: true,
-			});
-			expect(await read()).toEqual(before);
-			expect(directDelete).not.toHaveBeenCalled();
-
-			await t.run(async (ctx) => {
-				const reservation = await ctx.db.query("files_move_source_reservations").unique();
-				await ctx.db.delete("files_move_source_reservations", reservation!._id);
-			});
-			await t.mutation(internal.files_nodes.cleanup_old_snapshots, {});
-			expect((await read()).jobs).toHaveLength(1);
-		});
-
-		test("rejects an upload pointing at the replacement key", async () => {
-			const { t, version, before, read, directDelete, fixture } = await accept_replacement();
-			const { organizationId, workspaceId } = fixture;
-			vi.setSystemTime(new Date("2026-01-10T12:00:00Z"));
-			const currentKey = r2_create_asset_key({ organizationId, workspaceId, assetId: before.node!.assetId! });
-			await t.run((ctx) => ctx.db.patch("files_r2_assets", version.assetId, { r2Key: currentKey }));
-			await expect(t.mutation(internal.files_nodes.cleanup_old_snapshots, {})).rejects.toThrow(
-				"Snapshot does not match a published upload",
-			);
-			expect((await read()).versions).toEqual(before.versions);
-			expect(directDelete).not.toHaveBeenCalled();
-		});
-
-		test.each(["another version", "another file"])("keeps the object used by %s", async (mode) => {
-			const { t, before, read, version, source, directDelete } = await accept_replacement();
-			if (mode === "another version") {
-				vi.setSystemTime(new Date("2026-01-03T12:00:00Z"));
-				const { _id, _creationTime, ...fields } = version;
-				await t.run((ctx) => ctx.db.insert("files_snapshots", fields));
-			} else {
-				await t.run((ctx) => ctx.db.patch("files_nodes", source, { assetId: version.assetId }));
-			}
+			// Restore again, so the first restored copy is an old version too.
+			vi.setSystemTime(new Date("2026-01-01T12:10:00Z"));
+			const again = await owner.action(api.files_nodes_content.restore_snapshot_r2, { ...args, sessionId: "again" });
+			expect(again._nay).toBeUndefined();
+			const firstCopyId = current.node!.assetId!;
+			await retire_heads(t, firstCopyId);
 			vi.setSystemTime(new Date("2026-01-10T12:00:00Z"));
 			await t.mutation(internal.files_nodes.cleanup_old_snapshots, {});
-			const after = await read();
-			expect(after.versions).toHaveLength(mode === "another version" ? 1 : 0);
-			expect(after.versions).not.toContainEqual(version);
-			expect(after.asset).toEqual(before.asset);
-			expect(after.jobs).toHaveLength(0);
-			expect(directDelete).not.toHaveBeenCalled();
+			expect(await t.run((ctx) => ctx.db.get("files_r2_assets", firstCopyId))).toMatchObject({ kind: "content" });
 		});
 
-		test.each(["event", "recovery"] as const)("expires only the original after %s", async (publication) => {
-			const { t, fixture, owner, body, key, bytes, read, directDelete, before, args } =
-				await accept_replacement(publication);
-			const { membershipId, nodeId } = args;
-			vi.setSystemTime(new Date("2026-01-10T12:00:00Z"));
-			await expect(
-				t.mutation(internal.files_nodes.cleanup_old_snapshots, {}),
-				"expired upload history",
-			).resolves.toMatchObject({
-				deletedCount: 1,
-			});
-			const after = await read();
-			expect(after.node).toEqual(before.node);
-			expect(directDelete).not.toHaveBeenCalledWith(expect.anything(), key);
-			expect((await read_targets(t))[0]?.state).toBe("committed");
-			expect(after.versions).toHaveLength(0);
-			expect(after.asset).toBeNull();
-			expect(after.jobs).toHaveLength(1);
-			const job = after.jobs[0]!;
-			vi.spyOn(r2_confirmed_object_delete, "delete_object").mockImplementation(async (_ctx, deletedKey) => {
-				objects.delete(deletedKey);
-			});
-			await t.action(internal.r2_client.process_object_deletion_job, { jobId: job._id, generation: job.generation });
-			expect(objects.has(key)).toBe(false);
-			expect((await read_targets(t))[0]).toMatchObject({ state: "released", chargedBytes: bytes.length });
-			expect((await read_quota(t, fixture))?.usedCount).toBe(bytes.length);
-			const deleted = await call({
-				t,
-				path: DELETE_PATH,
-				bearer: await seal_token({ t, fixture }),
-				body: { targetKey: body.targetKey, idempotencyKey: body.idempotencyKey },
-			});
-			expect(deleted.status).toBe(200);
-			expect((await read()).node).toEqual(before.node);
-			const current = await owner.action(api.r2.create_signed_download_url, { membershipId, fileNodeId: nodeId });
-			if (current._nay) throw new Error(current._nay.message);
-			expect(await (await fetch(current._yay.url)).text()).toBe("Saved copy");
-		});
+		test.each(["event", "recovery"] as const)(
+			"keeps the original of a replaced upload after %s",
+			async (publication) => {
+				const { t, owner, bytes, read, before, args } = await accept_replacement(publication);
+				// The version of the new content has the same time as the original, so the original loses its time slot.
+				vi.setSystemTime(new Date("2026-01-10T12:00:00Z"));
+				await t.mutation(internal.files_nodes.cleanup_old_snapshots, {});
+				expect(await read()).toEqual(before);
+				const download = await owner.action(api.files_nodes.create_file_snapshot_content_url, args);
+				expect(await (await fetch(download!.url)).text()).toBe(bytes);
+			},
+		);
 	});
 
 	test("deleting the stored object retires the target and keeps its bytes charged", async () => {
