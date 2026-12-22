@@ -1,8 +1,8 @@
 // The public names of every PC that runs its own self-hosted backend. No secrets here.
 //
-// Each PC has its own database, so it needs its own hosts, files bucket, Workers and Polar webhook
-// endpoint. Never let two PCs share one of these. If they shared a bucket, a deletion job on one PC
-// could delete files the other PC still uses.
+// Each PC has its own database, so it needs its own hosts, files bucket and Workers. Never let two PCs share
+// one of these, or a Polar webhook endpoint. If they shared a bucket, a deletion job on one PC could delete
+// files the other PC still uses.
 //
 // To add a PC, add an entry here, its hosts in `cloudflared.yml`, and an env with the same `wranglerEnv` name
 // in the `wrangler.jsonc` of the plugin runner, media transformer and upload finalizer. Add one in the browser
@@ -43,8 +43,8 @@ export const PCS = [
 		// The runner stores saved logins by user and workspace id, and these ids are the same on both PCs.
 		// With a shared runner, this PC could delete or replace the logins the source PC saved.
 		browserRunnerUrl: "https://laptop-rt0-browser-runner.bonobo-senate.com",
-		// Not checked on this PC. Its Polar token cannot read webhooks, because it could then read the signing
-		// secret of the source PC.
+		// Null means no endpoint. Polar turns an endpoint off after 10 failed events in a row, and this laptop is
+		// often off. So the credit balance here stays as on the day of the copy.
 		polarEndpointId: null,
 		pluginOrigins: {
 			chitchat: "https://laptop-rt0-chitchat-site.bonobo-senate.com",

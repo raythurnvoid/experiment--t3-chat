@@ -237,6 +237,12 @@ damaging the other:
   `live` checks that it belongs to the shared local organization, and that it cannot write accounts, open the
   customer page or read webhook secrets. Change plans on the source PC. Before you ever give this PC a
   stronger token, empty the queue of Polar cancel jobs: a waiting job would end the shared plan.
+- **No Polar webhook endpoint.** Polar turns an endpoint off after 10 failed events in a row and sends an email
+  to every member of the organization. All PCs share one organization, so work on the source PC would cause
+  that whenever this PC is off. Put a new random value in `POLAR_WEBHOOK_SECRET`, so that this PC refuses every
+  webhook. The credit balance here stays as on the day of the copy. Do not refresh it with
+  `billing:refresh_from_polar_customer_state`. That function writes the start of the period with fewer
+  decimals than the webhook, so the app books the monthly credit a second time.
 - **Plugins with a schedule start turned off.** A schedule that is due runs at once, and the source PC runs it
   too. T3 Code must stay off: its automations start work on the user's PC through one shared relay. Turn the
   others on again on the Plugins page after you check what they call. GitHub Sources only reads GitHub, and
@@ -303,13 +309,6 @@ The tunnel hosts answer with HTTP 530 until the laptop is back.
   file changes nothing.
 - **Usage events to Polar.** They wait in the database and are sent later. Polar counts each one once.
 - **Crons.** A missed cron runs once after the laptop wakes up, not once for every missed time.
-- **Polar webhooks.** Polar tries each event 10 times, at most 20 minutes apart. When 10 events in a row fail,
-  it turns the endpoint off, skips the waiting events and sends an email to every member of the organization.
-  All PCs share one organization, so work on one PC also sends events to a laptop that is off. A missed event
-  does no lasting harm, because each customer event holds the full state. But the balance on that laptop is
-  old until the next event. Do not refresh it with `billing:refresh_from_polar_customer_state`. That function
-  writes the start of the period with fewer decimals than the webhook, so the app books the monthly credit a
-  second time.
 
 ## Re-sync from the cloud
 
