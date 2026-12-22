@@ -31,6 +31,7 @@ Read a repository's own `AGENTS.md` before working inside it. Prefer its README,
 | [convex-tour-chat](convex-tour-chat/) | Convex chat tutorial application | [README](convex-tour-chat/README.md), [source](convex-tour-chat/src/) |
 | [convex-tutorial](convex-tutorial/) | Convex starter tutorial | [README](convex-tutorial/README.md), [source](convex-tutorial/src/) |
 | [dynamic-software](dynamic-software/) | Cloudflare Dynamic Worker plugin execution, iframe UI, and artifact contracts | [notes](dynamic-software/NOTES.md), [plugin runtime](dynamic-software/plugin-runtime/README.md), [demo](dynamic-software/dynamic-software-demo/) |
+| [eve](eve/) | Vercel’s agent framework. Read for run recovery, tool approvals, memory, subagents, and local testing | [docs](eve/docs/README.md), [changelog](eve/packages/eve/CHANGELOG.md), [examples](eve/examples/) |
 | [executor](executor/) | Tool discovery, describe/call contracts, and integration-host patterns | [README](executor/README.md), [packages](executor/packages/), [examples](executor/examples/) |
 | [figma-plugin-samples](figma-plugin-samples/) | Figma plugin manifests, iframe UI, and host/plugin bridge patterns | [README](figma-plugin-samples/README.md), [sample repository](figma-plugin-samples/) |
 | [file-selector](file-selector/) | Browser drag/drop and file-input extraction; the app uses the published package at runtime | [README](file-selector/README.md), [source](file-selector/src/) |

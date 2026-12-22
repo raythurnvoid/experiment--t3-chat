@@ -239,3 +239,6 @@
 [submodule "plugins/bonobo-plugin-t3code"]
 	path = plugins/bonobo-plugin-t3code
 	url = https://github.com/raythurnvoid/bonobo-plugin-t3code.git
+[submodule "references-submodules/eve"]
+	path = references-submodules/eve
+	url = https://github.com/vercel/eve.git
