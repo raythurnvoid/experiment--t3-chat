@@ -1,16 +1,23 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api.js";
-import type { Id } from "./_generated/dataModel.js";
+import type { Doc, Id } from "./_generated/dataModel.js";
+import type { MutationCtx } from "./_generated/server.js";
 import { data_deletion_db_request } from "./data_deletion_requests.ts";
+import { files_failed_upload_removals_db_remove } from "./files_failed_upload_removals_db.ts";
 import { expect_under_convex_limits, transaction_cost } from "./files_pending_overlay_limits.setup.test.ts";
 import { files_private_storage_db_reserve } from "./files_private_storage.ts";
 import { read_pending_update_row, upsert_file_pending_move_for_test } from "./files_pending_updates.setup.test.ts";
-import { fixture, mock_share_storage, type Fixture } from "./files_share_links.setup.test.ts";
+import { fixture, insert_link, mock_share_storage, type Fixture } from "./files_share_links.setup.test.ts";
+import { internalMutation } from "./functions.ts";
+import { r2_create_asset_key, r2_PUT_MAY_ARRIVE_MARGIN_MS } from "./r2_assets.ts";
+import schema from "./schema.ts";
 import {
 	test_db_get_overlay_job,
 	test_db_hold_move_slot,
+	test_db_hold_move_source,
 	test_finish_file_index,
 	test_mocks_fill_db_with,
+	test_move_nodes,
 	test_run_with_flush,
 	test_save_file_pending_update,
 } from "./setup.test.ts";
@@ -182,6 +189,23 @@ test("only exact removal proof excuses a missing field target", async () => {
 	await missing();
 });
 
+// A Move made this file and has not shown its place yet.
+async function hold_allocated(ctx: MutationCtx, cohortId: Id<"files_move_cohorts">, nodeId: Id<"files_nodes">) {
+	await ctx.db.insert("files_move_cohort_nodes", {
+		cohortId,
+		nodeId,
+		order: 0,
+		role: "allocated",
+		itemId: null,
+		beforePlaceId: null,
+		afterPlaceId: null,
+		sourceContentVersion: null,
+		status: "reserved",
+		validatedEpoch: null,
+		sourceReservationId: null,
+	});
+}
+
 test("a premature removal record cannot hide a live file or excuse its hidden Move placement", async () => {
 	const f = await fixture();
 	const live = await indexed(f, "a.pdf");
@@ -191,19 +215,7 @@ test("a premature removal record cannot hide a live file or excuse its hidden Mo
 	await f.t.run(async (ctx) => {
 		const cohortId = await test_db_hold_move_slot(ctx, f.db);
 		await ctx.db.patch("files_nodes", live.nodeId, { moveCohortId: cohortId });
-		await ctx.db.insert("files_move_cohort_nodes", {
-			cohortId,
-			nodeId: live.nodeId,
-			order: 0,
-			role: "allocated",
-			itemId: null,
-			beforePlaceId: null,
-			afterPlaceId: null,
-			sourceContentVersion: null,
-			status: "reserved",
-			validatedEpoch: null,
-			sourceReservationId: null,
-		});
+		await hold_allocated(ctx, cohortId, live.nodeId);
 	});
 	const message = "fieldDoc.fileNodeId points to a missing files_nodes doc";
 	await expect(tree(f)).rejects.toThrow(message);
@@ -983,12 +995,10 @@ test.each(["organization", "workspace"])("a queued deletion cannot park a remova
 	expect(task?.nextAttemptAt).toBeGreaterThan(Date.now());
 });
 
-test("workspace purge drops only its own removals before organization purge drains the sibling", async () => {
-	const f = await fixture();
-	await remove(f, await upload(f, "a.pdf"));
-	await remove(f, await upload(f, "b.pdf"));
+// The owner's place in the default workspace of the same organization.
+async function home_workspace(f: Fixture) {
 	const { organizationId, workspaceId, userId } = f.db;
-	const home = await f.t.run(async (ctx) => {
+	return await f.t.run(async (ctx) => {
 		const id = (await ctx.db.get("organizations", organizationId))?.defaultWorkspaceId;
 		if (!id || id === workspaceId) throw new Error("Missing sibling workspace");
 		const membership = await ctx.db
@@ -998,9 +1008,21 @@ test("workspace purge drops only its own removals before organization purge drai
 		if (!membership) throw new Error("Missing sibling membership");
 		return { ...f.db, workspaceId: id, membershipId: membership._id };
 	});
+}
+
+async function other_organization(f: Fixture) {
+	const db = await f.t.run((ctx) => test_mocks_fill_db_with.membership(ctx, { organizationName: "other-org" }));
+	return { db, asOwner: f.t.withIdentity({ issuer: "https://clerk.test", external_id: db.userId }) };
+}
+
+test("workspace purge drops only its own removals before organization purge drains the sibling", async () => {
+	const f = await fixture();
+	await remove(f, await upload(f, "a.pdf"));
+	await remove(f, await upload(f, "b.pdf"));
+	const { organizationId, workspaceId, userId } = f.db;
+	const home = await home_workspace(f);
 	const sibling = await remove(f, await upload({ ...f, db: home }, "sibling.pdf"));
-	const other = await f.t.run((ctx) => test_mocks_fill_db_with.membership(ctx, { organizationName: "other-org" }));
-	const asOwner = f.t.withIdentity({ issuer: "https://clerk.test", external_id: other.userId });
+	const { db: other, asOwner } = await other_organization(f);
 	const control = await remove(f, await upload({ ...f, db: other, asOwner }, "control.pdf"));
 	const remaining = () => f.t.run((ctx) => ctx.db.query("files_failed_upload_removals").collect());
 	for (const scope of ["workspace", "organization"] as const) {
@@ -1033,3 +1055,639 @@ test("workspace purge drops only its own removals before organization purge drai
 		expect(records.map((row) => row._id)).toEqual(scope === "workspace" ? [sibling, control] : [control]);
 	}
 });
+
+async function run_overlay_jobs(f: Fixture) {
+	for (;;) {
+		const job = await f.t.run((ctx) => ctx.db.query("files_pending_overlay_jobs").first());
+		if (!job) return;
+		const { kind, key, nextAttemptAt } = job;
+		await f.t.mutation(internal.files_pending_overlay.run_job, { kind, key, nextAttemptAt });
+	}
+}
+
+type Uploads = Parameters<typeof files_failed_upload_removals_db_remove>[1]["uploads"];
+
+// Call the producer the way a real mutation would, with every database wrapper and its flush.
+function end_uploads(
+	f: Fixture,
+	uploads: Uploads,
+	options: Partial<Pick<Fixture["db"], "organizationId" | "workspaceId">> & { failSchedule?: number } = {},
+) {
+	const { failSchedule, organizationId = f.db.organizationId, workspaceId = f.db.workspaceId } = options;
+	const producer = internalMutation({
+		args: {},
+		handler: async (ctx) => {
+			let scheduled = 0;
+			const runAfter: MutationCtx["scheduler"]["runAfter"] = async (...args) => {
+				if (++scheduled === failSchedule) throw new Error("Scheduler is down");
+				return await ctx.scheduler.runAfter(...args);
+			};
+			return await files_failed_upload_removals_db_remove(
+				{ ...ctx, scheduler: { ...ctx.scheduler, runAfter } },
+				{ organizationId, workspaceId, uploads },
+			);
+		},
+	}) as unknown as {
+		_handler: (
+			ctx: MutationCtx,
+			args: Record<string, never>,
+		) => ReturnType<typeof files_failed_upload_removals_db_remove>;
+	};
+	return f.t.run(async (ctx) => {
+		const before = await ctx.meta.getTransactionMetrics();
+		const result = await producer._handler(ctx, {});
+		const cost = transaction_cost(before, await ctx.meta.getTransactionMetrics());
+		expect_under_convex_limits(cost);
+		return { nay: result._nay ?? null, cost };
+	});
+}
+
+function discard(f: Fixture, file: Awaited<ReturnType<typeof upload>>) {
+	return { reason: "discard" as const, nodeId: file.nodeId, userId: f.db.userId };
+}
+
+// Every doc of every table, and every scheduled job.
+function everything(f: Fixture) {
+	return f.t.run(async (ctx) => {
+		const rows: Record<string, unknown[]> = { jobs: await ctx.db.system.query("_scheduled_functions").collect() };
+		for (const table of Object.keys(schema.tables) as (keyof typeof schema.tables)[])
+			rows[table] = await ctx.db.query(table).collect();
+		return rows;
+	});
+}
+
+function removals(f: Fixture) {
+	return f.t.run((ctx) => ctx.db.query("files_failed_upload_removals").collect());
+}
+
+// A pending service upload is a normal upload node with a target that names it.
+async function service(f: Fixture, filename: string, change: Partial<Doc<"plugin_service_storage_targets">> = {}) {
+	const file = await upload(f, filename);
+	const targetId = await f.t.run((ctx) =>
+		ctx.db.insert("plugin_service_storage_targets", {
+			organizationId: file.organizationId,
+			workspaceId: file.workspaceId,
+			nodeId: file.nodeId,
+			assetId: file.assetId,
+			installationId: "999999plugins_workspace_installations" as Id<"plugins_workspace_installations">,
+			filePairId: null,
+			serviceAccountId: null,
+			idempotencyKey: "group",
+			targetKey: filename,
+			requestFingerprint: "first",
+			readOnly: false,
+			force: false,
+			nonCollaborative: false,
+			destinationPath: "/",
+			destinationNodeId: f.nodeId,
+			destinationEpoch: 0,
+			path: "/" + filename,
+			contentType: "application/pdf",
+			declaredBytes: 12,
+			actualBytes: null,
+			chargedBytes: 0,
+			state: "pending",
+			createdBy: f.db.userId,
+			updatedAt: Date.now(),
+			...change,
+		}),
+	);
+	return { ...file, targetId };
+}
+
+test("ending an upload closes access at once and leaves nothing of the file after the worker", async () => {
+	const f = await fixture();
+	const { proposal, file } = await proposed(f);
+	await indexed(f, "other.pdf");
+	const saved = await f.asOwner.mutation(api.files_metadata.set_entries, {
+		membershipId: f.db.membershipId,
+		fileNodeId: file.nodeId,
+		metadataYaml: "status: waiting",
+	});
+	expect(saved._nay).toBeUndefined();
+	await test_finish_file_index(f.t, file.nodeId);
+	await insert_link(f, file.nodeId);
+	const asset = (await f.t.run((ctx) => ctx.db.get("files_r2_assets", file.assetId)))!;
+	// The storage job must wait for the end of the real URL, not for 15 minutes from now.
+	vi.setSystemTime(Date.now() + 60_000);
+
+	expect((await end_uploads(f, [discard(f, file)])).nay).toBeNull();
+
+	const after = await everything(f);
+	const of_file = (table: string) => after[table]!.filter((row) => JSON.stringify(row).includes(file.nodeId));
+	for (const table of ["files_nodes", "files_r2_assets", "file_stats", "files_share_links", "files_updated_by_docs"])
+		expect(of_file(table), table).toEqual([]);
+	expect(after.files_r2_assets).not.toContainEqual(expect.objectContaining({ _id: file.assetId }));
+	expect(of_file("files_pending_updates")).toHaveLength(1);
+	expect((await tree(f)).page.map((row) => row._id)).not.toContain(file.nodeId);
+	const key = r2_create_asset_key(file);
+	expect(after.files_r2_object_deletion_jobs).toEqual([
+		expect.objectContaining({ r2Key: key, putMayArriveUntil: asset.uploadUrlExpiresAt! + r2_PUT_MAY_ARRIVE_MARGIN_MS }),
+	]);
+	const [removal] = await removals(f);
+	expect(removal).toMatchObject({ ...file, nextAttemptAt: Date.now() });
+	expect(after.jobs).toContainEqual(
+		expect.objectContaining({ _id: removal!.scheduledFunctionId, args: [{ removalId: removal!._id }] }),
+	);
+
+	await finish(f, removal!._id);
+	await run_overlay_jobs(f);
+	const { jobs: _jobs, ...rows } = await everything(f);
+	const left = Object.keys(rows).filter((table) => JSON.stringify(rows[table]).includes(file.nodeId));
+	expect(left).toEqual([]);
+	expect(await f.t.run((ctx) => ctx.db.get("files_pending_updates", proposal._id))).toBeNull();
+});
+
+test("each reason ends its own upload and releases a pending service target once", async () => {
+	const f = await fixture();
+	const missing = await upload(f, "missing.pdf");
+	const oversized = await upload(f, "oversized.pdf");
+	const retired = await service(f, "retired.pdf", { state: "released", updatedAt: 1 });
+	const deleted = await service(f, "deleted.pdf");
+	const expired = await service(f, "expired.pdf");
+	const large = await service(f, "large.pdf");
+	const lost = await service(f, "lost.pdf");
+	await f.t.run(async (ctx) => {
+		for (const file of [expired, lost]) await ctx.db.delete("files_r2_assets", file.assetId);
+	});
+	// Only a member's discard refuses a file in the Trash.
+	const { membershipId } = f.db;
+	const archived = await f.asOwner.mutation(api.files_nodes.archive_nodes, { membershipId, nodeIds: [missing.nodeId] });
+	expect(archived._nay).toBeUndefined();
+	const uploads: Uploads = [
+		{ reason: "missing", ...pick(missing) },
+		{ reason: "oversized", ...pick(oversized), actualBytes: 13, r2EventId: "event" },
+		{ reason: "missing", ...pick(retired) },
+		{ reason: "service_delete", nodeId: deleted.nodeId, targetId: deleted.targetId },
+		{ reason: "service_expired", nodeId: expired.nodeId, targetId: expired.targetId },
+		{ reason: "oversized", ...pick(large), actualBytes: 13 },
+		by_target(lost),
+	];
+	expect((await end_uploads(f, uploads)).nay).toBeNull();
+
+	const files = [missing, oversized, retired, deleted, expired, large, lost];
+	expect((await removals(f)).map((row) => [row.nodeId, row.assetId])).toEqual(
+		files.map((file) => [file.nodeId, file.assetId]),
+	);
+	const { jobs, nodes, targets } = await f.t.run(async (ctx) => ({
+		jobs: await ctx.db.query("files_r2_object_deletion_jobs").collect(),
+		nodes: await Promise.all(files.map((file) => ctx.db.get("files_nodes", file.nodeId))),
+		targets: await Promise.all(
+			[retired, deleted, expired, large, lost].map((file) =>
+				ctx.db.get("plugin_service_storage_targets", file.targetId),
+			),
+		),
+	}));
+	expect(nodes).toEqual(files.map(() => null));
+	expect(jobs.map((job) => job.r2Key)).toEqual(files.map(r2_create_asset_key));
+	expect(jobs[1]).toMatchObject({ lastR2EventId: "event" });
+	// Without the asset doc the URL end is unknown, so wait for the longest possible one.
+	expect(jobs[4]!.putMayArriveUntil).toBe(Date.now() + 15 * 60_000 + r2_PUT_MAY_ARRIVE_MARGIN_MS);
+	expect(targets.map((target) => [target!.state, target!.releaseReason])).toEqual([
+		["released", undefined],
+		["released", undefined],
+		["released", undefined],
+		["released", "oversized"],
+		["released", undefined],
+	]);
+	expect(targets[0]!.updatedAt).toBe(1);
+
+	const again = await everything(f);
+	const { targetId, nodeId } = deleted;
+	expect((await end_uploads(f, [{ reason: "service_delete", nodeId, targetId }])).nay?.name).toBe("not_found");
+	expect(await everything(f)).toEqual(again);
+});
+
+function pick(file: { nodeId: Id<"files_nodes">; assetId: Id<"files_r2_assets"> }) {
+	return { nodeId: file.nodeId, assetId: file.assetId };
+}
+
+type BadCase = {
+	name: string;
+	refusal: string;
+	// Break one part and return the call for the bad file.
+	make: (
+		f: Fixture,
+		file: Awaited<ReturnType<typeof service>>,
+		other: Awaited<ReturnType<typeof service>>,
+	) => Promise<Uploads[number]>;
+};
+
+const by_target = (file: Awaited<ReturnType<typeof service>>) => ({
+	reason: "service_delete" as const,
+	nodeId: file.nodeId,
+	targetId: file.targetId,
+});
+
+const bad_cases: BadCase[] = [
+	{
+		name: "the file is gone",
+		refusal: "not_found",
+		make: async (f, file) => {
+			const { targetId: _targetId, ...row } = file;
+			await remove(f, row);
+			return by_target(file);
+		},
+	},
+	{
+		name: "the file belongs to another workspace of the organization",
+		refusal: "not_found",
+		make: async (f) => {
+			const home = await home_workspace(f);
+			return discard(f, await upload({ ...f, db: home }, "other.pdf"));
+		},
+	},
+	{
+		name: "the file belongs to another organization",
+		refusal: "not_found",
+		make: async (f, file) => {
+			const { organizationId } = (await other_organization(f)).db;
+			await f.t.run(async (ctx) => {
+				const headId = (await ctx.db.get("files_nodes", file.nodeId))!.contentHeadId!;
+				await ctx.db.patch("files_nodes", file.nodeId, { organizationId });
+				await ctx.db.patch("files_saved_content_heads", headId, { organizationId });
+			});
+			return by_target(file);
+		},
+	},
+	{
+		name: "the node is a folder",
+		refusal: "not_found",
+		make: async (f) => ({ reason: "discard", nodeId: await folder(f, "/folder"), userId: f.db.userId }),
+	},
+	{
+		name: "a member discards a file in the Trash",
+		refusal: "not_found",
+		make: async (f, file) => {
+			await f.t.run((ctx) => ctx.db.patch("files_nodes", file.nodeId, { archiveOperationId: "trash" }));
+			return discard(f, file);
+		},
+	},
+	{
+		name: "a member discards someone else's upload",
+		refusal: "permission_denied",
+		make: async (f, file) => ({ ...discard(f, file), userId: f.memberId }),
+	},
+	{
+		name: "the caller names an older asset",
+		refusal: "conflict",
+		make: async (f, file, other) => ({ reason: "missing", nodeId: file.nodeId, assetId: other.assetId }),
+	},
+	{
+		name: "only the node has another asset",
+		refusal: "conflict",
+		make: async (f, file, other) => {
+			await f.t.run((ctx) => ctx.db.patch("files_nodes", file.nodeId, { assetId: other.assetId }));
+			return by_target(file);
+		},
+	},
+	{
+		name: "only the content head has another asset",
+		refusal: "conflict",
+		make: async (f, file, other) => {
+			await f.t.run(async (ctx) => {
+				const headId = (await ctx.db.get("files_nodes", file.nodeId))!.contentHeadId!;
+				await ctx.db.patch("files_saved_content_heads", headId, { assetId: other.assetId });
+			});
+			return by_target(file);
+		},
+	},
+	{
+		name: "a Move does not show the place of the file yet",
+		refusal: "conflict",
+		make: async (f, file) => {
+			await f.t.run(async (ctx) => {
+				const cohortId = await test_db_hold_move_slot(ctx, f.db);
+				await ctx.db.patch("files_nodes", file.nodeId, { moveCohortId: cohortId });
+				await hold_allocated(ctx, cohortId, file.nodeId);
+			});
+			return by_target(file);
+		},
+	},
+	{
+		name: "only the service target has another asset",
+		refusal: "conflict",
+		make: async (f, file, other) => {
+			await f.t.run((ctx) => ctx.db.patch("plugin_service_storage_targets", file.targetId, { assetId: other.assetId }));
+			return discard(f, file);
+		},
+	},
+	{
+		name: "the service target belongs to another workspace",
+		refusal: "conflict",
+		make: async (f, file) => {
+			await f.t.run(async (ctx) => {
+				const workspaceId = (await ctx.db.get("organizations", file.organizationId))!.defaultWorkspaceId!;
+				await ctx.db.patch("plugin_service_storage_targets", file.targetId, { workspaceId });
+			});
+			return by_target(file);
+		},
+	},
+	{
+		name: "the service target belongs to another organization",
+		refusal: "conflict",
+		make: async (f, file) => {
+			await f.t.run(async (ctx) => {
+				const { organizationId } = await test_mocks_fill_db_with.membership(ctx, { organizationName: "other-org" });
+				await ctx.db.patch("plugin_service_storage_targets", file.targetId, { organizationId });
+			});
+			return by_target(file);
+		},
+	},
+	{
+		name: "the caller names the service target of a sibling",
+		refusal: "conflict",
+		make: async (f, file, other) => ({ ...by_target(file), targetId: other.targetId }),
+	},
+	{
+		name: "the service target was already released",
+		refusal: "conflict",
+		make: async (f, file) => {
+			await f.t.run((ctx) => ctx.db.patch("plugin_service_storage_targets", file.targetId, { state: "released" }));
+			return by_target(file);
+		},
+	},
+	{
+		name: "the service file is finished",
+		refusal: "conflict",
+		make: async (f, file) => {
+			await f.t.run((ctx) => ctx.db.patch("plugin_service_storage_targets", file.targetId, { state: "committed" }));
+			return discard(f, file);
+		},
+	},
+	{
+		name: "the service can still retry a missing upload",
+		refusal: "retryable",
+		make: async (f, file) => ({ reason: "missing", ...pick(file) }),
+	},
+	{
+		name: "the service target lost its asset, but the asset is still there",
+		refusal: "conflict",
+		make: async (f, file) => ({ ...by_target(file), reason: "service_expired" }),
+	},
+	{
+		name: "the asset belongs to another workspace",
+		refusal: "conflict",
+		make: async (f, file) => {
+			await f.t.run(async (ctx) => {
+				const workspaceId = (await ctx.db.get("organizations", file.organizationId))!.defaultWorkspaceId!;
+				await ctx.db.patch("files_r2_assets", file.assetId, { workspaceId });
+			});
+			return by_target(file);
+		},
+	},
+	{
+		name: "the asset belongs to another organization",
+		refusal: "conflict",
+		make: async (f, file) => {
+			await f.t.run(async (ctx) => {
+				const { organizationId } = await test_mocks_fill_db_with.membership(ctx, { organizationName: "other-org" });
+				await ctx.db.patch("files_r2_assets", file.assetId, { organizationId });
+			});
+			return by_target(file);
+		},
+	},
+	{
+		name: "the asset is not an upload",
+		refusal: "conflict",
+		make: async (f, file) => {
+			await f.t.run((ctx) => ctx.db.patch("files_r2_assets", file.assetId, { kind: "content" }));
+			return by_target(file);
+		},
+	},
+	{
+		name: "the object already landed",
+		refusal: "conflict",
+		make: async (f, file) => {
+			await f.t.run((ctx) => ctx.db.patch("files_r2_assets", file.assetId, { r2Key: r2_create_asset_key(file) }));
+			return by_target(file);
+		},
+	},
+	{
+		name: "a member discards an upload with no asset doc",
+		refusal: "conflict",
+		make: async (f, file) => {
+			await f.t.run((ctx) => ctx.db.delete("files_r2_assets", file.assetId));
+			return discard(f, file);
+		},
+	},
+	{
+		name: "the object of a normal upload is not larger than declared",
+		refusal: "conflict",
+		make: async (f) => ({ reason: "oversized", ...pick(await upload(f, "normal.pdf")), actualBytes: 12 }),
+	},
+	{
+		name: "the object is not larger than the service declared",
+		refusal: "conflict",
+		make: async (f, file) => {
+			await f.t.run((ctx) => ctx.db.patch("plugin_service_storage_targets", file.targetId, { declaredBytes: 20 }));
+			return { reason: "oversized", ...pick(file), actualBytes: 20 };
+		},
+	},
+];
+
+test.each(bad_cases.map((bad) => [bad.name, bad] as const))(
+	"a group changes nothing when %s",
+	async (_name, { make, refusal }) => {
+		const f = await fixture();
+		const good = await service(f, "good.pdf");
+		const bad = await make(f, await service(f, "bad.pdf"), await service(f, "other.pdf"));
+		const before = await everything(f);
+		const { nay, cost } = await end_uploads(f, [by_target(good), bad]);
+		expect(nay?.name).toBe(refusal);
+		expect(cost.documentsWritten).toBe(0);
+		expect(await everything(f)).toEqual(before);
+		expect((await end_uploads(f, [by_target(good)])).nay).toBeNull();
+	},
+);
+
+test.each(["purging", "deleted", "organization gone", "other organization"])(
+	"no upload ends in a workspace that is %s",
+	async (state) => {
+		const f = await fixture();
+		const file = await upload(f, "a.pdf");
+		const other = await f.t.run((ctx) => test_mocks_fill_db_with.membership(ctx, { organizationName: "other-org" }));
+		const { organizationId, workspaceId, userId } = f.db;
+		if (state === "purging") {
+			const requestId = await f.t.run((ctx) =>
+				data_deletion_db_request(ctx, { userId, organizationId, workspaceId, scope: "workspace", eligibleAt: 0 }),
+			);
+			const args = { requestId, _test_batchSize: 1 };
+			expect((await f.t.mutation(internal.data_deletion.process_workspace_deletion_request, args)).done).toBe(false);
+		} else if (state === "deleted") {
+			expect(await f.asOwner.mutation(api.organizations.delete_workspace, { workspaceId })).toEqual({ _yay: null });
+		} else if (state === "organization gone") {
+			await f.t.run((ctx) => ctx.db.delete("organizations", organizationId));
+		}
+		const before = await everything(f);
+		const scope = state === "other organization" ? { organizationId: other.organizationId } : {};
+		const { nay } = await end_uploads(f, [discard(f, file)], scope);
+		expect(nay).toEqual({ name: "workspace_deleted", message: "This workspace is being deleted" });
+		expect(await everything(f)).toEqual(before);
+	},
+);
+
+test("a late failure in the second upload undoes the whole group", async () => {
+	const f = await fixture();
+	const files = [await service(f, "a.pdf"), await service(f, "b.pdf")];
+	const before = await everything(f);
+	// Each upload schedules two jobs: the storage delete and the worker. Fail the last one.
+	await expect(end_uploads(f, files.map(by_target), { failSchedule: 4 })).rejects.toThrow("Scheduler is down");
+	expect(await everything(f)).toEqual(before);
+	expect((await end_uploads(f, files.map(by_target))).nay).toBeNull();
+	expect(await removals(f)).toHaveLength(2);
+});
+
+test("an upload that lands first stays, and one that lands after its removal is thrown away", async () => {
+	const f = await fixture();
+	const landed = await upload(f, "landed.pdf");
+	const event = (file: typeof landed) =>
+		f.t.mutation(internal.r2.process_uploaded_asset_event, {
+			assetId: file.assetId,
+			r2Key: r2_create_asset_key(file),
+			size: 12,
+			eventId: "event-" + file.nodeId,
+		});
+	expect(await event(landed)).toEqual({ _yay: null });
+	const before = await everything(f);
+	const calls: Uploads = [
+		discard(f, landed),
+		{ reason: "missing", ...pick(landed) },
+		{ reason: "oversized", ...pick(landed), actualBytes: 99 },
+	];
+	for (const call of calls) expect((await end_uploads(f, [call])).nay?.name).toBe("conflict");
+	expect(await everything(f)).toEqual(before);
+
+	const late = await upload(f, "late.pdf");
+	expect((await end_uploads(f, [discard(f, late)])).nay).toBeNull();
+	expect(await event(late)).toEqual({ _yay: null });
+	expect(await f.t.run((ctx) => ctx.db.get("files_nodes", late.nodeId))).toBeNull();
+	expect(await removals(f)).toHaveLength(1);
+	const jobs = await f.t.run((ctx) => ctx.db.query("files_r2_object_deletion_jobs").collect());
+	expect(jobs.map((job) => job.r2Key)).toEqual([r2_create_asset_key(late)]);
+});
+
+test("a discard takes the asset the file has now, and an older asset ends nothing", async () => {
+	const f = await fixture();
+	const file = await service(f, "a.pdf");
+	// The service asked for a new URL, so the file has a second attempt.
+	const assetId = await f.t.run(async (ctx) => {
+		const { _id, _creationTime, ...asset } = (await ctx.db.get("files_r2_assets", file.assetId))!;
+		return await ctx.db.insert("files_r2_assets", asset);
+	});
+	await test_run_with_flush(f.t, async (ctx) => {
+		await ctx.db.patch("files_nodes", file.nodeId, { assetId });
+		await ctx.db.patch("plugin_service_storage_targets", file.targetId, { assetId });
+	});
+	const stale: Uploads[number] = { reason: "oversized", ...pick(file), actualBytes: 99 };
+	expect((await end_uploads(f, [stale])).nay?.name).toBe("conflict");
+	expect((await end_uploads(f, [discard(f, file)])).nay).toBeNull();
+	expect(await removals(f)).toEqual([expect.objectContaining({ nodeId: file.nodeId, assetId })]);
+	expect(await f.t.run((ctx) => ctx.db.get("plugin_service_storage_targets", file.targetId))).toMatchObject({
+		state: "released",
+	});
+});
+
+test.each(["source", "parent", "name"])("a Move that holds the %s keeps the upload until it ends", async (hold) => {
+	const f = await fixture();
+	const parentId = await folder(f, "/folder");
+	const good = await upload(f, "good.pdf");
+	const file = await upload(f, "a.pdf", parentId);
+	const uploads = [discard(f, good), discard(f, file)];
+	const start = () =>
+		f.t.run(async (ctx) => {
+			if (hold !== "name")
+				return await test_db_hold_move_source(ctx, f.db, {
+					kind: "saved",
+					id: hold === "source" ? file.nodeId : parentId,
+				});
+			const { organizationId, workspaceId } = f.db;
+			const cohortId = await test_db_hold_move_slot(ctx, f.db);
+			const claim = { cohortId, organizationId, workspaceId, parentId, name: "a.pdf" };
+			await ctx.db.insert("files_move_slot_claims", { ...claim, beforeNodeId: file.nodeId, afterNodeId: null });
+			return cohortId;
+		});
+	const end = () =>
+		f.t.run(async (ctx) => {
+			for (const table of ["files_move_source_reservations", "files_move_slot_claims"] as const)
+				for (const row of await ctx.db.query(table).collect()) await ctx.db.delete(table, row._id);
+			const { organizationId, workspaceId } = f.db;
+			const slot = (await ctx.db.query("files_move_workspace_slots").first())!;
+			await ctx.db.replace("files_move_workspace_slots", slot._id, { organizationId, workspaceId, cohortId: null });
+		});
+	// The caller tries again after the first Move. A second Move that took the file still wins.
+	for (let move = 0; move < 2; move++) {
+		await start();
+		const before = await everything(f);
+		expect((await end_uploads(f, uploads)).nay?.name).toBe("move_busy");
+		expect(await everything(f)).toEqual(before);
+		await end();
+	}
+	expect((await end_uploads(f, uploads)).nay).toBeNull();
+	expect(await removals(f)).toHaveLength(2);
+});
+
+test("the cost of ending an upload does not grow with the people who hide it", async () => {
+	const costs = [];
+	for (const people of [1, 40]) {
+		const f = await fixture();
+		const { file } = await proposed(f);
+		await run_overlay_jobs(f);
+		const rows = () =>
+			f.t.run(async (ctx) => {
+				const hides = await ctx.db.query("files_pending_hides").collect();
+				const places = await ctx.db.query("files_pending_places").collect();
+				return { hides, places };
+			});
+		const { hides, places } = await rows();
+		expect([hides.length, places.length]).toEqual([1, 1]);
+		await f.t.run(async (ctx) => {
+			for (let i = 1; i < people; i++) {
+				const userId = await ctx.db.insert("users", { clerkUserId: null });
+				const { _id: _hideId, _creationTime: _hideTime, ...hide } = hides[0]!;
+				await ctx.db.insert("files_pending_hides", { ...hide, userId });
+				const { _id: _placeId, _creationTime: _placeTime, ...place } = places[0]!;
+				await ctx.db.insert("files_pending_places", { ...place, userId });
+			}
+		});
+		const { nay, cost } = await end_uploads(f, [discard(f, file)]);
+		expect(nay).toBeNull();
+		const { documentsRead, documentsWritten, functionsScheduled } = cost;
+		costs.push({ documentsRead, documentsWritten, functionsScheduled });
+		await finish(f, (await removals(f))[0]!._id);
+		await run_overlay_jobs(f);
+		expect(await rows()).toEqual({ hides: [], places: [] });
+	}
+	expect(costs[1]).toEqual(costs[0]);
+});
+
+test.each(["owner", "member"])(
+	"the %s can move a folder while a dead draft into it waits for the worker",
+	async (who) => {
+		const f = await fixture();
+		const { file, proposal, destParentId } = await proposed(f);
+		const targetParentId = await folder(f, "/other");
+		expect((await end_uploads(f, [discard(f, file)])).nay).toBeNull();
+		const moved = await test_move_nodes(f.t, who === "owner" ? f.asOwner : f.asMember, {
+			membershipId: who === "owner" ? f.db.membershipId : f.memberMembershipId,
+			itemIds: [destParentId],
+			targetParentId,
+		});
+		expect(moved._nay).toBeUndefined();
+		const { node, draft } = await f.t.run(async (ctx) => ({
+			node: await ctx.db.get("files_nodes", destParentId),
+			draft: await ctx.db.get("files_pending_updates", proposal._id),
+		}));
+		expect(node?.path).toBe("/other/dest");
+		expect(draft).toEqual(proposal);
+
+		await f.t.run(async (ctx) => {
+			const [removal] = await ctx.db.query("files_failed_upload_removals").collect();
+			await ctx.db.patch("files_failed_upload_removals", removal!._id, { nextAttemptAt: Date.now() });
+		});
+		await finish(f, (await removals(f))[0]!._id);
+		await run_overlay_jobs(f);
+		const { jobs: _jobs, ...tables } = await everything(f);
+		expect(Object.keys(tables).filter((table) => JSON.stringify(tables[table]).includes(file.nodeId))).toEqual([]);
+	},
+);

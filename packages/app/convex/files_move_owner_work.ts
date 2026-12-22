@@ -15,6 +15,7 @@ import {
 	files_saved_placement_db_bump_search_generation,
 	files_saved_placement_db_get_node,
 } from "../server/files-saved-placement.ts";
+import { files_tree_db_is_removed_upload } from "./files_tree_db.ts";
 import { files_move_reservations_db_enter } from "../server/files-move-reservations.ts";
 import { path_tree_prefix_upper_bound } from "../server/server-utils.ts";
 import {
@@ -244,6 +245,9 @@ async function db_add_owner(ctx: MutationCtx, cohort: Cohort, userId: Id<"users"
 		target.kind === "saved"
 			? await ctx.db.get("files_nodes", target.id)
 			: await ctx.db.get("files_pending_nodes", target.id);
+	// No list shows a draft of a removed upload. Leave it to the failed upload worker, which waits for this Move.
+	if (!node && target.kind === "saved" && (await files_tree_db_is_removed_upload(ctx, cohort, target.id)))
+		return Result({ _yay: null });
 	if (
 		!node ||
 		node.organizationId !== cohort.organizationId ||

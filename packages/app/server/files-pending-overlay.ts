@@ -2894,18 +2894,24 @@ async function db_flush_saved_node(
 		old.lowercaseExtension !== node.lowercaseExtension ||
 		old.treePath !== node.treePath ||
 		(old.archiveOperationId === null) !== active;
-	const hides = hideFieldsChanged
-		? await ctx.db
-				.query("files_pending_hides")
-				.withIndex("by_savedNode_user", (q) => q.eq("savedNodeId", nodeId))
-				.collect()
-		: [];
-	const places = hideFieldsChanged
-		? await ctx.db
-				.query("files_pending_places")
-				.withIndex("by_target_user", (q) => q.eq("target.kind", "saved").eq("target.id", nodeId))
-				.collect()
-		: [];
+	// Any number of people can have a draft on a failed upload. One doc is enough to start the job,
+	// which deletes the others in pages.
+	const removedUpload =
+		!node &&
+		(await ctx.db
+			.query("files_failed_upload_removals")
+			.withIndex("by_organization_workspace_node", (q) =>
+				q.eq("organizationId", organizationId).eq("workspaceId", workspaceId).eq("nodeId", nodeId),
+			)
+			.first()) !== null;
+	const hideDocs = ctx.db
+		.query("files_pending_hides")
+		.withIndex("by_savedNode_user", (q) => q.eq("savedNodeId", nodeId));
+	const placeDocs = ctx.db
+		.query("files_pending_places")
+		.withIndex("by_target_user", (q) => q.eq("target.kind", "saved").eq("target.id", nodeId));
+	const hides = !hideFieldsChanged ? [] : removedUpload ? await hideDocs.take(1) : await hideDocs.collect();
+	const places = !hideFieldsChanged ? [] : removedUpload ? await placeDocs.take(1) : await placeDocs.collect();
 	if (!hideFieldsChanged && node && old.updatedAt !== node.updatedAt)
 		await files_pending_overlay_db_schedule_saved_places(ctx, node);
 

@@ -636,7 +636,16 @@ exists for a missing node, overlay repair leaves those lists to the worker. If D
 deletes a proposal first, `files_failed_upload_lists` keeps its ID until the last list page is gone.
 Normal Discard still advances the review version and hands off replacement bytes and draft states.
 Cleanup gives its claim and place field lists separate job keys so it never scans full jobs.
-The saved-node overlay job repairs places, hides, counts and claims. No producer or cron is active.
+The saved-node overlay job repairs places, hides, counts and claims.
+
+`files_failed_upload_removals_db_remove` starts this cleanup. In one transaction it checks every
+upload in the call, then deletes the node and the asset, queues the storage delete, and writes the
+removal record. One bad upload refuses the whole call and changes nothing. It refuses a finished
+file, a changed asset, a workspace that is being deleted, and a file that a Move holds by itself, by
+its folder or by its name. The flush reads one hide and one place of the file. The saved-node job
+deletes the others in pages. A later Move of a folder skips a dead draft that points into it. No
+route, cron or service calls the producer or the worker yet. Real failed uploads still use the old
+full delete.
 
 Structural review follows a parallel path:
 
