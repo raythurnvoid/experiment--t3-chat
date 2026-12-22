@@ -386,7 +386,12 @@ class Pc {
 			(node?.kind === "file" ? node.content === action.expect : file_id(node!) === action.fileId);
 
 		switch (action.do) {
-			case "forget":
+			case "forget": {
+				// An edit of a file in the Trash becomes a new file.
+				const node = this.all().find((each) => each.id === action.id);
+				if (node && this.view_standing(action.id!) === "trash") node.id = undefined;
+				return {};
+			}
 			case "settle":
 				return {};
 			case "join":
@@ -553,10 +558,13 @@ class Pc {
 		).toBe(true);
 	}
 
+	/** The path where sync expects an item. A folder can be a new one that the user put at the old path. */
 	row_path(row: Row): string {
 		const { parentId, name } = row.localPlace ?? row;
-		const folder = parentId === null ? undefined : this.all().find((node) => node.id === parentId);
-		return parentId === null ? name : folder ? `${this.path(folder)}/${name}` : `?/${name}`;
+		if (parentId === null) return name;
+		const folder = this.all().find((node) => node.id === parentId);
+		const parent = this.base.get(parentId);
+		return `${folder ? this.path(folder) : parent ? this.row_path(parent) : "?"}/${name}`;
 	}
 }
 
