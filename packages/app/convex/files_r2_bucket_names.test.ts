@@ -8,12 +8,12 @@ const OTHER_BUCKET = "the-other-bucket";
 
 // The fake storage holds `bucket/key` entries, so a check in the wrong bucket finds nothing.
 const objects = new Set<string>();
-let storageStatus = 200;
+let failingAssetId: string | null = null;
 let onCheck: () => Promise<void> = async () => {};
 
 beforeEach(() => {
 	objects.clear();
-	storageStatus = 200;
+	failingAssetId = null;
 	onCheck = async () => {};
 	vi.useFakeTimers();
 	vi.stubGlobal(
@@ -24,7 +24,8 @@ beforeEach(() => {
 			// The S3 client puts the bucket in the host name.
 			const bucket = url.hostname.split(".")[0];
 			const found = objects.has(`${bucket}${decodeURIComponent(url.pathname)}`);
-			return new Response(null, { status: storageStatus !== 200 ? storageStatus : found ? 200 : 404 });
+			const failing = failingAssetId !== null && url.pathname.includes(failingAssetId);
+			return new Response(null, { status: failing ? 503 : found ? 200 : 404 });
 		}),
 	);
 });
@@ -120,12 +121,12 @@ test("corrects only a row whose object is in the own bucket, lists every other r
 test("a storage error writes nothing on that page, and the next run corrects it", async () => {
 	const f = await fixture();
 	await add_asset(f, { bucket: OTHER_BUCKET, storedIn: r2_BUCKET_FILES });
+	failingAssetId = await add_asset(f, { bucket: OTHER_BUCKET, storedIn: r2_BUCKET_FILES });
 	const before = await read_assets(f);
-	storageStatus = 503;
 	await expect(run_page(f, null)).rejects.toThrow("Failed to check R2 object");
-	expect(await read_assets(f)).toEqual(before);
-	storageStatus = 200;
-	expect((await run_to_end(f)).correctedCount).toBe(1);
+	expect(await read_assets(f), "the good row of that page is not written either").toEqual(before);
+	failingAssetId = null;
+	expect((await run_to_end(f)).correctedCount).toBe(2);
 });
 
 test("leaves a row alone when it changed after its object was checked", async () => {

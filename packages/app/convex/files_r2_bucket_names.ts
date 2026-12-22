@@ -1,7 +1,7 @@
 // Temporary operator tool for a backend that was filled from another deployment. No app code calls it.
 //
-// The import keeps the bucket name of the other deployment in `files_r2_assets.r2Bucket`. Correct it before the
-// deploy, or the daily cleanup of old versions stops at the first such upload.
+// The import keeps the bucket name of the other deployment in `files_r2_assets.r2Bucket`. Correct it right after
+// the deploy, or the daily cleanup of old versions stops at the first such upload.
 //
 // Delete this file and its test after the switch, then regenerate `_generated/api.d.ts`.
 
@@ -82,6 +82,10 @@ type set_names_Result =
 export const correct = internalAction({
 	args: { cursor: v.union(v.string(), v.null()) },
 	returns: v.object({
+		/**
+		 * The bucket of the deployment that answered. Check it, because a run on the wrong deployment also looks clean.
+		 */
+		bucket: v.string(),
 		checkedCount: v.number(),
 		correctedCount: v.number(),
 		others: v.array(
@@ -116,6 +120,6 @@ export const correct = internalAction({
 		const correctedCount = (await ctx.runMutation(internal.files_r2_bucket_names.set_names, {
 			assets: found,
 		})) as set_names_Result;
-		return { checkedCount: page.checkedCount, correctedCount, others, cursor: page.cursor };
+		return { bucket: r2_BUCKET_FILES, checkedCount: page.checkedCount, correctedCount, others, cursor: page.cursor };
 	},
 });
