@@ -3060,6 +3060,29 @@ describe("service upload targets", () => {
 			expect(after.target).toMatchObject({ state: "committed", chargedBytes: bytes.length });
 			expect(after.history.filter((row) => row.assetId === assetId)).toHaveLength(1);
 			expect(after.jobs.some((job) => job.r2Key === key)).toBe(false);
+			const settled = await read_meter(t, fixture);
+			expect(settled.consumedUnits, "one upload and one text save").toBe(meter.consumedUnits + 2);
+			await simulate_finalizer({ t, fixture, target, size: bytes.length });
+			expect(await read_meter(t, fixture)).toEqual(settled);
+			expect((await read_quota(t, fixture))?.usedCount).toBe(bytes.length);
+		});
+
+		test("Review keeps the proposal without suggesting retry for an expired original", async () => {
+			const { t, fixture, owner, target, staged } = await stage_replacement();
+			await t.mutation(internal.r2.retire_missing_upload, {
+				assetId: target.assetId,
+				_test_now: Date.now() + 8 * 24 * 60 * 60 * 1000,
+			});
+			const result = await accept_through_review_run({ asUser: owner, db: fixture }, staged);
+			const items = await owner.query(api.files_pending_update_runs.list_items, {
+				membershipId: fixture.membershipId,
+				runId: result!.run._id,
+				paginationOpts: { cursor: null, numItems: 1 },
+			});
+			expect(items.page, "expired uploads cannot finish").toMatchObject([
+				{ status: "needs_review", message: "The original upload expired. This copy can't replace it." },
+			]);
+			expect(await t.run((ctx) => ctx.db.get("files_pending_updates", staged._id))).toEqual(staged);
 		});
 
 		async function accept_replacement(publication: "event" | "recovery" = "event") {
