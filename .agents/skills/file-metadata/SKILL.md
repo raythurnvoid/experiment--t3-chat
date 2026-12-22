@@ -480,6 +480,12 @@ A sort has one clause (`files_sort_MAX_CLAUSES` is 1). A metadata clause uses th
 doc's encoded `sortValue`. Pending edits on saved nodes do not replace it. A metadata sort shows
 only the rows that have the key: its stream reads the field docs with a value.
 
+The folder table and the public field query can pass a committed field left by a removed upload.
+Skip it only when the saved node is gone and `files_failed_upload_removals` matches the organization,
+workspace and old node ID. A hidden Move placement or an expired attempt is insufficient. Keep the
+raw cursor or frontier even for an empty page. Other missing targets and unexpected mismatches still
+raise errors. Only offline fixtures create removal records until the cleanup writer is enabled.
+
 The row key is `{ parts, nameKey }` from `shared/files-sort.ts`, with one part: the index suffix
 (`[sortValue, sortName, name]` for a metadata key). A null part sorts last in either direction,
 by name A to Z.

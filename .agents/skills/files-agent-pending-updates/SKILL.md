@@ -624,6 +624,12 @@ Public `upsert_file_pending_update` returns `{ pendingUpdate, currentYjsLastSequ
 18. If unresolved edits remain, the doc stays alive with `base` and `staged` advanced to saved live content.
 19. `Sync` rebases both branches on top of the latest live Yjs state through `persist_file_pending_update_rebased_state`.
 
+Folder replacement waits for saved children, private children and the user's incoming Moves.
+Check the first incoming proposal without scanning the rest. If its saved source has a matching
+failed upload removal record and the node is gone, say “Cleanup in progress. Try again.”
+Keep the refusal until the proposal clears. Retry checks all blockers again. A new file at the
+old path never takes over the proposal. Pending counts and folder hints may lag during cleanup.
+
 Structural review follows a parallel path:
 
 1. Agent-mode Bash `mv` uses a durable transfer run. A saved source gets `pendingMove`; its saved path does not change until Accept. Moving a private source updates its private parent and name. Its proposal, content states, and contributing chat threads follow that private identity. A forced file replacement supports every saved/private source and occupant pair. Replacing an owned private occupant retires it only after readiness, type, access, policy, and empty-folder checks. Its contributing threads join the surviving source proposal. If that private occupant already claimed a saved replacement, the source inherits the exact saved target and version. A saved occupant stays unchanged until moving to Trash and publishing the source commit together on Save. Discard, expiry, and moving away release the claim without changing the saved occupant.

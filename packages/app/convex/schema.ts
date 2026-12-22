@@ -6369,6 +6369,14 @@ const app_convex_schema = defineSchema({
 		pushedAt: v.union(v.number(), v.null()),
 	}).index("by_session_download", ["sessionId", "downloadId"]),
 
+	// Record only a completed removal of the failed upload, never an attempt or a request.
+	files_failed_upload_removals: defineTable({
+		organizationId: v.id("organizations"),
+		workspaceId: v.id("organizations_workspaces"),
+		nodeId: v.id("files_nodes"),
+		assetId: v.id("files_r2_assets"),
+	}).index("by_organization_workspace_node", ["organizationId", "workspaceId", "nodeId"]),
+
 	files_r2_assets: defineTable({
 		organizationId: v.union(v.id("organizations"), v.literal(organizations_GLOBAL_ORGANIZATION_ID)),
 		workspaceId: v.union(

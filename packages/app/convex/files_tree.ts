@@ -76,6 +76,7 @@ import {
 	files_tree_db_get_public_node_fields,
 	files_nodes_db_get_tree_reader,
 	files_tree_db_get_readable_node,
+	files_tree_db_is_removed_upload,
 	files_tree_db_get_list_rows,
 	files_tree_db_get_locked_node_ids,
 	files_tree_db_get_rows,
@@ -617,7 +618,7 @@ function get_table_read_args(args: {
 async function db_page_children_by_field(
 	ctx: QueryCtx,
 	args: {
-		tenant: Pick<Doc<"files_nodes">, "organizationId" | "workspaceId">;
+		tenant: Pick<Doc<"organizations_workspaces_users">, "organizationId" | "workspaceId">;
 		checker: files_tree_db_FileChecker;
 		folder: Doc<"files_nodes"> | null;
 		parentId: Doc<"files_nodes">["parentId"];
@@ -671,6 +672,12 @@ async function db_page_children_by_field(
 					? await files_saved_placement_db_get_node(ctx.db, fieldDoc.fileNodeId, args.savedTag)
 					: null;
 			if (!node || fieldDoc.sourceKind !== "committed") {
+				if (
+					fieldDoc.sourceKind === "committed" &&
+					(await files_tree_db_is_removed_upload(ctx, args.tenant, fieldDoc.fileNodeId))
+				) {
+					return null;
+				}
 				const errorMessage = "fieldDoc.fileNodeId points to a missing files_nodes doc";
 				const errorData = { fieldDocId: fieldDoc._id };
 				console.error(errorMessage, errorData);

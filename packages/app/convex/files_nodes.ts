@@ -231,6 +231,7 @@ import {
 import {
 	files_nodes_db_get_tree_reader,
 	files_tree_db_get_readable_node,
+	files_tree_db_is_removed_upload,
 	files_tree_db_page_needs_split,
 	files_tree_db_page_split_required,
 } from "./files_tree_db.ts";
@@ -2872,7 +2873,7 @@ export const discard_failed_upload_node = mutation({
  * as occupancy, and so do the user's own pending moves into the folder (replacing it would
  * break their destinations).
  */
-async function db_folder_occupant_is_empty(
+async function db_folder_replacement_error(
 	ctx: QueryCtx,
 	args: {
 		organizationId: Id<"organizations">;
@@ -2897,7 +2898,7 @@ async function db_folder_occupant_is_empty(
 					.first()
 			: null;
 	if (activeChild) {
-		return false;
+		return "Directory not empty";
 	}
 
 	const reader = await files_visible_db_create_reader(ctx, args);
@@ -2927,10 +2928,19 @@ async function db_folder_occupant_is_empty(
 				)
 				.first(),
 		]);
-		if (privateChild || pendingMove) return false;
+		if (privateChild) return "Directory not empty";
+		if (pendingMove) {
+			if (
+				pendingMove.target.kind === "saved" &&
+				(await files_tree_db_is_removed_upload(ctx, args, pendingMove.target.id))
+			) {
+				return "Cleanup in progress. Try again.";
+			}
+			return "Directory not empty";
+		}
 	}
 
-	return true;
+	return null;
 }
 
 /**
@@ -3014,17 +3024,15 @@ export async function files_nodes_db_validate_occupant_replace(
 		}
 	}
 
-	if (
-		occupant.node.kind === "folder" &&
-		!(await db_folder_occupant_is_empty(ctx, {
+	if (occupant.node.kind === "folder") {
+		const message = await db_folder_replacement_error(ctx, {
 			...scope,
 			target:
 				occupant.kind === "private"
 					? { kind: "private", id: occupant.node._id }
 					: { kind: "saved", id: occupant.node._id },
-		}))
-	) {
-		return Result({ _nay: { message: "Directory not empty" } });
+		});
+		if (message) return Result({ _nay: { message } });
 	}
 
 	if (replacesNode) {

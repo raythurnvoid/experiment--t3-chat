@@ -208,6 +208,21 @@ export async function files_nodes_db_get_tree_reader_for_user(
 	};
 }
 
+export async function files_tree_db_is_removed_upload(
+	ctx: QueryCtx,
+	tenant: Pick<Doc<"organizations_workspaces_users">, "organizationId" | "workspaceId">,
+	nodeId: Id<"files_nodes">,
+) {
+	const removal = await ctx.db
+		.query("files_failed_upload_removals")
+		.withIndex("by_organization_workspace_node", (q) =>
+			q.eq("organizationId", tenant.organizationId).eq("workspaceId", tenant.workspaceId).eq("nodeId", nodeId),
+		)
+		.unique();
+	// A Move can hide the placement of a node that still exists.
+	return removal !== null && (await ctx.db.get("files_nodes", nodeId)) === null;
+}
+
 /**
  * Load one node of the reader's workspace, or `null` when it is missing, in another workspace, or
  * not readable by the reader. All three cases give the same answer, so a caller cannot learn that a

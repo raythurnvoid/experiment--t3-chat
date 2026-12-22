@@ -1618,15 +1618,18 @@ async function db_purge_organization_workspace_content_batch(
 
 	// Public links point at file nodes by id. Delete them before the file-node pass too. The purge
 	// fence above already hides them from visitors.
-	const shareLinks = await ctx.db
-		.query("files_share_links")
-		.withIndex("by_organization_workspace_node", (q) =>
-			q.eq("organizationId", organizationId).eq("workspaceId", workspaceId),
-		)
-		.take(batchSize);
-	if (shareLinks.length > 0) {
-		await Promise.all(shareLinks.map((doc) => ctx.db.delete("files_share_links", doc._id)));
-		return { done: false, deletedCount: shareLinks.length };
+	// Pending updates and indexed fields no longer need removal records at this point.
+	for (const table of ["files_share_links", "files_failed_upload_removals"] as const) {
+		const docs = await ctx.db
+			.query(table)
+			.withIndex("by_organization_workspace_node", (q) =>
+				q.eq("organizationId", organizationId).eq("workspaceId", workspaceId),
+			)
+			.take(batchSize);
+		if (docs.length > 0) {
+			await Promise.all(docs.map((doc) => ctx.db.delete(table, doc._id)));
+			return { done: false, deletedCount: docs.length };
+		}
 	}
 
 	// File grants point at scope nodes by id. Delete them before the final file-node pass, including
