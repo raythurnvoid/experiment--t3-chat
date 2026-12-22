@@ -486,6 +486,11 @@ workspace and old node ID. A hidden Move placement or an expired attempt is insu
 raw cursor or frontier even for an empty page. Other missing targets and unexpected mismatches still
 raise errors. Only offline fixtures create removal records until the cleanup writer is enabled.
 
+The offline cleanup worker keeps proof through the last field page. It waits for the file's
+index run and Move publication to finish. Tagged rows belong to those writers. Check the old
+node and target ranges again after they finish, including earlier revisions. A missing node
+alone does not release a writer or allow cleanup of a replacement at the same path.
+
 The row key is `{ parts, nameKey }` from `shared/files-sort.ts`, with one part: the index suffix
 (`[sortValue, sortName, name]` for a metadata key). A null part sorts last in either direction,
 by name A to Z.

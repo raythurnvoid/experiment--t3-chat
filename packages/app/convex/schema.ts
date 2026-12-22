@@ -5118,6 +5118,7 @@ const app_convex_schema = defineSchema({
 	})
 		.index("by_user_workspace_request", ["userId", "workspaceId", "requestId"])
 		.index("by_fileNode", ["fileNodeId"])
+		.index("by_fileNode_state", ["fileNodeId", "progress.state"])
 		.index("by_progress_head", ["progress.headId"])
 		.index("by_organization_workspace", ["organizationId", "workspaceId"])
 		.index("by_expiresAt", ["expiresAt"]),
@@ -6375,7 +6376,24 @@ const app_convex_schema = defineSchema({
 		workspaceId: v.id("organizations_workspaces"),
 		nodeId: v.id("files_nodes"),
 		assetId: v.id("files_r2_assets"),
-	}).index("by_organization_workspace_node", ["organizationId", "workspaceId", "nodeId"]),
+		// Tenant deletion owns the remaining work once this deadline is cleared.
+		nextAttemptAt: v.optional(v.number()),
+		scheduledFunctionId: v.optional(v.id("_scheduled_functions")),
+		attempts: v.optional(v.number()),
+	})
+		.index("by_organization_workspace_node", ["organizationId", "workspaceId", "nodeId"])
+		.index("by_nextAttemptAt", ["nextAttemptAt"]),
+
+	// Discard or expiry can delete a proposal before its last list page is gone.
+	files_failed_upload_lists: defineTable({
+		organizationId: v.id("organizations"),
+		workspaceId: v.id("organizations_workspaces"),
+		nodeId: v.id("files_nodes"),
+		userId: v.id("users"),
+		pendingUpdateId: v.id("files_pending_updates"),
+	})
+		.index("by_organization_workspace_node", ["organizationId", "workspaceId", "nodeId"])
+		.index("by_pendingUpdate", ["pendingUpdateId"]),
 
 	files_r2_assets: defineTable({
 		organizationId: v.union(v.id("organizations"), v.literal(organizations_GLOBAL_ORGANIZATION_ID)),

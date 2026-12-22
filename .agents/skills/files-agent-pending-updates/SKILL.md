@@ -630,6 +630,13 @@ failed upload removal record and the node is gone, say “Cleanup in progress. T
 Keep the refusal until the proposal clears. Retry checks all blockers again. A new file at the
 old path never takes over the proposal. Pending counts and folder hints may lag during cleanup.
 
+The offline failed upload worker takes one proposal at a time. It waits for Review, Move and
+transfer holds. It removes list rows in pages and updates each list key. While removal proof
+exists for a missing node, overlay repair leaves those lists to the worker. If Discard or expiry
+deletes a proposal first, `files_failed_upload_lists` keeps its ID until the last list page is gone.
+Normal Discard still advances the review version and hands off replacement bytes and draft states.
+The saved-node overlay job repairs places, hides, counts and claims. No producer or cron is active.
+
 Structural review follows a parallel path:
 
 1. Agent-mode Bash `mv` uses a durable transfer run. A saved source gets `pendingMove`; its saved path does not change until Accept. Moving a private source updates its private parent and name. Its proposal, content states, and contributing chat threads follow that private identity. A forced file replacement supports every saved/private source and occupant pair. Replacing an owned private occupant retires it only after readiness, type, access, policy, and empty-folder checks. Its contributing threads join the surviving source proposal. If that private occupant already claimed a saved replacement, the source inherits the exact saved target and version. A saved occupant stays unchanged until moving to Trash and publishing the source commit together on Save. Discard, expiry, and moving away release the claim without changing the saved occupant.

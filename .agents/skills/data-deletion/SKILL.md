@@ -465,8 +465,10 @@ Current purge coverage includes:
   Every external upload uses a signed create-only PUT to its canonical key. Its job keeps
   `putMayArriveUntil` through `uploadUrlExpiresAt` plus the normal margin. An early delete makes
   the signed URL usable again, so this guard remains necessary.
-- `files_failed_upload_removals` after pending updates and metadata fields. Each record identifies
-  the old node and upload asset in one organization and workspace. It owns no bytes. Only offline
+- `files_failed_upload_lists` and then `files_failed_upload_removals` after pending updates and
+  metadata fields. The workspace purge fence stops the worker. A late step clears its retry
+  deadline and leaves the record for the tenant drain. A callback after the drain does nothing.
+  Each removal identifies the old node and asset in one workspace. It owns no bytes. Only offline
   fixtures create these records today. Keep them through cleanup of all old fields and writers.
 - `files_share_links` (public "Anyone with the link" docs) after the asset pass and before file
   grants and `files_nodes`, because each doc points at a file node by id. This pass also runs for

@@ -58,6 +58,7 @@ import type * as files_browser_availability from "../files_browser_availability.
 import type * as files_browser_preferences from "../files_browser_preferences.js";
 import type * as files_content_saves from "../files_content_saves.js";
 import type * as files_content_sources from "../files_content_sources.js";
+import type * as files_failed_upload_removals from "../files_failed_upload_removals.js";
 import type * as files_folder_sorts from "../files_folder_sorts.js";
 import type * as files_index from "../files_index.js";
 import type * as files_ingestion from "../files_ingestion.js";
@@ -278,6 +279,7 @@ declare const fullApi: ApiFromModules<{
   files_browser_preferences: typeof files_browser_preferences;
   files_content_saves: typeof files_content_saves;
   files_content_sources: typeof files_content_sources;
+  files_failed_upload_removals: typeof files_failed_upload_removals;
   files_folder_sorts: typeof files_folder_sorts;
   files_index: typeof files_index;
   files_ingestion: typeof files_ingestion;

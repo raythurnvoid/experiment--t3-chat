@@ -1619,7 +1619,7 @@ async function db_purge_organization_workspace_content_batch(
 	// Public links point at file nodes by id. Delete them before the file-node pass too. The purge
 	// fence above already hides them from visitors.
 	// Pending updates and indexed fields no longer need removal records at this point.
-	for (const table of ["files_share_links", "files_failed_upload_removals"] as const) {
+	for (const table of ["files_share_links", "files_failed_upload_lists", "files_failed_upload_removals"] as const) {
 		const docs = await ctx.db
 			.query(table)
 			.withIndex("by_organization_workspace_node", (q) =>

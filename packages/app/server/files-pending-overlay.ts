@@ -1787,12 +1787,39 @@ async function db_sync_target_lists(
 	const pendingUpdateIds = new Set(mark.pendingUpdateIds);
 	if (oldPendingUpdateId) pendingUpdateIds.add(oldPendingUpdateId);
 	if (pendingUpdate) pendingUpdateIds.add(pendingUpdate._id);
+	// A missing placement can also be a live Move. Only the removal worker owns these lists.
+	const nodeId = mark.target.kind === "saved" && !savedNode ? mark.target.id : null;
+	const removed =
+		nodeId &&
+		(await ctx.db
+			.query("files_failed_upload_removals")
+			.withIndex("by_organization_workspace_node", (q) =>
+				q.eq("organizationId", organizationId).eq("workspaceId", workspaceId).eq("nodeId", nodeId),
+			)
+			.first()) &&
+		!(await ctx.db.get("files_nodes", nodeId));
 	for (const pendingUpdateId of pendingUpdateIds) {
 		if (args.syncFacts !== false)
 			await files_pending_review_facts_db_sync(ctx.db, {
 				pendingUpdateId,
 				source: { proposal: pendingUpdateId === pendingUpdate?._id ? pendingUpdate : null, savedNode },
 			});
+		if (removed && nodeId) {
+			// Discard can remove the only link to remaining rows, including a parked Move view.
+			if (
+				!pendingUpdate &&
+				(await ctx.db
+					.query("files_pending_list_rows")
+					.withIndex("by_pendingUpdate", (q) => q.eq("pendingUpdateId", pendingUpdateId))
+					.first()) &&
+				!(await ctx.db
+					.query("files_failed_upload_lists")
+					.withIndex("by_pendingUpdate", (q) => q.eq("pendingUpdateId", pendingUpdateId))
+					.first())
+			)
+				await ctx.db.insert("files_failed_upload_lists", { ...scope, nodeId, pendingUpdateId });
+			continue;
+		}
 		const rows = await ctx.db
 			.query("files_pending_list_rows")
 			.withIndex("by_pendingUpdate", (q) =>
@@ -2465,6 +2492,19 @@ export async function files_pending_overlay_db_schedule_repair(ctx: MutationCtx,
 	if (!state) throw should_never_happen("Overlay repair outside the mutation wrapper", scope);
 	await files_pending_review_facts_db_change_state(ctx.db, scope, { structural: true });
 	await db_schedule_job({ ctx, state, listKeys: new Map() }, scope, { kind: "repair_user", userId: scope.userId });
+}
+
+export async function files_pending_overlay_db_schedule_removed_upload(
+	ctx: MutationCtx,
+	{ organizationId, workspaceId, nodeId }: Doc<"files_failed_upload_removals">,
+) {
+	const state = (ctx as WrappedCtx)[FLUSH_MARKS];
+	if (!state) throw should_never_happen("Overlay repair outside the mutation wrapper", { nodeId });
+	await db_schedule_job(
+		{ ctx, state, listKeys: new Map() },
+		{ organizationId, workspaceId },
+		{ kind: "saved_node", savedNodeId: nodeId },
+	);
 }
 
 /**
