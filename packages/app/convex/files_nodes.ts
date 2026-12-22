@@ -8456,6 +8456,9 @@ export const cleanup_old_snapshots = internalMutation({
 				.withIndex("by_asset", (q) => q.eq("assetId", snapshot.assetId))
 				.first();
 			if (claim) continue;
+			// A Move can hold the file without claiming its older versions.
+			if (await files_move_reservations_db_find_blocker(ctx.db, { source: { kind: "saved", id: snapshot.fileNodeId } }))
+				continue;
 
 			const asset = await ctx.db.get("files_r2_assets", snapshot.assetId);
 			if (

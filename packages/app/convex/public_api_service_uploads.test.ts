@@ -3089,6 +3089,25 @@ describe("service upload targets", () => {
 			expect(await read()).toEqual(before);
 		});
 
+		test("defers upload history while a Move holds just the file", async () => {
+			const { t, fixture, read, before, args, directDelete } = await accept_replacement();
+			vi.setSystemTime(new Date("2026-01-10T12:00:00Z"));
+			await t.run((ctx) => test_db_hold_move_source(ctx, fixture, { kind: "saved", id: args.nodeId }));
+			await expect(t.mutation(internal.files_nodes.cleanup_old_snapshots, {})).resolves.toEqual({
+				deletedCount: 0,
+				done: true,
+			});
+			expect(await read()).toEqual(before);
+			expect(directDelete).not.toHaveBeenCalled();
+
+			await t.run(async (ctx) => {
+				const reservation = await ctx.db.query("files_move_source_reservations").unique();
+				await ctx.db.delete("files_move_source_reservations", reservation!._id);
+			});
+			await t.mutation(internal.files_nodes.cleanup_old_snapshots, {});
+			expect((await read()).jobs).toHaveLength(1);
+		});
+
 		test("rejects an upload pointing at the replacement key", async () => {
 			const { t, version, before, read, directDelete, fixture } = await accept_replacement();
 			const { organizationId, workspaceId } = fixture;
