@@ -191,7 +191,9 @@ export function useFilesPaginatedQuery<Query extends PaginatedQueryReference>(
 	args: PaginatedQueryArgs<Query> | "skip",
 	options: {
 		initialNumItems: number;
-		/** A new invitation subject or search must not reuse a previous first page or its error. */
+		/**
+		 * A new invitation subject or search must not reuse a previous first page or its error.
+		 */
 		fresh?: boolean;
 		/**
 		 * Let the first page of a `savedStream` use the query cache too. Pass it only for a few queries

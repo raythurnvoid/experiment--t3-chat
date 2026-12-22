@@ -6371,6 +6371,7 @@ const app_convex_schema = defineSchema({
 	}).index("by_session_download", ["sessionId", "downloadId"]),
 
 	// Record only a completed removal of the failed upload, never an attempt or a request.
+	// Nothing writes this table or the next one yet. See `files_failed_upload_removals_db.ts`.
 	files_failed_upload_removals: defineTable({
 		organizationId: v.id("organizations"),
 		workspaceId: v.id("organizations_workspaces"),

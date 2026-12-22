@@ -484,9 +484,9 @@ The folder table and the public field query can pass a committed field left by a
 Skip it only when the saved node is gone and `files_failed_upload_removals` matches the organization,
 workspace and old node ID. A hidden Move placement or an expired attempt is insufficient. Keep the
 raw cursor or frontier even for an empty page. Other missing targets and unexpected mismatches still
-raise errors. Only offline fixtures create removal records until the cleanup writer is enabled.
+raise errors. Only test fixtures create removal records until the cleanup writer is enabled.
 
-The offline cleanup worker keeps proof through the last field page. It waits for the file's
+The cleanup worker (not used yet) keeps proof through the last field page. It waits for the file's
 index run and Move publication to finish. Tagged rows belong to those writers. Check the old
 node and target ranges again after they finish, including earlier revisions. A missing node
 alone does not release a writer or allow cleanup of a replacement at the same path.

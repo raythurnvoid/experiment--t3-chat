@@ -630,7 +630,7 @@ failed upload removal record and the node is gone, say “Cleanup in progress. T
 Keep the refusal until the proposal clears. Retry checks all blockers again. A new file at the
 old path never takes over the proposal. Pending counts and folder hints may lag during cleanup.
 
-The offline failed upload worker takes one proposal at a time. It waits for Review, Move and
+The failed upload worker takes one proposal at a time. It waits for Review, Move and
 transfer holds. It removes list rows in pages and updates each list key. While removal proof
 exists for a missing node, overlay repair leaves those lists to the worker. If Discard or expiry
 deletes a proposal first, `files_failed_upload_lists` keeps its ID until the last list page is gone.

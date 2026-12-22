@@ -51,7 +51,9 @@ export async function files_nodes_db_resume_file_content_materialization(
 	await ctx.db.patch("files_content_materialization_jobs", job._id, { jobId });
 }
 
-// The bytes may already be in storage while the upload still waits for its completion event.
+/**
+ * The bytes may already be in storage while the upload still waits for its completion event.
+ */
 export async function files_nodes_db_check_replacement_upload(ctx: MutationCtx, assetId: Id<"files_r2_assets">) {
 	const asset = await ctx.db.get("files_r2_assets", assetId);
 	if (asset?.kind === "upload" && asset.r2Key === undefined) {
