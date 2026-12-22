@@ -188,7 +188,11 @@ import {
 import { files_nodes_db_create_node_recursively_at_path } from "./files_nodes_create_db.ts";
 import type { files_nodes_create_preflight_Result } from "./files_nodes_create_preflight.ts";
 import { files_nodes_db_insert_file_content_docs, type files_nodes_create_Result } from "./files_nodes_create.ts";
-import { db_get_file_content_materialization_db_state, files_nodes_db_get_content_version } from "./files_nodes_db.ts";
+import {
+	db_get_file_content_materialization_db_state,
+	files_nodes_db_check_replacement_upload,
+	files_nodes_db_get_content_version,
+} from "./files_nodes_db.ts";
 import { files_nodes_db_copied_from_read_only_fields } from "./files_write_policy_db.ts";
 import { files_nodes_db_require_user_writable } from "../server/files-write-policy.ts";
 import {
@@ -5917,6 +5921,8 @@ export async function files_nodes_content_db_finalize_pending_replacement(args: 
 	}
 
 	const previousAssetId = replacement.baseAssetId;
+	const blocked = await files_nodes_db_check_replacement_upload(ctx, previousAssetId);
+	if (blocked) return blocked;
 
 	const organization = await ctx.db.get("organizations", membership.organizationId);
 	if (!organization) {

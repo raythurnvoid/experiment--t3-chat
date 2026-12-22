@@ -49,7 +49,11 @@ import {
 	type get_file_next_yjs_update_Result,
 } from "./files_nodes.ts";
 import { files_archive_runs_db_check_fast } from "./files_archive_runs.ts";
-import { db_get_file_content_materialization_db_state, files_nodes_db_get_content_version } from "./files_nodes_db.ts";
+import {
+	db_get_file_content_materialization_db_state,
+	files_nodes_db_check_replacement_upload,
+	files_nodes_db_get_content_version,
+} from "./files_nodes_db.ts";
 import {
 	files_nodes_db_require_user_writable,
 	files_nodes_db_require_writable,
@@ -10466,6 +10470,9 @@ export const prepare_pending_replacement_assets = internalMutation({
 			)
 		)
 			return Result({ _nay: { message: files_PENDING_REPLACEMENT_BASE_CHANGED_MESSAGE } });
+
+		const blocked = await files_nodes_db_check_replacement_upload(ctx, replacement.baseAssetId);
+		if (blocked) return blocked;
 
 		const sizes = [
 			{

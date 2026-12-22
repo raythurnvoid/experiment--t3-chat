@@ -4,6 +4,7 @@ import type { QueryCtx, MutationCtx } from "./_generated/server.js";
 import type { Doc, Id } from "./_generated/dataModel";
 import { Workpool } from "@convex-dev/workpool";
 import type { Infer } from "convex/values";
+import { Result } from "common/errors-as-values-utils.ts";
 import { should_never_happen } from "../shared/shared-utils.ts";
 import { files_content_version_validator } from "./schema.ts";
 import {
@@ -48,6 +49,14 @@ export async function files_nodes_db_resume_file_content_materialization(
 	);
 	// Keep the accepted job identity while replacing its completed workpool attempt.
 	await ctx.db.patch("files_content_materialization_jobs", job._id, { jobId });
+}
+
+// The bytes may already be in storage while the upload still waits for its completion event.
+export async function files_nodes_db_check_replacement_upload(ctx: MutationCtx, assetId: Id<"files_r2_assets">) {
+	const asset = await ctx.db.get("files_r2_assets", assetId);
+	if (asset?.kind === "upload" && asset.r2Key === undefined)
+		return Result({ _nay: { message: "The original upload hasn't finished. Try again after it completes." } });
+	return null;
 }
 
 /**

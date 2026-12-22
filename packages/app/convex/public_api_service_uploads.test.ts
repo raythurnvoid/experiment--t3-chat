@@ -10,7 +10,12 @@ import {
 } from "./access_control.ts";
 import { files_metadata_db_read_entry } from "./files_metadata.ts";
 import { files_nodes_db_create_node_recursively_at_path } from "./files_nodes_create_db.ts";
-import { mock_nodes_content_storage, objects, prepare_agent_replacement } from "./files_nodes_content.setup.test.ts";
+import {
+	accept_through_review_run,
+	mock_nodes_content_storage,
+	objects,
+	prepare_agent_replacement,
+} from "./files_nodes_content.setup.test.ts";
 import { r2_create_asset_key } from "./r2_assets.ts";
 import { r2_confirmed_object_delete, r2_server_side_copy } from "./r2_client.ts";
 import { quotas_db_ensure } from "./quotas.ts";
@@ -2968,7 +2973,7 @@ describe("service upload targets", () => {
 	});
 
 	describe("published upload history", () => {
-		async function accept_replacement(publication: "event" | "recovery" = "event") {
+		async function stage_replacement() {
 			vi.setSystemTime(new Date("2026-01-01T12:00:00Z"));
 			const t = test_convex();
 			const fixture = await seed_installation(t);
@@ -2992,6 +2997,75 @@ describe("service upload targets", () => {
 			const staged = await prepare_agent_replacement({ t, db: fixture, nodeId }, source);
 			const key = r2_create_asset_key({ organizationId, workspaceId, assetId });
 			const bytes = "prior bytes";
+			return { t, fixture, owner, body, target, key, bytes, source, staged };
+		}
+
+		test.each(["no PUT", "missing event"])("refuses an unfinished original and allows retry (%s)", async (mode) => {
+			const { t, fixture, owner, target, key, bytes, staged } = await stage_replacement();
+			const { membershipId, organizationId, workspaceId } = fixture;
+			const { assetId, nodeId } = target;
+			const read = () =>
+				t.run(async (ctx) => ({
+					node: await ctx.db.get("files_nodes", nodeId),
+					proposal: await ctx.db.get("files_pending_updates", staged._id),
+					target: await ctx.db.get("plugin_service_storage_targets", target._id),
+					assets: await ctx.db.query("files_r2_assets").collect(),
+					jobs: await ctx.db.query("files_r2_object_deletion_jobs").collect(),
+					history: await ctx.db.query("files_snapshots").collect(),
+					holds: await ctx.db.query("files_private_storage_reservations").collect(),
+					quotas: await ctx.db.query("quotas").collect(),
+				}));
+			const before = await read();
+			const meter = await read_meter(t, fixture);
+			const message = "The original upload hasn't finished. Try again after it completes.";
+			const accept = () =>
+				owner.action(api.files_pending_updates.accept_file_pending_replacement, {
+					membershipId,
+					target: { kind: "saved", id: nodeId },
+					pendingUpdateId: staged._id,
+					reviewedRevision: staged.revision,
+				});
+			const review = () => accept_through_review_run({ asUser: owner, db: fixture }, staged);
+			if (mode === "no PUT") {
+				const result = await review();
+				const items = await owner.query(api.files_pending_update_runs.list_items, {
+					membershipId,
+					runId: result!.run._id,
+					paginationOpts: { cursor: null, numItems: 1 },
+				});
+				expect(items.page, "Review keeps the unfinished replacement pending").toMatchObject([
+					{ status: "needs_review", message },
+				]);
+			} else {
+				objects.set(key, bytes);
+				expect((await accept())._nay?.message, "missing event keeps the original recoverable").toBe(message);
+			}
+			expect(await read()).toEqual(before);
+			expect(await read_meter(t, fixture)).toEqual(meter);
+
+			if (mode === "no PUT") {
+				objects.set(key, bytes);
+				await simulate_finalizer({ t, fixture, target, size: bytes.length });
+				expect((await review())?.activity.progress?.completed).toBe(1);
+			} else {
+				vi.mocked(fetch).mockResolvedValueOnce(
+					new Response(bytes, { headers: { "Content-Length": String(bytes.length), ETag: "prior" } }),
+				);
+				await t.action(internal.r2.recover_unfinalized_upload_publication, { organizationId, workspaceId, assetId });
+				expect((await accept())._nay).toBeUndefined();
+			}
+			const after = await read();
+			expect(after.proposal).toBeNull();
+			expect(after.node?.assetId).toBe(staged.pendingReplacement!.assetId);
+			expect(after.target).toMatchObject({ state: "committed", chargedBytes: bytes.length });
+			expect(after.history.filter((row) => row.assetId === assetId)).toHaveLength(1);
+			expect(after.jobs.some((job) => job.r2Key === key)).toBe(false);
+		});
+
+		async function accept_replacement(publication: "event" | "recovery" = "event") {
+			const { t, fixture, owner, body, target, key, bytes, source, staged } = await stage_replacement();
+			const { membershipId, organizationId, workspaceId } = fixture;
+			const { nodeId, assetId } = target;
 			objects.set(key, bytes);
 			if (publication === "recovery") {
 				vi.mocked(fetch).mockResolvedValueOnce(
@@ -3792,6 +3866,9 @@ describe("service upload delete", () => {
 			});
 			const staged = await prepare_agent_replacement({ t, db: fixture, nodeId: target.nodeId }, source);
 			const owner = t.withIdentity({ issuer: "https://clerk.test", external_id: fixture.userId });
+			// Recreate the old pending target with an accepted file. Only expose the key during Accept.
+			const r2Key = r2_create_asset_key({ ...fixture, assetId: target.assetId });
+			await t.run((ctx) => ctx.db.patch("files_r2_assets", target.assetId, { r2Key }));
 			const accepted = await owner.action(api.files_pending_updates.accept_file_pending_replacement, {
 				membershipId,
 				target: { kind: "saved", id: target.nodeId },
@@ -3799,6 +3876,7 @@ describe("service upload delete", () => {
 				reviewedRevision: staged.revision,
 			});
 			expect(accepted._nay).toBeUndefined();
+			await t.run((ctx) => ctx.db.patch("files_r2_assets", target.assetId, { r2Key: undefined }));
 			const read = () =>
 				t.run(async (ctx) => ({
 					targets: await ctx.db.query("plugin_service_storage_targets").collect(),

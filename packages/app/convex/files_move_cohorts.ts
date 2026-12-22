@@ -13,6 +13,7 @@ import {
 } from "../server/files-metadata-maps.ts";
 import app_convex_schema from "./schema.ts";
 import {
+	files_nodes_db_check_replacement_upload,
 	files_nodes_db_get_content_version,
 	files_nodes_db_resume_file_content_materialization,
 } from "./files_nodes_db.ts";
@@ -2180,6 +2181,10 @@ async function db_validate(ctx: MutationCtx, cohort: Doc<"files_move_cohorts">, 
 			const content = await ctx.db.get("files_move_cohort_content", item.contentId);
 			if (!content?.sealed || content.proofEpoch !== cohort.proofEpoch)
 				return Result({ _nay: { name: "needs_review", message: "A saved content candidate is not ready." } });
+			if (content.prepared?.kind === "replacement" && content.beforeContentVersion?.kind === "asset") {
+				const blocked = await files_nodes_db_check_replacement_upload(ctx, content.beforeContentVersion.assetId);
+				if (blocked) return blocked;
+			}
 			const media = await files_move_media_db_validate_next(ctx, {
 				cohortId: cohort._id,
 				contentId: content._id,

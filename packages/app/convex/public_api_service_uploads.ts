@@ -1616,7 +1616,7 @@ export const delete_upload_target = internalMutation({
 			) {
 				return Result({ _nay: { name: REFUSAL_CONFLICT, message: "This upload target is no longer available" } });
 			}
-			// A member can accept a replacement while the original upload is still pending.
+			// Older versions allowed Accept while the original upload was still pending.
 			if (match.target.state === "pending" && match.node.assetId !== match.target.assetId) {
 				return Result({ _nay: { name: REFUSAL_CONFLICT, message: "This file's content changed" } });
 			}

@@ -354,7 +354,7 @@ export async function prepare_agent_replacement(
  * Accept one proposal through the sidebar's real Review workers.
  */
 export async function accept_through_review_run(
-	fixture: Awaited<ReturnType<typeof create_file_fixture>>,
+	fixture: Pick<Awaited<ReturnType<typeof create_file_fixture>>, "asUser" | "db">,
 	pendingUpdate: Doc<"files_pending_updates">,
 ) {
 	const { db, asUser } = fixture;
