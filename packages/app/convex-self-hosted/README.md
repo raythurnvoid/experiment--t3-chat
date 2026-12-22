@@ -229,8 +229,10 @@ damaging the other:
   `live` checks that it cannot write accounts, open the customer page or read webhook secrets. Change plans
   on the first PC. Before you ever give this PC a stronger token, empty the queue of Polar cancel jobs: a
   waiting job would end the shared plan.
-- **T3 Code off.** Its automations start work on the user's PC through one shared relay, so they would run
-  twice. Leave the plugin off on this PC.
+- **Plugins with a schedule start turned off.** A schedule that is due runs at once, and the other PC runs it
+  too. T3 Code must stay off: its automations start work on the user's PC through one shared relay. Turn the
+  others on again on the Plugins page after you check what they call. GitHub Sources only reads GitHub, and
+  Data Probe only calls the app itself.
 - **No Gmail backend.** Two PCs must not sync the same mailbox. The mails are files in `/emails`, so they
   can still be read.
 
@@ -239,39 +241,34 @@ The source PC sends these files encrypted:
 | File | Content |
 | --- | --- |
 | Env | Its backend env (`convex env list`) without its own secrets and without the Clerk key. For each secret that must differ, `<NAME>_SHA256` with the hash of its value. `fence` and `live` name a missing one. |
-| App export | `convex export --include-file-storage`, without `_components/*_workpool*` and `_components/r2/_components/actionRetrier`. The second one can hold the R2 key as plain text. |
+| App export | `convex export --include-file-storage`. Its table `_components/r2/_components/actionRetrier/runs` holds the source PC's R2 key as plain text. Open the export in memory and leave this table out before you write it to disk. `import` leaves it out too, and stops when it is still there. |
 | Chitchat export | `convex export` of its Chitchat backend |
 
-The source PC must not write between the export and the end of the file copy. An edit deletes an old file, and
-the exported rows would still name it. So copy the files once while it runs, which takes long. Then pause it,
-export Chitchat first and the app second, copy the difference, and resume it.
+Copy the bucket inside R2, from the source PC, right after the export. The source PC keeps running, and its
+nightly jobs (from 03:00 UTC) delete old files that the export still names. The copy must keep the size, the
+ETag and the content type. `compare` lists each row whose file is missing or different.
 
 Run from `packages/app`, in this order. `E` is the env file, `Z` the app export, `C` the Chitchat export.
 
 | Step | What it does |
 | --- | --- |
-| `files --base-env E` | R2 copies the files into this PC's bucket. They do not pass through this PC. Run it again to copy the difference. It checks size and ETag of every file, and the content type of a part of them. |
 | `fence --base-env E` | Starts from the source PC's env instead of the cloud env. Deploy the app code after this step. |
 | `pause` | Stops all functions and crons of this backend, so nothing changes the data before `compare`. |
 | `import --zip Z` | Same as below. Refuses an export that does not name the source PC's bucket. |
-| `compare --zip Z` | Exports this backend and compares every table and stored file with `Z`. Also lists rows whose file is not in the bucket. |
+| `compare --zip Z` | Exports this backend and compares every table and stored file with `Z`. Also lists rows whose file is missing in the bucket or has another ETag. |
 | `resume` | Starts functions and crons again. The fence is still on. |
 | `queue-check` | Same as below. |
-| `t3code-off` | Turns the T3 Code plugin off in every workspace. |
-| `live --base-env E` | Refuses while T3 Code is on. |
+| `schedules-off` | Turns off every plugin with a schedule, in every workspace. |
+| `live --base-env E` | Refuses while a plugin with a schedule is on. |
 | `registrations` | Only for the plugins that have a backend on this PC. |
 | `plugin-backends --chitchat-zip C` | Imports `C` before the Chitchat tunnel starts, without the Files connections. Press Connect Files again on the Chitchat page. |
 | `plugin-versions` | Same as below. |
 
-The `files` step needs a key that reads the source bucket and writes this PC's bucket. Make it with the
-Cloudflare API and two policies, for 24 hours. A key from the dashboard has one right for all its buckets, and
-the step refuses a key that can write the source bucket. Save it as `R2_COPY_ACCESS_KEY_ID` and
-`R2_COPY_SECRET_ACCESS_KEY`. Remove both lines and delete the key after the last copy.
-
-Turn on the upload events of the new bucket after the last copy. An event for an object without a row deletes
+Turn on the upload events of the new bucket after the copy. An event for an object without a row deletes
 that object, and an event for an imported row answers 404.
 
-A second copy replaces the work that was done on this PC. Export this PC's own data first.
+A second copy replaces the work that was done on this PC. Export this PC's own data first. Treat that export
+as a secret: this backend writes its own R2 key into the same table at every file deletion.
 
 A stopped step can leave a folder `<zip>.tmp-…` next to the zip. It holds plain data. Delete it.
 
@@ -307,7 +304,7 @@ Before you start:
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `export --zip Z`  | Exports the cloud to `Z` and writes `Z.sha256`. Read-only on the cloud. No pending scheduled functions and no file storage.                                                     |
 | `fence`           | Sets the local env with outside credentials replaced (Clerk, Polar, AI providers, runners, GitHub, Modal), so imported queued work cannot act on shared services.               |
-| `import --zip Z`  | `convex import --replace-all`, only while the fence is on. Ids stay the same. Leaves the Workpool queues and the R2 retry queue empty: their jobs point at functions of the old backend and can never run. Writes this PC's bucket name in the file rows. |
+| `import --zip Z`  | `convex import --replace-all`, only while the fence is on. Ids stay the same. Leaves the Workpool queues and the R2 retry queue empty: their jobs point at functions of the old backend and can never run. Writes this PC's bucket name in the file rows and their links. |
 | `queue-check`     | Prints queued work: due deletions, Polar cancel jobs, the usage outbox, R2 deletion jobs, chat runs, browser wipes, plugin schedules, MCP sign-ins, access notice hosts, scheduled functions. |
 | `live`            | Sets the local env with real values. Requires the local sandbox token and webhook secret.                                                                                        |
 | `clerk-relink`    | Creates missing users in the local Clerk instance and points `users.clerkUserId` at them. Run it before anybody signs in: it replaces the `users` table.                        |

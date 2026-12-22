@@ -12,13 +12,12 @@
 //   export          Export the cloud deployment to --zip (read-only on the cloud, costs money).
 //   fence           Local env = cloud env with local overrides, and outside credentials replaced,
 //                   so imported queued work cannot reach shared services before the queue check.
-//   files           Copy the files of the PC this data comes from, inside R2 (needs R2_COPY_* keys).
 //   pause           Stop all functions and crons of the local backend. Export and import still work.
 //   import          Replace all local data with --zip.
 //   compare         Check that every table and stored file equals --zip, and that the bucket has its files.
 //   resume          End `pause`.
 //   queue-check     Print the queued work the import brought. Read it before `live`.
-//   t3code-off      Only for data copied from another PC: turn off the T3 Code plugin.
+//   schedules-off   Only for data copied from another PC: turn off every plugin with a schedule.
 //   live            Local env with real values.
 //   clerk-relink    Point users.clerkUserId at the local Clerk instance (creates missing users there).
 //   polar-relink    Rebuild local billing links using the imported user ids.
@@ -29,7 +28,17 @@
 //   r2              Copy new objects from the cloud files bucket (needs R2_COPY_SOURCE_* keys).
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { createReadStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+	createReadStream,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmdirSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { createRequire } from "node:module";
 import { hostname, tmpdir } from "node:os";
@@ -254,8 +263,12 @@ function set_backend_env(values, cwd) {
 }
 
 function tar(...args) {
-	const r = spawnSync(join(process.env.SystemRoot, "System32/tar.exe"), args);
+	const r = spawnSync(join(process.env.SystemRoot, "System32/tar.exe"), args, {
+		encoding: "utf8",
+		maxBuffer: 256 * 1024 * 1024,
+	});
 	if (r.status !== 0) throw new Error(`tar failed (exit ${r.status})`);
+	return r.stdout;
 }
 
 function sha256(value) {
@@ -274,11 +287,11 @@ function import_zip(file, cwd) {
  * name in the file rows.
  *
  * Leave out the queues of the job components. Their jobs point at function ids of the old backend, so they can
- * never run here, and a queue saved as "running" would ignore every new job. The retry queue of R2 can also
- * hold the old backend's R2 key.
+ * never run here, and a queue saved as "running" would ignore every new job. The retry queue of R2 also holds
+ * the old backend's R2 key as plain text.
  */
 function make_import_zip(file, dir) {
-	const queues = ["_components/*_workpool*", "_components/r2/_components/actionRetrier"];
+	const queues = ["_components/*workpool*", "_components/r2/_components/actionRetrier"];
 	const edited = [
 		["files_r2_assets/documents.jsonl", "r2Bucket"],
 		["_components/r2/metadata/documents.jsonl", "bucket"],
@@ -287,18 +300,22 @@ function make_import_zip(file, dir) {
 	tar("-xf", file, "-C", dir, ...paths);
 	for (const [path, field] of edited) {
 		let named = 0;
-		const rows = readFileSync(join(dir, path), "utf8").replace(new RegExp(`"${field}":\\s*"([^"]*)"`, "g"), (_, bucket) => {
-			if (bucket === SOURCE_FILES_BUCKET) named++;
-			return `"${field}":"${PC.filesBucket}"`;
-		});
+		const rows = readFileSync(join(dir, path), "utf8")
+			.replace(new RegExp(`"${field}":\\s*"([^"]*)"`, "g"), (_, bucket) => {
+				if (bucket === SOURCE_FILES_BUCKET) named++;
+				return `"${field}":"${PC.filesBucket}"`;
+			})
+			.replace(/("link":\s*"[^"]*?\/buckets\/)[^/"]+/g, (_, start) => start + PC.filesBucket);
 		// Only an export of the right backend has rows that name its bucket.
-		if (named === 0) throw new Error(`${path} never names ${SOURCE_FILES_BUCKET}, so this is not an export of ${PC.dataFrom}`);
+		if (named === 0)
+			throw new Error(`${path} never names ${SOURCE_FILES_BUCKET}, so this is not an export of ${PC.dataFrom}`);
 		writeFileSync(join(dir, path), rows);
 	}
 	const [kept, files, out] = ["kept.zip", "files.zip", "import.zip"].map((name) => join(dir, name));
 	tar("-a", "-cf", kept, ...[...queues, ...paths].flatMap((pattern) => ["--exclude", pattern]), `@${file}`);
 	tar("-a", "-cf", files, "-C", dir, ...paths);
 	tar("-a", "-cf", out, `@${kept}`, `@${files}`);
+	if (/workpool|actionRetrier/.test(tar("-tf", out))) throw new Error("the job queues are still in the zip");
 	return out;
 }
 
@@ -326,7 +343,8 @@ async function export_digests(file, dir, onAsset = () => {}) {
 		const path = join(entry.parentPath, entry.name);
 		const name = path.slice(dir.length + 1).replaceAll("\\", "/");
 		// The schema files are only a summary, and `_tables` lists the queues that the import left out.
-		if (!entry.isFile() || !name.includes("/") || name.endsWith("generated_schema.jsonl") || name.includes("_tables/")) continue;
+		if (!entry.isFile() || !name.includes("/") || name.endsWith("generated_schema.jsonl") || name.includes("_tables/"))
+			continue;
 		if (!name.endsWith("/documents.jsonl")) {
 			digests.set(name, sha256(readFileSync(path)));
 			continue;
@@ -364,17 +382,19 @@ async function list_objects(client, bucket) {
 }
 
 /**
- * The workspaces where the T3 Code plugin is on, with the member who last changed it.
+ * The installed plugins that are on and have a schedule, with the member who last changed each one.
  */
-function t3code_installations() {
+function scheduled_installations() {
 	return local_query(`const out = [];
-		for (const i of await ctx.db.query("plugins_workspace_installations").collect()) {
-			const v = i.status === "enabled" ? await ctx.db.get(i.pluginVersionId) : null;
-			if (v?.name !== "t3code") continue;
+		const handlers = await ctx.db.query("plugins_workspace_event_handlers").withIndex("by_event_nextRunAt", (q) => q.eq("event", "schedule.interval.elapsed")).collect();
+		for (const id of new Set(handlers.map((h) => h.installationId))) {
+			const i = await ctx.db.get(id);
+			if (i?.status !== "enabled") continue;
+			const v = await ctx.db.get(i.pluginVersionId);
 			const m = await ctx.db.query("organizations_workspaces_users").withIndex("by_workspace_user_active", (q) => q.eq("workspaceId", i.workspaceId).eq("userId", i.updatedBy).eq("active", true)).first();
 			const u = await ctx.db.get(i.updatedBy);
 			const a = u?.anagraphic ? await ctx.db.get(u.anagraphic) : null;
-			out.push({ installationId: i._id, membershipId: m?._id ?? null, userId: i.updatedBy, email: a?.email ?? null });
+			out.push({ plugin: v?.name ?? null, installationId: i._id, membershipId: m?._id ?? null, userId: i.updatedBy, email: a?.email ?? null });
 		}
 		return out;`);
 }
@@ -415,16 +435,19 @@ if (step === "export") {
 	console.log(JSON.stringify({ imported: zip }));
 } else if (step === "pause" || step === "resume") {
 	const { CONVEX_SELF_HOSTED_URL, CONVEX_SELF_HOSTED_ADMIN_KEY } = read_env(APP_ENV_FILE);
-	const response = await fetch(`${CONVEX_SELF_HOSTED_URL.replace(/\/$/, "")}/api/v1/${step === "pause" ? "pause" : "unpause"}_deployment`, {
-		method: "POST",
-		headers: { Authorization: `Convex ${CONVEX_SELF_HOSTED_ADMIN_KEY}` },
-	});
+	const response = await fetch(
+		`${CONVEX_SELF_HOSTED_URL.replace(/\/$/, "")}/api/v1/${step === "pause" ? "pause" : "unpause"}_deployment`,
+		{
+			method: "POST",
+			headers: { Authorization: `Convex ${CONVEX_SELF_HOSTED_ADMIN_KEY}` },
+		},
+	);
 	if (!response.ok) throw new Error(`${step} failed (HTTP ${response.status})`);
 	console.log(JSON.stringify({ [step]: true }));
 } else if (step === "compare") {
 	if (!zip || !existsSync(zip)) throw new Error("pass --zip <the imported file>");
 	const env = read_env(APP_ENV_FILE);
-	const keys = new Set();
+	const assets = new Map();
 	const [want, got] = await with_folder(zip, async (dir) => {
 		const [wanted, exported, now] = ["wanted", "exported", "now.zip"].map((name) => join(dir, name));
 		mkdirSync(wanted);
@@ -432,12 +455,13 @@ if (step === "export") {
 		const wantedZip = make_import_zip(zip, dir);
 		convex(["export", ...LOCAL, "--include-file-storage", "--path", now]);
 		return [
-			await export_digests(wantedZip, wanted, (asset) => asset.r2Key && keys.add(asset.r2Key)),
+			await export_digests(wantedZip, wanted, (asset) => asset.r2Key && assets.set(asset.r2Key, asset)),
 			await export_digests(now, exported),
 		];
 	});
 	const differs = [...new Set([...want.keys(), ...got.keys()])].filter((name) => want.get(name) !== got.get(name));
-	for (const name of differs) console.log(JSON.stringify({ name, zip: want.get(name) ?? null, here: got.get(name) ?? null }));
+	for (const name of differs)
+		console.log(JSON.stringify({ name, zip: want.get(name) ?? null, here: got.get(name) ?? null }));
 
 	const { S3Client } = require("@aws-sdk/client-s3");
 	const objects = await list_objects(
@@ -448,9 +472,19 @@ if (step === "export") {
 		}),
 		PC.filesBucket,
 	);
-	const missing = [...keys].filter((key) => !objects.has(key));
+	const missing = [...assets.keys()].filter((key) => !objects.has(key));
+	const other = [...assets].filter(([key, { etag }]) => etag && objects.has(key) && objects.get(key).etag !== etag);
 	for (const key of missing.slice(0, 50)) console.log(JSON.stringify({ rowWithoutFile: key }));
-	console.log(JSON.stringify({ checked: want.size, differs: differs.length, fileRows: keys.size, rowsWithoutFile: missing.length }));
+	for (const [key] of other.slice(0, 50)) console.log(JSON.stringify({ rowWithOtherFile: key }));
+	console.log(
+		JSON.stringify({
+			checked: want.size,
+			differs: differs.length,
+			fileRows: assets.size,
+			rowsWithoutFile: missing.length,
+			rowsWithOtherFile: other.length,
+		}),
+	);
 	if (differs.length) process.exitCode = 1;
 } else if (step === "queue-check") {
 	// Small, bounded counts. Anything above zero needs a look before `live`.
@@ -484,11 +518,12 @@ if (step === "export") {
 			1,
 		),
 	);
-} else if (step === "t3code-off") {
+} else if (step === "schedules-off") {
 	if (!COPIES_ANOTHER_PC) throw new Error("only a PC with data copied from another PC needs this step");
-	// A saved T3 Code automation starts work on the user's PC through one shared relay. With the plugin on
-	// here and on the other PC, each automation would run twice.
-	for (const [index, item] of t3code_installations().entries()) {
+	// An imported schedule that is due runs at once, and the other PC runs it too. A saved T3 Code automation
+	// starts work on the user's PC through one shared relay, so each one would run twice.
+	const installations = scheduled_installations();
+	for (const [index, item] of installations.entries()) {
 		if (index > 0) await sleep(RATE_WAIT_MS);
 		const result = local_call(identity_for(item.userId, item.email), "plugins:disable_installation", {
 			membershipId: item.membershipId,
@@ -496,7 +531,9 @@ if (step === "export") {
 		});
 		if (result._nay) throw new Error(`${item.installationId}: ${result._nay.message}`);
 	}
-	console.log(JSON.stringify({ stillOn: t3code_installations().length }));
+	console.log(
+		JSON.stringify({ turnedOff: installations.map((item) => item.plugin), stillOn: scheduled_installations().length }),
+	);
 }
 // #endregion export and import
 
@@ -528,7 +565,8 @@ else if (step === "fence" || step === "live") {
 	const out = { ...cloudEnv };
 	// Liveblocks is no longer used. The previous cursor secret belongs to the cloud only.
 	for (const name of Object.keys(out)) {
-		if (name.startsWith("LIVEBLOCKS_") || name === "LIST_CURSOR_SECRET_PREVIOUS" || name.endsWith("_SHA256")) delete out[name];
+		if (name.startsWith("LIVEBLOCKS_") || name === "LIST_CURSOR_SECRET_PREVIOUS" || name.endsWith("_SHA256"))
+			delete out[name];
 	}
 	// Nothing reads the first two. With the alert address, both PCs would send each billing alert.
 	for (const name of COPIES_ANOTHER_PC ? ["R2_TOKEN", "CLERK_WEBHOOK_SECRET", "BILLING_ALERT_WEBHOOK_URL"] : []) {
@@ -574,8 +612,12 @@ else if (step === "fence" || step === "live") {
 			.join(",")
 			.split(",")
 			// The other PC blocks this PC's hosts, and its env comes from there.
-			.filter((host) => ![PC.apiUrl, PC.siteUrl, PC.pluginRunnerUrl, PC.mediaTransformerUrl, ...Object.values(PC.pluginOrigins)]
-				.some((url) => url && new URL(url).host === host))
+			.filter(
+				(host) =>
+					![PC.apiUrl, PC.siteUrl, PC.pluginRunnerUrl, PC.mediaTransformerUrl, ...Object.values(PC.pluginOrigins)].some(
+						(url) => url && new URL(url).host === host,
+					),
+			)
 			.join(","),
 	});
 	if (COPIES_ANOTHER_PC) {
@@ -613,7 +655,8 @@ else if (step === "fence" || step === "live") {
 		]) {
 			if (cloudEnv[name]) throw new Error(`--base-env must hold ${name}_SHA256, never ${name} itself`);
 			if (!/^[0-9a-f]{64}$/.test(cloudEnv[`${name}_SHA256`] ?? "")) throw new Error(`--base-env has no ${name}_SHA256`);
-			if (sha256(own[name]) === cloudEnv[`${name}_SHA256`]) throw new Error(`${name} must not be the one of ${PC.dataFrom}`);
+			if (sha256(own[name]) === cloudEnv[`${name}_SHA256`])
+				throw new Error(`${name} must not be the one of ${PC.dataFrom}`);
 		}
 		// All PCs share one Clerk instance.
 		if (out.CLERK_FRONTEND_API_URL !== cloudEnv.CLERK_FRONTEND_API_URL) throw new Error("the Clerk instance differs");
@@ -630,7 +673,7 @@ else if (step === "fence" || step === "live") {
 		if (!COPIES_ANOTHER_PC) await check_polar_endpoint(local);
 		else {
 			await check_polar_token_is_limited(local.POLAR_ORGANIZATION_TOKEN);
-			if (t3code_installations().length) throw new Error("run t3code-off first");
+			if (scheduled_installations().length) throw new Error("run schedules-off first");
 		}
 	}
 
@@ -978,7 +1021,10 @@ else if (step === "registrations") {
 		console.log(JSON.stringify({ plugin: name, wrote: plugin.secretName, file }));
 	}
 } else if (step === "plugin-backends") {
-	const backends = [["chitchat", 3220], ["gmail", 3230]].filter(([name]) => PLUGINS[name]);
+	const backends = [
+		["chitchat", 3220],
+		["gmail", 3230],
+	].filter(([name]) => PLUGINS[name]);
 	const chitchatZip = path_option("--chitchat-zip");
 	if (COPIES_ANOTHER_PC !== Boolean(chitchatZip && existsSync(chitchatZip))) {
 		throw new Error("pass --chitchat-zip <file> exactly when the data comes from another PC");
@@ -988,7 +1034,9 @@ else if (step === "registrations") {
 		check_local_target(env, port);
 		// Without these two names, the compose file uses the first PC's public URLs.
 		if (COPIES_ANOTHER_PC && (env.CHITCHAT_SITE_URL !== PLUGINS.chitchat.localOrigin || !env.CHITCHAT_API_URL)) {
-			throw new Error(`set CHITCHAT_SITE_URL to ${PLUGINS.chitchat.localOrigin} and CHITCHAT_API_URL in the Chitchat env file`);
+			throw new Error(
+				`set CHITCHAT_SITE_URL to ${PLUGINS.chitchat.localOrigin} and CHITCHAT_API_URL in the Chitchat env file`,
+			);
 		}
 		if (name === "gmail" && Boolean(env.GMAIL_PUSH_TOPIC) !== Boolean(env.GMAIL_PUSH_TOKEN)) {
 			throw new Error("set both local Gmail push values or neither before resetting the plugins");
@@ -1071,7 +1119,9 @@ else if (step === "registrations") {
 			});
 		}
 		docker([...compose, "up", "-d", "--wait", "tunnel"]);
-		console.log(JSON.stringify({ plugin: name, emptied: true, imported: name === "chitchat" && Boolean(chitchatZip), envNames }));
+		console.log(
+			JSON.stringify({ plugin: name, emptied: true, imported: name === "chitchat" && Boolean(chitchatZip), envNames }),
+		);
 	}
 } else if (step === "council") {
 	if (!PLUGINS.council) throw new Error(`${PC.label} has no Council Worker`);
@@ -1185,122 +1235,7 @@ else if (step === "registrations") {
 // #endregion plugins
 
 // #region r2
-else if (step === "files") {
-	if (!COPIES_ANOTHER_PC) throw new Error("this PC copies its files with the r2 step");
-	const {
-		S3Client,
-		CopyObjectCommand,
-		HeadObjectCommand,
-		CreateMultipartUploadCommand,
-		UploadPartCopyCommand,
-		CompleteMultipartUploadCommand,
-		AbortMultipartUploadCommand,
-	} = require("@aws-sdk/client-s3");
-	const SOURCE = SOURCE_FILES_BUCKET;
-	const DEST = PC.filesBucket;
-	const baseEnvFile = path_option("--base-env");
-	const env = read_env(APP_ENV_FILE);
-	if (!baseEnvFile || !env.R2_COPY_ACCESS_KEY_ID || !env.R2_COPY_SECRET_ACCESS_KEY) {
-		throw new Error(`pass --base-env, and add the R2_COPY_* key that reads ${SOURCE} and writes ${DEST}`);
-	}
-	const client = new S3Client({
-		region: "auto",
-		endpoint: read_env(baseEnvFile).R2_ENDPOINT,
-		credentials: { accessKeyId: env.R2_COPY_ACCESS_KEY_ID, secretAccessKey: env.R2_COPY_SECRET_ACCESS_KEY },
-	});
-
-	// This upload does not exist, so nothing changes. R2 answers 403 only when the key cannot write there.
-	const status = await client.send(new AbortMultipartUploadCommand({ Bucket: SOURCE, Key: "write-check", UploadId: "none" })).then(
-		() => 200,
-		(error) => error.$metadata?.httpStatusCode,
-	);
-	if (status !== 403) throw new Error(`the copy key must not write ${SOURCE} (HTTP ${status}, expected 403)`);
-
-	const head = (bucket, key, partNumber) =>
-		client.send(new HeadObjectCommand({ Bucket: bucket, Key: key, PartNumber: partNumber }));
-	const meta_of = (o) => ({
-		ContentType: o.ContentType,
-		ContentDisposition: o.ContentDisposition,
-		ContentEncoding: o.ContentEncoding,
-		ContentLanguage: o.ContentLanguage,
-		CacheControl: o.CacheControl,
-		Metadata: o.Metadata,
-	});
-
-	// R2 copies inside Cloudflare, so no file passes through this PC.
-	const copy_one = async (key, { size, etag }) => {
-		const CopySource = `${SOURCE}/${key.split("/").map(encodeURIComponent).join("/")}`;
-		if (!etag.includes("-")) {
-			await client.send(new CopyObjectCommand({ Bucket: DEST, Key: key, CopySource }));
-			return;
-		}
-		// The ETag of an object uploaded in parts depends on the part size. Copy with the same size to keep it.
-		const partSize = (await head(SOURCE, key, 1)).ContentLength;
-		const { UploadId } = await client.send(
-			new CreateMultipartUploadCommand({ Bucket: DEST, Key: key, ...meta_of(await head(SOURCE, key)) }),
-		);
-		try {
-			const Parts = [];
-			for (let start = 0, PartNumber = 1; start < size; start += partSize, PartNumber++) {
-				const part = await client.send(
-					new UploadPartCopyCommand({
-						Bucket: DEST,
-						Key: key,
-						UploadId,
-						PartNumber,
-						CopySource,
-						CopySourceRange: `bytes=${start}-${Math.min(start + partSize, size) - 1}`,
-					}),
-				);
-				Parts.push({ PartNumber, ETag: part.CopyPartResult.ETag });
-			}
-			await client.send(new CompleteMultipartUploadCommand({ Bucket: DEST, Key: key, UploadId, MultipartUpload: { Parts } }));
-		} catch (error) {
-			await client.send(new AbortMultipartUploadCommand({ Bucket: DEST, Key: key, UploadId }));
-			throw error;
-		}
-	};
-	const each = async (items, work) => {
-		let [next, failed] = [0, 0];
-		const worker = async () => {
-			while (next < items.length) {
-				const [key, o] = items[next++];
-				try {
-					await work(key, o);
-				} catch (error) {
-					failed++;
-					console.log(JSON.stringify({ key, error: String(error?.name || error) }));
-				}
-			}
-		};
-		await Promise.all(Array.from({ length: 16 }, worker));
-		return failed;
-	};
-
-	// Start again at any time: only new and changed objects are copied. Never delete the extra objects here.
-	// After `live`, they can be this PC's own new files.
-	const source = await list_objects(client, SOURCE);
-	const before = await list_objects(client, DEST);
-	const same = (a, b) => a?.etag === b.etag && a.size === b.size;
-	const todo = [...source].filter(([key, o]) => !same(before.get(key), o));
-	console.log(JSON.stringify({ source: source.size, toCopy: todo.length }));
-	const failed = await each(todo, copy_one);
-
-	const after = await list_objects(client, DEST);
-	const different = [...source].filter(([key, o]) => !same(after.get(key), o));
-	for (const [key] of different.slice(0, 50)) console.log(JSON.stringify({ different: key }));
-	// A list has no content type. Check it on every object with parts and on 200 others.
-	const parts = [...source].filter(([, o]) => o.etag.includes("-"));
-	const others = [...source].filter(([, o]) => !o.etag.includes("-"));
-	const sample = [...parts, ...others.filter((_, index) => index % Math.ceil(others.length / 200) === 0)];
-	const wrongType = await each(sample, async (key) => {
-		const [a, b] = await Promise.all([head(SOURCE, key), head(DEST, key)]);
-		if (!isDeepStrictEqual(meta_of(a), meta_of(b))) throw new Error("content type or metadata differs");
-	});
-	const extra = [...after.keys()].filter((key) => !source.has(key)).length;
-	console.log(JSON.stringify({ failed, different: different.length, typesChecked: sample.length, wrongType, extra }));
-	if (failed || different.length || wrongType) process.exitCode = 1;
-} else if (step === "r2") {
+else if (step === "r2") {
 	const {
 		S3Client,
 		ListObjectsV2Command,
@@ -1439,6 +1374,6 @@ else if (step === "files") {
 // #endregion r2
 else {
 	throw new Error(
-		`unknown step ${step}. Steps: export fence files pause import compare resume queue-check t3code-off live clerk-relink polar-relink registrations plugin-backends council plugin-versions r2`,
+		`unknown step ${step}. Steps: export fence pause import compare resume queue-check schedules-off live clerk-relink polar-relink registrations plugin-backends council plugin-versions r2`,
 	);
 }
