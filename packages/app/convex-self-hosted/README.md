@@ -340,7 +340,9 @@ fail, and it writes nothing.
 missing on the source PC too.
 
 Turn on the upload events of the new bucket after the copy. An event for an object without a row deletes
-that object. An event for an imported row changes nothing.
+that object. An event for an imported row changes nothing. A new event rule needs some minutes before it works.
+On 2026-12-22 the rule was made at 17:36 UTC. An object of 17:41 got no event, and the first event came for an
+object of 17:44. So test an upload about 10 minutes after you make the rule.
 
 A second copy replaces the work that was done on this PC. Export this PC's own data first. Treat that export
 as a secret: this backend writes its own R2 key into the same table at every file deletion.
@@ -358,6 +360,9 @@ The tunnel hosts answer with HTTP 530 until the laptop is back.
   `cleanup expired unfinalized assets` finds it in the bucket and publishes it. A second event for the same
   file changes nothing.
 - **Usage events to Polar.** They wait in the database and are sent later. Polar counts each one once.
+- **Polar events for a PC that is off.** A saved document is usage too, not only an AI answer or an upload. After
+  each usage event, Polar sends an event to the one PC that has the webhook endpoint. When that PC is off, work on
+  another PC makes these events fail, and Polar can turn the endpoint off (see "No Polar webhook endpoint" above).
 - **Crons.** A missed cron runs once after the laptop wakes up, not once for every missed time.
 
 ## Re-sync from the cloud
