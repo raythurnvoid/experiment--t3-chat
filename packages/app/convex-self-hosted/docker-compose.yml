@@ -35,9 +35,9 @@ services:
       - INSTANCE_NAME=${INSTANCE_NAME:?set INSTANCE_NAME in .env.self-hosted.local}
       # Required: the backend is public through the tunnel, and the built-in default secret is publicly known.
       - INSTANCE_SECRET=${INSTANCE_SECRET:?set INSTANCE_SECRET in .env.self-hosted.local}
-      # Public URLs. Functions see them as CONVEX_CLOUD_URL and CONVEX_SITE_URL.
-      - CONVEX_CLOUD_ORIGIN=https://dev-api.bonobo-senate.com
-      - CONVEX_SITE_ORIGIN=https://dev-site.bonobo-senate.com
+      # Public URLs of this PC. Functions see them as CONVEX_CLOUD_URL and CONVEX_SITE_URL.
+      - CONVEX_CLOUD_ORIGIN=${VITE_CONVEX_URL:?set VITE_CONVEX_URL in .env.self-hosted.local}
+      - CONVEX_SITE_ORIGIN=${VITE_CONVEX_HTTP_URL:?set VITE_CONVEX_HTTP_URL in .env.self-hosted.local}
       - DISABLE_BEACON=true
       - DOCUMENT_RETENTION_DELAY=172800
       - RUST_LOG=info
@@ -100,7 +100,7 @@ services:
     cpus: 1
     mem_limit: 96m
     image: cloudflare/cloudflared:2026.11.2
-    # The ingress rules are in cloudflared.yml. The token picks the tunnel (bonobo-senate-dev).
+    # The ingress rules are in cloudflared.yml. The token picks this PC's tunnel.
     command: tunnel --no-autoupdate --config /etc/cloudflared/config.yml run
     environment:
       - TUNNEL_TOKEN=${TUNNEL_TOKEN:?set TUNNEL_TOKEN in .env.self-hosted.local}

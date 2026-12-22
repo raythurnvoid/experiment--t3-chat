@@ -1,8 +1,14 @@
-# Ingress for the Cloudflare tunnel bonobo-senate-dev. The DNS records point both hosts at the tunnel.
+# Ingress for the Cloudflare tunnel of each PC. The DNS records of a PC point its two hosts at its own
+# tunnel (first PC: bonobo-senate-dev, laptop rt0: bonobo-senate-laptop-rt0). TUNNEL_TOKEN picks the
+# tunnel, so a PC never gets a request for the other PC's hosts.
 # "backend" is the compose service name in docker-compose.yml.
 ingress:
   - hostname: dev-api.bonobo-senate.com
     service: http://backend:3210
   - hostname: dev-site.bonobo-senate.com
+    service: http://backend:3211
+  - hostname: laptop-rt0-api.bonobo-senate.com
+    service: http://backend:3210
+  - hostname: laptop-rt0-site.bonobo-senate.com
     service: http://backend:3211
   - service: http_status:404
