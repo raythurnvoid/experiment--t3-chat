@@ -240,9 +240,10 @@ damaging the other:
 - **No Polar webhook endpoint.** Polar turns an endpoint off after 10 failed events in a row and sends an email
   to every member of the organization. All PCs share one organization, so work on the source PC would cause
   that whenever this PC is off. Put a new random value in `POLAR_WEBHOOK_SECRET`, so that this PC refuses every
-  webhook. The credit balance here stays as on the day of the copy. Do not refresh it with
-  `billing:refresh_from_polar_customer_state`. That function writes the start of the period with fewer
-  decimals than the webhook, so the app books the monthly credit a second time.
+  webhook. The credit balance here stays as on the day of the copy. To update it, run
+  `billing:refresh_from_polar_customer_state` for the user, but only when both PCs run code from after
+  2026-12-22. Older code books the monthly credit a second time. In a new period, run it twice: the first
+  run adds the new credit to a balance that can already have it, and the second run reads the right balance.
 - **Plugins with a schedule start turned off.** A schedule that is due runs at once, and the source PC runs it
   too. T3 Code must stay off: its automations start work on the user's PC through one shared relay. Turn the
   others on again on the Plugins page after you check what they call. GitHub Sources only reads GitHub, and
