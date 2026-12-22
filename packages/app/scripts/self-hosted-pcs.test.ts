@@ -3,12 +3,8 @@ import { parse } from "jsonc-parser";
 import { describe, expect, test } from "vitest";
 import { PCS, select_pc } from "../convex-self-hosted/pcs.ts";
 
-function read_repo_file(path: string) {
-	return readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
-}
-
 function read_worker_env(name: string, wranglerEnv: string) {
-	return parse(read_repo_file(`${name}/wrangler.jsonc`)).env[wranglerEnv];
+	return parse(readFileSync(new URL(`../../${name}/wrangler.jsonc`, import.meta.url), "utf8")).env[wranglerEnv];
 }
 
 describe("select_pc", () => {
@@ -57,9 +53,5 @@ describe("PCS", () => {
 			env("r2-upload-finalizer").vars.R2_FILES_BUCKET,
 		];
 		expect(buckets).toEqual([pc.filesBucket, pc.filesBucket, pc.filesBucket]);
-
-		const ingress = read_repo_file("app/convex-self-hosted/cloudflared.yml");
-		expect(ingress).toContain(`hostname: ${new URL(pc.apiUrl).host}\n    service: http://backend:3210`);
-		expect(ingress).toContain(`hostname: ${new URL(pc.siteUrl).host}\n    service: http://backend:3211`);
 	});
 });

@@ -4,8 +4,9 @@
 // endpoint. Never let two PCs share one of these. If they shared a bucket, a deletion job on one PC
 // could delete files the other PC still uses.
 //
-// To add a PC, add an entry here, an env with the same `wranglerEnv` name in each Worker's
-// `wrangler.jsonc`, and its hosts in `cloudflared.yml`.
+// To add a PC, add an entry here, its hosts in `cloudflared.yml`, and an env with the same `wranglerEnv` name
+// in the `wrangler.jsonc` of the plugin runner, media transformer and upload finalizer. Add one in the browser
+// runner too when the PC has its own.
 
 export const PCS = [
 	{
@@ -30,8 +31,8 @@ export const PCS = [
 	{
 		label: "laptop-rt0",
 		computerName: "RT0",
-		// The label of the PC this data is copied from. Both PCs then hold the same users and jobs, so the
-		// resync script refuses the steps that would act on the shared accounts twice.
+		// The label of the source PC: the one this data is copied from. Both PCs then hold the same users and
+		// jobs, so the resync script refuses the steps that would act on the shared accounts twice.
 		dataFrom: "rt0n",
 		apiUrl: "https://laptop-rt0-api.bonobo-senate.com",
 		siteUrl: "https://laptop-rt0-site.bonobo-senate.com",
@@ -40,10 +41,10 @@ export const PCS = [
 		pluginRunnerUrl: "https://laptop-rt0-plugin-runner.bonobo-senate.com",
 		mediaTransformerUrl: "https://laptop-rt0-media-transformer.bonobo-senate.com",
 		// The runner stores saved logins by user and workspace id, and these ids are the same on both PCs.
-		// With a shared runner, this PC could delete or replace the logins the other PC saved.
+		// With a shared runner, this PC could delete or replace the logins the source PC saved.
 		browserRunnerUrl: "https://laptop-rt0-browser-runner.bonobo-senate.com",
 		// Not checked on this PC. Its Polar token cannot read webhooks, because it could then read the signing
-		// secret of the other PC.
+		// secret of the source PC.
 		polarEndpointId: null,
 		pluginOrigins: {
 			chitchat: "https://laptop-rt0-chitchat-site.bonobo-senate.com",

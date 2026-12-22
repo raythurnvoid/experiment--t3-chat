@@ -77,9 +77,9 @@
 				"required": ["BROWSER_RUNNER_SECRET", "BROWSER_PROFILE_KEY"],
 			},
 		},
-		// The self-hosted backend of the laptop rt0 (see app/convex-self-hosted/pcs.ts). It has its own
+		// The self-hosted backend of the laptop rt0 (packages/app/convex-self-hosted/pcs.ts). It has its own
 		// runner, because its users and workspaces have the same ids as on the first PC. Its host is under
-		// bonobo-senate.com, so the deny lists already cover it.
+		// bonobo-senate.com, so the deny lists already cover it. Deploy with `--env laptop-rt0`.
 		"laptop-rt0": {
 			"name": "bonobo-senate-laptop-rt0-browser-runner",
 			"routes": [{ "pattern": "laptop-rt0-browser-runner.bonobo-senate.com", "custom_domain": true }],

@@ -48,8 +48,9 @@
 				],
 			},
 		},
-		// The same Worker for the laptop rt0, with its own bucket and queue. It only reads its queue, so
-		// it needs no public host.
+		// The self-hosted backend of the laptop rt0 (packages/app/convex-self-hosted/pcs.ts), with its own
+		// bucket and queue. It only reads its queue, so it needs no public host. Deploy with
+		// `--env laptop-rt0`.
 		"laptop-rt0": {
 			"name": "bonobo-senate-laptop-rt0-r2-upload-finalizer",
 			"workers_dev": false,

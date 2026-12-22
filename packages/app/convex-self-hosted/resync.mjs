@@ -1,17 +1,18 @@
-// Replace the self-hosted backend's data with a fresh copy of the cloud deployment, then reconnect
-// everything that must stay local: env, Clerk ids, Polar billing, plugin registrations, plugin backends, Council,
-// plugin versions and the files bucket. Runbook: ./README.md ("Re-sync from the cloud").
+// Replace the self-hosted backend's data with a fresh copy of the cloud deployment or of another PC, then
+// reconnect everything that must stay local: env, Clerk ids, Polar billing, plugin registrations, plugin
+// backends, Council, plugin versions and the files bucket. Runbook: ./README.md ("Re-sync from the cloud" and
+// "Copy the data of another PC").
 //
-// The script acts on the PC that .env.self-hosted.local names (see pcs.ts). A PC that copies its data from
-// another PC runs other steps: README "Copy the data of another PC".
+// The script acts on the PC that .env.self-hosted.local names (see pcs.ts).
 //
 // Usage (from packages/app): vp env exec node convex-self-hosted/resync.mjs <step> [--zip <path>]
 //   [--base-env <path>] [--chitchat-zip <path>]
-// Run the steps in this order. Each step prints names, ids and counts only, never a secret value.
+// Run the steps in this order. A copy from the cloud skips pause, compare, resume and schedules-off.
+// Each step prints names, ids and counts only, never a secret value.
 //
 //   export          Export the cloud deployment to --zip (read-only on the cloud, costs money).
-//   fence           Local env = cloud env with local overrides, and outside credentials replaced,
-//                   so imported queued work cannot reach shared services before the queue check.
+//   fence           Local env = cloud env (or --base-env) with local overrides, and outside credentials
+//                   replaced, so imported queued work cannot reach shared services before the queue check.
 //   pause           Stop all functions and crons of the local backend. Export and import still work.
 //   import          Replace all local data with --zip.
 //   compare         Check that every table and stored file equals --zip, and that the bucket has its files.
@@ -22,7 +23,8 @@
 //   clerk-relink    Point users.clerkUserId at the local Clerk instance (creates missing users there).
 //   polar-relink    Rebuild local billing links using the imported user ids.
 //   registrations   Rotate the chitchat, gmail and council service registrations and save the secrets.
-//   plugin-backends Empty the local Chitchat and Gmail backends, deploy them, and set their env.
+//   plugin-backends Empty the local Chitchat and Gmail backends, deploy them, and set their env. Then import
+//                   --chitchat-zip, if given.
 //   council         Give the local Council Worker the new exchange secret.
 //   plugin-versions Publish plugin versions that know the local host, and move installs to them.
 //   r2              Copy new objects from the cloud files bucket (needs R2_COPY_SOURCE_* keys).
@@ -82,10 +84,12 @@ const PLUGINS = Object.fromEntries(
 );
 
 const [step, ...rest] = process.argv.slice(2);
+
 function path_option(name) {
 	const index = rest.indexOf(name);
 	return index >= 0 ? resolve(rest[index + 1]) : null;
 }
+
 const zip = path_option("--zip");
 
 // These steps read the cloud, or write to the Clerk and Polar accounts that all PCs share. After a copy
@@ -155,22 +159,22 @@ async function check_polar_endpoint(local) {
 
 /**
  * Two PCs with the same users must not both write their Polar customers and plans. The app deletes a customer
- * that has the right email but an unknown user id, for example one the other PC created later. It also creates
+ * that has the right email but an unknown user id, for example one the source PC created later. It also creates
  * a Free plan when the last plan ends, and both PCs would do that. A member could also end the shared plan on
  * Polar's customer page, or start a second one with a checkout.
  *
  * No call here can change anything. Nothing has this id, and an empty body creates nothing. Polar answers 403
- * when the token lacks the right, and 404 or 422 when it has it.
+ * when the token lacks the scope, and 404 or 422 when it has it.
  */
 async function check_polar_token_is_limited(token) {
 	const nobody = "00000000-0000-4000-8000-000000000000";
-	for (const [right, method, path] of [
+	for (const [scope, method, path] of [
 		["customers:write", "DELETE", `customers/${nobody}`],
 		["subscriptions:write", "DELETE", `subscriptions/${nobody}`],
 		["products:write", "PATCH", `products/${nobody}`],
 		["checkouts:write", "POST", "checkouts/"],
 		["customer_sessions:write", "POST", "customer-sessions/"],
-		// With this right, the token could read the webhook signing secret of the other PC.
+		// With this scope, the token could read the webhook signing secret of the source PC.
 		["webhooks:read or webhooks:write", "GET", `webhooks/endpoints/${nobody}`],
 	]) {
 		const response = await fetch(`https://sandbox-api.polar.sh/v1/${path}`, {
@@ -180,9 +184,21 @@ async function check_polar_token_is_limited(token) {
 			body: ["PATCH", "POST"].includes(method) ? "{}" : undefined,
 		});
 		if (response.status !== 403) {
-			throw new Error(`the Polar token of ${PC.label} must not have ${right} (HTTP ${response.status}, expected 403)`);
+			throw new Error(`the Polar token of ${PC.label} must not have ${scope} (HTTP ${response.status}, expected 403)`);
 		}
 	}
+}
+
+/**
+ * An R2 client with this PC's own key.
+ */
+function own_r2_client(local, endpoint) {
+	const { S3Client } = require("@aws-sdk/client-s3");
+	return new S3Client({
+		region: "auto",
+		endpoint,
+		credentials: { accessKeyId: local.R2_ACCESS_KEY_ID, secretAccessKey: local.R2_SECRET_ACCESS_KEY },
+	});
 }
 
 /**
@@ -190,12 +206,8 @@ async function check_polar_token_is_limited(token) {
  * opens another PC's bucket could delete files that PC still uses.
  */
 async function check_r2_key(local, endpoint) {
-	const { S3Client, ListObjectsV2Command } = require("@aws-sdk/client-s3");
-	const client = new S3Client({
-		region: "auto",
-		endpoint,
-		credentials: { accessKeyId: local.R2_ACCESS_KEY_ID, secretAccessKey: local.R2_SECRET_ACCESS_KEY },
-	});
+	const { ListObjectsV2Command } = require("@aws-sdk/client-s3");
+	const client = own_r2_client(local, endpoint);
 	for (const bucket of [...PCS.map((pc) => pc.filesBucket), CLOUD_FILES_BUCKET]) {
 		const opens = await client.send(new ListObjectsV2Command({ Bucket: bucket, MaxKeys: 1 })).then(
 			() => true,
@@ -320,8 +332,8 @@ function make_import_zip(file, dir) {
 }
 
 /**
- * Run `work` with a new folder next to `file`, and remove the folder after it. It holds plain data, so keep it
- * out of the shared temp folder.
+ * Run `work` with a new folder next to `file`, and remove the folder after it. It holds user data as plain
+ * text, so keep it out of the shared temp folder.
  */
 async function with_folder(file, work) {
 	const dir = mkdtempSync(`${file}.tmp-`);
@@ -336,7 +348,7 @@ async function with_folder(file, work) {
  * Unpack an export and give each table and each stored file one digest. The digest of a table is the sum of
  * its row hashes, so the row order does not matter.
  */
-async function export_digests(file, dir, onAsset = () => {}) {
+async function export_digests(file, dir, onFileRow = () => {}) {
 	tar("-xf", file, "-C", dir);
 	const digests = new Map();
 	for (const entry of readdirSync(dir, { recursive: true, withFileTypes: true })) {
@@ -349,20 +361,23 @@ async function export_digests(file, dir, onAsset = () => {}) {
 			digests.set(name, sha256(readFileSync(path)));
 			continue;
 		}
-		let [rows, sum, rest] = [0, 0n, Buffer.alloc(0)];
+		// Split the lines by hand. node:readline also splits at U+2028, and a row can hold that character.
+		let rows = 0;
+		let sum = 0n;
+		let tail = Buffer.alloc(0);
 		const add = (row) => {
 			if (row.length === 0) return;
 			rows++;
 			sum += BigInt(`0x${sha256(row)}`);
-			if (name === "files_r2_assets/documents.jsonl") onAsset(JSON.parse(row));
+			if (/^(files_r2_assets|plugins_versions)\//.test(name)) onFileRow(JSON.parse(row));
 		};
 		for await (const chunk of createReadStream(path)) {
-			const bytes = Buffer.concat([rest, chunk]);
+			const bytes = Buffer.concat([tail, chunk]);
 			let start = 0;
 			for (let end; (end = bytes.indexOf(10, start)) >= 0; start = end + 1) add(bytes.subarray(start, end));
-			rest = bytes.subarray(start);
+			tail = bytes.subarray(start);
 		}
-		add(rest);
+		add(tail);
 		// An export can leave out an empty table.
 		if (rows > 0) digests.set(name, `${rows} rows, ${(sum % 2n ** 256n).toString(16)}`);
 	}
@@ -379,6 +394,15 @@ async function list_objects(client, bucket) {
 		token = page.IsTruncated ? page.NextContinuationToken : undefined;
 	} while (token);
 	return out;
+}
+
+/**
+ * The hosts of a PC that no other PC may call.
+ */
+function pc_hosts(pc) {
+	return [pc.apiUrl, pc.siteUrl, pc.pluginRunnerUrl, pc.mediaTransformerUrl, ...Object.values(pc.pluginOrigins)]
+		.filter(Boolean)
+		.map((url) => new URL(url).host);
 }
 
 /**
@@ -401,10 +425,10 @@ function scheduled_installations() {
 
 // The value of an outside credential while the fence is on.
 const FENCED = "fenced-until-queue-check";
-// This PC and the one it copies share the Clerk users. The app needs the Clerk key only to delete the shared
-// user and to change the user id stored there, and both would lock people out of the other PC. Sign-in works
+// This PC and the source PC share the Clerk users. The app needs the Clerk key only to delete the shared
+// user and to change the user id stored there, and both would lock people out of the source PC. Sign-in works
 // without the key. So a PC that copies another PC never gets a real one.
-const NO_CLERK_KEY = "no-clerk-key-on-a-copied-pc";
+const NO_CLERK_KEY = "no-clerk-key-on-this-pc";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // The plugins_manage rate limit holds 2 calls and adds one every 10 s, per user.
@@ -427,12 +451,6 @@ if (step === "export") {
 	const sha = createHash("sha256").update(readFileSync(zip)).digest("hex");
 	writeFileSync(`${zip}.sha256`, `${sha}\n`);
 	console.log(JSON.stringify({ zip, sha256: sha }));
-} else if (step === "import") {
-	if (!zip || !existsSync(zip)) throw new Error("pass --zip <export file>");
-	// Imported jobs start as soon as the rows are in, so the outside credentials must be off before.
-	if (convex(["env", "get", "CLERK_SECRET_KEY", ...LOCAL]).stdout.trim() !== FENCED) throw new Error("run fence first");
-	await with_folder(zip, (dir) => import_zip(make_import_zip(zip, dir), APP));
-	console.log(JSON.stringify({ imported: zip }));
 } else if (step === "pause" || step === "resume") {
 	const { CONVEX_SELF_HOSTED_URL, CONVEX_SELF_HOSTED_ADMIN_KEY } = read_env(APP_ENV_FILE);
 	const response = await fetch(
@@ -444,48 +462,52 @@ if (step === "export") {
 	);
 	if (!response.ok) throw new Error(`${step} failed (HTTP ${response.status})`);
 	console.log(JSON.stringify({ [step]: true }));
+} else if (step === "import") {
+	if (!zip || !existsSync(zip)) throw new Error("pass --zip <export file>");
+	// Imported jobs start as soon as the rows are in, so the outside credentials must be off before.
+	if (convex(["env", "get", "CLERK_SECRET_KEY", ...LOCAL]).stdout.trim() !== FENCED) throw new Error("run fence first");
+	await with_folder(zip, (dir) => import_zip(make_import_zip(zip, dir), APP));
+	console.log(JSON.stringify({ imported: zip }));
 } else if (step === "compare") {
 	if (!zip || !existsSync(zip)) throw new Error("pass --zip <the imported file>");
 	const env = read_env(APP_ENV_FILE);
-	const assets = new Map();
-	const [want, got] = await with_folder(zip, async (dir) => {
-		const [wanted, exported, now] = ["wanted", "exported", "now.zip"].map((name) => join(dir, name));
-		mkdirSync(wanted);
-		mkdirSync(exported);
-		const wantedZip = make_import_zip(zip, dir);
-		convex(["export", ...LOCAL, "--include-file-storage", "--path", now]);
-		return [
-			await export_digests(wantedZip, wanted, (asset) => asset.r2Key && assets.set(asset.r2Key, asset)),
-			await export_digests(now, exported),
-		];
+	// Every file in the bucket that a row names, by its key.
+	const files = new Map();
+	const add_files = (row) => {
+		// A plugin version names its manifest and its built files. A row of files_r2_assets names one file.
+		for (const file of [row, { r2Key: row.manifestR2Key }, ...(row.files ?? [])]) {
+			if (file.r2Key) files.set(file.r2Key, file);
+		}
+	};
+	const [expected, actual] = await with_folder(zip, async (dir) => {
+		const [expectedDir, actualDir, backendZip] = ["expected", "actual", "backend.zip"].map((name) => join(dir, name));
+		mkdirSync(expectedDir);
+		mkdirSync(actualDir);
+		const importZip = make_import_zip(zip, dir);
+		convex(["export", ...LOCAL, "--include-file-storage", "--path", backendZip]);
+		return [await export_digests(importZip, expectedDir, add_files), await export_digests(backendZip, actualDir)];
 	});
-	const differs = [...new Set([...want.keys(), ...got.keys()])].filter((name) => want.get(name) !== got.get(name));
+	const names = [...new Set([...expected.keys(), ...actual.keys()])];
+	const differs = names.filter((name) => expected.get(name) !== actual.get(name));
 	for (const name of differs)
-		console.log(JSON.stringify({ name, zip: want.get(name) ?? null, here: got.get(name) ?? null }));
+		console.log(JSON.stringify({ name, zip: expected.get(name) ?? null, here: actual.get(name) ?? null }));
 
-	const { S3Client } = require("@aws-sdk/client-s3");
-	const objects = await list_objects(
-		new S3Client({
-			region: "auto",
-			endpoint: convex(["env", "get", "R2_ENDPOINT", ...LOCAL]).stdout.trim(),
-			credentials: { accessKeyId: env.R2_ACCESS_KEY_ID, secretAccessKey: env.R2_SECRET_ACCESS_KEY },
-		}),
-		PC.filesBucket,
-	);
-	const missing = [...assets.keys()].filter((key) => !objects.has(key));
-	const other = [...assets].filter(([key, { etag }]) => etag && objects.has(key) && objects.get(key).etag !== etag);
-	for (const key of missing.slice(0, 50)) console.log(JSON.stringify({ rowWithoutFile: key }));
-	for (const [key] of other.slice(0, 50)) console.log(JSON.stringify({ rowWithOtherFile: key }));
+	const endpoint = convex(["env", "get", "R2_ENDPOINT", ...LOCAL]).stdout.trim();
+	const objects = await list_objects(own_r2_client(env, endpoint), PC.filesBucket);
+	const missing = [...files.keys()].filter((key) => !objects.has(key));
+	const other = [...files].filter(([key, { etag }]) => etag && objects.has(key) && objects.get(key).etag !== etag);
+	for (const key of missing.slice(0, 50)) console.log(JSON.stringify({ missingFile: key }));
+	for (const [key] of other.slice(0, 50)) console.log(JSON.stringify({ otherFile: key }));
 	console.log(
 		JSON.stringify({
-			checked: want.size,
+			checked: expected.size,
 			differs: differs.length,
-			fileRows: assets.size,
-			rowsWithoutFile: missing.length,
-			rowsWithOtherFile: other.length,
+			files: files.size,
+			missingFiles: missing.length,
+			otherFiles: other.length,
 		}),
 	);
-	if (differs.length) process.exitCode = 1;
+	if (differs.length || missing.length || other.length) process.exitCode = 1;
 } else if (step === "queue-check") {
 	// Small, bounded counts. Anything above zero needs a look before `live`.
 	const count = "async (t) => (await ctx.db.query(t).take(2000)).length";
@@ -520,7 +542,7 @@ if (step === "export") {
 	);
 } else if (step === "schedules-off") {
 	if (!COPIES_ANOTHER_PC) throw new Error("only a PC with data copied from another PC needs this step");
-	// An imported schedule that is due runs at once, and the other PC runs it too. A saved T3 Code automation
+	// An imported schedule that is due runs at once, and the source PC runs it too. A saved T3 Code automation
 	// starts work on the user's PC through one shared relay, so each one would run twice.
 	const installations = scheduled_installations();
 	for (const [index, item] of installations.entries()) {
@@ -550,27 +572,26 @@ else if (step === "fence" || step === "live") {
 				: "--base-env is only for data copied from another PC",
 		);
 	}
-	const cloudEnv = baseEnvFile
+	const baseEnv = baseEnvFile
 		? read_env(baseEnvFile)
 		: dotenv.parse(convex(["env", "list", "--include-values"], { cloud: true }).stdout);
-	if (Object.keys(cloudEnv).length < 20) throw new Error("too few cloud env names");
-	if (baseEnvFile && cloudEnv.VITE_CONVEX_HTTP_URL !== PCS.find((pc) => pc.label === PC.dataFrom).siteUrl) {
+	if (Object.keys(baseEnv).length < 20) throw new Error("too few names in the env to start from");
+	if (baseEnvFile && baseEnv.VITE_CONVEX_HTTP_URL !== PCS.find((pc) => pc.label === PC.dataFrom).siteUrl) {
 		throw new Error(`--base-env is not the backend env of ${PC.dataFrom}`);
 	}
+	// Without this list, this PC could call hosts that the source PC blocks.
+	if (baseEnvFile && !baseEnv.MCP_DENIED_HOSTS) throw new Error("--base-env has no MCP_DENIED_HOSTS");
 
 	const need = (name) => {
 		if (!local[name]) throw new Error(`missing ${name} in .env.self-hosted.local`);
 		return local[name];
 	};
-	const out = { ...cloudEnv };
-	// Liveblocks is no longer used. The previous cursor secret belongs to the cloud only.
+	const out = { ...baseEnv };
+	// Liveblocks is no longer used. The previous cursor secret belongs to the cloud only. The `_SHA256` names
+	// are only for the check below.
 	for (const name of Object.keys(out)) {
 		if (name.startsWith("LIVEBLOCKS_") || name === "LIST_CURSOR_SECRET_PREVIOUS" || name.endsWith("_SHA256"))
 			delete out[name];
-	}
-	// Nothing reads the first two. With the alert address, both PCs would send each billing alert.
-	for (const name of COPIES_ANOTHER_PC ? ["R2_TOKEN", "CLERK_WEBHOOK_SECRET", "BILLING_ALERT_WEBHOOK_URL"] : []) {
-		delete out[name];
 	}
 	Object.assign(out, {
 		VITE_CONVEX_HTTP_URL: LOCAL_SITE,
@@ -594,55 +615,39 @@ else if (step === "fence" || step === "live") {
 		// Never let the local host call the cloud plugin backends. Imported data still names them (for
 		// example Chitchat's access notice URL), and every outside request checks this list first.
 		MCP_DENIED_HOSTS: [
-			cloudEnv.MCP_DENIED_HOSTS,
+			baseEnv.MCP_DENIED_HOSTS,
 			"exuberant-hippopotamus-790.convex.site,exuberant-hippopotamus-790.convex.cloud,kindhearted-mallard-511.convex.site,council.bonobo-senate.com,bonobo-council-service.ray-thurne-void.workers.dev",
 			// The same rule for the hosts of every other PC.
-			...PCS.filter((pc) => pc !== PC)
-				.flatMap((pc) => [
-					pc.apiUrl,
-					pc.siteUrl,
-					pc.pluginRunnerUrl,
-					pc.mediaTransformerUrl,
-					...Object.values(pc.pluginOrigins),
-				])
-				.filter(Boolean)
-				.map((url) => new URL(url).host),
+			...PCS.filter((pc) => pc !== PC).flatMap(pc_hosts),
 		]
 			.filter(Boolean)
 			.join(",")
 			.split(",")
-			// The other PC blocks this PC's hosts, and its env comes from there.
-			.filter(
-				(host) =>
-					![PC.apiUrl, PC.siteUrl, PC.pluginRunnerUrl, PC.mediaTransformerUrl, ...Object.values(PC.pluginOrigins)].some(
-						(url) => url && new URL(url).host === host,
-					),
-			)
+			// The source PC blocks this PC's hosts, and its env comes from there.
+			.filter((host) => !pc_hosts(PC).includes(host))
 			.join(","),
 	});
 	if (COPIES_ANOTHER_PC) {
-		// Keep these keys different from the other PC's. With its own MCP key, this PC cannot open the
-		// imported MCP sign-ins, so it can never refresh or revoke a sign-in the other PC still uses.
-		for (const name of [
+		// The first two are secrets of the source PC, and nothing here reads them. With the alert address, both
+		// PCs would send each billing alert.
+		for (const name of ["R2_TOKEN", "CLERK_WEBHOOK_SECRET", "BILLING_ALERT_WEBHOOK_URL"]) delete out[name];
+		// Keep these keys different from the source PC's. With its own MCP key, this PC cannot open the
+		// imported MCP sign-ins, so it can never refresh or revoke a sign-in the source PC still uses.
+		const ownKeys = [
 			"MCP_SECRETS_ENCRYPTION_KEY",
 			"BROWSER_REMOTE_SECRETS_ENCRYPTION_KEY",
 			"BROWSER_RUNNER_SECRET",
 			"ANONYMOUS_USERS_JWT_PRIVATE_KEY_PEM",
-			"ANONYMOUS_USERS_JWT_PUBLIC_KEY_PEM",
-		]) {
-			out[name] = need(name);
-		}
+		];
+		for (const name of [...ownKeys, "ANONYMOUS_USERS_JWT_PUBLIC_KEY_PEM"]) out[name] = need(name);
 		out.BROWSER_RUNNER_URL = PC.browserRunnerUrl;
-		// The other PC keeps these secrets and sends `<NAME>_SHA256` instead. With the tunnel token of that PC,
+		// The source PC keeps these secrets and sends `<NAME>_SHA256` instead. With the tunnel token of that PC,
 		// this PC would get a part of its traffic and save the work of its users here.
 		const own = { ...out, TUNNEL_TOKEN: need("TUNNEL_TOKEN") };
 		own.CHITCHAT_TUNNEL_TOKEN = read_env(join(PLUGINS.chitchat.repo, ".env.self-hosted.local")).TUNNEL_TOKEN;
 		if (!own.CHITCHAT_TUNNEL_TOKEN) throw new Error("missing TUNNEL_TOKEN in the Chitchat env file");
 		for (const name of [
-			"MCP_SECRETS_ENCRYPTION_KEY",
-			"BROWSER_REMOTE_SECRETS_ENCRYPTION_KEY",
-			"BROWSER_RUNNER_SECRET",
-			"ANONYMOUS_USERS_JWT_PRIVATE_KEY_PEM",
+			...ownKeys,
 			"R2_SECRET_ACCESS_KEY",
 			"LIST_CURSOR_SECRET",
 			"CLOUDFLARE_EVENTS_SECRET",
@@ -653,28 +658,29 @@ else if (step === "fence" || step === "live") {
 			"CHITCHAT_TUNNEL_TOKEN",
 			...(step === "live" ? ["POLAR_ORGANIZATION_TOKEN", "POLAR_WEBHOOK_SECRET"] : []),
 		]) {
-			if (cloudEnv[name]) throw new Error(`--base-env must hold ${name}_SHA256, never ${name} itself`);
-			if (!/^[0-9a-f]{64}$/.test(cloudEnv[`${name}_SHA256`] ?? "")) throw new Error(`--base-env has no ${name}_SHA256`);
-			if (sha256(own[name]) === cloudEnv[`${name}_SHA256`])
+			if (baseEnv[name]) throw new Error(`--base-env must hold ${name}_SHA256, never ${name} itself`);
+			if (!/^[0-9a-f]{64}$/.test(baseEnv[`${name}_SHA256`] ?? "")) throw new Error(`--base-env has no ${name}_SHA256`);
+			if (sha256(own[name]) === baseEnv[`${name}_SHA256`])
 				throw new Error(`${name} must not be the one of ${PC.dataFrom}`);
 		}
 		// All PCs share one Clerk instance.
-		if (out.CLERK_FRONTEND_API_URL !== cloudEnv.CLERK_FRONTEND_API_URL) throw new Error("the Clerk instance differs");
-	} else if (out.CLERK_SECRET_KEY === cloudEnv.CLERK_SECRET_KEY) {
+		if (out.CLERK_FRONTEND_API_URL !== baseEnv.CLERK_FRONTEND_API_URL) throw new Error("the Clerk instance differs");
+	} else if (out.CLERK_SECRET_KEY === baseEnv.CLERK_SECRET_KEY) {
 		throw new Error("local Clerk key equals the cloud one");
 	}
 	await check_r2_key(local, out.R2_ENDPOINT);
-	if (step === "live") {
+	if (step === "live" && COPIES_ANOTHER_PC) {
+		// The next check expects refusals, and a token of another organization is refused too.
+		const { items } = await polar_request(local.POLAR_ORGANIZATION_TOKEN, "products/?limit=1");
+		if (items[0]?.organization_id !== POLAR_LOCAL_ORG) throw new Error("the Polar token is of another organization");
+		await check_polar_token_is_limited(local.POLAR_ORGANIZATION_TOKEN);
+		if (scheduled_installations().length) throw new Error("run schedules-off first");
+	} else if (step === "live") {
 		for (const name of ["POLAR_ORGANIZATION_TOKEN", "POLAR_WEBHOOK_SECRET"]) {
-			if (COPIES_ANOTHER_PC) continue;
-			if (!cloudEnv[name]) throw new Error(`missing ${name} in the cloud env for comparison`);
-			if (out[name] === cloudEnv[name]) throw new Error(`local ${name} equals the one of ${PC.dataFrom}`);
+			if (!baseEnv[name]) throw new Error(`missing ${name} in the cloud env for comparison`);
+			if (out[name] === baseEnv[name]) throw new Error(`local ${name} equals the cloud one`);
 		}
-		if (!COPIES_ANOTHER_PC) await check_polar_endpoint(local);
-		else {
-			await check_polar_token_is_limited(local.POLAR_ORGANIZATION_TOKEN);
-			if (scheduled_installations().length) throw new Error("run schedules-off first");
-		}
+		await check_polar_endpoint(local);
 	}
 
 	const fenced = [];
@@ -1027,13 +1033,17 @@ else if (step === "registrations") {
 	].filter(([name]) => PLUGINS[name]);
 	const chitchatZip = path_option("--chitchat-zip");
 	if (COPIES_ANOTHER_PC !== Boolean(chitchatZip && existsSync(chitchatZip))) {
-		throw new Error("pass --chitchat-zip <file> exactly when the data comes from another PC");
+		throw new Error(
+			COPIES_ANOTHER_PC
+				? `pass --chitchat-zip <Chitchat export of ${PC.dataFrom}>`
+				: "--chitchat-zip is only for data copied from another PC",
+		);
 	}
 	for (const [name, port] of backends) {
 		const env = read_env(join(PLUGINS[name].repo, ".env.self-hosted.local"));
 		check_local_target(env, port);
 		// Without these two names, the compose file uses the first PC's public URLs.
-		if (COPIES_ANOTHER_PC && (env.CHITCHAT_SITE_URL !== PLUGINS.chitchat.localOrigin || !env.CHITCHAT_API_URL)) {
+		if (name === "chitchat" && COPIES_ANOTHER_PC && (env.CHITCHAT_SITE_URL !== PLUGINS.chitchat.localOrigin || !env.CHITCHAT_API_URL)) {
 			throw new Error(
 				`set CHITCHAT_SITE_URL to ${PLUGINS.chitchat.localOrigin} and CHITCHAT_API_URL in the Chitchat env file`,
 			);
@@ -1047,7 +1057,7 @@ else if (step === "registrations") {
 		throw new Error("plugin backups require a local Docker socket");
 	}
 	// The local plugin backends start empty after every re-sync: their stored grants and data belong to
-	// the local data that the import just replaced.
+	// the local data that the import just replaced. With --chitchat-zip, Chitchat then gets the source PC's data.
 	for (const [name] of backends) {
 		const { repo, secretName } = PLUGINS[name];
 		const env = read_env(join(repo, ".env.self-hosted.local"));
@@ -1109,7 +1119,7 @@ else if (step === "registrations") {
 		// Convex loads them during the push.
 		const envNames = set_backend_env(values, repo);
 		convex(["deploy", ...LOCAL, "--typecheck", "disable", "--codegen", "disable", "-y"], { cwd: repo });
-		// The Files connections are locked with the other PC's grant key, so leave them out. A member
+		// The Files connections are locked with the source PC's grant key, so leave them out. A member
 		// connects Files again on the Chitchat page.
 		if (name === "chitchat" && chitchatZip) {
 			await with_folder(chitchatZip, (dir) => {
@@ -1241,7 +1251,6 @@ else if (step === "registrations") {
 else if (step === "r2") {
 	const {
 		S3Client,
-		ListObjectsV2Command,
 		GetObjectCommand,
 		HeadObjectCommand,
 		PutObjectCommand,
@@ -1267,11 +1276,7 @@ else if (step === "r2") {
 			secretAccessKey: env.R2_COPY_SOURCE_SECRET_ACCESS_KEY,
 		},
 	});
-	const dest = new S3Client({
-		region: "auto",
-		endpoint,
-		credentials: { accessKeyId: env.R2_ACCESS_KEY_ID, secretAccessKey: env.R2_SECRET_ACCESS_KEY },
-	});
+	const dest = own_r2_client(env, endpoint);
 
 	const strip = (etag) => (etag || "").replaceAll('"', "");
 	const md5 = (buf) => createHash("md5").update(buf).digest();
@@ -1296,17 +1301,6 @@ else if (step === "r2") {
 			if (size > 0 && Math.ceil(buf.length / size) === count && multipart_etag(buf, size) === etag) return size;
 		}
 		return null;
-	};
-
-	const list = async (client, bucket) => {
-		const out = new Map();
-		let token;
-		do {
-			const page = await client.send(new ListObjectsV2Command({ Bucket: bucket, ContinuationToken: token }));
-			for (const o of page.Contents || []) out.set(o.Key, { size: o.Size, etag: strip(o.ETag) });
-			token = page.IsTruncated ? page.NextContinuationToken : undefined;
-		} while (token);
-		return out;
 	};
 
 	const copy_one = async (key, etag) => {
@@ -1353,8 +1347,8 @@ else if (step === "r2") {
 
 	// Copy only objects that are new or changed since the last copy. Objects deleted from the cloud
 	// bucket stay in the local bucket; the imported data no longer points at them.
-	const sourceObjects = await list(source, SOURCE);
-	const destObjects = await list(dest, DEST);
+	const sourceObjects = await list_objects(source, SOURCE);
+	const destObjects = await list_objects(dest, DEST);
 	const todo = [...sourceObjects].filter(([key, o]) => destObjects.get(key)?.etag !== o.etag);
 	const counts = { source: sourceObjects.size, toCopy: todo.length, copied: 0, etagChanged: 0, failed: 0 };
 	let next = 0;

@@ -7,7 +7,7 @@ description: Set up, restore or refresh a Bonobo Senate laptop from a cloud snap
 
 The [runbook](../../../packages/app/convex-self-hosted/README.md) describes the first PC. Its “New laptop” transfer procedure assumes the old writer stops. For several active laptops, each database must have its own public routes. Never connect two independent databases behind the same tunnel or hostnames.
 
-**Target settings.** [pcs.ts](../../../packages/app/convex-self-hosted/pcs.ts) holds the public names of every PC: hosts, bucket, Workers, Polar endpoint ID and plugin backends. The [resync script](../../../packages/app/convex-self-hosted/resync.mjs) picks the PC that `.env.self-hosted.local` names and refuses to run when the computer name does not match. To add a laptop, add an entry there, an env with the same name in the plugin runner, media transformer, upload finalizer and browser runner `wrangler.jsonc`, and its hosts in `cloudflared.yml`. `scripts/self-hosted-pcs.test.ts` fails when two PCs share a name.
+**Target settings.** [pcs.ts](../../../packages/app/convex-self-hosted/pcs.ts) holds the public names of every PC: hosts, bucket, Workers, Polar endpoint ID and plugin backends. The [resync script](../../../packages/app/convex-self-hosted/resync.mjs) picks the PC that `.env.self-hosted.local` names and refuses to run when the computer name does not match. To add a laptop, follow the comment at the top of `pcs.ts`. `scripts/self-hosted-pcs.test.ts` fails when two PCs share a name.
 
 **Two ways to get data.** From a cloud snapshot, follow this page. From another PC that keeps running (`dataFrom` in `pcs.ts`), follow [Copy the data of another PC](../../../packages/app/convex-self-hosted/README.md#copy-the-data-of-another-pc). That way has more risks, because both databases then hold the same users, plans and jobs. So such a PC never gets the shared Clerk key or Polar token of step 2 below, and its Polar endpoint ID stays `null` in `pcs.ts`.
 
@@ -27,14 +27,14 @@ The [runbook](../../../packages/app/convex-self-hosted/README.md) describes the 
 
 ## Re-sync in order
 
-Run each command from `packages/app` and check its result before continuing. On a fresh machine, run the fence once during setup. On every import, confirm it is still active. The following commands show the current step names. For an additional laptop they require the target checks above. Save the current host data and matching plugin credentials before rotating registrations.
+Run each command from `packages/app` and check its result before continuing. On a fresh machine, run the fence once during setup. On every import, confirm it is still active. The following commands show the current step names. The script takes the laptop's hosts, bucket and Polar endpoint from `pcs.ts`. Save the current host data and matching plugin credentials before rotating registrations.
 
 | Step | Command or check |
 | --- | --- |
 | 1. One export for the group | Only the export operator runs `vp env exec node convex-self-hosted/resync.mjs export --zip $zip`. Each recipient checks `(Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash` against the operator's hash. Record the snapshot date and compatible code revision. |
 | 2. Fence the target | `vp env exec node convex-self-hosted/resync.mjs fence`. Check the local instance and bucket. Keep the cloud source bucket read-only. |
 | 3. Replace local data | `vp env exec node convex-self-hosted/resync.mjs import --zip $zip`. This replaces all local tables and keeps the imported document IDs. |
-| 4. Inspect queues | `vp env exec node convex-self-hosted/resync.mjs queue-check`. Also inspect component Workpool queues. Resolve pending usage, cancellation, deletion, storage and plugin work before enabling outside credentials. |
+| 4. Inspect queues | `vp env exec node convex-self-hosted/resync.mjs queue-check`. Resolve pending usage, cancellation, deletion, storage and plugin work before enabling outside credentials. |
 | 5. Restore local credentials | `vp env exec node convex-self-hosted/resync.mjs live`. Verify the local Clerk issuer, Polar org and webhook, local files bucket and Worker targets. Never use cloud billing or identity credentials to make this step pass. |
 | 6. Relink sign-in | `vp env exec node convex-self-hosted/resync.mjs clerk-relink`. Check failures, missing emails and external IDs before enabling sign-in. |
 | 7. Relink billing | Run `vp env exec node convex-self-hosted/resync.mjs polar-relink` twice. Customers match by Convex user ID. The repeat must report zero writes when provider state is unchanged. |
