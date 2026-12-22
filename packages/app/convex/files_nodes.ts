@@ -8404,6 +8404,7 @@ export const cleanup_old_snapshots = internalMutation({
 		// same-slot snapshot inside this same batch. The next daily sweep prunes those leftovers
 		// once page boundaries move.
 		const latestSnapshotNodeIdWithTimeSlot = new Set<string>();
+		let deletedUploadVersions = 0;
 		const snapshotsToDelete: Array<{
 			snapshotId: Id<"files_snapshots">;
 			assetId: Id<"files_r2_assets">;
@@ -8461,7 +8462,7 @@ export const cleanup_old_snapshots = internalMutation({
 				!asset ||
 				asset.organizationId !== snapshot.organizationId ||
 				asset.workspaceId !== snapshot.workspaceId ||
-				asset.kind !== "content_snapshot"
+				(asset.kind !== "content_snapshot" && asset.kind !== "upload")
 			) {
 				const errorMessage = "snapshot.assetId points to a missing or mismatched files_r2_assets doc";
 				const errorData = {
@@ -8479,6 +8480,63 @@ export const cleanup_old_snapshots = internalMutation({
 				};
 				console.error(errorMessage, errorData);
 				throw should_never_happen(errorMessage, errorData);
+			}
+
+			// A replacement saves a stored upload in history under its original key.
+			if (asset.kind === "upload") {
+				const { organizationId, workspaceId, assetId } = snapshot;
+				const target = await ctx.db
+					.query("plugin_service_storage_targets")
+					.withIndex("by_asset", (q) => q.eq("assetId", assetId))
+					.first();
+				if (
+					snapshot.yjsRootKind !== null ||
+					snapshot.collaborationEnabled ||
+					asset.r2Bucket !== r2.config.bucket ||
+					asset.unfinalizedExpiresAt !== undefined ||
+					asset.uploadRetiredAt !== undefined ||
+					asset.r2Key !== r2_create_asset_key({ organizationId, workspaceId, assetId }) ||
+					(target &&
+						(target.state === "pending" ||
+							target.organizationId !== organizationId ||
+							target.workspaceId !== workspaceId ||
+							target.nodeId !== snapshot.fileNodeId))
+				) {
+					const errorMessage = "Snapshot does not match a published upload";
+					const errorData = { snapshotId: snapshot._id, assetId };
+					console.error(errorMessage, errorData);
+					throw should_never_happen(errorMessage, errorData);
+				}
+				if (
+					asset.uploadUrlExpiresAt !== undefined &&
+					asset.uploadUrlExpiresAt + r2_PUT_MAY_ARRIVE_MARGIN_MS > Date.now()
+				) {
+					continue;
+				}
+				await ctx.db.delete("files_snapshots", snapshot._id);
+				deletedUploadVersions++;
+				const version = await ctx.db
+					.query("files_snapshots")
+					.withIndex("by_asset", (q) => q.eq("assetId", assetId))
+					.first();
+				if (version) continue;
+				const owner = await ctx.db
+					.query("files_nodes")
+					.withIndex("by_organization_workspace_asset", (q) =>
+						q.eq("organizationId", organizationId).eq("workspaceId", workspaceId).eq("assetId", assetId),
+					)
+					.first();
+				if (owner) continue;
+
+				// Only confirmed deletion releases a service target. Its original charge stays.
+				await r2_enqueue_object_deletion_job(ctx, {
+					organizationId,
+					workspaceId,
+					r2Key: asset.r2Key,
+					reason: "discarded_replacement",
+				});
+				await ctx.db.delete("files_r2_assets", assetId);
+				continue;
 			}
 
 			snapshotsToDelete.push({
@@ -8500,7 +8558,7 @@ export const cleanup_old_snapshots = internalMutation({
 			});
 		}
 
-		return { deletedCount: snapshotsToDelete.length, done: page.isDone };
+		return { deletedCount: snapshotsToDelete.length + deletedUploadVersions, done: page.isDone };
 	},
 });
 

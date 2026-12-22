@@ -47,6 +47,10 @@ Load each companion skill that owns the affected boundary:
 - Node deletion removes its current content head. Existing paged cohort cleanup removes prior
   and candidate heads. Old history must never select or delete the current content owner.
   Preparing and current heads retain their content and Yjs snapshot assets until they retire.
+- Replacing a published upload can leave its original object in version history. Apply the same
+  retention slots as for text. After the write window, queue deletion of the exact key only when
+  no version, file, active content head or Move still needs it. For service uploads, keep the
+  charge and release the target only on confirmed deletion, as described below.
 - MIME search cleanup deletes stream, page-receipt and resolver-work docs before `files_type_queries`. Account and workspace purge also drain sparse pending type entries and pending resolver work. The expiry cron retries partial search cleanup; each search lives at most 24 hours before cleanup becomes eligible.
 - Private storage counters survive deletion while held resources still await cleanup. `quotas_db_delete` marks them retired; cleanup indexes skip those counters. Final resource settlement releases by quota ID and deletes the last retired counter. R2 outages must neither erase accounting nor block account or tenant deletion. See the quotas spec for recovery and zero-byte holds.
 - Tenant, workspace, and account purge are named file-policy exceptions. These flows delete the whole
