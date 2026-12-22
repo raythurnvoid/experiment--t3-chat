@@ -5,7 +5,7 @@ import type { Doc, Id } from "./_generated/dataModel.js";
 import { files_sort_invitation_key } from "../server/server-utils.ts";
 import { transaction_cost } from "./files_pending_overlay_limits.setup.test.ts";
 import { quotas_db_ensure } from "./quotas.ts";
-import { test_mocks_fill_db_with } from "./setup.test.ts";
+import { test_create_saved_text_file, test_mocks_fill_db_with } from "./setup.test.ts";
 import { fixture, mock_share_storage, reset_rate_limits, type Fixture } from "./files_share_links.setup.test.ts";
 
 beforeEach(mock_share_storage);
@@ -164,10 +164,9 @@ describe("reissue", () => {
 		await expect_refused(f, request, "This grant is for another person or role");
 	});
 
-	test("refuses another item, another kind of root and a changed role", async () => {
+	test("refuses another item and a changed role", async () => {
 		const f = await fixture();
 		const request = await older_grant(f, { kind: "role", role: "member" });
-		const { approved } = request;
 		const patch_grant = (value: Partial<Doc<"access_control_permission_grants">>) =>
 			f.t.run((ctx) => ctx.db.patch("access_control_permission_grants", request.grantId, value));
 		await patch_grant({ resourceId: f.db.workspaceId });
@@ -177,11 +176,6 @@ describe("reissue", () => {
 		await patch_grant({ resourceKind: "file", role: "admin" });
 		await expect_refused(f, request, "This grant is for another person or role");
 		await patch_grant({ role: "member" });
-		await expect_refused(
-			f,
-			{ ...request, approved: { ...approved, root: "restricted" as "added_people" } },
-			"The sharing of this item changed",
-		);
 		expect((await reissue(f, request))._nay).toBeUndefined();
 	});
 
@@ -234,6 +228,22 @@ describe("reissue", () => {
 		vi.advanceTimersByTime(1000);
 		await share(f, principal, "write");
 		expect((await list(f)).page).toEqual([{ id: request.grantId, label: "Shared item", date: invitedAt }]);
+	});
+
+	test("a restriction after the approval needs a new approval", async () => {
+		const base = await fixture();
+		await test_create_saved_text_file(base.t, { membershipId: base.db.membershipId, path: "/r/x.md" });
+		const nodes = await base.t.run((ctx) => ctx.db.query("files_nodes").collect());
+		const f = { ...base, nodeId: nodes.find((node) => node.path === "/r")!._id };
+		const request = await older_grant(f);
+		await reset_rate_limits(f.t, [f.db.userId]);
+		const target = { membershipId: f.db.membershipId, nodeId: f.nodeId };
+		expect((await f.asOwner.mutation(api.files_sharing.restrict_node, target))._nay).toBeUndefined();
+		await f.t.finishAllScheduledFunctions(vi.runAllTimers);
+		await expect_refused(f, request, "The sharing of this item changed");
+		const approved = { ...request.approved, root: "restricted" as const };
+		expect((await reissue(f, { ...request, approved }))._nay).toBeUndefined();
+		expect((await list(f)).page).toMatchObject([{ id: request.grantId, label: "Shared item" }]);
 	});
 
 	test("an owner change needs a new approval, and an owner's own Read keeps its invitation", async () => {
