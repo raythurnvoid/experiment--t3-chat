@@ -9,6 +9,9 @@ For a cold self-hosted Files open, record the owner, workspace, connected tabs a
 Keep reading function completions for the full check window, even if the sidebar appears early. Include
 failed requests from other modules and background jobs. A visible sidebar can survive a failed query.
 Record a disabled or signed-out plugin frame separately from a successful page-session query.
+Poll `/api/stream_function_logs` from startup and pass each `newCursor` to the next request.
+The server keeps a limited history. One read at the end can lose the first failures of a busy run.
+Check the `convex_local_backend_sync_protocol_websockets_total` gauge for the one-tab case.
 
 1. Check the browser profile and relay CWD. Follow the machine's QA profile rule.
 2. Install the harness on an owned tab. Disable React DevTools before its first navigation.

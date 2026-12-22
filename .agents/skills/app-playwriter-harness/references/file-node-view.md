@@ -19,7 +19,7 @@ Use this for the selected-file editor surface under `/files?nodeId=<file-id>`. K
 - Right sidebar panel: `.FileNodeView-editor-sidebar-panel`.
 - Comments tab: `#app_file_editor_sidebar_tabs_comments`.
 - Agent tab: `#app_file_editor_sidebar_tabs_agent`.
-- Details tab: `#app_file_editor_sidebar_tabs_details` (since 2026-08-10). Rows are `.FileEditorSidebarDetails-row` with `-label` / `-value` slots. Sidebar tabs depend on the node: a plain-text node shows Details and no Comments (and Details is its default), a Markdown node shows Comments only while collaboration is on — a non-collaborative `.md` node shows Details and no Comments, exactly like a plain-text node; a stored selection naming a hidden tab falls back without being overwritten.
+- Details tab: `#app_file_editor_sidebar_tabs_details`. Rows are `.FileEditorSidebarDetails-row` with `-label` / `-value` slots. Saved files have Comments. Plain text and non-collaborative Markdown also have Details. Private pending files have no Comments.
 - Download control: `.FileNodeViewToolbarFileDownloadAction-button`, an icon button with the tooltip `Download` and the accessible name `Download <file name>` (since 2026-08-13 it no longer shows the file name as visible text). It renders for any node that has an uploaded asset, in every node view. Locate it with `getByRole("button", { name: "Download <file name>" })`, and read the result with `page.waitForEvent("download")` — the file lands in the real `~/Downloads` folder (see `known-hazards.md`). A file whose stored asset is gone answers with a `Not found` toast, so read `[data-sonner-toast]` in the same execute call as the click.
 
 ## Selected Node Loading QA
@@ -127,7 +127,7 @@ Use role locators for forms and buttons. For TipTap contenteditable editors, use
 | Context | Form | Editor | Submit button |
 |---|---|---|---|
 | Rich text inline comment | `getByRole("form", { name: "New document comment" })` | `locator('[contenteditable="true"][aria-label="Add comment to selection"]')` | `getByRole("button", { name: "Submit comment" })` |
-| Sidebar thread reply | `getByRole("form", { name: "Reply to comment" })` | `locator('[contenteditable="true"][aria-label="Reply to comment"]')` | `getByRole("button", { name: "Reply to comment" })` |
+| Sidebar thread reply | `getByRole("complementary", { name: "File comments" })` | `getByRole("textbox", { name: "Thread reply" })` | `getByRole("button", { name: "Send (Enter)" })` |
 
 ```js
 const newCommentForm = state.page.getByRole("form", { name: "New document comment" });
@@ -136,16 +136,18 @@ await newCommentForm.getByRole("button", { name: "Submit comment" }).click();
 ```
 
 ```js
-const replyForm = state.page.getByRole("form", { name: "Reply to comment" });
-await replyForm.locator('[contenteditable="true"][aria-label="Reply to comment"]').fill(text);
-await replyForm.getByRole("button", { name: "Reply to comment" }).click();
+const comments = state.page.getByRole("complementary", { name: "File comments" });
+await comments.getByRole("textbox", { name: "Thread reply" }).fill(text);
+await comments.getByRole("button", { name: "Send (Enter)" }).click();
 ```
 
 - Commented text in the document is wrapped in `span.lb-tiptap-thread-mark` (class from `packages/app/shared/files-tiptap-comments.ts`); its `data-lb-thread-id` attribute carries the thread id. Use it to assert a comment mark survived a save or a reload.
 
 ## Comments Sidebar
 
-- Comments region: `getByRole("complementary", { name: "Document comments" })`.
+- File comments region: `getByRole("complementary", { name: "File comments" })`. Before the first comment, look for New comment. Once the file has a channel, the toolbar shows Comment, Follow, Open in Messages and Comment filters.
+- Open Comment filters to reach `getByRole("switch", { name: "Show resolved" })`. Escape closes the popover.
+- For an existing thread, choose Reply or the reply count. In rich text, open passage threads appear under `getByRole("complementary", { name: "Document comments" })` with either switch setting.
 - Comments filter: `getByRole("searchbox", { name: "Search document comments" })` scoped within the comments region.
 - Anchored comment item: `.FileEditorRichTextAnchoredComments-thread-container`.
 - Thread summary: `.FileEditorCommentsThread-summary`.
@@ -153,7 +155,7 @@ await replyForm.getByRole("button", { name: "Reply to comment" }).click();
 ```js
 await state.page.locator("#app_file_editor_sidebar_tabs_comments").click();
 await state.page.locator(".FileEditorCommentsThread-summary").filter({ hasText: threadRootText }).first().click();
-await state.page.getByRole("form", { name: "Reply to comment" }).waitFor({ state: "visible" });
+await state.page.getByRole("textbox", { name: "Thread reply" }).waitFor({ state: "visible", timeout: 4000 });
 ```
 
 ## Plain Text Editor
