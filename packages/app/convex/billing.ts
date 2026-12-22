@@ -412,8 +412,10 @@ function billing_polar_webhook_to_customer_state(data: BillingPolarCustomerState
 			id: sub.id,
 			productId: sub.product_id,
 			currency: sub.currency,
-			currentPeriodStart: sub.current_period_start,
-			currentPeriodEnd: sub.current_period_end,
+			// Polar's webhook text has 6 decimals and the SDK dates have 3. Use one format for both,
+			// because the period start is part of the `externalId` of the monthly credit.
+			currentPeriodStart: new Date(sub.current_period_start).toISOString(),
+			currentPeriodEnd: new Date(sub.current_period_end).toISOString(),
 			meters: sub.meters.map((meter) => ({
 				meterId: meter.meter_id,
 				consumedUnits: meter.consumed_units,
@@ -715,12 +717,13 @@ async function db_apply_polar_customer_state_refresh(
 
 	// Grant only on a new subscription period or plan change.
 	// Same-period webhook repeats must not re-credit the optimistic meter.
+	// Compare times, not texts: a stored period start can still have the 6 decimals of the webhook.
 	if (subscription?.id != null && product) {
 		const recurringAmountCents = billing_get_recurring_credits_cents(product.name);
 		const periodChanged =
 			previousSubscription?.id == null ||
 			previousSubscription.id !== subscription.id ||
-			previousSubscription.currentPeriodStart !== subscription.currentPeriodStart;
+			Date.parse(previousSubscription.currentPeriodStart) !== Date.parse(subscription.currentPeriodStart);
 		if (recurringAmountCents > 0 && periodChanged) {
 			await db_apply_optimistic_credit_to_snapshot(ctx, {
 				userId: user._id,

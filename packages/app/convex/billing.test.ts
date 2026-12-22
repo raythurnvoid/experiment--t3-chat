@@ -2721,12 +2721,12 @@ describe("handle_polar_customer_state_update", () => {
 				expect.objectContaining({
 					name: "monthly_credit",
 					externalCustomerId: userId,
-					externalId: `monthly_credit::${userId}::sub_refresh_snapshot_free::2026-04-13T03:20:38.364476Z`,
+					externalId: `monthly_credit::${userId}::sub_refresh_snapshot_free::2026-04-13T03:20:38.364Z`,
 					metadata: expect.objectContaining({
 						amount: -freeRecurringCents,
 						subscriptionId: "sub_refresh_snapshot_free",
 						productId: polarProductId,
-						periodStart: "2026-04-13T03:20:38.364476Z",
+						periodStart: "2026-04-13T03:20:38.364Z",
 					}),
 				}),
 			],
@@ -2954,12 +2954,12 @@ describe("handle_polar_customer_state_update", () => {
 				expect.objectContaining({
 					name: "monthly_credit",
 					externalCustomerId: userId,
-					externalId: `monthly_credit::${userId}::sub_refresh_snapshot_missing_meter::2026-04-13T03:20:38.364476Z`,
+					externalId: `monthly_credit::${userId}::sub_refresh_snapshot_missing_meter::2026-04-13T03:20:38.364Z`,
 					metadata: expect.objectContaining({
 						amount: -freeRecurringCents,
 						subscriptionId: "sub_refresh_snapshot_missing_meter",
 						productId: polarProductId,
-						periodStart: "2026-04-13T03:20:38.364476Z",
+						periodStart: "2026-04-13T03:20:38.364Z",
 					}),
 				}),
 			],
@@ -3087,6 +3087,158 @@ describe("refresh_from_polar_customer_state", () => {
 		await test_drain_billing_usage_event_outbox(t);
 		expect(enqueueActionSpy).not.toHaveBeenCalled();
 	});
+});
+
+// Polar's webhook sends dates with 6 decimals. The SDK gives a `Date`, which has 3.
+describe("one monthly credit per period from the webhook and the refresh", () => {
+	const customerId = "cust_credit_sources";
+	const subscriptionId = "sub_credit_sources";
+
+	async function apply_customer_state(
+		t: ReturnType<typeof test_convex>,
+		args: {
+			source: "webhook" | "refresh";
+			userId: Id<"users">;
+			productId: string;
+			currentPeriodStart: string;
+			currentPeriodEnd: string;
+			syncedAt: string;
+		},
+	) {
+		if (args.source === "webhook") {
+			await t.mutation(internal.billing.handle_polar_customer_state_update, {
+				payload: {
+					type: "customer.state_changed",
+					timestamp: args.syncedAt,
+					data: {
+						id: customerId,
+						external_id: args.userId,
+						active_subscriptions: [
+							{
+								id: subscriptionId,
+								product_id: args.productId,
+								currency: "eur",
+								current_period_start: args.currentPeriodStart,
+								current_period_end: args.currentPeriodEnd,
+								meters: [],
+							},
+						],
+						active_meters: [],
+					},
+				},
+			});
+		} else {
+			vi.spyOn(billing_polar, "getCustomerState").mockResolvedValue(
+				create_polar_customer_state({ ...args, customerId, subscriptionId }),
+			);
+			vi.spyOn(Date, "now").mockReturnValue(Date.parse(args.syncedAt));
+			await t.action(internal.billing.refresh_from_polar_customer_state, { userId: args.userId });
+		}
+		await test_drain_billing_usage_event_outbox(t);
+	}
+
+	function sent_credit_ids(enqueueActionSpy: MockInstance) {
+		return enqueueActionSpy.mock.calls.flatMap((call) =>
+			(call[2] as { events: Array<{ externalId: string }> }).events.map((event) => event.externalId),
+		);
+	}
+
+	async function seed_snapshot_with_webhook_dates(
+		t: ReturnType<typeof test_convex>,
+		args: { userId: Id<"users">; productId: string },
+	) {
+		await t.run(async (ctx) => {
+			await ctx.db.insert("billing_usage_snapshots", {
+				userId: args.userId,
+				polarCustomerId: customerId,
+				subscription: {
+					id: subscriptionId,
+					productId: args.productId,
+					currency: "eur",
+					currentPeriodStart: "2026-04-13T03:20:38.364476Z",
+					currentPeriodEnd: "2026-05-13T03:20:38.364476Z",
+				},
+				meter: null,
+				lastSyncedAt: Date.parse("2026-04-13T03:20:41.064Z"),
+			});
+		});
+	}
+
+	test.each([
+		["webhook", "refresh"],
+		["refresh", "webhook"],
+	] as const)("grants once when the %s comes before the %s", async (first, second) => {
+		const t = test_convex();
+		const userId = await seed_signed_in_user_id(t);
+		const { polarProductId } = await seed_free_product(t, { polarProductId: "prod_credit_sources_once" });
+		const enqueueActionSpy = vi.spyOn(Workpool.prototype, "enqueueAction").mockResolvedValue("work" as never);
+		const period = {
+			userId,
+			productId: polarProductId,
+			currentPeriodStart: "2026-04-13T03:20:38.364476Z",
+			currentPeriodEnd: "2026-05-13T03:20:38.364476Z",
+		};
+
+		await apply_customer_state(t, { ...period, source: first, syncedAt: "2026-04-13T03:20:41.064Z" });
+		await apply_customer_state(t, { ...period, source: second, syncedAt: "2026-04-14T00:00:00.000Z" });
+
+		expect(sent_credit_ids(enqueueActionSpy)).toEqual([
+			`monthly_credit::${userId}::${subscriptionId}::2026-04-13T03:20:38.364Z`,
+		]);
+		const usageSnapshot = await t.run((ctx) =>
+			ctx.db
+				.query("billing_usage_snapshots")
+				.withIndex("by_user", (q) => q.eq("userId", userId))
+				.unique(),
+		);
+		expect(usageSnapshot?.meter?.balance).toBe(billing_PRODUCTS.Free.recurringCreditsCents);
+	});
+
+	test.each(["webhook", "refresh"] as const)(
+		"does not grant again from the %s when the stored period start has 6 decimals",
+		async (source) => {
+			const t = test_convex();
+			const userId = await seed_signed_in_user_id(t);
+			const { polarProductId } = await seed_free_product(t, { polarProductId: "prod_credit_sources_stored" });
+			await seed_snapshot_with_webhook_dates(t, { userId, productId: polarProductId });
+			const enqueueActionSpy = vi.spyOn(Workpool.prototype, "enqueueAction").mockResolvedValue("work" as never);
+
+			await apply_customer_state(t, {
+				source,
+				userId,
+				productId: polarProductId,
+				currentPeriodStart: "2026-04-13T03:20:38.364476Z",
+				currentPeriodEnd: "2026-05-13T03:20:38.364476Z",
+				syncedAt: "2026-04-14T00:00:00.000Z",
+			});
+
+			expect(sent_credit_ids(enqueueActionSpy)).toEqual([]);
+		},
+	);
+
+	test.each(["webhook", "refresh"] as const)(
+		"grants a new period from the %s with the same credit id",
+		async (source) => {
+			const t = test_convex();
+			const userId = await seed_signed_in_user_id(t);
+			const { polarProductId } = await seed_free_product(t, { polarProductId: "prod_credit_sources_new_period" });
+			await seed_snapshot_with_webhook_dates(t, { userId, productId: polarProductId });
+			const enqueueActionSpy = vi.spyOn(Workpool.prototype, "enqueueAction").mockResolvedValue("work" as never);
+
+			await apply_customer_state(t, {
+				source,
+				userId,
+				productId: polarProductId,
+				currentPeriodStart: "2026-05-13T03:20:38.364476Z",
+				currentPeriodEnd: "2026-06-13T03:20:38.364476Z",
+				syncedAt: "2026-05-13T03:20:41.064Z",
+			});
+
+			expect(sent_credit_ids(enqueueActionSpy)).toEqual([
+				`monthly_credit::${userId}::${subscriptionId}::2026-05-13T03:20:38.364Z`,
+			]);
+		},
+	);
 });
 
 describe("billing generate_checkout_link product id", () => {
