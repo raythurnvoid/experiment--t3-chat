@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { api } from "./_generated/api.js";
+import { api, internal } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
 import { test_create_saved_text_file, test_move_nodes, test_run_with_flush, test_spy_handler } from "./setup.test.ts";
+import { run as run_move } from "./files_move_run.ts";
+import { accept_through_review_run } from "./files_nodes_content.setup.test.ts";
 import { get_node_share_state, restrict_node, set_node_workspace_view } from "./files_sharing.ts";
 import { expect_under_convex_limits, transaction_cost } from "./files_pending_overlay_limits.setup.test.ts";
 import { access_control_ADDED_PEOPLE_LEVEL_MESSAGE } from "../shared/access-control.ts";
@@ -209,6 +211,36 @@ test("adding a role to a file inside a restricted folder lets it read only that 
 	expect(await get_node(f, otherId)).toMatchObject({ extendedScopeNodeId: otherId, parentExtendedScopeNodeId: null });
 	expect(await can(f, member(f), otherId, "content.write")).toBe(true);
 	expect(await can(f, member(f), fileId)).toBe(false);
+});
+
+test("lowering a member to Can view stops their Review in its last step and keeps the draft", async () => {
+	const f = await fixture();
+	const { restrictedId } = await seed_restricted(f);
+	expect((await share_with(f, restrictedId, "write"))._nay).toBeUndefined();
+	const db = { ...f.db, userId: f.memberId, membershipId: f.memberMembershipId };
+	const created = await f.t.mutation(internal.files_nodes.create_private_node_by_path, {
+		organizationId: db.organizationId,
+		workspaceId: db.workspaceId,
+		userId: db.userId,
+		path: "/r/new",
+		kind: "folder",
+	});
+	const draft = (await f.t.run((ctx) => ctx.db.get("files_pending_updates", created._yay!.pendingUpdateId!)))!;
+	let lowered = false;
+	test_spy_handler(run_move, async (handler, ctx, args) => {
+		const { cohortId } = args as { cohortId: Id<"files_move_cohorts"> };
+		const cohort = await f.t.run((ctx) => ctx.db.get("files_move_cohorts", cohortId));
+		if (cohort?.workPhase === "publish" && !lowered) {
+			lowered = true;
+			expect((await share_with(f, restrictedId, "read"))._nay).toBeUndefined();
+		}
+		return await handler(ctx, { ...(args as object), mode: "step" });
+	});
+	await accept_through_review_run({ asUser: f.asMember, db }, draft);
+	expect(lowered, "the group passed every earlier check").toBe(true);
+	expect(await f.t.run((ctx) => ctx.db.get("files_pending_updates", draft._id))).toEqual(draft);
+	const saved = await f.t.run((ctx) => ctx.db.query("files_nodes").collect());
+	expect(saved.filter((node) => node.path === "/r/new")).toEqual([]);
 });
 
 test("a restricted folder inside an extended folder stops the added person", async () => {

@@ -39,6 +39,7 @@ import {
 	test_rename_node,
 	test_mocks_fill_db_with,
 	test_seed_folder_chain,
+	test_spy_handler,
 } from "./setup.test.ts";
 import { billing_PRODUCTS } from "../shared/billing.ts";
 import { files_MAX_UPLOADS_BYTES, files_ROOT_ID } from "../server/files.ts";
@@ -47,6 +48,9 @@ import type { plugins_Capability } from "../shared/plugins.ts";
 import { files_sort_text_key } from "../shared/files-sort.ts";
 import * as pending_overlay from "../server/files-pending-overlay.ts";
 import * as move_reservations from "../server/files-move-reservations.ts";
+import * as files_nodes_db from "./files_nodes_db.ts";
+import { run as run_move } from "./files_move_run.ts";
+import { files_move_content_PAGE_SIZE } from "./files_move_content_db.ts";
 import { Result } from "common/errors-as-values-utils.ts";
 import {
 	files_NAME_MAX_LENGTH,
@@ -3065,6 +3069,87 @@ describe("service upload targets", () => {
 			await simulate_finalizer({ t, fixture, target, size: bytes.length });
 			expect(await read_meter(t, fixture)).toEqual(settled);
 			expect((await read_quota(t, fixture))?.usedCount).toBe(bytes.length);
+		});
+
+		test("a Review group from before the upload check refuses in its last step and keeps the draft and the upload event", async () => {
+			const { t, fixture, owner, target, key, bytes, staged } = await stage_replacement();
+			// The older code prepared and validated a group without this check.
+			const check = vi.spyOn(files_nodes_db, "files_nodes_db_check_replacement_upload").mockResolvedValue(null);
+			let waiting: Doc<"files_move_waiters">[] = [];
+			test_spy_handler(run_move, async (handler, ctx, args) => {
+				const { cohortId } = args as { cohortId: Id<"files_move_cohorts"> };
+				const cohort = await t.run((ctx) => ctx.db.get("files_move_cohorts", cohortId));
+				if (cohort?.workPhase === "publish" && waiting.length === 0) {
+					check.mockRestore();
+					objects.set(key, bytes);
+					await simulate_finalizer({ t, fixture, target, size: bytes.length });
+					waiting = await t.run((ctx) => ctx.db.query("files_move_waiters").collect());
+				}
+				return await handler(ctx, { ...(args as object), mode: "step" });
+			});
+			const review = () => accept_through_review_run({ asUser: owner, db: fixture }, staged);
+			const refused = await review();
+			expect(waiting, "the Move holds the file, so the upload event waits").toMatchObject([
+				{ worker: { kind: "upload", id: target.assetId } },
+			]);
+			const items = await owner.query(api.files_pending_update_runs.list_items, {
+				membershipId: fixture.membershipId,
+				runId: refused!.run._id,
+				paginationOpts: { cursor: null, numItems: 1 },
+			});
+			expect(items.page, "the last step checks the original again").toMatchObject([
+				{ status: "needs_review", message: "The original upload hasn't finished. Try again after it completes." },
+			]);
+			expect(await t.run((ctx) => ctx.db.get("files_pending_updates", staged._id))).toEqual(staged);
+
+			await vi.advanceTimersByTimeAsync(1);
+			await t.finishInProgressScheduledFunctions();
+			expect((await read_targets(t))[0], "the waiting event finishes the upload").toMatchObject({
+				state: "committed",
+				chargedBytes: bytes.length,
+			});
+			expect((await review())?.activity.progress?.completed).toBe(1);
+			const after = await t.run((ctx) => ctx.db.get("files_nodes", target.nodeId));
+			expect(after?.assetId).toBe(staged.pendingReplacement!.assetId);
+		});
+
+		test("the last step of a Review checks the originals past the first page", async () => {
+			const { t, fixture, owner, target, staged } = await stage_replacement();
+			const check = vi.spyOn(files_nodes_db, "files_nodes_db_check_replacement_upload").mockResolvedValue(null);
+			let publishSteps = 0;
+			test_spy_handler(run_move, async (handler, ctx, args) => {
+				const { cohortId } = args as { cohortId: Id<"files_move_cohorts"> };
+				await t.run(async (ctx) => {
+					if ((await ctx.db.get("files_move_cohorts", cohortId))?.workPhase !== "publish") return;
+					publishSteps++;
+					const [first, ...rest] = await ctx.db
+						.query("files_move_cohort_content")
+						.withIndex("by_cohort_node", (q) => q.eq("cohortId", cohortId))
+						.collect();
+					// Fill the first page with docs that sort before the real one, then remove them for the cleanup.
+					if (publishSteps === 1) {
+						check.mockRestore();
+						const { _id, _creationTime, ...content } = first!;
+						for (let index = 0; index < files_move_content_PAGE_SIZE; index++)
+							await ctx.db.insert("files_move_cohort_content", {
+								...content,
+								nodeId: target.nodeId.replace(/^\d+/, (digits) =>
+									String(index).padStart(digits.length, "0"),
+								) as Id<"files_nodes">,
+								prepared: null,
+							});
+						return;
+					}
+					expect(rest).toHaveLength(files_move_content_PAGE_SIZE);
+					for (const content of [first!, ...rest.slice(0, -1)])
+						await ctx.db.delete("files_move_cohort_content", content._id);
+				});
+				return await handler(ctx, { ...(args as object), mode: "step" });
+			});
+			await accept_through_review_run({ asUser: owner, db: fixture }, staged);
+			expect(publishSteps, "a full page takes one more step").toBe(2);
+			expect(await t.run((ctx) => ctx.db.get("files_pending_updates", staged._id))).toEqual(staged);
+			expect((await t.run((ctx) => ctx.db.get("files_nodes", target.nodeId)))?.assetId).toBe(target.assetId);
 		});
 
 		test("Review keeps the proposal without suggesting retry for an expired original", async () => {

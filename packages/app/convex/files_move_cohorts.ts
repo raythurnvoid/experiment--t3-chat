@@ -92,6 +92,7 @@ import {
 	files_move_content_db_publish_accounting,
 	files_move_content_db_release_claims,
 	files_move_content_changes_saved_content,
+	files_move_content_PAGE_SIZE,
 } from "./files_move_content_db.ts";
 import type { files_move_content_db_stage } from "./files_move_content.ts";
 import { files_move_media_db_validate_next } from "./files_move_media_db.ts";
@@ -2181,10 +2182,6 @@ async function db_validate(ctx: MutationCtx, cohort: Doc<"files_move_cohorts">, 
 			const content = await ctx.db.get("files_move_cohort_content", item.contentId);
 			if (!content?.sealed || content.proofEpoch !== cohort.proofEpoch)
 				return Result({ _nay: { name: "needs_review", message: "A saved content candidate is not ready." } });
-			if (content.prepared?.kind === "replacement" && content.beforeContentVersion?.kind === "asset") {
-				const blocked = await files_nodes_db_check_replacement_upload(ctx, content.beforeContentVersion.assetId);
-				if (blocked) return blocked;
-			}
 			const media = await files_move_media_db_validate_next(ctx, {
 				cohortId: cohort._id,
 				contentId: content._id,
@@ -2302,6 +2299,31 @@ async function db_validate(ctx: MutationCtx, cohort: Doc<"files_move_cohorts">, 
 		return Result({ _yay: { done: await db_validate_done(ctx, cohort) } });
 	}
 	return Result({ _yay: { done: true } });
+}
+
+/**
+ * Check one page of replaced originals in the last step before publication. An earlier check is not
+ * enough: a group can wait here while a deploy adds a new rule.
+ *
+ * A finished upload stays finished, so a checked page needs no second look.
+ */
+async function db_check_originals(ctx: MutationCtx, cohort: Doc<"files_move_cohorts">) {
+	const contents = await ctx.db
+		.query("files_move_cohort_content")
+		.withIndex("by_cohort_node", (q) =>
+			cohort.validationCursor === null
+				? q.eq("cohortId", cohort._id)
+				: q.eq("cohortId", cohort._id).gt("nodeId", cohort.validationCursor as Id<"files_nodes">),
+		)
+		.take(files_move_content_PAGE_SIZE);
+	for (const content of contents) {
+		if (content.prepared?.kind !== "replacement" || content.beforeContentVersion?.kind !== "asset") continue;
+		const blocked = await files_nodes_db_check_replacement_upload(ctx, content.beforeContentVersion.assetId);
+		if (blocked) return blocked;
+	}
+	const done = contents.length < files_move_content_PAGE_SIZE;
+	if (!done) await ctx.db.patch("files_move_cohorts", cohort._id, { validationCursor: contents.at(-1)!.nodeId });
+	return Result({ _yay: { done } });
 }
 
 async function db_publish(ctx: MutationCtx, cohort: Doc<"files_move_cohorts">, organization: Doc<"organizations">) {
@@ -3050,7 +3072,9 @@ async function db_advance_step(
 		result = await db_validate(ctx, cohort, actor!);
 		next = "publish";
 	} else if (cohort.workPhase === "publish") {
-		result = await db_publish(ctx, cohort, organization!);
+		// The last page of originals and the publication commit together.
+		result = await db_check_originals(ctx, cohort);
+		if (result._yay?.done) result = await db_publish(ctx, cohort, organization!);
 		next = "finish_content";
 	} else if (cohort.workPhase === "finish_content" || cohort.workPhase === "abort_content") {
 		const content = await ctx.db
