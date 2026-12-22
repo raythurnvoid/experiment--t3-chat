@@ -272,6 +272,38 @@ as a secret: this backend writes its own R2 key into the same table at every fil
 
 A stopped step can leave a folder `<zip>.tmp-…` next to the zip. It holds plain data. Delete it.
 
+## When a laptop restarts or sleeps
+
+**Restart.** Docker Desktop starts by itself only with **Start Docker Desktop when you sign in to your
+computer** turned on. It is off after an install. Then the backends, the tunnels and the built app start too.
+A container that was stopped by hand stays stopped.
+
+**Sleep or no internet.** The tunnel hosts answer with HTTP 530 until the laptop is back.
+
+- **Upload events.** The upload finalizer Worker tries again. On a laptop, `max_retries` is 100, so an event
+  waits for more than 6 hours. After that it goes to the dead-letter queue, and nothing reads that queue. The file is
+  still not lost: 24 hours after the upload started, the hourly job `cleanup expired unfinalized assets` finds it
+  in the bucket and publishes it. A second event for the same file changes nothing.
+- **Usage events to Polar.** They wait in the database and are sent later. Polar counts each one once.
+- **Crons.** A missed cron runs once after the laptop wakes up, not once for every missed time.
+- **Polar webhooks.** Polar tries each event 10 times, at most 20 minutes apart. When 10 events in a row fail,
+  it turns the endpoint off, skips the waiting events and sends an email to every member of the organization. All
+  PCs share one organization, so work on one PC also sends events to a laptop that is off. A missed event does no
+  lasting harm, because each customer event holds the full state. But the balance on that laptop is old until the
+  next event or a refresh:
+
+```powershell
+vp env exec pnpm --dir packages/app exec convex run --env-file .env.self-hosted.local billing:refresh_from_polar_customer_state '{"userId":"<user id>"}'
+```
+
+**Memory.** WSL may take half of the PC's memory. On a PC with 32 GB, write this to `%USERPROFILE%\.wslconfig`
+before Docker starts, so Windows keeps enough:
+
+```ini
+[wsl2]
+memory=12GB
+```
+
 ## Re-sync from the cloud
 
 [resync.mjs](resync.mjs) replaces all local data with a fresh copy of the cloud and reconnects what must

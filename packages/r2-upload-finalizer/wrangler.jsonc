@@ -67,7 +67,9 @@
 						"queue": "bonobo-senate-laptop-rt0-r2-upload-events",
 						"max_batch_size": 10,
 						"max_batch_timeout": 5,
-						"max_retries": 5,
+						// A sleeping laptop does not answer. With 5 retries, an event is given up after one
+						// minute. 100 retries (the most Cloudflare allows) keep it for more than 6 hours.
+						"max_retries": 100,
 						"dead_letter_queue": "bonobo-senate-laptop-rt0-r2-upload-events-dlq",
 					},
 				],
