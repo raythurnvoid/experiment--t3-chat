@@ -1128,12 +1128,15 @@ else if (step === "registrations") {
 	const secret = read_env(APP_ENV_FILE).COUNCIL_SERVICE_EXCHANGE_SECRET;
 	if (!secret) throw new Error("run the registrations step first");
 	// The secret goes through stdin. `vp` is a shell shim on Windows, so run one command string.
-	const r = spawnSync("vp env exec pnpm exec wrangler secret put COUNCIL_SERVICE_EXCHANGE_SECRET --env " + PC.wranglerEnv, {
-		cwd: join(ROOT, "packages/council"),
-		input: secret,
-		encoding: "utf8",
-		shell: true,
-	});
+	const r = spawnSync(
+		"vp env exec pnpm exec wrangler secret put COUNCIL_SERVICE_EXCHANGE_SECRET --env " + PC.wranglerEnv,
+		{
+			cwd: join(ROOT, "packages/council"),
+			input: secret,
+			encoding: "utf8",
+			shell: true,
+		},
+	);
 	if (r.status !== 0) throw new Error(`wrangler secret put failed: ${r.stderr.slice(-400)}`);
 	console.log(JSON.stringify({ worker: "bonobo-council-local", secret: "COUNCIL_SERVICE_EXCHANGE_SECRET" }));
 } else if (step === "plugin-versions") {

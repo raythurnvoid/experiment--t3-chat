@@ -238,11 +238,11 @@ damaging the other:
 
 The source PC sends these files encrypted:
 
-| File | Content |
-| --- | --- |
-| Env | Its backend env (`convex env list`) without its own secrets and without the Clerk key. For each secret that must differ, `<NAME>_SHA256` with the hash of its value. `fence` and `live` name a missing one. |
-| App export | `convex export --include-file-storage`. Its table `_components/r2/_components/actionRetrier/runs` holds the source PC's R2 key as plain text. Open the export in memory and leave this table out before you write it to disk. `import` leaves it out too, and stops when it is still there. |
-| Chitchat export | `convex export` of its Chitchat backend |
+| File            | Content                                                                                                                                                                                                                                                                                     |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Env             | Its backend env (`convex env list`) without its own secrets and without the Clerk key. For each secret that must differ, `<NAME>_SHA256` with the hash of its value. `fence` and `live` name a missing one.                                                                                 |
+| App export      | `convex export --include-file-storage`. Its table `_components/r2/_components/actionRetrier/runs` holds the source PC's R2 key as plain text. Open the export in memory and leave this table out before you write it to disk. `import` leaves it out too, and stops when it is still there. |
+| Chitchat export | `convex export` of its Chitchat backend                                                                                                                                                                                                                                                     |
 
 Copy the bucket inside R2, from the source PC, right after the export. The source PC keeps running, and its
 nightly jobs (from 03:00 UTC) delete old files that the export still names. The copy must keep the size, the
@@ -250,19 +250,19 @@ ETag and the content type. `compare` lists each row whose file is missing or dif
 
 Run from `packages/app`, in this order. `E` is the env file, `Z` the app export, `C` the Chitchat export.
 
-| Step | What it does |
-| --- | --- |
-| `fence --base-env E` | Starts from the source PC's env instead of the cloud env. Deploy the app code after this step. |
-| `pause` | Stops all functions and crons of this backend, so nothing changes the data before `compare`. |
-| `import --zip Z` | Same as below. Refuses an export that does not name the source PC's bucket. |
-| `compare --zip Z` | Exports this backend and compares every table and stored file with `Z`. Also lists rows whose file is missing in the bucket or has another ETag. |
-| `resume` | Starts functions and crons again. The fence is still on. |
-| `queue-check` | Same as below. |
-| `schedules-off` | Turns off every plugin with a schedule, in every workspace. |
-| `live --base-env E` | Refuses while a plugin with a schedule is on. |
-| `registrations` | Only for the plugins that have a backend on this PC. |
-| `plugin-backends --chitchat-zip C` | Imports `C` before the Chitchat tunnel starts, without the Files connections. Press Connect Files again on the Chitchat page. |
-| `plugin-versions` | Same as below. |
+| Step                               | What it does                                                                                                                                     |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `fence --base-env E`               | Starts from the source PC's env instead of the cloud env. Deploy the app code after this step.                                                   |
+| `pause`                            | Stops all functions and crons of this backend, so nothing changes the data before `compare`.                                                     |
+| `import --zip Z`                   | Same as below. Refuses an export that does not name the source PC's bucket.                                                                      |
+| `compare --zip Z`                  | Exports this backend and compares every table and stored file with `Z`. Also lists rows whose file is missing in the bucket or has another ETag. |
+| `resume`                           | Starts functions and crons again. The fence is still on.                                                                                         |
+| `queue-check`                      | Same as below.                                                                                                                                   |
+| `schedules-off`                    | Turns off every plugin with a schedule, in every workspace.                                                                                      |
+| `live --base-env E`                | Refuses while a plugin with a schedule is on.                                                                                                    |
+| `registrations`                    | Only for the plugins that have a backend on this PC.                                                                                             |
+| `plugin-backends --chitchat-zip C` | Imports `C` before the Chitchat tunnel starts, without the Files connections. Press Connect Files again on the Chitchat page.                    |
+| `plugin-versions`                  | Same as below.                                                                                                                                   |
 
 Turn on the upload events of the new bucket after the copy. An event for an object without a row deletes
 that object, and an event for an imported row answers 404.
@@ -304,8 +304,8 @@ Before you start:
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `export --zip Z`  | Exports the cloud to `Z` and writes `Z.sha256`. Read-only on the cloud. No pending scheduled functions and no file storage.                                                     |
 | `fence`           | Sets the local env with outside credentials replaced (Clerk, Polar, AI providers, runners, GitHub, Modal), so imported queued work cannot act on shared services.               |
-| `import --zip Z`  | `convex import --replace-all`, only while the fence is on. Ids stay the same. Leaves the Workpool queues and the R2 retry queue empty: their jobs point at functions of the old backend and can never run. Writes this PC's bucket name in the file rows and their links. |
-| `queue-check`     | Prints queued work: due deletions, Polar cancel jobs, the usage outbox, R2 deletion jobs, chat runs, browser wipes, plugin schedules, MCP sign-ins, access notice hosts, scheduled functions. |
+| `import --zip Z`  | `convex import --replace-all`, only while the fence is on. Ids stay the same. Writes this PC's bucket name in the file rows and their links.                                    |
+| `queue-check`     | Prints the queued work: due deletions, Polar cancel jobs, the usage outbox, R2 deletion jobs, chat runs, browser wipes, plugin schedules, MCP sign-ins and scheduled functions. |
 | `live`            | Sets the local env with real values. Requires the local sandbox token and webhook secret.                                                                                        |
 | `clerk-relink`    | Creates missing users in the local Clerk instance and points `users.clerkUserId` at them. Run it before anybody signs in: it replaces the `users` table.                        |
 | `polar-relink`    | Reuses local sandbox customers by external ID, repairs local billing rows and checks each signed-in user's plan. Run it twice and check the second run's write counts.           |
@@ -314,6 +314,9 @@ Before you start:
 | `council`         | Sets the new `COUNCIL_SERVICE_EXCHANGE_SECRET` on the local Council Worker.                                                                                                     |
 | `plugin-versions` | Publishes a plugin's HEAD here when its latest version does not list the local host, allows it in custom organizations, and moves every installation to it.                     |
 | `r2`              | Copies new objects from the cloud files bucket and keeps their ETags (multipart ones too).                                                                                      |
+
+`import` leaves the Workpool queues and the R2 retry queue empty. Their jobs point at functions of the old
+backend and can never run.
 
 The `r2` step needs a read-only token on `bonobo-senate-press-files`. Create an R2 API token in the
 Cloudflare dashboard with "Object Read only" on that bucket and a 24-hour expiry. Add its keys to the
