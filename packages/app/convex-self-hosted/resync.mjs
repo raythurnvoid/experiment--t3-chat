@@ -1043,7 +1043,11 @@ else if (step === "registrations") {
 		const env = read_env(join(PLUGINS[name].repo, ".env.self-hosted.local"));
 		check_local_target(env, port);
 		// Without these two names, the compose file uses the first PC's public URLs.
-		if (name === "chitchat" && COPIES_ANOTHER_PC && (env.CHITCHAT_SITE_URL !== PLUGINS.chitchat.localOrigin || !env.CHITCHAT_API_URL)) {
+		if (
+			name === "chitchat" &&
+			COPIES_ANOTHER_PC &&
+			(env.CHITCHAT_SITE_URL !== PLUGINS.chitchat.localOrigin || !env.CHITCHAT_API_URL)
+		) {
 			throw new Error(
 				`set CHITCHAT_SITE_URL to ${PLUGINS.chitchat.localOrigin} and CHITCHAT_API_URL in the Chitchat env file`,
 			);
