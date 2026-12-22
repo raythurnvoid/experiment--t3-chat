@@ -1313,6 +1313,72 @@ describe("advance", () => {
 });
 
 describe("resolve_conflicts", () => {
+	test("Copy does not replace a file that is still uploading", async () => {
+		const fixture = await create_folder_fixture([]);
+		const { t, db, asUser } = fixture;
+		const [source, destination] = await Promise.all(
+			[files_ROOT_ID, fixture.folders.get("/target")!].map(async (parentId) => {
+				const created = await asUser.mutation(api.files_nodes.create_upload_node, {
+					membershipId: db.membershipId,
+					parentId,
+					filename: "photo.png",
+					contentType: "image/png",
+					size: 8,
+				});
+				if (created._nay) throw new Error(created._nay.message);
+				return { ...created._yay, key: r2_create_asset_key({ ...db, assetId: created._yay.assetId }) };
+			}),
+		);
+		const finish_upload = async (upload: { assetId: Id<"files_r2_assets">; key: string }) => {
+			r2Objects.set(upload.key, new Uint8Array(8));
+			await t.mutation(internal.r2.process_uploaded_asset_event, {
+				assetId: upload.assetId,
+				r2Key: upload.key,
+				size: 8,
+				etag: "etag",
+				eventId: upload.key,
+			});
+		};
+		await finish_upload(source!);
+		vi.spyOn(r2_server_side_copy, "copy_object").mockResolvedValue({ outcome: "copied", size: 8, etag: "copy" });
+
+		const runId = await start_copy(fixture, [source!.nodeId]);
+		const waiting = await finish_discovery(fixture, runId);
+		const items = () =>
+			asUser.query(api.files_transfer_status.list_items, {
+				membershipId: db.membershipId,
+				runId,
+				paginationOpts: { cursor: null, numItems: 50 },
+			});
+		const item = (await items())!.page[0]!;
+		const resolved = await asUser.mutation(api.files_transfer.resolve_conflicts, {
+			membershipId: db.membershipId,
+			runId,
+			revision: waiting.revision,
+			choices: [
+				{
+					itemId: item.itemId,
+					choice: "replace",
+					reviewedTarget: item.conflict!.target!,
+					reviewedVersion: item.conflict!.version,
+				},
+			],
+			applyToRemaining: { file: null, folder: null },
+		});
+		expect(resolved._nay).toBeUndefined();
+		await finish_copy_with_workers(fixture, runId);
+		expect((await items())!.page[0]).toMatchObject({
+			errorMessage: "The destination file is still uploading. Wait for it, then try again.",
+		});
+
+		// Without the refusal, this event finds no file for the asset and deletes the uploaded bytes.
+		await finish_upload(destination!);
+		expect(await get_node(fixture, "/target/photo.png")).toMatchObject({ assetId: destination!.assetId });
+		expect(await t.run((ctx) => ctx.db.get("files_r2_assets", destination!.assetId))).toMatchObject({
+			r2Key: destination!.key,
+		});
+	});
+
 	test.each([false, true])("checks saved Copy Replace after its owner's draft changes (saved: %s)", async (saved) => {
 		const fixture = await create_folder_fixture([]);
 		const { t, db, asUser } = fixture;

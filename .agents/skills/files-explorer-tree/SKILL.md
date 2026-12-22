@@ -931,7 +931,8 @@ and `find` also keep raw name order.
 - The progress dialog says `Paste files` until the saved run kind is available, then shows
   `Copy files` or `Move files`, counts, and 50-item pages from `list_items`. Previous/Next page
   follows the server cursor, even after an empty page. Each conflict shows its authorized source
-  and destination paths. File name conflicts offer Keep both, Replace, or Skip. Copy folder conflicts
+  and destination paths. File name conflicts offer Keep both, Replace, or Skip. Replace
+  refuses a file whose upload has not finished, because the late upload would be lost. Copy folder conflicts
   offer Keep both or Skip: a pasted folder never merges into another folder. Move folder conflicts
   offer Keep both, Replace empty folder, or Skip. Replace sends the exact reviewed target and version.
   Move has no future-folder replace choice. The remaining-folder choice has no Replace or Merge.
