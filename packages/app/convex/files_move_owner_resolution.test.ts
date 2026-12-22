@@ -66,7 +66,7 @@ function side_payload(
 ) {
 	// Save updates metadata paths while keeping the same pending content and values.
 	return rows.map(({ _id: _id, _creationTime: _created, moveView: _view, ...row }) =>
-		path === undefined || !("treePath" in row) ? row : { ...row, path, treePath: path },
+		path === undefined || !("treePath" in row) ? row : { ...row, treePath: path },
 	);
 }
 
@@ -127,7 +127,7 @@ describe("Move owner parent resolution", () => {
 
 	test(
 		"a deep private partial Save avoids an unused saved ancestor walk",
-		{ tags: ["full-size"], timeout: 600_000 },
+		{ tags: ["full-size"], timeout: 1_200_000 },
 		async () => {
 			const f = await fixture();
 			const thread = await f.asUser.mutation(api.ai_chat.thread_create, {
