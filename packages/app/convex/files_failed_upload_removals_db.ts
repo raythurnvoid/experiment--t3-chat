@@ -1,5 +1,5 @@
 // Remove failed uploads at once. `files_failed_upload_removals.ts` deletes the rest in small steps.
-// No production code calls this until Release 5 share copies are gone.
+// No production code calls this yet. The six failed-upload callers must switch before the 50-share limit goes away.
 
 import { Result } from "common/errors-as-values-utils.ts";
 import { internal } from "./_generated/api.js";

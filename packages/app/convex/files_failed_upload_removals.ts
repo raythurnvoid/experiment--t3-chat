@@ -1,4 +1,4 @@
-// The producer and cron stay disconnected until failed uploads can leave the saved tree safely.
+// No production code starts this worker yet. The callers and the recovery cron must switch together.
 import { v } from "convex/values";
 import { internal } from "./_generated/api.js";
 import type { Doc, Id } from "./_generated/dataModel.js";
