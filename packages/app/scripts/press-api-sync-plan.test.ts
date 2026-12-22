@@ -1007,6 +1007,58 @@ describe("plan_sync with the case table", () => {
 	});
 });
 
+/** Do the first action of the next plan and stop before its result is saved. */
+function stop_after_first_action(pc: Pc) {
+	pc.read_cloud();
+	const action = pc.plan().actions[0]!;
+	const bytes = action.do === "write" ? pc.download(action)! : undefined;
+	pc.save_changes(before_action(action, pc.base, pc.view, bytes));
+	expect(pc.run(action)).not.toBeNull();
+	return action.do;
+}
+
+describe("plan_sync after a stop", () => {
+	test("a file that sync removed comes back after a restore, and does not go to the Trash", () => {
+		const { cloud, pc, a } = start(true);
+		cloud.items.get(a)!.state = "trash";
+		expect(stop_after_first_action(pc)).toBe("remove");
+		cloud.items.get(a)!.state = "ready";
+		sync(pc);
+
+		expect(on_disk(pc)).toEqual(BOTH);
+		expect(in_cloud(cloud)).toEqual(BOTH);
+	});
+
+	test("a file that sync wrote is not sent as a new one after the access is lost", () => {
+		const { cloud, pc, d } = start(true);
+		const id = cloud.add("file", d, "secret.md", "cloud-secret");
+		expect(stop_after_first_action(pc)).toBe("write");
+		cloud.items.get(id)!.state = "away";
+		sync(pc);
+
+		expect(on_disk(pc)).toEqual(BOTH);
+		expect(in_cloud(cloud)).toEqual(BOTH);
+	});
+});
+
+describe("plan_sync with folders that swap their names here", () => {
+	test("files of a restricted folder do not move to the open folder", () => {
+		const { cloud, pc } = start(true);
+		const secret = cloud.add("folder", null, "secret");
+		cloud.items.get(secret)!.restricted = true;
+		cloud.add("file", secret, "plan.md", "cloud-plan");
+		sync(pc);
+		rename(pc, "secret", "tmp");
+		rename(pc, "d", "secret");
+		rename(pc, "tmp", "d");
+		const before = in_cloud(cloud);
+		sync(pc);
+
+		expect(in_cloud(cloud)).toEqual(before);
+		expect(on_disk(pc)).toEqual(before.sort());
+	});
+});
+
 describe("plan_sync asks first", () => {
 	test("a mass delete waits, also in small parts, and other actions go on", () => {
 		const { cloud, pc, a, d, folder } = start(true);
