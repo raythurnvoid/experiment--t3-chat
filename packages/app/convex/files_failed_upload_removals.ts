@@ -130,10 +130,18 @@ async function drain_proposal(ctx: MutationCtx, task: Removal, proposal: Doc<"fi
 async function tenant_owns_cleanup(ctx: MutationCtx, task: Removal, recovering = false) {
 	const { organizationId, workspaceId } = task;
 	const workspace = await ctx.db.get("organizations_workspaces", workspaceId);
+	// Delete workspace removes the workspace now and queues its content for later.
+	const queued =
+		!workspace &&
+		(await ctx.db
+			.query("data_deletion_requests")
+			.withIndex("by_organization_workspace_scope", (q) =>
+				q.eq("organizationId", organizationId).eq("workspaceId", workspaceId).eq("scope", "workspace"),
+			)
+			.first());
 	if (
-		!workspace ||
-		workspace.organizationId !== organizationId ||
-		!(await ctx.db.get("organizations", organizationId))
+		!queued &&
+		(workspace?.organizationId !== organizationId || !(await ctx.db.get("organizations", organizationId)))
 	) {
 		if (!recovering) throw new Error("Missing tenant for removed upload");
 		// Keep the evidence. A broken record must not block recovery of the rest of the page.
@@ -141,7 +149,7 @@ async function tenant_owns_cleanup(ctx: MutationCtx, task: Removal, recovering =
 		await ctx.db.patch("files_failed_upload_removals", task._id, { nextAttemptAt: Date.now() + RECOVER_MS });
 		return true;
 	}
-	if (workspace.pluginDataPurgeStartedAt === undefined) return false;
+	if (workspace && workspace.pluginDataPurgeStartedAt === undefined) return false;
 	await ctx.db.patch("files_failed_upload_removals", task._id, {
 		nextAttemptAt: undefined,
 		scheduledFunctionId: undefined,

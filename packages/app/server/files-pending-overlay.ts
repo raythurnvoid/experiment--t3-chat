@@ -1678,6 +1678,7 @@ export async function files_pending_overlay_db_stage_owner(
 type Flush = {
 	ctx: MutationCtx;
 	state: FlushMarks;
+	removedUpload?: boolean;
 	/**
 	 * List keys whose list docs changed in this round.
 	 */
@@ -1805,6 +1806,7 @@ async function db_sync_target_lists(
 				source: { proposal: pendingUpdateId === pendingUpdate?._id ? pendingUpdate : null, savedNode },
 			});
 		if (removed && nodeId) {
+			flush.removedUpload = true;
 			// Discard can remove the only link to remaining rows, including a parked Move view.
 			if (
 				!pendingUpdate &&
@@ -2425,9 +2427,11 @@ async function db_schedule_job(flush: Flush, scope: Omit<Scope, "userId">, input
 
 	// A list doc holds at most JOB_LIST_ITEMS ids. When it is full, or it is the running job's own
 	// doc (that job rewrites its list when it ends), use the next key.
-	let key = base;
+	// A removal must never walk a backlog of full target or place jobs. Give its lists their own keys.
+	const separate = list && flush.removedUpload;
+	let key = separate ? `${base}:${crypto.randomUUID()}` : base;
 	let job: Doc<"files_pending_overlay_jobs"> | null = null;
-	for (let suffix = 1; ; suffix++) {
+	for (let suffix = 1; !separate; suffix++) {
 		if (!(own?.doc.kind === input.kind && own.doc.key === key)) {
 			job = await ctx.db
 				.query("files_pending_overlay_jobs")

@@ -23,11 +23,11 @@ afterEach(() => {
 	vi.useRealTimers();
 });
 
-async function upload(f: Fixture, filename: string) {
+async function upload(f: Fixture, filename: string, parentId: Id<"files_nodes"> | "root" = "root") {
 	const { organizationId, workspaceId, membershipId } = f.db;
 	const result = await f.asOwner.mutation(api.files_nodes.create_upload_node, {
 		membershipId,
-		parentId: "root",
+		parentId,
 		filename,
 		contentType: "application/pdf",
 		size: 12,
@@ -46,12 +46,12 @@ function remove(f: Fixture, file: Awaited<ReturnType<typeof upload>>) {
 	});
 }
 
-async function indexed(f: Fixture, filename: string) {
+async function indexed(f: Fixture, filename: string, metadataYaml = "status: waiting") {
 	const file = await upload(f, filename);
 	const saved = await f.asOwner.mutation(api.files_metadata.set_entries, {
 		membershipId: f.db.membershipId,
 		fileNodeId: file.nodeId,
-		metadataYaml: "status: waiting",
+		metadataYaml,
 	});
 	expect(saved._nay).toBeUndefined();
 	await test_finish_file_index(f.t, file.nodeId);
@@ -324,8 +324,68 @@ async function proposed(f: Fixture) {
 	if (result._nay) throw new Error(result._nay.message);
 	const proposal = await f.t.run((ctx) => read_pending_update_row({ ...f.db, ctx, nodeId: file.nodeId }));
 	if (!proposal) throw new Error("No saved draft");
-	return { file, proposal };
+	return { file, proposal, destParentId };
 }
+
+test("claim repair for a removed draft leaves queued owner work alone", async () => {
+	const f = await fixture();
+	const { organizationId, workspaceId, userId } = f.db;
+	const { file, destParentId } = await proposed(f);
+	const live = await upload(f, "draft.pdf", destParentId);
+	for (;;) {
+		const job = await f.t.run((ctx) => test_db_get_overlay_job(ctx, f.db));
+		if (!job) break;
+		const { kind, key, nextAttemptAt } = job;
+		await f.t.mutation(internal.files_pending_overlay.run_job, { kind, key, nextAttemptAt });
+	}
+	const hide = () =>
+		f.t.run((ctx) =>
+			ctx.db
+				.query("files_pending_hides")
+				.withIndex("by_savedNode_user", (q) => q.eq("savedNodeId", live.nodeId).eq("userId", userId))
+				.first(),
+		);
+	expect(await hide()).not.toBeNull();
+	const id = await remove(f, file);
+	const base = `${organizationId}:${workspaceId}:${userId}`;
+	const nextAttemptAt = Date.now() + 60_000;
+	await f.t.run(async (ctx) => {
+		for (const key of [base, base + ":1"]) {
+			const job = { kind: "targets" as const, key, nextAttemptAt };
+			await ctx.db.insert("files_pending_overlay_jobs", {
+				...job,
+				organizationId,
+				workspaceId,
+				userId,
+				items: [{ target: { kind: "saved", id: f.nodeId }, pendingUpdateId: null, fieldsChanged: false }],
+				cursor: null,
+				scheduledFunctionId: await ctx.scheduler.runAt(nextAttemptAt, internal.files_pending_overlay.run_job, job),
+				attempts: 0,
+			});
+		}
+	});
+	const jobs = () =>
+		f.t.run((ctx) =>
+			ctx.db
+				.query("files_pending_overlay_jobs")
+				.withIndex("by_kind_key", (q) => q.eq("kind", "targets"))
+				.collect(),
+		);
+	const queued = await jobs();
+	await finish(f, id);
+	const after = await jobs();
+	expect(after.filter((job) => job.nextAttemptAt === nextAttemptAt)).toEqual(queued);
+	const repair = after.find((job) => job.nextAttemptAt === Date.now());
+	if (!repair) throw new Error("Missing claim repair");
+	await f.t.mutation(internal.files_pending_overlay.run_job, {
+		kind: repair.kind,
+		key: repair.key,
+		nextAttemptAt: repair.nextAttemptAt,
+	});
+	expect(await hide()).toBeNull();
+	expect(await jobs()).toEqual(queued);
+	expect(await f.t.run((ctx) => ctx.db.get("files_nodes", live.nodeId))).not.toBeNull();
+});
 
 test("the worker keeps proof through the last field page and leaves the same name alone", async () => {
 	const f = await fixture();
@@ -568,33 +628,34 @@ test("proposal fields page before Discard and storage keeps the state and late P
 	expect(await f.t.run((ctx) => ctx.db.query("files_pending_metadata_docs").first())).toBeNull();
 });
 
-test("index ownership keeps proof and tagged fields until the original run has ended", async () => {
+test.each(["ready", "publish"])("index ownership keeps proof at %s", async (pause) => {
 	const f = await fixture();
-	const file = await indexed(f, "index.pdf");
+	const file = await indexed(f, "index.pdf", "a: 1\nb: 2\nc: 3\nd: 4\ne: 5");
 	const saved = await f.asOwner.mutation(api.files_metadata.set_entries, {
 		membershipId: f.db.membershipId,
 		fileNodeId: file.nodeId,
 		metadataYaml: "status: changed",
 	});
 	expect(saved._nay).toBeUndefined();
-	await f.t.mutation(internal.files_index.start, { nodeId: file.nodeId });
-	const run = await f.t.run((ctx) =>
-		ctx.db
-			.query("files_index_runs")
-			.withIndex("by_fileNode", (q) => q.eq("fileNodeId", file.nodeId))
-			.unique(),
-	);
-	expect(run).not.toBeNull();
-	const id = await remove(f, file);
-	await advance(f, id);
-	expect((await f.t.run((ctx) => ctx.db.get("files_failed_upload_removals", id)))?.nextAttemptAt).toBeGreaterThan(
-		Date.now(),
-	);
-	expect(await f.t.run((ctx) => ctx.db.query("files_metadata_docs").first())).not.toBeNull();
-	await test_finish_file_index(f.t, file.nodeId);
+	let id: Id<"files_failed_upload_removals"> | undefined;
+	const fields = () => f.t.run((ctx) => ctx.db.query("files_metadata_docs").collect());
+	await test_finish_file_index(f.t, file.nodeId, async (phase) => {
+		if (phase !== pause || id) return;
+		const before = await fields();
+		expect(before.length).toBeGreaterThan(4);
+		if (pause === "publish")
+			expect(new Set(before.map((row) => row.moveView?.view))).toEqual(new Set(["before", "after"]));
+		const removalId = await remove(f, file);
+		id = removalId;
+		await advance(f, removalId);
+		expect(await fields()).toEqual(before);
+		const task = await f.t.run((ctx) => ctx.db.get("files_failed_upload_removals", removalId));
+		expect(task?.nextAttemptAt).toBeGreaterThan(Date.now());
+	});
+	if (!id) throw new Error("Index did not reach " + pause);
 	vi.setSystemTime(Date.now() + 60_000);
 	await finish(f, id);
-	expect(await f.t.run((ctx) => ctx.db.query("files_metadata_docs").first())).toBeNull();
+	expect(await fields()).toEqual([]);
 });
 
 test("the last grant releases the role and leaves the replacement and other sequences alone", async () => {
@@ -655,33 +716,62 @@ test("the last grant releases the role and leaves the replacement and other sequ
 	expect((await f.asOwner.mutation(api.access_control.delete_role, { roleId }))._nay?.message).toBe(
 		"This role is still used to share a file or folder",
 	);
-	await finish(f, id);
-	expect(await grants()).toEqual([]);
-	expect(await f.t.run((ctx) => ctx.db.query("files_pending_updates_last_sequence_saved").unique())).toMatchObject({
-		fileNodeId: live.nodeId,
-	});
 	const node = (await f.t.run((ctx) => ctx.db.get("files_nodes", live.nodeId)))!;
 	const share = {
 		membershipId: f.db.membershipId,
 		nodeId: live.nodeId,
 		principal: { kind: "role" as const, role: roleId },
 	};
-	const fresh = await f.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-		...share,
-		level: "read",
-		acknowledgedInvitationName: { name: node.name, updatedAt: node.updatedAt },
+	const invite = () =>
+		f.asOwner.mutation(api.files_sharing.set_node_share_grant, {
+			...share,
+			level: "read",
+			acknowledgedInvitationName: { name: node.name, updatedAt: node.updatedAt },
+		});
+	const others = await f.t.run(async (ctx) => {
+		const ids = [];
+		for (let i = 0; i < 49; i++)
+			ids.push(
+				await ctx.db.insert("access_control_permission_grants", {
+					...scope,
+					resourceKind: "file",
+					resourceId: `filled-file-${i}`,
+					principalKind: "role",
+					role: roleId,
+					permission: "content.read",
+					createdAt: Date.now(),
+					updatedAt: Date.now(),
+				}),
+			);
+		return ids;
 	});
-	expect(fresh._nay).toBeUndefined();
+	expect((await invite())._nay?.message).toContain("This role is already on 50 share lists");
+	await finish(f, id);
+	expect((await grants()).map((row) => row._id).sort()).toEqual([...others].sort());
+	expect(await f.t.run((ctx) => ctx.db.query("files_pending_updates_last_sequence_saved").unique())).toMatchObject({
+		fileNodeId: live.nodeId,
+	});
+	expect((await invite())._nay).toBeUndefined();
+	await f.t.run(async (ctx) => {
+		for (const grant of others) await ctx.db.delete("access_control_permission_grants", grant);
+	});
 	await advance(f, id);
 	expect((await grants()).map((row) => row.resourceId)).toEqual([live.nodeId]);
 	expect((await f.asOwner.mutation(api.files_sharing.remove_node_share_grant, share))._nay).toBeUndefined();
 	expect((await f.asOwner.mutation(api.access_control.delete_role, { roleId }))._nay).toBeUndefined();
 });
 
-test("pending and committed chunks drain by ID with their private bodies", async () => {
+test.each(["inline", "leftover"])("pending and committed chunks drain by ID with their bodies (%s)", async (mode) => {
 	const f = await fixture();
 	const { file, proposal } = await proposed(f);
 	const id = await remove(f, file);
+	if (mode === "leftover") {
+		// Pause after Discard, with the last rows still waiting for its scheduled drain.
+		await advance(f, id);
+		await advance(f, id);
+		expect(await f.t.run((ctx) => ctx.db.get("files_pending_updates", proposal._id))).toBeNull();
+		expect(await f.t.run((ctx) => ctx.db.get("files_failed_upload_removals", id))).not.toBeNull();
+	}
 	const { organizationId, workspaceId, userId } = f.db;
 	const rows = () =>
 		f.t.run(async (ctx) =>
@@ -807,19 +897,36 @@ test("a service placeholder and a pending save protect the original ID", async (
 	});
 });
 
-test("workspace takeover stops recovery and callbacks cannot recreate work", async () => {
+test.each(["purge", "delete"])("workspace takeover by %s stops both callbacks and recovery", async (mode) => {
 	const f = await fixture();
 	const { file, proposal } = await proposed(f);
 	const id = await remove(f, file);
 	const { organizationId, workspaceId, userId } = f.db;
 	const missed = await remove(f, await upload(f, "missed.pdf"));
-	const requestId = await f.t.run((ctx) =>
-		data_deletion_db_request(ctx, { userId, organizationId, workspaceId, scope: "workspace", eligibleAt: 0 }),
-	);
+	if (mode === "delete") {
+		expect(await f.asOwner.mutation(api.organizations.delete_workspace, { workspaceId })).toEqual({ _yay: null });
+		expect(await f.t.run((ctx) => ctx.db.get("organizations_workspaces", workspaceId))).toBeNull();
+	} else {
+		await f.t.run((ctx) =>
+			data_deletion_db_request(ctx, { userId, organizationId, workspaceId, scope: "workspace", eligibleAt: 0 }),
+		);
+	}
+	const request = await f.t.run((ctx) => ctx.db.query("data_deletion_requests").unique());
+	if (!request) throw new Error("Missing deletion request");
 	const purge = () =>
-		f.t.mutation(internal.data_deletion.process_workspace_deletion_request, { requestId, _test_batchSize: 1 });
-	expect((await purge()).done).toBe(false);
+		f.t.mutation(internal.data_deletion.process_workspace_deletion_request, {
+			requestId: request._id,
+			_test_batchSize: 1,
+		});
+	if (mode === "purge") expect((await purge()).done).toBe(false);
+	const lists = () => f.t.run((ctx) => ctx.db.query("files_pending_list_rows").collect());
+	const before = await lists();
+	expect(before).toHaveLength(2);
 	await advance(f, id);
+	expect(await lists()).toEqual(before);
+	const stopped = await f.t.run((ctx) => ctx.db.get("files_failed_upload_removals", id));
+	expect(stopped).not.toBeNull();
+	expect(stopped?.nextAttemptAt).toBeUndefined();
 	expect(await f.t.run((ctx) => ctx.db.get("files_pending_updates", proposal._id))).not.toBeNull();
 	vi.setSystemTime(Date.now() + 10 * 60_000);
 	await f.t.mutation(internal.files_failed_upload_removals.recover, {});
@@ -829,6 +936,7 @@ test("workspace takeover stops recovery and callbacks cannot recreate work", asy
 	const parked = await f.t.run((ctx) => ctx.db.get("files_failed_upload_removals", missed));
 	expect(parked).not.toBeNull();
 	expect(parked?.nextAttemptAt).toBeUndefined();
+	vi.setSystemTime(Math.max(Date.now(), request.eligibleAt));
 	let done = false;
 	for (let i = 0; i < 100 && !done; i++) done = (await purge()).done;
 	expect(done).toBe(true);
@@ -840,6 +948,9 @@ test("the proposal owner must match the removal even in another workspace of the
 	const f = await fixture();
 	const { file, proposal } = await proposed(f);
 	const id = await remove(f, file);
+	// Empty the list first. Its own owner check would hide a missing check on the proposal.
+	await advance(f, id);
+	expect(await f.t.run((ctx) => ctx.db.query("files_pending_list_rows").collect())).toEqual([]);
 	const sibling = await f.t.run(
 		async (ctx) => (await ctx.db.get("organizations", file.organizationId))?.defaultWorkspaceId,
 	);
@@ -847,7 +958,29 @@ test("the proposal owner must match the removal even in another workspace of the
 	await f.t.run((ctx) => ctx.db.patch("files_failed_upload_removals", id, { workspaceId: sibling }));
 	await expect(advance(f, id)).rejects.toThrow("Wrong workspace for removed upload proposal");
 	expect(await f.t.run((ctx) => ctx.db.get("files_pending_updates", proposal._id))).toEqual(proposal);
-	expect(await f.t.run((ctx) => ctx.db.query("files_pending_list_rows").collect())).toHaveLength(2);
+});
+
+test.each(["organization", "workspace"])("a queued deletion cannot park a removal of another %s", async (other) => {
+	const f = await fixture();
+	const id = await remove(f, await upload(f, "a.pdf"));
+	const { workspaceId } = f.db;
+	expect(await f.asOwner.mutation(api.organizations.delete_workspace, { workspaceId })).toEqual({ _yay: null });
+	const wrong = await f.t.run((ctx) => test_mocks_fill_db_with.membership(ctx, { organizationName: "other-org" }));
+	await f.t.run(async (ctx) => {
+		if (other === "organization") {
+			await ctx.db.patch("files_failed_upload_removals", id, { organizationId: wrong.organizationId });
+			return;
+		}
+		// Another workspace that is gone, with no queued deletion of its own.
+		await ctx.db.delete("organizations_workspaces", wrong.workspaceId);
+		await ctx.db.patch("files_failed_upload_removals", id, { workspaceId: wrong.workspaceId });
+	});
+	await expect(advance(f, id)).rejects.toThrow("Missing tenant for removed upload");
+	vi.setSystemTime(Date.now() + 10 * 60_000);
+	await f.t.mutation(internal.files_failed_upload_removals.recover, {});
+	// Recovery keeps retrying a broken record. Only the matching deletion may stop it.
+	const task = await f.t.run((ctx) => ctx.db.get("files_failed_upload_removals", id));
+	expect(task?.nextAttemptAt).toBeGreaterThan(Date.now());
 });
 
 test("workspace purge drops only its own removals before organization purge drains the sibling", async () => {

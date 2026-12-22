@@ -635,6 +635,7 @@ transfer holds. It removes list rows in pages and updates each list key. While r
 exists for a missing node, overlay repair leaves those lists to the worker. If Discard or expiry
 deletes a proposal first, `files_failed_upload_lists` keeps its ID until the last list page is gone.
 Normal Discard still advances the review version and hands off replacement bytes and draft states.
+Cleanup gives its claim and place field lists separate job keys so it never scans full jobs.
 The saved-node overlay job repairs places, hides, counts and claims. No producer or cron is active.
 
 Structural review follows a parallel path:
