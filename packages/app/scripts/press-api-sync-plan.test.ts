@@ -1894,6 +1894,35 @@ describe("plan_sync with a lost file that is at another place here", () => {
 		expect(pc.safety).toEqual([]);
 	});
 
+	test.each([
+		["trash", "a.md"],
+		// A locked item keeps its name in the cloud, so the file goes back to its own name.
+		["locked", "b.md"],
+	] as const)("a file with the same bytes that gets its name stays (%s)", (state, name) => {
+		const { cloud, pc, a, b } = start(true);
+		cloud.save(b, "cloud-a");
+		sync(pc);
+		remove(pc, "d/a.md");
+		rename(pc, "d/b.md", "a.md");
+		cloud.items.get(a)!.state = state;
+		sync(pc);
+
+		expect(cloud.items.get(b)!.state).toBe("ready");
+		expect(on_disk(pc)).toEqual(["d/", `d/${name}=cloud-a`]);
+	});
+
+	test("a file with the same bytes at its path goes when its own item is not here any more", () => {
+		const { cloud, pc, a, b } = start(false);
+		cloud.save(b, "cloud-a");
+		sync(pc);
+		swap(pc, "a.md", "b.md");
+		cloud.items.get(a)!.state = "locked";
+		sync(pc);
+
+		expect(on_disk(pc)).toEqual(["d/", "d/b.md=cloud-a"]);
+		expect(pc.safety).toEqual([]);
+	});
+
 	test.each([true, false])("it goes when the user swapped two names and swapped them back (two-way %s)", (twoWay) => {
 		const { cloud, pc, b } = start(false);
 		swap(pc, "a.md", "b.md");

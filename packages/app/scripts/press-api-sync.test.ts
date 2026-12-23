@@ -49,7 +49,8 @@ type Report = {
  *
  * - SYNC_KILL_AT kills the process after that many steps on the disk. Without it, the last line of stderr has the
  *   number of steps.
- * - SYNC_DISK_FULL lets each new download fail, as on a full disk. SYNC_FREE_BYTES is the free space on the disk.
+ * - SYNC_DISK_FULL lets each new download fail, as on a full disk. SYNC_FREE_BYTES is the free space on the disk
+ *   while `tmp/` is empty.
  * - SYNC_EDIT is a file. A program types in it right before new bytes replace it.
  */
 const HOOK = `
@@ -80,7 +81,10 @@ const HOOK = `
 		};
 	}
 	if (process.env.SYNC_FREE_BYTES) {
-		fs.statfsSync = () => ({ bavail: Number(process.env.SYNC_FREE_BYTES), bsize: 1 });
+		fs.statfsSync = (folder) => {
+			const used = fs.readdirSync(folder).reduce((sum, name) => sum + fs.statSync(folder + "/" + name).size, 0);
+			return { bavail: Number(process.env.SYNC_FREE_BYTES) - used, bsize: 1 };
+		};
 	}
 	syncBuiltinESMExports();
 	process.on("exit", () => process.stderr.write("\\nsteps=" + steps));
@@ -568,6 +572,29 @@ describe("sync", () => {
 		expect(second.report.safety.map((file) => fs.readFileSync(file, "utf8"))).toEqual(["edited"]);
 	});
 
+	test.runIf(process.platform === "win32")(
+		"an open file that sync does not know does not stop the files like it",
+		async () => {
+			const f = await fixture();
+			f.add("root", "a.md", "cloud-a");
+			f.add("root", "b.md", "cloud-b");
+			fs.mkdirSync(f.target);
+			f.write("a.md", "user-a");
+			f.write("b.md", "user-b");
+			// The first look can read the file. Then a program opens it.
+			let handle: number | undefined;
+			f.remote.storage = () => {
+				handle ??= fs.openSync(f.file("a.md"), fs.constants.O_RDWR | 0x10000000);
+				return false;
+			};
+			const { code, report } = await f.sync();
+			fs.closeSync(handle!);
+			expect([code, report?.status]).toEqual([1, "partial"]);
+			expect(report.notes).toContainEqual({ why: "busy", path: "a.md" });
+			expect(f.disk()).toEqual(["a.md=user-a", "b.conflict-pc.md=user-b", "b.md=cloud-b"]);
+		},
+	);
+
 	test("a file that is still uploading is listed, and comes when it is complete", async () => {
 		const f = await synced();
 		f.change(f.a, { gone: true });
@@ -884,6 +911,32 @@ describe("sync stops and changes nothing", () => {
 		expect(report.runError!.code).toBe("disk_full");
 		expect(f.gets).toEqual([]);
 		expect((await f.sync([], { SYNC_FREE_BYTES: "13" })).code).toBe(0);
+	});
+
+	test("a file that is loaded already does not count again when the round plans again", async () => {
+		const f = await synced();
+		for (const id of [f.a, f.b, f.c]) f.change(id, { content: "12345678" });
+		// Sync sees this edit when all three files are in `tmp/`, and plans again. The other two need no more space.
+		f.remote.storage = (id) => {
+			if (id === f.a) f.write("d/a.md", "user-a");
+			return false;
+		};
+		const { code, report } = await f.sync([], { SYNC_FREE_BYTES: "24" });
+		expect([code, report.runError]).toEqual([1, undefined]);
+		expect(f.disk()).toEqual(expect.arrayContaining(["c.md=12345678", "d/b.md=12345678"]));
+	});
+
+	test("a disk without space for the new files does not keep files whose access is lost", async () => {
+		const small: Record<string, string>[] = [{ SYNC_FREE_BYTES: "5" }, { SYNC_DISK_FULL: "1" }];
+		for (const env of small) {
+			const f = await synced();
+			f.change(f.d, { locked: true });
+			f.change(f.c, { name: "renamed.md" });
+			f.add("root", "big.md", "a longer text");
+			const { report } = await f.sync([], env);
+			expect(report.runError!.code).toBe("disk_full");
+			expect(f.disk()).toEqual(["renamed.md=cloud-c"]);
+		}
 	});
 
 	test("when the disk becomes full during a download", async () => {

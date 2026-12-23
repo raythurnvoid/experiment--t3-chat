@@ -64,7 +64,7 @@ const files = (await import(new URL("sync-files.mjs", scripts).href)) as {
 		now: number,
 	) => { local: Entry[]; unsure: string[] };
 	open_place: (root: string, state: string, device: string) => Place;
-	recover_tmp: (place: Place) => Promise<{ saved: string[]; busy: string[] }>;
+	recover_tmp: (place: Place, looks: Looks) => Promise<{ saved: string[]; busy: string[] }>;
 	finish_move: (place: Place, move: { from: string; to: string }) => Promise<void>;
 	save_download: (place: Place, chunks: AsyncIterable<Buffer> | Buffer[], size?: number) => Promise<Download>;
 	do_local_action: (
@@ -413,6 +413,36 @@ describe("do_local_action", () => {
 		expect(pc.read("report.md")).toBe("saved just now");
 	});
 
+	test("a file that goes away while sync reads it is a change, not an error", async () => {
+		const pc = await start({ "report.md": "one" });
+		const target = { path: "report.md", expect: sha256("one"), fileId: pc.file_id("report.md") };
+		const create = fs.createReadStream;
+		vi.spyOn(fs, "createReadStream").mockImplementationOnce((file, options) => {
+			const stream = create(file, options);
+			stream.on("end", () => fs.unlinkSync(path.join(pc.root, "report.md")));
+			return stream;
+		});
+		await expect(pc.act({ do: "write", ...target }, "from the cloud")).rejects.toEqual(changed);
+	});
+
+	test.runIf(process.platform === "win32")("a replace that does not work keeps the Read-only mark", async () => {
+		const pc = await start({ "report.md": "one" });
+		const report = path.join(pc.root, "report.md");
+		fs.chmodSync(report, 0o444);
+		const target = { path: "report.md", expect: sha256("one"), fileId: pc.file_id("report.md") };
+		vi.spyOn(fs, "renameSync").mockImplementation(() => {
+			throw Object.assign(new Error("busy"), { code: "EPERM" });
+		});
+		// Each look at the clock is one minute later, so the wait ends after one try.
+		let now = Date.now();
+		vi.spyOn(Date, "now").mockImplementation(() => (now += 60_000));
+		const write = pc.act({ do: "write", ...target }, "from the cloud");
+		await expect(write).rejects.toEqual(expect.objectContaining({ code: "busy" }));
+		expect(fs.statSync(report).mode & 0o200).toBe(0);
+		vi.restoreAllMocks();
+		fs.chmodSync(report, 0o666);
+	});
+
 	test("an edit between the check and the delete stays in the folder", async () => {
 		const pc = await start({ "a.md": "one" });
 		const rename = fs.renameSync;
@@ -591,9 +621,34 @@ describe("after a stop", () => {
 		write("download-0123456789abcdef", "half");
 		write(`user-${sha256("one")}-00000000-a.md`, "one");
 		write(`user-${sha256("one")}-11111111-b.md`, "typed just now");
-		const { saved } = await files.recover_tmp(pc.place);
+		const { saved } = await files.recover_tmp(pc.place, pc.looks);
 		expect(saved.map((file) => path.basename(file))).toEqual(["b.md"]);
 		expect(pc.kept()).toEqual(["typed just now"]);
+	});
+
+	test("a second name in tmp of a file that is still in the folder goes away", async () => {
+		const pc = await start({ "a.md": "one", "b.md": "two" });
+		await pc.scan();
+		// Sync was killed while it waited to replace this file. Then the user saved it.
+		fs.linkSync(path.join(pc.root, "a.md"), path.join(pc.place.tmp, `user-${sha256("one")}-00000000-a.md`));
+		fs.writeFileSync(path.join(pc.root, "a.md"), "typed just now");
+		// This file is not in the folder any more. That the user has a second name of it somewhere else is not enough.
+		fs.linkSync(path.join(pc.root, "b.md"), path.join(pc.folder, "backup.md"));
+		fs.renameSync(path.join(pc.root, "b.md"), path.join(pc.place.tmp, `user-${sha256("two")}-00000000-b.md`));
+		fs.writeFileSync(path.join(pc.folder, "backup.md"), "an edit");
+		const { saved } = await files.recover_tmp(pc.place, pc.looks);
+		expect(saved.map((file) => path.basename(file))).toEqual(["b.md"]);
+		expect(pc.kept()).toEqual(["an edit"]);
+		expect(pc.read("a.md")).toBe("typed just now");
+	});
+
+	test("a disk without file ids never makes an edit in tmp look like a second name", async () => {
+		const pc = await start({ "a.md": "an edit" });
+		await pc.scan();
+		// On a disk like this two files can have the same id. A link gives the same picture here.
+		fs.linkSync(path.join(pc.root, "a.md"), path.join(pc.place.tmp, `user-${sha256("one")}-00000000-b.md`));
+		const { saved } = await files.recover_tmp({ ...pc.place, fileIds: false }, pc.looks);
+		expect(saved.map((file) => path.basename(file))).toEqual(["b.md"]);
 	});
 
 	test("a move that was cut in two is finished, and other files stay", async () => {
