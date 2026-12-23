@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import * as path from "node:path";
@@ -73,14 +74,13 @@ const files = (await import(new URL("sync-files.mjs", scripts).href)) as {
 	) => { local: Entry[]; unsure: string[] };
 	open_place: (root: string, state: string, device: string) => Promise<Place>;
 	recover_tmp: (place: Place, looks: Looks) => Promise<{ saved: string[]; stuck: { path: string }[] }>;
-	finish_move: (place: Place, move: { from: string; to: string }) => Promise<void>;
 	save_download: (place: Place, chunks: AsyncIterable<Buffer> | Buffer[], size?: number) => Promise<Download>;
 	do_local_action: (
 		place: Place,
 		action: Action,
 		looks: Looks,
 		download?: Download,
-	) => Promise<{ fileId: string | null; changes: Change[]; savedTo?: string; hasCopy?: boolean }>;
+	) => Promise<{ fileId: string | null; changes: Change[]; savedTo?: string; hasNew?: boolean }>;
 };
 const { open_state } = (await import(new URL("sync-state.mjs", scripts).href)) as {
 	open_state: (file: string) => Promise<State>;
@@ -400,7 +400,7 @@ describe("do_local_action", () => {
 		const target = { path: "report.md", expect: sha256("one"), fileId: pc.file_id("report.md") };
 		const done = await pc.act({ do: "write", ...target }, "from the cloud");
 
-		expect(done.hasCopy).toBe(true);
+		expect(done.hasNew).toBe(true);
 		expect(pc.read("report.md")).toBe("from the cloud");
 		const copy = pc.names().find((name) => /^report\.conflict-pc-.*\.md$/u.test(name))!;
 		expect(pc.read(copy)).toBe("typed just now");
@@ -433,14 +433,72 @@ describe("do_local_action", () => {
 		const pc = await start({ "a.md": "one", "b.md": "two" });
 		expect(pc.place.fileIds).toBe(true);
 
-		// Both names of a moved file are there, and neither of them can go in this moment.
-		vi.spyOn(fs, "unlinkSync").mockImplementationOnce(busy).mockImplementationOnce(busy);
+		vi.spyOn(fs, "linkSync").mockImplementationOnce(busy);
 		const moved = { expect: sha256("one"), fileId: pc.file_id("a.md") };
 		await pc.act({ do: "rename", kind: "file", from: "a.md", to: "c.md", ...moved });
 
 		vi.spyOn(fs, "linkSync").mockImplementationOnce(busy);
 		await pc.act({ do: "write", path: "b.md", expect: sha256("two"), fileId: pc.file_id("b.md") }, "new");
 		expect([pc.names(), pc.read("b.md"), pc.kept()]).toEqual([["b.md", "c.md"], "new", []]);
+	});
+
+	test("a save at any step of a move is not lost", async () => {
+		const real = { renameSync: fs.renameSync, linkSync: fs.linkSync, rmSync: fs.rmSync };
+		for (const step of ["renameSync", "linkSync", "rmSync"] as const) {
+			for (const isBusy of [false, true]) {
+				const pc = await start({ "a.md": "one", "a.md.new": "typed just now" });
+				const moved = { expect: sha256("one"), fileId: pc.file_id("a.md") };
+				// Many programs save with a new file and a rename.
+				vi.spyOn(fs, step).mockImplementationOnce((...args: unknown[]) => {
+					real.renameSync(path.join(pc.root, "a.md.new"), path.join(pc.root, "a.md"));
+					if (isBusy) throw Object.assign(new Error("busy"), { code: "EBUSY" });
+					(real[step] as (...args: unknown[]) => void)(...args);
+				});
+				await pc.act({ do: "rename", kind: "file", from: "a.md", to: "b.md", ...moved });
+				const texts = [...pc.names().map(pc.read), ...pc.kept()];
+				expect(texts, step + isBusy).toContain("typed just now");
+			}
+		}
+	});
+
+	test("a file that comes to the new name right before a move gives it is not replaced", async () => {
+		const pc = await start({ "a.md": "one" });
+		const link = fs.linkSync;
+		vi.spyOn(fs, "linkSync").mockImplementationOnce((from, to) => {
+			fs.writeFileSync(to, "typed just now");
+			link(from, to);
+		});
+		const moved = { from: "a.md", to: "b.md", expect: sha256("one"), fileId: pc.file_id("a.md") };
+		await expect(pc.act({ do: "rename", kind: "file", ...moved })).rejects.toEqual(changed);
+		expect([pc.read("a.md"), pc.read("b.md"), pc.kept()]).toEqual(["one", "typed just now", []]);
+	});
+
+	test.runIf(process.platform === "win32")(
+		"a file goes back after one second when nobody can make its new name",
+		async () => {
+			const pc = await start({ "a.md": "one", "d/": "" });
+			// Everyone may do everything in this folder, but not add a file.
+			execFileSync("icacls", [path.join(pc.root, "d"), "/deny", "*S-1-1-0:(WD)"]);
+			const moved = { from: "a.md", to: "d/a.md", expect: sha256("one"), fileId: pc.file_id("a.md") };
+			await expect(pc.act({ do: "rename", kind: "file", ...moved })).rejects.toMatchObject({ code: "busy" });
+			expect([pc.names(), pc.kept(), pc.place.waitMs]).toEqual([["a.md", "d"], [], 59_000]);
+
+			// When its old name does not work either, it waits in `tmp/` after one more second.
+			vi.spyOn(fs, "linkSync").mockImplementation(() => {
+				throw Object.assign(new Error("busy"), { code: "EPERM" });
+			});
+			await expect(pc.act({ do: "rename", kind: "file", ...moved })).rejects.toMatchObject({ code: "waits_in_tmp" });
+			expect(pc.place.waitMs).toBe(57_000);
+		},
+	);
+
+	test.runIf(process.platform === "win32")("a file does not leave a folder where nobody can put it back", async () => {
+		const pc = await start({ "d/a.md": "one" });
+		execFileSync("icacls", [path.join(pc.root, "d"), "/deny", "*S-1-1-0:(WD)"]);
+		pc.place.waitMs = 1000;
+		const moved = { from: "d/a.md", to: "d/b.md", expect: sha256("one"), fileId: pc.file_id("d/a.md") };
+		await expect(pc.act({ do: "rename", kind: "file", ...moved })).rejects.toMatchObject({ code: "busy" });
+		expect([pc.read("d/a.md"), pc.kept(), fs.readdirSync(pc.place.tmp)]).toEqual(["one", [], []]);
 	});
 
 	test("a file that a program puts there while the replace waits is not replaced", async () => {
@@ -697,17 +755,6 @@ describe("after a stop", () => {
 		fs.linkSync(path.join(pc.root, "a.md"), path.join(pc.place.tmp, `user-${sha256("one")}-00000000-b.md`));
 		const { saved } = await files.recover_tmp({ ...pc.place, fileIds: false }, pc.looks);
 		expect(saved.map((file) => path.basename(file))).toEqual(["b.md"]);
-	});
-
-	test("a move that was cut in two is finished, and other files stay", async () => {
-		const pc = await start({ "a.md": "one", "c.md": "one", "d.md": "one" });
-		fs.linkSync(path.join(pc.root, "a.md"), path.join(pc.root, "b.md"));
-		await files.finish_move(pc.place, { from: "a.md", to: "b.md" });
-		await files.finish_move(pc.place, { from: "c.md", to: "d.md" });
-		await files.finish_move(pc.place, { from: "gone.md", to: "d.md" });
-		// Where capitals do not count, both names are one file.
-		await files.finish_move(pc.place, { from: "D.md", to: "d.md" });
-		expect(pc.names()).toEqual(["b.md", "c.md", "d.md"]);
 	});
 });
 

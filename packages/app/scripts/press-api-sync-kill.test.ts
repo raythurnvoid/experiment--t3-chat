@@ -1,0 +1,133 @@
+import fs from "node:fs";
+import { describe, expect, test } from "vitest";
+import { synced } from "./press-api-sync.test-fixtures.ts";
+
+describe("sync after a kill", () => {
+	/**
+	 * A folder in which one round does each kind of action.
+	 */
+	async function changed_folder() {
+		const f = await synced();
+		const swap = [f.add("root", "one.md", "cloud-1"), f.add("root", "two.md", "cloud-2")];
+		const moved = f.add("root", "moved");
+		f.add(moved, "inside.md", "cloud-inside");
+		const secret = f.add("root", "secret");
+		f.add(secret, "same.md", "cloud-same");
+		f.add(secret, "edited.md", "cloud-edited");
+		const old = f.add("root", "old.md", "cloud-old");
+		const both = f.add("root", "both.md", "cloud-both");
+		await f.sync();
+
+		f.change(f.a, { content: "cloud-a2" });
+		f.change(f.b, { name: "renamed.md" });
+		f.change(swap[0]!, { name: "two.md" });
+		f.change(swap[1]!, { name: "one.md" });
+		f.change(moved, { parentId: f.d });
+		f.change(secret, { locked: true });
+		f.write("secret/edited.md", "user-edited");
+		f.change(old, { gone: true });
+		f.change(both, { content: "cloud-both2" });
+		f.write("both.md", "user-both");
+		f.add(f.add("root", "new"), "new.md", "cloud-new");
+		return f;
+	}
+
+	/**
+	 * Kill a round after each of its steps, and collect what `check` finds wrong.
+	 */
+	async function kill_at_each_step(
+		steps: number,
+		prepare: () => ReturnType<typeof synced>,
+		check: (f: Awaited<ReturnType<typeof synced>>) => Promise<unknown>,
+	) {
+		const wrong: unknown[] = [];
+		const queue = Array.from({ length: steps }, (_, index) => index + 1);
+		async function work() {
+			for (let step = queue.shift(); step !== undefined; step = queue.shift()) {
+				const f = await prepare();
+				const killed = await f.sync([], { SYNC_KILL_AT: String(step) });
+				const found = killed.report ?? (await check(f));
+				if (found) wrong.push({ step, found });
+			}
+		}
+		await Promise.all(Array.from({ length: 6 }, work));
+		return wrong;
+	}
+
+	test("no copy stays when the access is lost before the next round", { timeout: 60_000 }, async () => {
+		async function prepare() {
+			const f = await synced();
+			f.change(f.a, { content: "cloud-a2" });
+			f.change(f.b, { name: "renamed.md" });
+			f.add(f.d, "new.md", "cloud-new");
+			return f;
+		}
+		const { steps } = await (await prepare()).sync();
+		expect(steps).toBeGreaterThan(10);
+		const wrong = await kill_at_each_step(steps, prepare, async (f) => {
+			f.change(f.d, { locked: true });
+			await f.sync();
+			const left = [...f.disk(), ...f.kept()];
+			return left.join() === "c.md=cloud-c" ? null : left;
+		});
+		expect(wrong).toEqual([]);
+	});
+
+	test("the next round finishes the work, whatever step was the last one", { timeout: 240_000 }, async () => {
+		const expected = await changed_folder();
+		const { steps, report } = await expected.sync();
+		expect(Object.keys(report.actions).sort()).toEqual([
+			"fetch",
+			"make-folder",
+			"park",
+			"remove",
+			"remove-folder",
+			"rename",
+			"set-aside",
+			"to-safety",
+			"write",
+		]);
+		expect(steps).toBeGreaterThan(50);
+
+		const wrong = await kill_at_each_step(steps, changed_folder, async (f) => {
+			const { code, report } = await f.sync();
+			const [disk, kept] = [f.disk(), f.kept()];
+			// An edit that was on its way to its conflict copy is in `safety/` after a stop. The report must name it.
+			const isInSafety = report.safety.some((file) => fs.readFileSync(file, "utf8") === "user-both");
+			const [files, edits] = isInSafety
+				? [expected.disk().filter((name) => name !== "both.conflict-pc.md=user-both"), ["user-both", "user-edited"]]
+				: [expected.disk(), expected.kept()];
+			const isSame = JSON.stringify([disk, kept.sort()]) === JSON.stringify([files, edits]);
+			return code === 0 && isSame ? null : { code, disk, kept };
+		});
+		expect(wrong).toEqual([]);
+	});
+
+	test.each(["cloud-c", "typed by the user"])(
+		"a file with the text %j that gets a new name is there one time",
+		{ timeout: 60_000 },
+		async (text) => {
+			async function prepare() {
+				const f = await synced();
+				f.write("c.md", text);
+				f.change(f.c, { name: "moved.md" });
+				return f;
+			}
+			const { steps } = await (await prepare()).sync();
+			expect(steps).toBeGreaterThan(5);
+			const wrong = await kill_at_each_step(steps, prepare, async (f) => {
+				const { code, report } = await f.sync();
+				const [disk, kept] = [f.disk(), f.kept()];
+				const saved = report.safety.map((file) => fs.readFileSync(file, "utf8"));
+				// Only an edit can be in `safety/`, and then the file in the folder has the text of the cloud.
+				const isInSafety = text !== "cloud-c" && saved.join() === text;
+				const file = "moved.md=" + (isInSafety ? "cloud-c" : text);
+				const right = [["d/", "d/a.md=cloud-a", "d/b.md=cloud-b", file], isInSafety ? [text] : []];
+				return code === 0 && JSON.stringify([disk, kept]) === JSON.stringify(right)
+					? null
+					: { code, disk, kept, saved };
+			});
+			expect(wrong).toEqual([]);
+		},
+	);
+});
