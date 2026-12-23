@@ -22,6 +22,9 @@ import { billing_db_debit_anonymous_snapshot, billing_ingest_events } from "./bi
 import { ai_chat_model_id_validator, ai_model_call_purpose_validator } from "./schema.ts";
 import { ai_chat_runs_db_plan_step } from "./ai_chat_runs.ts";
 
+// Make Convex reuse the loaded module between calls. No mutable module state is allowed here.
+export const experimental_reuseContext = true;
+
 type ReportedUsage = Omit<Extract<Doc<"ai_model_call_receipts">["usage"], { state: "reported" }>, "state">;
 
 /**
