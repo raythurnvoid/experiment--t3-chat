@@ -5787,7 +5787,7 @@ describe("locked and missing paths", () => {
 		expect(await read_version("/renamed", "renamed.md"), "a save changes the version").not.toBe(first);
 	});
 
-	test("each caller sees versions, folder ids and restricted flags only where they can open the item", async () => {
+	test("stat shows each caller versions and restricted flags only where they can open the item", async () => {
 		const t = test_convex();
 		const f = await seed_hidden_folder(t);
 		const guestCredential = await seed_guest(t, f);
@@ -5855,7 +5855,7 @@ describe("locked and missing paths", () => {
 			"/box/team": folder,
 			"/box/team/hidden.md": file,
 		});
-		// The member was added on `/box/team`, which stands inside the locked `/box`.
+		// The member was added on `/box/team`, which is inside the locked `/box`.
 		expect.soft(await read_stat(f.memberCredential), "member").toEqual({
 			"/b.md": file,
 			"/notes": folder,
@@ -5875,9 +5875,13 @@ describe("locked and missing paths", () => {
 			...allDenied,
 			"/secret/h01.md": file,
 		});
+	});
 
-		// A locked item shows its name, type, size, dates and ids. The folder that holds it can be opened,
-		// so `parentNodeId` names a folder that the caller already lists.
+	test("a locked item in a list shows its name, type, size, dates and ids, and nothing else", async () => {
+		const t = test_convex();
+		const f = await seed_hidden_folder(t);
+		const guestCredential = await seed_guest(t, f);
+
 		const root = await list(t, f.memberCredential, { path: "/" });
 		expect(root.body.items.find((item) => item.path === "/secret")).toEqual({
 			path: "/secret",

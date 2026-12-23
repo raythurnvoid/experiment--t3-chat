@@ -248,8 +248,8 @@ export function public_api_files_list_http_routes(router: { route: HttpRouter["r
 										name: item.name,
 										kind: item.kind,
 										nodeId: item._id,
-										// The folder that this row stands in. The caller can open it, also when the item is
-										// locked, so its id tells nothing new.
+										// The folder that holds this item. The path already names it, so its id is safe to show,
+										// also when the item is locked.
 										parentNodeId: item.parentId === files_ROOT_ID ? null : item.parentId,
 										contentType: item.contentType ?? null,
 										updatedAt: item.updatedAt,

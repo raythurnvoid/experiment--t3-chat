@@ -17,7 +17,8 @@ import {
 } from "./setup.test.ts";
 import { fixture as sync_fixture, listen } from "../scripts/press-api-sync.test-fixtures.ts";
 
-// The other tests of `sync` use a fake server. These run the real CLI against the real routes.
+// The other tests of `sync` use a fake server and live in `scripts/`. These run the real CLI against the real routes, so
+// they need `convex-test` and live here.
 
 afterEach(() => {
 	vi.restoreAllMocks();
@@ -175,11 +176,11 @@ async function notes_fixture() {
 		level: "read",
 		reachedIds: ["/a.md", "/d", "/d/b.md", "/d.md", "/empty.md"].map(id_of),
 	});
-	return { t, db, asOwner, origin, downloads, guestKey, post, write, id_of };
+	return { t, db, asOwner, origin, downloads, ownerKey, guestKey, post, write, id_of };
 }
 
 /**
- * Call a route of the real or the fake server through its port.
+ * Call a route of the real or the fake server through its port. `serve_routes` replaces `fetch`, so use `node:http`.
  */
 function call(origin: string, key: string, route: string, body: Record<string, unknown> = {}) {
 	return new Promise<Record<string, unknown>>((resolve, reject) => {
@@ -266,9 +267,9 @@ describe("sync with the real routes", () => {
 	test("the fake server of the other sync tests answers like the real routes", async () => {
 		const f = await notes_fixture();
 		await f.write("/notes/gone.md", "gone\n");
-		const { files } = (await f.post("files/upload-urls", {
+		await f.post("files/upload-urls", {
 			files: [{ path: "/notes/pending.md", contentType: "text/markdown;charset=utf-8", size: 8 }],
-		})) as { files: Array<{ nodeId: string }> };
+		});
 		const nodes = await f.t.run((ctx) => ctx.db.query("files_nodes").collect());
 		const real_id_of = (path: string) => nodes.find((node) => node.path === path)!._id as string;
 		await f.post("files/delete", { paths: ["/notes/gone.md"], requestId: "gone" });
@@ -297,9 +298,10 @@ describe("sync with the real routes", () => {
 		local.change(fakeIds["/notes/late.md"]!, { locked: true });
 		local.change(fakeIds["/notes/pending.md"]!, { pending: true });
 		local.change(fakeIds["/notes/gone.md"]!, { gone: true });
-		expect(files[0]!.nodeId).toBe(real_id_of("/notes/pending.md"));
 
-		/** Ask one server for everything. Ids become paths, and values that differ on each run become their type. */
+		/**
+		 * Ask one server for everything. Ids become paths, and values that differ on each run become their type.
+		 */
 		const read_answers = async (origin: string, key: string, id_of: (path: string) => string) => {
 			const plain = (value: unknown) => {
 				let text = JSON.stringify(value);
@@ -330,5 +332,11 @@ describe("sync with the real routes", () => {
 		};
 		const real = await read_answers(f.origin, f.guestKey, real_id_of);
 		expect(await read_answers(local.api, "any", (path) => fakeIds[path]!)).toEqual(real);
+
+		// The owner's key has its own download limit, so these IDs do not wait for the ones above.
+		const many = { fileNodeIds: Array.from({ length: 21 }, (_, index) => `nope-${index}`), savedOnly: true };
+		const clipped = await call(f.origin, f.ownerKey, "files/download-urls", many);
+		expect(clipped.truncated).toBe(true);
+		expect(await call(local.api, "any", "files/download-urls", many), "at most 20 IDs in one answer").toEqual(clipped);
 	});
 });

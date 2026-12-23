@@ -389,7 +389,7 @@ describe("personal plugin scope", () => {
 		]);
 	});
 
-	test("a page sees the version of a file only while the person's choice opens it", async () => {
+	test("a plugin page sees the version of a file only while the plugin can open the file", async () => {
 		const f = await fixture();
 		const nodeId = f.teamFile.saved.nodeId;
 		const request = async (route: string, body: Record<string, unknown>) => {

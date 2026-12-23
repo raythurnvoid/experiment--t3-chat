@@ -8097,7 +8097,7 @@ export async function public_api_http_download_urls(args: {
 	// when the Yjs log is newer than the snapshot, or when the asset has no r2Key
 	// (old data). Each materialization stores a fresh snapshot and points the
 	// node at it. ReadOnly files (uploads, plugin sources) sign their write-once
-	// content asset. With `savedOnly` no file is materialized, so the request writes nothing.
+	// content asset. With `savedOnly`, sign the saved asset and materialize nothing.
 	const signAssets: Array<NonNullable<r2_get_data_for_public_download_url_Result>["asset"] | null> = await Promise.all(
 		datas.map(async (data) => {
 			if (!data) {

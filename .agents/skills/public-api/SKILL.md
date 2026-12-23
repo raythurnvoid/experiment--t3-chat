@@ -148,11 +148,11 @@ Every 4xx and 5xx answer of an `/api/v1` route is JSON `{ message, errorCode, ..
 
 `files/list` and `files/stat` include `readOnly: boolean | null`. Readable items show their stored local flag; locked items have `null`. A parent's true flag does not make its child's field true. These fields use the node docs already read, with no extra traversal or per-item calls. Never expose `readOnlyDecisionId`.
 
-Items of both routes also have these fields. They come from the same docs, with no extra read per item:
+Items also have these fields:
 
-- `contentVersion: string | null` is a hash of the node id and the current asset id (`public_api_get_content_version` in `packages/app/server/public-api-content-version.ts`). Every save makes a new asset, so the version changes with the saved bytes. A rename or a move keeps it. It can also change while the bytes stay the same, for example when collaboration is turned on. It is `null` for a folder, for a locked item (it would tell when somebody saves the file) and for a `pending` file (a finished upload keeps its asset, so the version would be the same before and after).
-- `restricted: boolean | null` is `true` for a folder that has its own access list. It is `null` for a file and for a locked item.
-- `parentNodeId: string | null` is only in `files/list`. It is `null` at the workspace root. The caller can open the folder of every row, so the id tells nothing new, also on a locked row. `files/stat` leaves it out: a path can name an item that is shared inside a locked folder, and the id of that folder stays private.
+- `contentVersion: string | null` is a hash of the node id and the current asset id (`public_api_get_content_version` in `packages/app/server/public-api-content-version.ts`). Every save makes a new asset, so the version changes with the saved bytes. A rename or a move keeps it. It can also change while the bytes stay the same, for example when collaboration is turned on. It is not the `revision` of `files/read` and `files/write`, which also changes after a rename, so a client must not send it as `expectedRevision`. It is `null` for a folder, for a locked item (a locked item shows only its name, type, size and dates) and for a `pending` file (a finished upload keeps its asset, so the version would be the same before and after).
+- `restricted: boolean | null` is `true` for a folder that has its own access list, and `false` for a folder without one, also after Add people. A folder with `false` can still be inside a restricted folder. It is `null` for a file and for a locked item.
+- `parentNodeId: string | null` is only in `files/list`. It is `null` at the workspace root. The path already names that folder, so the id is safe to show, even on a locked item. While a Trash or access job runs, that folder can be missing from the list, or the caller cannot open it any more. `files/stat` leaves it out: a path can name an item that is shared inside a locked folder, and the id of that folder stays private.
 
 `/api/v1/files/download-urls` accepts optional `download: boolean`. `true` signs an attachment
 disposition for every file, including safe inline media. Omitted or `false` keeps existing preview
@@ -161,8 +161,9 @@ and changes no scope, batch limit, TTL clamp, or before/after-signing authority 
 
 It also accepts optional `savedOnly: boolean`. Without it, the route first saves text that somebody
 is typing, so a download can make a new version of the file. With `true` it signs the saved bytes as
-they are and saves nothing. Each item has the `contentVersion` of exactly the bytes behind its URL,
-also when somebody saves the file while the route signs.
+they are and materializes nothing. A plugin run always gets the saved bytes. Each item has the
+`contentVersion` of exactly the bytes behind its URL, also when somebody saves the file while the
+route signs.
 
 An id of a locked file or folder answers `permission_denied` in `errors`. An id that is in the
 Trash, missing, still `pending`, or a folder that the caller can open answers `not_found`.

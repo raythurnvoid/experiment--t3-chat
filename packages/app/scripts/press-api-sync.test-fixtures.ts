@@ -215,7 +215,7 @@ export async function fixture() {
 	 * Everything that a recursive list of the folder shows, in path order. It never enters a locked folder.
 	 */
 	function listed(parentId = "root", parentPath = "/notes"): ReturnType<typeof row>[] {
-		// The path of a folder ends with "/" there, so `d.md` comes before the folder `d`.
+		// The real list sorts a folder as if its path ends with "/", so `d.md` comes before the folder `d`.
 		const key_of = (item: Item) => item.name + (item.kind === "folder" ? "/" : "");
 		return [...items.values()]
 			.filter((item) => item.parentId === parentId && !item.gone)
@@ -263,14 +263,16 @@ export async function fixture() {
 		} else if (route === "files/download-urls") {
 			// Without `savedOnly`, the real route saves the text that somebody is typing, and that makes a new version.
 			if (!body.savedOnly) throw new Error("A sync must not save a document.");
+			// The real route answers for the first 20 IDs only, and says so in `truncated`.
+			const ids = body.fileNodeIds!.slice(0, 20);
 			const is_open = (id: string) => listed().some((each) => each.nodeId === id && each.contentVersion !== null);
 			// An item in a locked folder is locked too. An item in the Trash, a pending file and an open folder are not found.
-			function is_locked(id: string) {
+			function is_locked(id: string): boolean {
 				const item = items.get(id);
 				return item !== undefined && !item.gone && (item.locked || is_locked(item.parentId));
 			}
 			json(response, {
-				items: body.fileNodeIds!.filter(is_open).map((id) => ({
+				items: ids.filter(is_open).map((id) => ({
 					fileNodeId: id,
 					name: items.get(id)!.name,
 					contentType: "text/markdown;charset=utf-8",
@@ -278,14 +280,14 @@ export async function fixture() {
 					expiresAt: Date.now() + 900_000,
 					contentVersion: `${id}-v${items.get(id)!.version}`,
 				})),
-				errors: body
-					.fileNodeIds!.filter((id) => !is_open(id))
+				errors: ids
+					.filter((id) => !is_open(id))
 					.map((id) =>
 						is_locked(id)
 							? { fileNodeId: id, message: "Permission denied", errorCode: "permission_denied" }
 							: { fileNodeId: id, message: "Not found", errorCode: "not_found" },
 					),
-				truncated: false,
+				truncated: ids.length < body.fileNodeIds!.length,
 			});
 		} else json(response, { message: "Unknown route" }, 404);
 	});
