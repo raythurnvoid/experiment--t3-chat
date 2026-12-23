@@ -73,6 +73,74 @@ describe("sync after a kill", () => {
 		expect(wrong).toEqual([]);
 	});
 
+	describe("while a new file takes the place of an old one", () => {
+		async function prepare() {
+			const f = await synced();
+			f.change(f.a, { gone: true });
+			const next = f.add(f.d, "a.md", "cloud-next");
+			return { ...f, next };
+		}
+		type Replaced = Awaited<ReturnType<typeof prepare>>;
+		function lose(f: Replaced, id: string) {
+			const secret = f.add("root", "secret");
+			f.change(secret, { locked: true });
+			f.change(id, { gone: false, parentId: secret });
+		}
+		const with_a = (text: string | null) =>
+			["c.md=cloud-c", "d/", text === null ? [] : "d/a.md=" + text, "d/b.md=cloud-b"].flat().join();
+
+		// The last part has the texts that may be at the path after the next round, for each text that was there after the
+		// kill.
+		test.each<[string, (f: Replaced) => void, Record<string, (string | null)[]>]>([
+			["nothing else changes", () => {}, { "cloud-a": ["cloud-next"], "cloud-next": ["cloud-next"] }],
+			[
+				"the user undoes it",
+				(f) => {
+					f.change(f.a, { gone: false });
+					f.change(f.next, { gone: true });
+				},
+				{ "cloud-a": ["cloud-a"], "cloud-next": ["cloud-a"] },
+			],
+			[
+				"the access to the old file is lost and the new one is not ready",
+				(f) => {
+					lose(f, f.a);
+					f.change(f.next, { pending: true });
+				},
+				{ "cloud-a": [null], "cloud-next": [null, "cloud-next"] },
+			],
+			[
+				"the access to the new file is lost and a third one is not ready",
+				(f) => {
+					lose(f, f.next);
+					f.change(f.add(f.d, "a.md", "cloud-third"), { pending: true });
+				},
+				{ "cloud-a": ["cloud-a"], "cloud-next": [null] },
+			],
+		])(
+			"the path always has a file, and the next round is right when %s",
+			{ timeout: 60_000 },
+			async (_, change, right) => {
+				const { steps } = await (await prepare()).sync();
+				expect(steps).toBeGreaterThan(5);
+				const texts = new Set<string>();
+				const wrong = await kill_at_each_step(steps, prepare, async (f) => {
+					const between = f.disk().join();
+					const text = Object.keys(right).find((each) => between === with_a(each));
+					if (text === undefined) return { between };
+					texts.add(text);
+					change(f);
+					await f.sync();
+					const [disk, kept] = [f.disk().join(), f.kept()];
+					return kept.length === 0 && right[text]!.some((each) => disk === with_a(each)) ? null : { text, disk, kept };
+				});
+				expect(wrong).toEqual([]);
+				// The kills were before and after the swap.
+				expect([...texts].sort()).toEqual(["cloud-a", "cloud-next"]);
+			},
+		);
+	});
+
 	test("the next round finishes the work, whatever step was the last one", { timeout: 240_000 }, async () => {
 		const expected = await changed_folder();
 		const { steps, report } = await expected.sync();

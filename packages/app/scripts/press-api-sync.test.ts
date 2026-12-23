@@ -334,17 +334,15 @@ describe("sync", () => {
 
 	test("a file that is still uploading is listed, and comes when it is complete", async () => {
 		const f = await synced();
-		f.change(f.a, { gone: true });
-		const next = f.add(f.d, "a.md", "cloud-next");
+		const next = f.add(f.d, "new.md", "cloud-new");
 		f.change(next, { pending: true });
 		const { code, report } = await f.sync();
 		expect(code).toBe(1);
-		expect(report).toMatchObject({ status: "partial", notes: [{ why: "pending", path: "d/a.md" }] });
-		// The server does not say if the old file is in the Trash or in a place that this key cannot open. So it goes.
-		expect(f.disk()).toEqual(["c.md=cloud-c", "d/", "d/b.md=cloud-b"]);
+		expect(report).toMatchObject({ status: "partial", notes: [{ why: "pending", path: "d/new.md" }] });
+		expect(f.disk()).toEqual(ALL);
 		f.change(next, { pending: false });
 		expect((await f.sync()).code).toBe(0);
-		expect(f.disk()).toEqual(["c.md=cloud-c", "d/", "d/a.md=cloud-next", "d/b.md=cloud-b"]);
+		expect(f.disk()).toEqual([...ALL, "d/new.md=cloud-new"]);
 	});
 
 	test("a cloud item that cannot be on this disk is listed and not written", async () => {

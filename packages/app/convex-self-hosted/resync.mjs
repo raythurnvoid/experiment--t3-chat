@@ -109,7 +109,8 @@ function read_env(file) {
 function convex(args, options = {}) {
 	// For a local call, an empty CONVEX_DEPLOYMENT stops the CLI from mixing in the cloud deployment
 	// named in `.env.local`. A cloud call reads `.env.local` as usual.
-	const env = { ...process.env };
+	// With CI set, the CLI does not send its errors to Convex's error service. They can hold arguments and printed lines.
+	const env = { ...process.env, CI: "1" };
 	if (options.cloud) {
 		delete env.CONVEX_DEPLOYMENT;
 	} else {

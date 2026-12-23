@@ -58,8 +58,10 @@ After sign-up, the app upgrades the tab's current anonymous user in place (`reso
 
 ## Polar bootstrap and seeded billing
 
-Polar's sandbox refuses the whole `example.com` domain, so the Free-subscription bootstrap that runs
-on every sign-in fails for all of them:
+Polar's sandbox refuses the whole `example.com` domain, so the Free-subscription bootstrap fails for
+all of them. A sign-in starts it only for an account that is not complete: no `external_id` in the
+Clerk token, or a deleted `users` doc, or one without a default organization and workspace. A complete
+account skips it (see `/api/auth/resolve-user` in `packages/app/convex/users.ts`).
 
 ```
 422 RequestValidationError
