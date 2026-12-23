@@ -80,6 +80,7 @@ const { plan_sync, before_action, after_action, action_key } = (await import(
 		unsure?: string[];
 		skippedFileIds?: Set<string>;
 		caseSensitive?: boolean;
+		is_left?: (action: Action) => boolean;
 		conflict_name: (name: string, kind: Kind, attempt: number) => string;
 		park_name: (id: string) => string;
 	}) => Plan;
@@ -385,7 +386,7 @@ class Pc {
 		this.stale = false;
 	}
 
-	plan(extra: { confirmed?: string[]; unsure?: string[]; busy?: string } = {}) {
+	plan(extra: { confirmed?: string[]; unsure?: string[]; busy?: string; is_left?: (action: Action) => boolean } = {}) {
 		const local = this.scan();
 		this.planned = new Map(this.all().flatMap((node) => (node.id ? [[node.id, this.fold(this.path(node))]] : [])));
 		this.outside = new Set(this.all().filter((node) => this.is_outside(node)));
@@ -407,6 +408,7 @@ class Pc {
 			firstSend: this.firstSend,
 			lastDay: this.lastDay,
 			unsure: extra.unsure,
+			is_left: extra.is_left,
 			fetched: this.fetched,
 			refused: this.refused,
 			denied: this.denied,
@@ -2660,6 +2662,84 @@ describe("plan_sync waits for what is on hold", () => {
 		pc.read_cloud();
 
 		expect(pc.plan({ confirmed: [] })).toMatchObject({ actions: [], asks: [{ ask: "mass-delete", files: 201 }] });
+	});
+});
+
+describe("plan_sync after an action that failed", () => {
+	test("a folder that could not get its new name keeps its old path, and the files in it still change", () => {
+		const { cloud, pc, d, a, b } = start(false);
+		cloud.items.get(d)!.name = "e";
+		cloud.items.get(a)!.state = "locked";
+		Object.assign(cloud.items.get(b)!, { version: "new", content: "cloud-b2" });
+		pc.read_cloud();
+		const { actions } = pc.plan({ is_left: (action) => action.id === d });
+		expect(actions.map((action) => [action.do, action.path])).toEqual([
+			["remove", "d/a.md"],
+			["write", "d/b.md"],
+		]);
+	});
+
+	test("other files still change their names with each other", () => {
+		const { cloud, pc, d, a, b } = start(false);
+		const c = cloud.add("file", d, "c.md", "cloud-c");
+		sync(pc);
+		cloud.items.get(a)!.name = "b.md";
+		cloud.items.get(b)!.name = "a.md";
+		cloud.items.get(c)!.name = "z.md";
+		pc.read_cloud();
+		const { actions } = pc.plan({ is_left: (action) => action.id === c });
+		expect(actions.map((action) => action.do)).toEqual(["park", "park"]);
+	});
+
+	test("a deleted folder that could not make its name free is not planned again", () => {
+		const { cloud, pc, d, a } = start(false);
+		// A new folder has the name now, and a file of the old one goes into it.
+		cloud.items.get(d)!.state = "trash";
+		cloud.items.get(a)!.parentId = cloud.add("folder", null, "d");
+		pc.read_cloud();
+		const steps: string[] = [];
+		const is_left = (action: Action) => action.id === d && steps.push(action.do) > 0;
+		let { actions } = pc.plan({ is_left });
+		while (actions.length > 0) {
+			for (const action of actions) {
+				pc.save_changes(before_action(action, pc.base, pc.view));
+				pc.save_changes(after_action(action, pc.run(action)!, pc.base, pc.view));
+			}
+			({ actions } = pc.plan({ is_left }));
+		}
+		expect(steps).toContain("park");
+		expect(on_disk(pc)).toEqual(["d/", "d/a.md=cloud-a"]);
+	});
+
+	test("an item that waits for the failed one gets no other name, and has a note", () => {
+		const { cloud, pc, d, a, b } = start(false);
+		const is_left = (action: Action) => action.id === a;
+		cloud.items.get(a)!.name = "b.md";
+		cloud.items.get(b)!.name = "a.md";
+		pc.read_cloud();
+		expect(pc.plan({ is_left })).toMatchObject({ actions: [], notes: [{ why: "waiting", id: b, path: "d/b.md" }] });
+
+		// In a chain, only the first file can go.
+		cloud.items.get(a)!.name = "a.md";
+		cloud.items.get(b)!.name = "z.md";
+		const c = cloud.add("file", d, "c.md", "cloud-c");
+		sync(pc);
+		cloud.items.get(b)!.name = "y.md";
+		cloud.items.get(c)!.name = "z.md";
+		pc.read_cloud();
+		const { actions } = pc.plan({ is_left: (action) => action.id === c });
+		expect(actions.map((action) => [action.do, action.id])).toEqual([["rename", b]]);
+
+		// The new folder of a file could not be made.
+		cloud.items.get(c)!.name = "c.md";
+		const folder = cloud.add("folder", null, "e");
+		sync(pc, undefined);
+		expect(pc.plan({ is_left }).actions).toEqual([]);
+		remove(pc, "e");
+		cloud.items.get(c)!.parentId = folder;
+		pc.read_cloud();
+		const { notes } = pc.plan({ is_left: (action) => action.id === folder });
+		expect(notes).toEqual([{ why: "waiting", id: c, path: "d/c.md" }]);
 	});
 });
 

@@ -6,6 +6,7 @@ import type { AddressInfo } from "node:net";
 import * as path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import { describe, expect, onTestFinished, test } from "vitest";
 
 const cliPath = fileURLToPath(new URL("../../../.agents/skills/press-api/scripts/api.mjs", import.meta.url));
@@ -41,8 +42,13 @@ type Report = {
 	actions: Record<string, number>;
 	agentFiles: string[];
 	safety: string[];
-	notes: { why: string; path: string }[];
+	notes: { why: string; path: string; code?: string }[];
 };
+/**
+ * Let calls on the disk fail: `on` are functions of `node:fs`, for example "promises.readFile". `path` is a pattern for
+ * one of their paths, with "/".
+ */
+type Fault = { on: string[]; path: string; code: string };
 
 /**
  * Code that runs in the CLI process before the CLI. Waiting takes no time there: a wait only moves the clock.
@@ -52,6 +58,10 @@ type Report = {
  * - SYNC_DISK_FULL lets each new download fail, as on a full disk. SYNC_FREE_BYTES is the free space on the disk
  *   while `tmp/` is empty.
  * - SYNC_EDIT is a file. A program types in it right before new bytes replace it.
+ * - SYNC_FAULTS is a list of `Fault`. SYNC_CLOSE_FAILS lets the end of the state fail.
+ * - SYNC_SILENT lets the time for a silent download pass 30 times faster.
+ *
+ * The last line of stderr also has how long the process waited.
  */
 const HOOK = `
 	import fs from "node:fs";
@@ -67,6 +77,25 @@ const HOOK = `
 	for (const name of ["renameSync", "linkSync", "unlinkSync", "mkdirSync", "rmdirSync"]) {
 		const real = fs[name];
 		fs[name] = (...args) => { const result = real(...args); step(); return result; };
+	}
+	for (const { on, path, code } of JSON.parse(process.env.SYNC_FAULTS ?? "[]")) {
+		const isHere = (file) => typeof file === "string" && new RegExp(path, "u").test(file.replaceAll("\\\\", "/"));
+		for (const name of on) {
+			const owner = name.startsWith("promises.") ? fs.promises : fs;
+			const call = name.replace("promises.", "");
+			const real = owner[call];
+			owner[call] = (...args) => {
+				if (args.some(isHere)) throw Object.assign(new Error(code + ": test, " + name), { code, syscall: name });
+				return real(...args);
+			};
+		}
+	}
+	if (process.env.SYNC_CLOSE_FAILS) {
+		DatabaseSync.prototype.close = () => { throw new Error("test"); };
+	}
+	if (process.env.SYNC_SILENT) {
+		const real = globalThis.setTimeout;
+		globalThis.setTimeout = (work, ms) => ms < 10_000 ? real(work, ms) : real(() => { shift += ms; work(); }, ms / 30);
 	}
 	const exec = DatabaseSync.prototype.exec;
 	DatabaseSync.prototype.exec = function (sql) { exec.call(this, sql); if (sql === "COMMIT") step(); };
@@ -87,7 +116,7 @@ const HOOK = `
 		};
 	}
 	syncBuiltinESMExports();
-	process.on("exit", () => process.stderr.write("\\nsteps=" + steps));
+	process.on("exit", () => process.stderr.write("\\nwaited=" + shift + "\\nsteps=" + steps));
 `;
 
 function json(response: ServerResponse, body: unknown, status = 200) {
@@ -246,7 +275,8 @@ async function fixture() {
 		const code = await new Promise<number | null>((resolve) => child.once("close", resolve));
 		clearTimeout(timer);
 		const steps = Number(/steps=(\d+)$/u.exec(stderr)?.[1]);
-		return { code, report: (stdout ? JSON.parse(stdout) : null) as Report, stderr, steps };
+		const waitedMs = Number(/waited=(\d+)$/mu.exec(stderr)?.[1]);
+		return { code, report: (stdout ? JSON.parse(stdout) : null) as Report, stderr, steps, waitedMs };
 	}
 
 	const file = (name: string) => path.join(target, name);
@@ -573,25 +603,26 @@ describe("sync", () => {
 	});
 
 	test.runIf(process.platform === "win32")(
-		"an open file that sync does not know does not stop the files like it",
+		"open files that sync does not know do not stop the files like them",
 		async () => {
 			const f = await fixture();
 			f.add("root", "a.md", "cloud-a");
 			f.add("root", "b.md", "cloud-b");
+			f.add("root", "c.md", "cloud-c");
 			fs.mkdirSync(f.target);
-			f.write("a.md", "user-a");
-			f.write("b.md", "user-b");
-			// The first look can read the file. Then a program opens it.
-			let handle: number | undefined;
+			for (const name of ["a", "b", "c"]) f.write(`${name}.md`, `user-${name}`);
+			// The first look can read the files. Then a program opens two of them.
+			let handles: number[] | undefined;
 			f.remote.storage = () => {
-				handle ??= fs.openSync(f.file("a.md"), fs.constants.O_RDWR | 0x10000000);
+				handles ??= ["a.md", "b.md"].map((name) => fs.openSync(f.file(name), fs.constants.O_RDWR | 0x10000000));
 				return false;
 			};
 			const { code, report } = await f.sync();
-			fs.closeSync(handle!);
+			for (const handle of handles!) fs.closeSync(handle);
 			expect([code, report?.status]).toEqual([1, "partial"]);
 			expect(report.notes).toContainEqual({ why: "busy", path: "a.md" });
-			expect(f.disk()).toEqual(["a.md=user-a", "b.conflict-pc.md=user-b", "b.md=cloud-b"]);
+			expect(report.notes).toContainEqual({ why: "busy", path: "b.md" });
+			expect(f.disk()).toEqual(["a.md=user-a", "b.md=user-b", "c.conflict-pc.md=user-c", "c.md=cloud-c"]);
 		},
 	);
 
@@ -657,15 +688,38 @@ describe("sync", () => {
 
 	test("counts only the files that it writes when it looks at the free space", async () => {
 		const f = await fixture();
-		const big = "a text that is too long";
-		f.add(f.add("root", "videos"), "big.md", big);
-		f.add("root", "here.md", big);
-		f.add("root", "small.md", "small");
+		const text = "ten bytes.";
+		f.add(f.add("root", "videos"), "big.md", "a text that is too long");
 		fs.mkdirSync(f.target);
-		f.write("here.md", big);
-		const { code } = await f.sync(["--exclude", "videos"], { SYNC_FREE_BYTES: "5" });
+		for (const name of ["here-1.md", "here-2.md", "here-3.md"]) {
+			f.add("root", name, text);
+			f.write(name, text);
+		}
+		f.add("root", "small.md", "small");
+		// The files that are here are loaded only to compare them. There is space for one of them at a time.
+		const { code } = await f.sync(["--exclude", "videos"], { SYNC_FREE_BYTES: "15" });
 		expect(code).toBe(0);
-		expect(f.disk()).toEqual([`here.md=${big}`, "small.md=small"]);
+		expect(f.disk()).toEqual([...[1, 2, 3].map((n) => `here-${n}.md=${text}`), "small.md=small"]);
+		// The small file is loaded one time, together with the first of the others.
+		const batches = f.calls.filter((call) => call.route === "files/download-urls");
+		expect(batches.map((call) => call.body.fileNodeIds!.length)).toEqual([2, 1, 1]);
+	});
+
+	test("a file that is too big for the disk does not stop the others", async () => {
+		const f = await synced();
+		const big = "a text that is too long";
+		f.add("root", "video.md", big);
+		f.add("root", "mine.md", big);
+		f.write("mine.md", "only here");
+		f.change(f.a, { content: "cloud-a2" });
+		const { code, report } = await f.sync([], { SYNC_FREE_BYTES: "10" });
+		expect([code, report.status]).toEqual([1, "partial"]);
+		expect(report.notes.filter((note) => note.why === "no-space").map((note) => note.path)).toEqual([
+			"mine.md",
+			"video.md",
+		]);
+		expect(f.disk()).toContain("d/a.md=cloud-a2");
+		expect(f.gets).toEqual([f.a]);
 	});
 
 	test("--exclude refuses a path, because it would never fit a name", async () => {
@@ -907,23 +961,11 @@ describe("sync stops and changes nothing", () => {
 	test("when the disk is too small for the files", async () => {
 		const f = await synced();
 		f.change(f.a, { content: "a longer text" });
-		const { report } = await f.sync([], { SYNC_FREE_BYTES: "12" });
+		f.change(f.b, { content: "a longer text" });
+		const { report } = await f.sync([], { SYNC_FREE_BYTES: "25" });
 		expect(report.runError!.code).toBe("disk_full");
 		expect(f.gets).toEqual([]);
-		expect((await f.sync([], { SYNC_FREE_BYTES: "13" })).code).toBe(0);
-	});
-
-	test("a file that is loaded already does not count again when the round plans again", async () => {
-		const f = await synced();
-		for (const id of [f.a, f.b, f.c]) f.change(id, { content: "12345678" });
-		// Sync sees this edit when all three files are in `tmp/`, and plans again. The other two need no more space.
-		f.remote.storage = (id) => {
-			if (id === f.a) f.write("d/a.md", "user-a");
-			return false;
-		};
-		const { code, report } = await f.sync([], { SYNC_FREE_BYTES: "24" });
-		expect([code, report.runError]).toEqual([1, undefined]);
-		expect(f.disk()).toEqual(expect.arrayContaining(["c.md=12345678", "d/b.md=12345678"]));
+		expect((await f.sync([], { SYNC_FREE_BYTES: "26" })).code).toBe(0);
 	});
 
 	test("a disk without space for the new files does not keep files whose access is lost", async () => {
@@ -932,7 +974,8 @@ describe("sync stops and changes nothing", () => {
 			const f = await synced();
 			f.change(f.d, { locked: true });
 			f.change(f.c, { name: "renamed.md" });
-			f.add("root", "big.md", "a longer text");
+			f.add("root", "new-1.md", "text");
+			f.add("root", "new-2.md", "text");
 			const { report } = await f.sync([], env);
 			expect(report.runError!.code).toBe("disk_full");
 			expect(f.disk()).toEqual(["renamed.md=cloud-c"]);
@@ -948,6 +991,524 @@ describe("sync stops and changes nothing", () => {
 		expect(f.disk()).toEqual(ALL);
 		expect((await f.sync()).code).toBe(0);
 		expect(f.disk()).toEqual(["c.md=cloud-c", "d/", "d/a.md=cloud-a2", "d/b.md=cloud-b2"]);
+	});
+});
+
+/**
+ * The rule for each item that cannot be done now: it never stops, hides or delays the others for long. The round always
+ * ends, frees the lock, and names the item with its reason.
+ */
+describe("sync with a stuck item", () => {
+	const LIMIT_MS = 60_000;
+
+	/**
+	 * A synced folder with the files of one stuck item, and four other changes that each round must do: an update, a new
+	 * file, a file whose access is lost, and two files that change their names with each other.
+	 */
+	async function with_others(add_stuck: (f: Awaited<ReturnType<typeof fixture>>) => () => void) {
+		const f = await fixture();
+		const [text, secret, one, two] = ["text", "secret", "one", "two"].map((name) =>
+			f.add("root", `other-${name}.md`, `cloud-${name}`),
+		);
+		const change_stuck = add_stuck(f);
+		expect((await f.sync()).code).toBe(0);
+		f.change(text!, { content: "cloud-text2" });
+		f.change(secret!, { locked: true });
+		f.change(one!, { name: "other-two.md" });
+		f.change(two!, { name: "other-one.md" });
+		f.add("root", "other-new.md", "cloud-new");
+		change_stuck();
+		return f;
+	}
+	const OTHERS = [
+		"other-new.md=cloud-new",
+		"other-one.md=cloud-two",
+		"other-text.md=cloud-text2",
+		"other-two.md=cloud-one",
+	];
+	const others_of = (disk: string[]) => disk.filter((name) => name.startsWith("other-"));
+
+	type Kind = {
+		/** What must be on the disk after a good round, next to the other files. */
+		end: string[];
+		/** The path of the stuck item in the report. */
+		path: string;
+		/** The call on the disk that does the work of this action. Without it, no failure of the disk can stop the action. */
+		fault?: Omit<Fault, "code">;
+		/** The new path can be too long. */
+		isNewPath: boolean;
+		/** It loads this file. */
+		loads?: string;
+		/** The note in the report, when it is another one than for the other kinds. */
+		note?: { why: string; code: string };
+		/** An edit of the user that must never be lost. */
+		edit?: string;
+		add: (f: Awaited<ReturnType<typeof fixture>>) => () => void;
+	};
+	const locked = (f: Awaited<ReturnType<typeof fixture>>, id: string) => () => f.change(id, { locked: true });
+	const KINDS: Record<string, Kind> = {
+		"write over a file": {
+			end: ["s.md=new"],
+			path: "s.md",
+			fault: { on: ["renameSync"], path: "/s\\.md$" },
+			isNewPath: true,
+			loads: "s.md",
+			add: (f) => {
+				const id = f.add("root", "s.md", "old");
+				return () => f.change(id, { content: "new" });
+			},
+		},
+		"write a new file": {
+			end: ["s.md=new"],
+			path: "s.md",
+			fault: { on: ["linkSync"], path: "/s\\.md$" },
+			isNewPath: true,
+			loads: "s.md",
+			add: (f) => () => void f.add("root", "s.md", "new"),
+		},
+		"make a folder": {
+			end: ["s/", "s/in.md=new"],
+			path: "s",
+			fault: { on: ["mkdirSync"], path: "/s$" },
+			isNewPath: true,
+			add: (f) => () => void f.add(f.add("root", "s"), "in.md", "new"),
+		},
+		fetch: {
+			end: ["s.conflict-pc.md=mine", "s.md=new"],
+			path: "s.md",
+			isNewPath: false,
+			loads: "s.md",
+			edit: "mine",
+			add: (f) => () => {
+				f.add("root", "s.md", "new");
+				f.write("s.md", "mine");
+			},
+		},
+		"rename a file": {
+			end: ["t.md=old"],
+			path: "s.md",
+			fault: { on: ["linkSync"], path: "/s\\.md$" },
+			isNewPath: true,
+			add: (f) => {
+				const id = f.add("root", "s.md", "old");
+				return () => f.change(id, { name: "t.md" });
+			},
+		},
+		"rename a folder": {
+			end: ["t/", "t/in.md=new"],
+			path: "s",
+			fault: { on: ["renameSync"], path: "/s$" },
+			isNewPath: true,
+			add: (f) => {
+				const id = f.add("root", "s");
+				const inside = f.add(id, "in.md", "old");
+				return () => {
+					f.change(id, { name: "t" });
+					f.change(inside, { content: "new" });
+				};
+			},
+		},
+		park: {
+			end: ["s-1.md=two", "s-2.md=one"],
+			path: "s-1.md",
+			fault: { on: ["linkSync"], path: "/s-1\\.md$" },
+			isNewPath: true,
+			add: (f) => {
+				const [one, two] = [f.add("root", "s-1.md", "one"), f.add("root", "s-2.md", "two")];
+				return () => {
+					f.change(one, { name: "s-2.md" });
+					f.change(two, { name: "s-1.md" });
+				};
+			},
+		},
+		"remove a file": {
+			end: [],
+			path: "s.md",
+			fault: { on: ["renameSync"], path: "/s\\.md$" },
+			isNewPath: true,
+			add: (f) => locked(f, f.add("root", "s.md", "old")),
+		},
+		"remove a file that nobody can delete": {
+			end: [],
+			path: "s.md",
+			fault: { on: ["openSync", "createReadStream"], path: "/user-[^/]*-s\\.md$" },
+			isNewPath: false,
+			add: (f) => locked(f, f.add("root", "s.md", "old")),
+		},
+		"remove a file that nobody can delete or put back": {
+			end: [],
+			path: "s.md",
+			fault: { on: ["openSync", "createReadStream", "unlinkSync"], path: "/user-[^/]*-s\\.md$" },
+			isNewPath: false,
+			note: { why: "failed", code: "waits_in_tmp" },
+			add: (f) => locked(f, f.add("root", "s.md", "old")),
+		},
+		"remove a folder": {
+			end: [],
+			path: "s",
+			fault: { on: ["rmdirSync"], path: "/s$" },
+			isNewPath: false,
+			add: (f) => {
+				const id = f.add("root", "s");
+				return () => f.change(id, { gone: true });
+			},
+		},
+		"set aside": {
+			end: ["s.conflict-pc.md=mine", "s.md=new"],
+			path: "s.md",
+			fault: { on: ["linkSync"], path: "/s\\.md$" },
+			isNewPath: true,
+			edit: "mine",
+			add: (f) => {
+				const id = f.add("root", "s.md", "old");
+				return () => {
+					f.change(id, { content: "new" });
+					f.write("s.md", "mine");
+				};
+			},
+		},
+		"to safety": {
+			end: [],
+			path: "s.md",
+			fault: { on: ["renameSync"], path: "/s\\.md$" },
+			isNewPath: true,
+			edit: "mine",
+			add: (f) => {
+				const id = f.add("root", "s.md", "old");
+				return () => {
+					f.change(id, { locked: true });
+					f.write("s.md", "mine");
+				};
+			},
+		},
+		"clean up an edit in tmp": {
+			end: [],
+			path: "s.md",
+			fault: { on: ["renameSync"], path: "/user-[^/]*-s\\.md$" },
+			isNewPath: true,
+			edit: "mine",
+			add: (f) => () => {
+				const name = `user-${sha256("old")}-00000000-s.md`;
+				fs.writeFileSync(path.join(f.target + ".bonobo-sync", "tmp", name), "mine");
+			},
+		},
+		"clean up a download in tmp": {
+			end: [],
+			path: "download-00",
+			fault: { on: ["rmSync"], path: "/download-00$" },
+			isNewPath: false,
+			add: (f) => () => fs.writeFileSync(path.join(f.target + ".bonobo-sync", "tmp", "download-00"), "half"),
+		},
+	};
+	// These pairs cannot happen:
+	// - Another program in the way, an error of the disk: "fetch" changes nothing in the folder. It only loads.
+	// - A bad new path: "fetch", "remove a folder" and the clean-up of a download make no new path.
+	// - A failed load, a server error for the link: only "write" and "fetch" load a file.
+	const FAILURES = {
+		busy: (kind: Kind) => kind.fault && { code: "EBUSY", note: { why: "busy" } },
+		"disk error": (kind: Kind) => kind.fault && { code: "EIO", note: { why: "failed", code: "EIO" } },
+		"bad path": (kind: Kind) =>
+			kind.fault && kind.isNewPath && { code: "ENAMETOOLONG", note: { why: "failed", code: "ENAMETOOLONG" } },
+		"failed load": (kind: Kind) => kind.loads && { storage: 404, note: { why: "not-downloaded" } },
+		"server error": (kind: Kind) => kind.loads && { api: 500, note: { why: "not-downloaded" } },
+	};
+	const PAIRS = Object.entries(KINDS).flatMap(([name, kind]) =>
+		Object.entries(FAILURES).flatMap(([failure, make]) => {
+			const how = make(kind);
+			return how ? [{ title: `${name}: ${failure}`, kind, how }] : [];
+		}),
+	);
+
+	test("each kind of action with each kind of failure", { timeout: 120_000 }, async () => {
+		expect(PAIRS).toHaveLength(44);
+		const wrong: unknown[] = [];
+		const queue = [...PAIRS];
+		async function work() {
+			for (let pair = queue.shift(); pair; pair = queue.shift()) {
+				const { title, kind, how } = pair;
+				const f = await with_others(kind.add);
+				const is_stuck = (id: string) => f.items.get(id)!.name === kind.loads;
+				if ("storage" in how) {
+					f.remote.storage = (id, response) => {
+						if (is_stuck(id)) response.writeHead(how.storage).end();
+						return is_stuck(id);
+					};
+				}
+				if ("api" in how) {
+					f.remote.api = (route, body, response) => {
+						const isBroken = route === "files/download-urls" && body.fileNodeIds!.some(is_stuck);
+						if (isBroken) json(response, { message: "Internal error" }, how.api);
+						return isBroken;
+					};
+				}
+				const faults = "code" in how && how.code ? [{ ...kind.fault!, code: how.code }] : [];
+				const first = await f.sync([], { SYNC_FAULTS: JSON.stringify(faults) });
+				const found = {
+					code: first.code,
+					others: others_of(f.disk()),
+					isInTime: first.waitedMs <= LIMIT_MS,
+					// The planner can have a second note, for example that a file is locked.
+					isNamed: first.report.notes.some((note) =>
+						isDeepStrictEqual(note, { ...(kind.note ?? how.note), path: kind.path }),
+					),
+					hasEdit: !kind.edit || [...f.disk().map((name) => name.split("=")[1]), ...f.kept()].includes(kind.edit),
+				};
+				const right = {
+					code: 1,
+					others: OTHERS,
+					isInTime: true,
+					isNamed: true,
+					hasEdit: true,
+				};
+				if (JSON.stringify(found) !== JSON.stringify(right)) wrong.push({ title, found, report: first.report });
+
+				// The lock is free, and a round without the failure does the rest.
+				f.remote.storage = undefined;
+				f.remote.api = undefined;
+				const second = await f.sync();
+				const [disk, kept] = [f.disk(), f.kept()];
+				const isEnd = JSON.stringify(disk) === JSON.stringify([...OTHERS, ...kind.end].sort());
+				const isKept = !kind.edit || [...disk.map((name) => name.split("=")[1]), ...kept].includes(kind.edit);
+				if (second.code !== 0 || !isEnd || !isKept) wrong.push({ title, code: second.code, disk, kept });
+			}
+		}
+		await Promise.all(Array.from({ length: 6 }, work));
+		expect(wrong).toEqual([]);
+	});
+
+	test("a folder that cannot get its new name does not keep what is inside", async () => {
+		const f = await synced();
+		f.change(f.d, { name: "e" });
+		f.change(f.a, { locked: true });
+		f.change(f.b, { content: "cloud-b2" });
+		const faults: Fault[] = [{ on: ["renameSync"], path: "/d$", code: "EPERM" }];
+		const { report } = await f.sync([], { SYNC_FAULTS: JSON.stringify(faults) });
+		expect(f.disk()).toEqual(["c.md=cloud-c", "d/", "d/b.md=cloud-b2"]);
+		expect(report.notes).toEqual([
+			{ why: "locked", path: "e/a.md" },
+			{ why: "busy", path: "d" },
+		]);
+	});
+
+	test.runIf(process.platform === "win32")(
+		"a link at the old name of a folder does not keep the files of the folder",
+		async () => {
+			const f = await synced();
+			const outside = path.join(f.folder, "outside");
+			fs.mkdirSync(outside);
+			fs.renameSync(f.file("d"), f.file("mine"));
+			fs.symlinkSync(outside, f.file("d"), "junction");
+			f.change(f.d, { locked: true });
+			f.write("mine/b.md", "user-b");
+			await f.sync();
+			expect(fs.readdirSync(f.target).sort()).toEqual(["c.md", "d"]);
+			expect(f.kept()).toEqual(["user-b"]);
+		},
+	);
+
+	test("a download that another program has open does not stop the round", async () => {
+		const f = await synced();
+		f.add("root", "mine.md", "cloud-mine");
+		f.write("mine.md", "cloud-mine");
+		f.change(f.a, { content: "cloud-a2" });
+		const faults: Fault[] = [
+			{ on: ["rmSync"], path: "/download-", code: "EBUSY" },
+			// The old bytes of a replaced file.
+			{ on: ["openSync", "createReadStream"], path: "/user-[^/]*-a\\.md$", code: "EIO" },
+		];
+		const { code } = await f.sync([], { SYNC_FAULTS: JSON.stringify(faults) });
+		expect(code).toBe(0);
+		expect(f.disk()).toContain("d/a.md=cloud-a2");
+		// The next round deletes what is left.
+		expect((await f.sync()).code).toBe(0);
+		expect(f.kept()).toEqual([]);
+	});
+
+	test("a state that cannot be closed does not keep the lock", async () => {
+		const f = await synced();
+		expect((await f.sync([], { SYNC_CLOSE_FAILS: "1" })).code).toBe(0);
+		expect((await f.sync()).code).toBe(0);
+	});
+
+	test("a local file with a broken place on the disk does not stop the others", async () => {
+		const f = await synced();
+		f.write("mine.md", "only here");
+		f.change(f.a, { content: "cloud-a2" });
+		f.change(f.b, { locked: true });
+		const faults: Fault[] = [{ on: ["promises.readFile", "lstatSync"], path: "/mine\\.md$", code: "EIO" }];
+		const { report } = await f.sync([], { SYNC_FAULTS: JSON.stringify(faults) });
+		expect(f.disk()).toEqual(["c.md=cloud-c", "d/", "d/a.md=cloud-a2", "mine.md=only here"]);
+		expect([report.status, report.notes]).toEqual([
+			"partial",
+			[
+				{ why: "locked", path: "d/b.md" },
+				{ why: "cannot-read", path: "mine.md" },
+			],
+		]);
+	});
+
+	test("files that break the call for the links are left alone, with few calls", async () => {
+		// In one half, in both halves, and all of them.
+		for (const [bad, calls] of [
+			[["f3.md"], 14],
+			[["f3.md", "f17.md"], 25],
+			[Array.from({ length: 20 }, (_, index) => `f${index}.md`), 25],
+		] as const) {
+			const f = await synced();
+			f.change(f.a, { gone: true });
+			for (let index = 0; index < 20; index++) f.add("root", `f${index}.md`, "new");
+			f.remote.api = (route, body, response) => {
+				const names = body.fileNodeIds?.map((id) => f.items.get(id)!.name) ?? [];
+				const isBroken = names.some((name) => (bad as readonly string[]).includes(name));
+				if (isBroken) json(response, { message: "Internal error" }, 500);
+				return isBroken && route === "files/download-urls";
+			};
+			const { report, waitedMs } = await f.sync();
+			const asked = f.calls.filter((call) => call.route === "files/download-urls").length;
+			// `auth/verify` is asked one time at the start of each round.
+			const plain = f.calls.filter((call) => call.route === "auth/verify").length - 1;
+			expect(asked + plain).toBe(calls);
+			expect(f.disk().filter((name) => name.startsWith("f"))).toHaveLength(20 - bad.length);
+			const left = report.notes.filter((note) => note.why === "not-downloaded").map((note) => note.path);
+			expect(left.sort()).toEqual([...bad].sort());
+			expect(waitedMs).toBeLessThanOrEqual(LIMIT_MS);
+			expect(f.disk()).not.toContain("d/a.md=cloud-a");
+			// No link for a full batch: the server is not right, and nothing more is asked.
+			expect(report.status).toBe(bad.length === 20 ? "stopped" : "partial");
+		}
+	});
+
+	test("a server that is down gets few calls, and the round stops", async () => {
+		const f = await synced();
+		for (let index = 0; index < 60; index++) f.add("root", `f${index}.md`, "new");
+		f.change(f.a, { locked: true });
+		const faults: Fault[] = [{ on: ["renameSync"], path: "/a\\.md$", code: "EBUSY" }];
+		let isDown = false;
+		f.remote.api = (route, _body, response) => {
+			isDown ||= route === "files/download-urls";
+			if (isDown) json(response, { message: "Internal error" }, 500);
+			return isDown;
+		};
+		const { report } = await f.sync([], { SYNC_FAULTS: JSON.stringify(faults) });
+		const first = f.calls.findIndex((call) => call.route === "files/download-urls");
+		expect(f.calls.slice(first)).toHaveLength(9);
+		expect(report).toMatchObject({ status: "stopped", runError: { code: "api_error" } });
+		// The report names what was stuck before the round stopped.
+		expect(report.notes).toContainEqual({ why: "busy", path: "d/a.md" });
+	});
+
+	test("a path that breaks the question about missing files does not stop the round", async () => {
+		const f = await synced();
+		f.change(f.a, { gone: true });
+		f.change(f.b, { content: "cloud-b2" });
+		f.remote.api = (route, body, response) => {
+			const isBroken = route === "files/stat" && body.paths!.includes("/notes/d/a.md");
+			if (isBroken) json(response, { message: "Internal error" }, 500);
+			return isBroken;
+		};
+		expect((await f.sync()).code).toBe(0);
+		expect(f.disk()).toEqual(["c.md=cloud-c", "d/", "d/b.md=cloud-b2"]);
+	});
+
+	test("many stuck files share one time limit", async () => {
+		const f = await synced();
+		for (let index = 0; index < 200; index++) f.add(f.d, `new-${index}.md`, "new");
+		f.add("root", "last.md", "last");
+		const faults: Fault[] = [{ on: ["linkSync"], path: "/d/new-", code: "EPERM" }];
+		const { report, waitedMs } = await f.sync([], { SYNC_FAULTS: JSON.stringify(faults) });
+		// The pace of the download limit is no waiting for a stuck file: 201 files are 91 seconds.
+		expect(waitedMs).toBeLessThanOrEqual(LIMIT_MS + 95_000);
+		expect(report.notes.filter((note) => note.why === "busy")).toHaveLength(200);
+		expect(f.disk()).toContain("last.md=last");
+	});
+
+	test("a round without time left names the files that it is not sure about", async () => {
+		const f = await synced();
+		for (let index = 0; index < 7; index++) {
+			fs.writeFileSync(path.join(f.target + ".bonobo-sync", "tmp", `download-${index}`), "half");
+		}
+		fs.rmSync(f.file("c.md"));
+		f.write("mine.md", "typed just now");
+		const faults: Fault[] = [{ on: ["rmSync"], path: "/download-\\d$", code: "EBUSY" }];
+		const { report, waitedMs } = await f.sync([], { SYNC_FAULTS: JSON.stringify(faults) });
+		expect(waitedMs).toBeLessThanOrEqual(LIMIT_MS);
+		expect(report.status).toBe("partial");
+		expect(report.notes).toContainEqual({ why: "changed", path: "c.md" });
+		expect(report.notes).toContainEqual({ why: "busy", path: "mine.md" });
+	});
+
+	test("downloads that send nothing share the same time limit", { timeout: 30_000 }, async () => {
+		const f = await synced();
+		for (let index = 0; index < 8; index++) f.add("root", `silent-${index}.md`, "new");
+		f.change(f.a, { content: "cloud-a2" });
+		f.remote.storage = (id) => f.items.get(id)!.name.startsWith("silent");
+		const { report, waitedMs } = await f.sync([], { SYNC_SILENT: "1" });
+		// Four at a time: 30 seconds for the first ones, then 10 for each other one. The clock of the test adds up what
+		// really runs at the same time. The new files of this test had to be quiet first.
+		expect(waitedMs).toBeLessThanOrEqual(5 * 30_000 + 3 * 10_000 + 10_000);
+		expect(report.notes).toHaveLength(8);
+		expect(f.disk()).toContain("d/a.md=cloud-a2");
+	});
+
+	test("nothing more is loaded when storage sends nothing for a full batch", { timeout: 30_000 }, async () => {
+		const f = await synced();
+		for (let index = 0; index < 50; index++) f.add("root", `silent-${index}.md`, "new");
+		f.change(f.a, { locked: true });
+		f.remote.storage = (_id, response) => Boolean(response.destroy());
+		const { report } = await f.sync();
+		expect(report).toMatchObject({ status: "stopped", runError: { code: "storage_interrupted" } });
+		expect(f.gets.length).toBeLessThanOrEqual(5 * 20);
+		expect(f.disk()).toEqual(["c.md=cloud-c", "d/", "d/b.md=cloud-b"]);
+	});
+
+	test("a full disk does not hide the files that are stuck for another reason", async () => {
+		const f = await synced();
+		f.change(f.a, { locked: true });
+		f.add("root", "new-1.md", "text");
+		f.add("root", "new-2.md", "text");
+		const faults: Fault[] = [{ on: ["renameSync"], path: "/a\\.md$", code: "EBUSY" }];
+		const { report } = await f.sync([], { SYNC_FAULTS: JSON.stringify(faults), SYNC_FREE_BYTES: "5" });
+		expect(report.runError!.code).toBe("disk_full");
+		expect(report.notes).toContainEqual({ why: "busy", path: "d/a.md" });
+	});
+
+	test("a move that was cut in two and an open file do not stop the round", async () => {
+		const f = await synced();
+		// Sync was killed after it gave the file its new name, and before it took the old name away.
+		fs.linkSync(f.file("c.md"), f.file("moved.md"));
+		const database = new DatabaseSync(path.join(f.target + ".bonobo-sync", "state.sqlite"));
+		const move = JSON.stringify({ from: "c.md", to: "moved.md" });
+		database.prepare("INSERT INTO about (id, row) VALUES ('move', ?)").run(move);
+		database.close();
+		f.change(f.c, { name: "moved.md" });
+		f.change(f.a, { locked: true });
+		// Windows does not delete the name that a program opened. The other name of the same file can go.
+		const faults: Fault[] = [{ on: ["unlinkSync"], path: "/c\\.md$", code: "EBUSY" }];
+		const { report } = await f.sync([], { SYNC_FAULTS: JSON.stringify(faults) });
+		expect(report.notes).toContainEqual({ why: "busy", path: "c.md" });
+		expect(f.disk()).toEqual(["c.md=cloud-c", "d/", "d/b.md=cloud-b"]);
+		expect((await f.sync()).code).toBe(0);
+		expect(f.disk()).toEqual(["d/", "d/b.md=cloud-b", "moved.md=cloud-c"]);
+	});
+
+	test("an item that waits for the place of a stuck one is named too", async () => {
+		const f = await synced();
+		f.change(f.a, { name: "z.md" });
+		f.change(f.b, { name: "a.md" });
+		const faults: Fault[] = [{ on: ["linkSync"], path: "/a\\.md$", code: "EBUSY" }];
+		const { report } = await f.sync([], { SYNC_FAULTS: JSON.stringify(faults) });
+		expect(report.notes.sort((x, y) => (x.path < y.path ? -1 : 1))).toEqual([
+			{ why: "busy", path: "d/a.md" },
+			{ why: "waiting", path: "d/b.md" },
+		]);
+	});
+
+	test("a very long path of the synced folder works", async () => {
+		const f = await fixture();
+		f.add("root", "a.md", "cloud-a");
+		const destination = path.join(f.folder, "n".repeat(100), "m".repeat(100), "copy");
+		expect((await f.sync([], {}, destination)).code).toBe(0);
+		expect(fs.readdirSync(destination)).toEqual(["a.md"]);
 	});
 });
 

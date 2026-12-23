@@ -24,7 +24,15 @@ type Look = {
 };
 type Looks = Map<string, Look>;
 type Change = { in: string; id: string; row: unknown };
-type Place = { root: string; tmp: string; safety: string; fileIds: boolean; links: boolean; caseSensitive: boolean };
+type Place = {
+	root: string;
+	tmp: string;
+	safety: string;
+	fileIds: boolean;
+	links: boolean;
+	caseSensitive: boolean;
+	waitMs: number;
+};
 type Download = { file: string; hash: string; size: number; fileId: string | null };
 type Action = {
 	do: string;
@@ -63,8 +71,8 @@ const files = (await import(new URL("sync-files.mjs", scripts).href)) as {
 		unsure: { path: string }[],
 		now: number,
 	) => { local: Entry[]; unsure: string[] };
-	open_place: (root: string, state: string, device: string) => Place;
-	recover_tmp: (place: Place, looks: Looks) => Promise<{ saved: string[]; busy: string[] }>;
+	open_place: (root: string, state: string, device: string) => Promise<Place>;
+	recover_tmp: (place: Place, looks: Looks) => Promise<{ saved: string[]; stuck: { path: string }[] }>;
 	finish_move: (place: Place, move: { from: string; to: string }) => Promise<void>;
 	save_download: (place: Place, chunks: AsyncIterable<Buffer> | Buffer[], size?: number) => Promise<Download>;
 	do_local_action: (
@@ -126,7 +134,7 @@ async function start(tree: Record<string, string>) {
 			fs.writeFileSync(path.join(root, file), content);
 		}
 	}
-	const place = files.open_place(root, root + ".bonobo-sync", "pc");
+	const place = await files.open_place(root, root + ".bonobo-sync", "pc");
 	const looks: Looks = new Map();
 	let now = Date.now();
 
@@ -398,6 +406,43 @@ describe("do_local_action", () => {
 		expect(pc.read(copy)).toBe("typed just now");
 	});
 
+	test("an edit that cannot get a name in the folder waits in tmp", async () => {
+		const pc = await start({ "report.md": "one" });
+		const [rename, link] = [fs.renameSync, fs.linkSync];
+		vi.spyOn(fs, "renameSync").mockImplementationOnce((from, to) => {
+			fs.writeFileSync(to, "typed just now");
+			rename(from, to);
+		});
+		vi.spyOn(fs, "linkSync")
+			.mockImplementationOnce(link)
+			.mockImplementationOnce(() => {
+				throw Object.assign(new Error("broken"), { code: "EIO" });
+			});
+		const target = { path: "report.md", expect: sha256("one"), fileId: pc.file_id("report.md") };
+		await pc.act({ do: "write", ...target }, "from the cloud");
+		expect(pc.read("report.md")).toBe("from the cloud");
+		expect(pc.kept()).toEqual(["typed just now"]);
+	});
+
+	test("a virus scanner that holds a new file for a moment is no problem", async () => {
+		const busy = () => {
+			throw Object.assign(new Error("busy"), { code: "EPERM" });
+		};
+		// The first rename of a round is the one that finds out what the disk can do.
+		vi.spyOn(fs, "renameSync").mockImplementationOnce(busy);
+		const pc = await start({ "a.md": "one", "b.md": "two" });
+		expect(pc.place.fileIds).toBe(true);
+
+		// Both names of a moved file are there, and neither of them can go in this moment.
+		vi.spyOn(fs, "unlinkSync").mockImplementationOnce(busy).mockImplementationOnce(busy);
+		const moved = { expect: sha256("one"), fileId: pc.file_id("a.md") };
+		await pc.act({ do: "rename", kind: "file", from: "a.md", to: "c.md", ...moved });
+
+		vi.spyOn(fs, "linkSync").mockImplementationOnce(busy);
+		await pc.act({ do: "write", path: "b.md", expect: sha256("two"), fileId: pc.file_id("b.md") }, "new");
+		expect([pc.names(), pc.read("b.md"), pc.kept()]).toEqual([["b.md", "c.md"], "new", []]);
+	});
+
 	test("a file that a program puts there while the replace waits is not replaced", async () => {
 		const pc = await start({ "report.md": "one" });
 		const report = path.join(pc.root, "report.md");
@@ -433,9 +478,7 @@ describe("do_local_action", () => {
 		vi.spyOn(fs, "renameSync").mockImplementation(() => {
 			throw Object.assign(new Error("busy"), { code: "EPERM" });
 		});
-		// Each look at the clock is one minute later, so the wait ends after one try.
-		let now = Date.now();
-		vi.spyOn(Date, "now").mockImplementation(() => (now += 60_000));
+		pc.place.waitMs = 0;
 		const write = pc.act({ do: "write", ...target }, "from the cloud");
 		await expect(write).rejects.toEqual(expect.objectContaining({ code: "busy" }));
 		expect(fs.statSync(report).mode & 0o200).toBe(0);
@@ -474,7 +517,7 @@ describe("do_local_action", () => {
 	});
 
 	test("a file that goes away right before its action is a change, not an error", async () => {
-		const pc = await start({ "a.md": "one" });
+		const pc = await start({ "a.md": "one", "b.md": "two" });
 		const rename = fs.renameSync;
 		vi.spyOn(fs, "renameSync").mockImplementationOnce((from, to) => {
 			fs.unlinkSync(from);
@@ -482,6 +525,14 @@ describe("do_local_action", () => {
 		});
 		const target = { path: "a.md", expect: sha256("one"), fileId: pc.file_id("a.md") };
 		await expect(pc.act({ do: "remove", kind: "file", ...target })).rejects.toEqual(changed);
+
+		const other = { path: "b.md", expect: sha256("two"), fileId: pc.file_id("b.md") };
+		const link = fs.linkSync;
+		vi.spyOn(fs, "linkSync").mockImplementationOnce((from, to) => {
+			fs.unlinkSync(from);
+			link(from, to);
+		});
+		await expect(pc.act({ do: "write", ...other }, "new")).rejects.toEqual(changed);
 	});
 
 	test("a path that leaves the synced folder is refused", async () => {
@@ -498,8 +549,7 @@ describe("do_local_action", () => {
 		async () => {
 			const pc = await start({ "a.md": "one", "b.md": "two" });
 			for (const name of ["a.md", "b.md"]) fs.chmodSync(path.join(pc.root, name), 0o444);
-			let clock = Date.now();
-			vi.spyOn(Date, "now").mockImplementation(() => (clock += 2_000));
+			pc.place.waitMs = 0;
 			await pc.act({ do: "write", path: "a.md", expect: sha256("one"), fileId: pc.file_id("a.md") }, "new");
 			await pc.act({ do: "remove", kind: "file", path: "b.md", expect: sha256("two"), fileId: pc.file_id("b.md") });
 			expect([pc.names(), pc.read("a.md"), pc.kept()]).toEqual([["a.md"], "new", []]);
@@ -537,8 +587,7 @@ describe("do_local_action", () => {
 		const pc = await start({ "a.md": "one" });
 		const target = { path: "a.md", expect: sha256("one"), fileId: pc.file_id("a.md") };
 		const handle = fs.openSync(path.join(pc.root, "a.md"), "r+");
-		let clock = Date.now();
-		vi.spyOn(Date, "now").mockImplementation(() => (clock += 2_000));
+		pc.place.waitMs = 0;
 		await expect(pc.act({ do: "remove", kind: "file", ...target })).rejects.toMatchObject({ code: "busy" });
 		fs.writeSync(handle, "typed later", 0);
 		fs.closeSync(handle);
@@ -552,15 +601,14 @@ describe("do_local_action", () => {
 			const target = { path: "a.md", expect: sha256("one"), fileId: pc.file_id("a.md") };
 			// Windows gives this process alone the file: 0x10000000 is UV_FS_O_EXLOCK.
 			const handle = fs.openSync(path.join(pc.root, "a.md"), fs.constants.O_RDWR | 0x10000000);
-			let clock = Date.now();
-			const now = vi.spyOn(Date, "now").mockImplementation(() => (clock += 2_000));
 			for (const action of [
 				{ do: "remove", kind: "file" as const, ...target },
 				{ do: "rename", kind: "file" as const, from: "a.md", to: "c.md", ...target },
 			]) {
-				now.mockClear();
+				// The round has time for three more tries.
+				pc.place.waitMs = 600;
 				await expect(pc.act(action)).rejects.toMatchObject({ code: "busy" });
-				expect(now.mock.calls.length).toBeGreaterThan(3);
+				expect(pc.place.waitMs).toBe(0);
 			}
 			await expect(pc.act({ do: "write", ...target }, "new")).rejects.toMatchObject({ code: "busy" });
 			fs.closeSync(handle);
