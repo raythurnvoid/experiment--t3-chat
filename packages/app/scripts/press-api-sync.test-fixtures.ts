@@ -31,6 +31,7 @@ type Item = {
 	content: string;
 	version: number;
 	locked: boolean;
+	restricted: boolean;
 	pending: boolean;
 	gone: boolean;
 };
@@ -137,7 +138,7 @@ export function json(response: ServerResponse, body: unknown, status = 200) {
 	response.end(JSON.stringify(body));
 }
 
-async function listen(answer: (request: IncomingMessage, response: ServerResponse) => Promise<void>) {
+export async function listen(answer: (request: IncomingMessage, response: ServerResponse) => Promise<void>) {
 	const server = createServer((request, response) => {
 		void answer(request, response).catch(() => response.destroy());
 	});
@@ -154,8 +155,8 @@ export const sha256 = (text: string) => createHash("sha256").update(text).digest
 const without_random = (name: string) => name.replace(/-\d{8}-\d{6}-[0-9a-f]{4}/u, "");
 
 /**
- * A cloud folder /notes with a fake server, and a local folder for it. The server has the fields that sync needs and
- * that the real one does not have yet: `contentVersion`, `parentNodeId`, `restricted` and `savedOnly`.
+ * A cloud folder /notes with a fake server, and a local folder for it. `convex/public_api.sync_client.test.ts` checks
+ * that the server answers like the real routes.
  */
 export async function fixture() {
 	fs.mkdirSync(scratchRoot, { recursive: true });
@@ -183,7 +184,7 @@ export async function fixture() {
 	function add(parentId: string, name: string, content?: string) {
 		const id = `n${items.size + 1}`;
 		const kind = content === undefined ? "folder" : "file";
-		const rest = { version: 1, locked: false, pending: false, gone: false };
+		const rest = { version: 1, locked: false, restricted: false, pending: false, gone: false };
 		items.set(id, { id, parentId, name, kind, content: content ?? "", ...rest });
 		return id;
 	}
@@ -202,11 +203,11 @@ export async function fixture() {
 			parentNodeId: item.parentId,
 			locked: item.locked,
 			status: item.kind === "file" && isOpen ? (item.pending ? "pending" : "ready") : null,
-			contentType: item.kind === "file" ? "text/markdown" : null,
+			contentType: item.kind === "file" ? "text/markdown;charset=utf-8" : null,
 			contentVersion: item.kind === "file" && isOpen && !item.pending ? `${item.id}-v${item.version}` : null,
 			readOnly: isOpen ? false : null,
-			restricted: false,
-			size: item.content.length,
+			restricted: item.kind === "folder" && isOpen ? item.restricted : null,
+			size: item.kind === "file" ? item.content.length : null,
 			updatedAt: 100,
 		};
 	};
@@ -214,9 +215,11 @@ export async function fixture() {
 	 * Everything that a recursive list of the folder shows, in path order. It never enters a locked folder.
 	 */
 	function listed(parentId = "root", parentPath = "/notes"): ReturnType<typeof row>[] {
+		// The path of a folder ends with "/" there, so `d.md` comes before the folder `d`.
+		const key_of = (item: Item) => item.name + (item.kind === "folder" ? "/" : "");
 		return [...items.values()]
 			.filter((item) => item.parentId === parentId && !item.gone)
-			.sort((a, b) => (a.name < b.name ? -1 : 1))
+			.sort((a, b) => (key_of(a) < key_of(b) ? -1 : 1))
 			.flatMap((item) => {
 				const itemPath = `${parentPath}/${item.name}`;
 				return [row(item, itemPath), ...(item.locked ? [] : listed(item.id, itemPath))];
@@ -230,7 +233,10 @@ export async function fixture() {
 		}
 		const rows = listed();
 		const item = rows.find((each) => each.path === itemPath);
-		if (item) return { path: itemPath, status: "found", item };
+		if (item) {
+			const { parentNodeId: _parentNodeId, ...rest } = item;
+			return { path: itemPath, status: "found", item: rest };
+		}
 		const isDenied = rows.some((each) => each.locked && itemPath.startsWith(each.path + "/"));
 		return { path: itemPath, status: isDenied ? "denied" : "missing" };
 	}
@@ -258,16 +264,27 @@ export async function fixture() {
 			// Without `savedOnly`, the real route saves the text that somebody is typing, and that makes a new version.
 			if (!body.savedOnly) throw new Error("A sync must not save a document.");
 			const is_open = (id: string) => listed().some((each) => each.nodeId === id && each.contentVersion !== null);
+			// An item in a locked folder is locked too. An item in the Trash, a pending file and an open folder are not found.
+			function is_locked(id: string) {
+				const item = items.get(id);
+				return item !== undefined && !item.gone && (item.locked || is_locked(item.parentId));
+			}
 			json(response, {
 				items: body.fileNodeIds!.filter(is_open).map((id) => ({
 					fileNodeId: id,
+					name: items.get(id)!.name,
+					contentType: "text/markdown;charset=utf-8",
 					url: `${storage}/${id}`,
 					expiresAt: Date.now() + 900_000,
 					contentVersion: `${id}-v${items.get(id)!.version}`,
 				})),
 				errors: body
 					.fileNodeIds!.filter((id) => !is_open(id))
-					.map((id) => ({ fileNodeId: id, message: "Permission denied", errorCode: "permission_denied" })),
+					.map((id) =>
+						is_locked(id)
+							? { fileNodeId: id, message: "Permission denied", errorCode: "permission_denied" }
+							: { fileNodeId: id, message: "Not found", errorCode: "not_found" },
+					),
 				truncated: false,
 			});
 		} else json(response, { message: "Unknown route" }, 404);

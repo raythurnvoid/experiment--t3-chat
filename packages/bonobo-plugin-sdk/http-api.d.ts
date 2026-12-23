@@ -932,12 +932,15 @@ export type BonoboHttpApi = {
 							name: string;
 							kind: "file" | "folder";
 							nodeId: import("convex/values").GenericId<"files_nodes">;
+							parentNodeId: import("convex/values").GenericId<"files_nodes"> | null;
 							contentType: string | null;
 							updatedAt: number;
 							status: "pending" | "ready" | null;
 							size: number | null;
+							contentVersion: string | null;
 							locked: boolean;
 							readOnly: boolean | null;
+							restricted: boolean | null;
 						}[];
 						cursor: string | null;
 						isDone: boolean;
@@ -1960,6 +1963,7 @@ export type BonoboHttpApi = {
 				fileNodeIds: string[];
 				expiresInSeconds?: number | undefined;
 				download?: boolean | undefined;
+				savedOnly?: boolean | undefined;
 			};
 			response: {
 				200: {
@@ -1973,6 +1977,7 @@ export type BonoboHttpApi = {
 							fileNodeId: string;
 							url: string;
 							expiresAt: number;
+							contentVersion: string;
 						}[];
 						errors: ({
 							fileNodeId: string;

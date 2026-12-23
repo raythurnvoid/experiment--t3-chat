@@ -58,6 +58,7 @@ import { files_saved_placement_db_get_node } from "../server/files-saved-placeme
 import { files_trash_entries_db_range } from "../server/files-trash-entries.ts";
 import type { files_nodes_WriteContext } from "../server/files-write-policy.ts";
 import { plugins_file_grants_db_validate_pair } from "../server/plugins-file-grants.ts";
+import { public_api_get_content_version } from "../server/public-api-content-version.ts";
 import { server_path_normalize, server_request_json_parse_and_validate } from "../server/server-utils.ts";
 import {
 	files_archive_operation_id_time,
@@ -95,6 +96,7 @@ export const get_paths = internalQuery({
 					assetId: v.union(v.id("files_r2_assets"), v.null()),
 					locked: v.boolean(),
 					readOnly: v.union(v.boolean(), v.null()),
+					restricted: v.union(v.boolean(), v.null()),
 				}),
 			}),
 			v.object({ path: v.string(), status: v.union(v.literal("missing"), v.literal("denied")) }),
@@ -120,6 +122,8 @@ export const get_paths = internalQuery({
 						assetId: access.node.assetId,
 						locked: access.status === "locked",
 						readOnly: access.status === "locked" ? null : access.node.readOnly,
+						restricted:
+							access.node.kind === "folder" && access.status === "found" ? access.node.isRestrictedScopeRoot : null,
 					},
 				};
 			}),
@@ -216,35 +220,44 @@ export async function public_api_files_organize_http_stat(args: {
 	return {
 		status: 200,
 		body: {
-			items: results.map((result) => {
-				if (result.status !== "found") {
-					return { path: result.path, status: result.status };
-				}
-				const { node } = result;
-				const assetState = node.assetId ? assetStates[node.assetId] : undefined;
-				return {
-					path: result.path,
-					status: result.status,
-					// The same item shape as `files/list`.
-					item: {
+			items: await Promise.all(
+				results.map(async (result) => {
+					if (result.status !== "found") {
+						return { path: result.path, status: result.status };
+					}
+					const { node } = result;
+					const assetState = node.assetId ? assetStates[node.assetId] : undefined;
+					const status =
+						node.kind === "file" && !node.locked
+							? assetState && !assetState.ready
+								? ("pending" as const)
+								: ("ready" as const)
+							: null;
+					return {
 						path: result.path,
-						name: node.name,
-						kind: node.kind,
-						nodeId: node.nodeId,
-						contentType: node.contentType,
-						updatedAt: node.updatedAt,
-						status:
-							node.kind === "file" && !node.locked
-								? assetState && !assetState.ready
-									? ("pending" as const)
-									: ("ready" as const)
-								: null,
-						size: assetState ? assetState.size : null,
-						locked: node.locked,
-						readOnly: node.readOnly,
-					},
-				};
-			}),
+						status: result.status,
+						// The same item shape as `files/list`, without `parentNodeId`: a path can name an item
+						// that is shared inside a locked folder, and the id of that folder stays private.
+						item: {
+							path: result.path,
+							name: node.name,
+							kind: node.kind,
+							nodeId: node.nodeId,
+							contentType: node.contentType,
+							updatedAt: node.updatedAt,
+							status,
+							size: assetState ? assetState.size : null,
+							contentVersion:
+								status === "ready" && node.assetId
+									? await public_api_get_content_version({ nodeId: node.nodeId, assetId: node.assetId })
+									: null,
+							locked: node.locked,
+							readOnly: node.readOnly,
+							restricted: node.restricted,
+						},
+					};
+				}),
+			),
 		},
 		headers: { "Cache-Control": "no-store" },
 	} as const;

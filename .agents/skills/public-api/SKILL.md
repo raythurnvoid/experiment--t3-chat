@@ -111,9 +111,9 @@ Every 4xx and 5xx answer of an `/api/v1` route is JSON `{ message, errorCode, ..
 
 | Route                         | Scope              | Notes                                                                                                                                                                                      |
 | ----------------------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `/api/v1/files/list`          | `files:list`       | File items carry `status` (`pending` until the R2 object is confirmed, then `ready`; `null` for folders and locked items), `size`, and `locked`. A missing or trashed folder is 404, a locked one is 403, a file is 400, and the cursor is sealed (see below). Every error carries `errorCode` |
+| `/api/v1/files/list`          | `files:list`       | File items carry `status` (`pending` until the R2 object is confirmed, then `ready`; `null` for folders and locked items), `size`, `contentVersion`, and `locked`. A missing or trashed folder is 404, a locked one is 403, a file is 400, and the cursor is sealed (see below). Every error carries `errorCode` |
 | `/api/v1/files/query`         | `files:read` and `files:list` | Reads saved files by one custom field: the files of one folder in value order, or a search under a folder. Returns only items the caller can open, with the asked field values. See "Field queries" below |
-| `/api/v1/files/stat`          | `files:list`       | Up to 100 paths; each is `found` (with the `files/list` item shape), `missing`, or `denied`. See "Organize routes" below |
+| `/api/v1/files/stat`          | `files:list`       | Up to 100 paths; each is `found` (with the `files/list` item shape, without `parentNodeId`), `missing`, or `denied`. See "Organize routes" below |
 | `/api/v1/files/mkdir`         | `files:write`      | Up to 20 folder paths, like `mkdir -p`, all or nothing; free, no credit gate |
 | `/api/v1/files/delete`        | `files:write`      | Personal or service-bound keys; up to 200 paths, trashed through the app's Trash job with a `requestId` for retries, each bad path refused alone |
 | `/api/v1/files/restore`       | `files:write` (keys), `files:restore` (plugin runs) | Personal or service-bound keys, and plugin runs (see "Plugin Restore" below); up to 100 trashed paths or `nodes` (`{nodeId, archiveOperationId}`), restored through the app's restore job with a `requestId` for retries, or previewed with `dryRun`; each bad item refused alone |
@@ -148,10 +148,24 @@ Every 4xx and 5xx answer of an `/api/v1` route is JSON `{ message, errorCode, ..
 
 `files/list` and `files/stat` include `readOnly: boolean | null`. Readable items show their stored local flag; locked items have `null`. A parent's true flag does not make its child's field true. These fields use the node docs already read, with no extra traversal or per-item calls. Never expose `readOnlyDecisionId`.
 
+Items of both routes also have these fields. They come from the same docs, with no extra read per item:
+
+- `contentVersion: string | null` is a hash of the node id and the current asset id (`public_api_get_content_version` in `packages/app/server/public-api-content-version.ts`). Every save makes a new asset, so the version changes with the saved bytes. A rename or a move keeps it. It can also change while the bytes stay the same, for example when collaboration is turned on. It is `null` for a folder, for a locked item (it would tell when somebody saves the file) and for a `pending` file (a finished upload keeps its asset, so the version would be the same before and after).
+- `restricted: boolean | null` is `true` for a folder that has its own access list. It is `null` for a file and for a locked item.
+- `parentNodeId: string | null` is only in `files/list`. It is `null` at the workspace root. The caller can open the folder of every row, so the id tells nothing new, also on a locked row. `files/stat` leaves it out: a path can name an item that is shared inside a locked folder, and the id of that folder stays private.
+
 `/api/v1/files/download-urls` accepts optional `download: boolean`. `true` signs an attachment
 disposition for every file, including safe inline media. Omitted or `false` keeps existing preview
 headers. Safe content types and encoded filenames stay unchanged. The flag grants no file access
 and changes no scope, batch limit, TTL clamp, or before/after-signing authority check.
+
+It also accepts optional `savedOnly: boolean`. Without it, the route first saves text that somebody
+is typing, so a download can make a new version of the file. With `true` it signs the saved bytes as
+they are and saves nothing. Each item has the `contentVersion` of exactly the bytes behind its URL,
+also when somebody saves the file while the route signs.
+
+An id of a locked file or folder answers `permission_denied` in `errors`. An id that is in the
+Trash, missing, still `pending`, or a folder that the caller can open answers `not_found`.
 
 # AI conversation reads
 

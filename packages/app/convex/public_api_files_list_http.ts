@@ -18,7 +18,8 @@ import type { r2_get_assets_ready_states_Result } from "./r2.ts";
 import type { public_api_validate_and_finish_scheduled_file_read_Result } from "./public_api.ts";
 import { crypto_sha256_hex } from "../server/crypto-utils.ts";
 import { files_saved_list_page } from "../server/files-saved-list.ts";
-import { files_parse_content_type_prefix } from "../shared/files.ts";
+import { public_api_get_content_version } from "../server/public-api-content-version.ts";
+import { files_parse_content_type_prefix, files_ROOT_ID } from "../shared/files.ts";
 
 const FILES_LIST_MAX_ITEMS = 100;
 
@@ -231,6 +232,40 @@ export function public_api_files_list_http_routes(router: { route: HttpRouter["r
 									? await ctx.runQuery(internal.r2.get_assets_ready_states, { assetIds: pageAssetIds })
 									: {};
 
+							const items = await Promise.all(
+								result.page.map(async (item) => {
+									const assetState = item.assetId ? assetStates[item.assetId] : undefined;
+									// A file stays pending until its R2 object is confirmed. Files without an
+									// asset doc have nothing pending, so they are ready. A locked item has no state.
+									const status =
+										item.kind === "file" && !item.locked
+											? assetState && !assetState.ready
+												? ("pending" as const)
+												: ("ready" as const)
+											: null;
+									return {
+										path: item.path,
+										name: item.name,
+										kind: item.kind,
+										nodeId: item._id,
+										// The folder that this row stands in. The caller can open it, also when the item is
+										// locked, so its id tells nothing new.
+										parentNodeId: item.parentId === files_ROOT_ID ? null : item.parentId,
+										contentType: item.contentType ?? null,
+										updatedAt: item.updatedAt,
+										status,
+										size: assetState ? assetState.size : null,
+										contentVersion:
+											status === "ready" && item.assetId
+												? await public_api_get_content_version({ nodeId: item._id, assetId: item.assetId })
+												: null,
+										locked: item.locked,
+										readOnly: item.locked ? null : item.readOnly,
+										restricted: item.kind === "folder" && !item.locked ? item.isRestrictedScopeRoot : null,
+									};
+								}),
+							);
+
 							let callSettled = false;
 							if (principal.kind === "plugin_run" && pluginCallId) {
 								const checked: public_api_validate_and_finish_scheduled_file_read_Result = await ctx.runMutation(
@@ -282,28 +317,7 @@ export function public_api_files_list_http_routes(router: { route: HttpRouter["r
 							return {
 								status: 200,
 								body: {
-									items: result.page.map((item) => {
-										const assetState = item.assetId ? assetStates[item.assetId] : undefined;
-										return {
-											path: item.path,
-											name: item.name,
-											kind: item.kind,
-											nodeId: item._id,
-											contentType: item.contentType ?? null,
-											updatedAt: item.updatedAt,
-											// A file stays pending until its R2 object is confirmed. Files without an
-											// asset doc have nothing pending, so they are ready. A locked item has no state.
-											status:
-												item.kind === "file" && !item.locked
-													? assetState && !assetState.ready
-														? ("pending" as const)
-														: ("ready" as const)
-													: null,
-											size: assetState ? assetState.size : null,
-											locked: item.locked,
-											readOnly: item.locked ? null : item.readOnly,
-										};
-									}),
+									items,
 									// End with `null`, like every other public paged route. The saved list answers an
 									// empty cursor when it is done.
 									cursor: result.isDone ? null : result.continueCursor,

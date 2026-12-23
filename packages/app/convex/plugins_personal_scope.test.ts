@@ -389,6 +389,40 @@ describe("personal plugin scope", () => {
 		]);
 	});
 
+	test("a page sees the version of a file only while the person's choice opens it", async () => {
+		const f = await fixture();
+		const nodeId = f.teamFile.saved.nodeId;
+		const request = async (route: string, body: Record<string, unknown>) => {
+			const response = await f.t.fetch(route, {
+				method: "POST",
+				headers: f.team.pageHeaders,
+				body: JSON.stringify(body),
+			});
+			expect(response.status, await response.clone().text()).toBe(200);
+			return (await response.json()) as unknown;
+		};
+		const download = () => request("/api/v1/files/download-urls", { fileNodeIds: [nodeId], savedOnly: true });
+		const open = { nodeId, locked: false, contentVersion: expect.any(String), restricted: null };
+		const listed = (await request("/api/v1/files/list", {
+			path: ROOT,
+		})) as api_schemas_Main["/api/v1/files/list"]["POST"]["response"][200]["body"];
+		expect(listed.items).toMatchObject([{ ...open, parentNodeId: f.team.root.writer.folderNodeId }]);
+		expect(await download()).toMatchObject({ items: [{ contentVersion: listed.items[0]!.contentVersion }] });
+
+		// The folder was restricted, and the job that opens it again has not reached the file yet. The person owns the
+		// workspace and still opens the file, the plugin does not.
+		await f.t.run((ctx) =>
+			ctx.db.patch("files_nodes", nodeId, { restrictedScopeNodeId: f.team.root.writer.folderNodeId }),
+		);
+		const locked = { nodeId, locked: true, contentVersion: null, restricted: null };
+		expect(await request("/api/v1/files/list", { path: ROOT })).toMatchObject({ items: [locked] });
+		expect(await download()).toEqual({
+			items: [],
+			errors: [{ fileNodeId: nodeId, message: "Permission denied", errorCode: "permission_denied" }],
+			truncated: false,
+		});
+	});
+
 	test("a team service cannot inspect or publish with home writer, parent or file IDs", async () => {
 		const f = await fixture();
 		for (const [scope, file] of [

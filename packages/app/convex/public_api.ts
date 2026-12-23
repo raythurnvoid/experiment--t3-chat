@@ -133,6 +133,7 @@ import {
 } from "./public_api_http_auth.ts";
 import { plugins_db_get_live_service_account } from "./plugins_service_accounts.ts";
 import { plugins_file_grants_db_validate_pair } from "../server/plugins-file-grants.ts";
+import { public_api_get_content_version } from "../server/public-api-content-version.ts";
 import { plugins_service_db_can_write_destination } from "./plugins_service.ts";
 import {
 	organizations_membership_lifetimes_db_ensure,
@@ -7953,6 +7954,8 @@ const download_urls_body_validator = z
 		fileNodeIds: z.array(z.string().min(1)).min(1).max(FILES_DOWNLOAD_URLS_MAX_REQUEST_ITEMS),
 		expiresInSeconds: z.number().int().min(1).max(FILES_DOWNLOAD_URL_MAX_TTL_SECONDS).optional(),
 		download: z.boolean().optional(),
+		// Sign the saved bytes as they are, and save nothing first.
+		savedOnly: z.boolean().optional(),
 	})
 	.strict();
 
@@ -8094,15 +8097,15 @@ export async function public_api_http_download_urls(args: {
 	// when the Yjs log is newer than the snapshot, or when the asset has no r2Key
 	// (old data). Each materialization stores a fresh snapshot and points the
 	// node at it. ReadOnly files (uploads, plugin sources) sign their write-once
-	// content asset.
-	const signKeys: Array<string | null> = await Promise.all(
+	// content asset. With `savedOnly` no file is materialized, so the request writes nothing.
+	const signAssets: Array<NonNullable<r2_get_data_for_public_download_url_Result>["asset"] | null> = await Promise.all(
 		datas.map(async (data) => {
 			if (!data) {
 				return null;
 			}
 			const materializationState = data.materializationState;
-			if (principal.kind === "plugin_run" || !materializationState) {
-				return data.asset.r2Key ?? null;
+			if (body.data.savedOnly || principal.kind === "plugin_run" || !materializationState) {
+				return data.asset;
 			}
 			if (
 				materializationState.yjsLastSequenceDoc.lastSequence > materializationState.yjsSnapshotDoc.sequence ||
@@ -8133,9 +8136,9 @@ export async function public_api_http_download_urls(args: {
 						subject: principal.subject,
 					},
 				);
-				return refreshed?.asset.r2Key ?? null;
+				return refreshed?.asset ?? null;
 			}
-			return data.asset.r2Key ?? null;
+			return data.asset;
 		}),
 	);
 
@@ -8190,7 +8193,7 @@ export async function public_api_http_download_urls(args: {
 	const signed = await Promise.all(
 		datas.map(async (data, index) => {
 			const fileNodeId = fileNodeIds[index];
-			const signKey = signKeys[index];
+			const signAsset = signAssets[index];
 			if (!data) {
 				// Locked, not hidden: a file the caller cannot open gets its own error text.
 				const locked: boolean = await ctx.runQuery(internal.public_api.get_download_node_locked, {
@@ -8201,7 +8204,7 @@ export async function public_api_http_download_urls(args: {
 				});
 				return { fileNodeId, url: null, locked };
 			}
-			if (!signKey) {
+			if (!signAsset?.r2Key) {
 				return { fileNodeId, url: null, locked: false };
 			}
 			// A presigned R2 GET carries no nosniff/CSP, so the pinned type plus the disposition
@@ -8216,24 +8219,31 @@ export async function public_api_http_download_urls(args: {
 			});
 			return {
 				fileNodeId,
-				url: await r2.getUrl(signKey, {
+				url: await r2.getUrl(signAsset.r2Key, {
 					expiresIn,
 					responseContentType: serving.responseContentType,
 					responseContentDisposition: serving.responseContentDisposition,
 				}),
+				// Take the version from the signed asset. The file can get new bytes before this route answers.
+				contentVersion: await public_api_get_content_version({ nodeId: data.fileNode._id, assetId: signAsset._id }),
 				locked: false,
 			};
 		}),
 	);
 	const expiresAt = Math.min(preSignAt + expiresIn * 1000, principalAuthorityExpiresAt ?? Number.POSITIVE_INFINITY);
-	const items: Array<{ fileNodeId: string; url: string; expiresAt: number }> = [];
+	const items: Array<{ fileNodeId: string; url: string; expiresAt: number; contentVersion: string }> = [];
 	const errors: Array<
 		| { fileNodeId: string; message: "Permission denied"; errorCode: "permission_denied" }
 		| { fileNodeId: string; message: "Not found"; errorCode: "not_found" }
 	> = [];
 	for (const entry of signed) {
 		if (entry.url) {
-			items.push({ fileNodeId: entry.fileNodeId, url: entry.url, expiresAt });
+			items.push({
+				fileNodeId: entry.fileNodeId,
+				url: entry.url,
+				expiresAt,
+				contentVersion: entry.contentVersion,
+			});
 		} else if (entry.locked) {
 			errors.push({ fileNodeId: entry.fileNodeId, message: "Permission denied", errorCode: "permission_denied" });
 		} else {

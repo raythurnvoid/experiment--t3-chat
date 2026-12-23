@@ -17,6 +17,7 @@ import {
 	test_run_with_flush,
 	test_finish_file_index,
 	test_folder_chain_path,
+	test_get_file_yjs_pointers,
 	test_LIMITS_AT_75_PERCENT,
 	test_mocks,
 	test_mocks_fill_db_with,
@@ -30,7 +31,11 @@ import {
 import { files_ROOT_ID, files_u8_to_array_buffer } from "../server/files.ts";
 import { files_content_heads_db_wrap } from "../server/files-content-heads.ts";
 import { files_yjs_doc_create_from_array_buffer_update } from "../shared/files-yjs.ts";
-import { files_yjs_doc_get_text, files_yjs_doc_update_from_text } from "../shared/files-tiptap.ts";
+import {
+	files_yjs_doc_create_from_text,
+	files_yjs_doc_get_text,
+	files_yjs_doc_update_from_text,
+} from "../shared/files-tiptap.ts";
 import { r2_confirmed_object_delete, r2_server_side_copy } from "./r2_client.ts";
 import { r2_create_asset_key, r2_PUT_MAY_ARRIVE_MARGIN_MS } from "./r2_assets.ts";
 import { access_control_db_ensure_role_assignment } from "./access_control.ts";
@@ -5509,6 +5514,7 @@ describe("locked and missing paths", () => {
 			teamId,
 			hiddenFileId,
 			hiddenIds,
+			lockedFolderFileId: hiddenIds[3]!,
 			memberUserId: member.userId,
 			memberMembershipId: member.membershipId,
 			ownerCredential: await create_key(asOwner, db.membershipId),
@@ -5526,7 +5532,7 @@ describe("locked and missing paths", () => {
 			status: response.status,
 			body: (await response.json()) as {
 				message?: string;
-				items: Array<{ path: string }>;
+				items: Array<{ path: string; contentVersion: string | null }>;
 				cursor: string | null;
 				isDone: boolean;
 			},
@@ -5735,6 +5741,179 @@ describe("locked and missing paths", () => {
 					{ path: "/secret", item: { locked: true, readOnly: null } },
 				],
 			},
+		});
+	});
+
+	test("a content version stays after a rename and changes after a save", async () => {
+		const t = test_convex();
+		install_r2_object_reads();
+		const f = await seed_hidden_folder(t);
+		const write = async (path: string, content: string) => {
+			const written = await post(t, "/api/v1/files/write", f.ownerCredential, { path, content });
+			expect(written.status).toBe(200);
+			return (written.body as { nodeId: Id<"files_nodes"> }).nodeId;
+		};
+		const nodeId = await write("/notes/plan.md", "# One\n");
+		const read_version = async (folderPath: string, name: string) => {
+			const listed = await list(t, f.ownerCredential, { path: folderPath });
+			const contentVersion = listed.body.items.find((item) => item.path === `${folderPath}/${name}`)?.contentVersion;
+			expect(contentVersion).toEqual(expect.any(String));
+			expect(
+				await post(t, "/api/v1/files/stat", f.ownerCredential, { paths: [`${folderPath}/${name}`] }),
+				"stat has the version of the list",
+			).toMatchObject({ body: { items: [{ status: "found", item: { contentVersion } }] } });
+			expect(
+				await post(t, "/api/v1/files/download-urls", f.ownerCredential, { fileNodeIds: [nodeId], savedOnly: true }),
+				"download-urls has the version of the list",
+			).toMatchObject({ body: { items: [{ fileNodeId: nodeId, contentVersion }] } });
+			return contentVersion;
+		};
+		const first = await read_version("/notes", "plan.md");
+
+		// The rename waits until the new text is indexed.
+		await test_finish_file_index(t, nodeId);
+
+		const notesId = (await t.run((ctx) => ctx.db.get("files_nodes", nodeId)))!.parentId as Id<"files_nodes">;
+		for (const renamed of [
+			{ nodeId, path: "renamed.md" },
+			{ nodeId: notesId, path: "renamed" },
+		]) {
+			const result = await test_rename_node(t, f.asOwner, { membershipId: f.db.membershipId, ...renamed });
+			expect(result._nay).toBeUndefined();
+		}
+		expect(await read_version("/renamed", "renamed.md"), "a rename keeps the version").toBe(first);
+
+		await write("/renamed/renamed.md", "# Two\n");
+		expect(await read_version("/renamed", "renamed.md"), "a save changes the version").not.toBe(first);
+	});
+
+	test("each caller sees versions, folder ids and restricted flags only where they can open the item", async () => {
+		const t = test_convex();
+		const f = await seed_hidden_folder(t);
+		const guestCredential = await seed_guest(t, f);
+		const account = await f.asOwner.mutation(api.access_control.create_service_account, {
+			membershipId: f.db.membershipId,
+			name: "One file",
+		});
+		if (account._nay) throw new Error(account._nay.message);
+		const { serviceAccountId } = account._yay;
+		const granted = await f.asOwner.mutation(api.access_control.set_service_account_grant, {
+			membershipId: f.db.membershipId,
+			serviceAccountId,
+			resource: { kind: "file", nodeId: f.lockedFolderFileId },
+			level: "read",
+		});
+		if (granted._nay) throw new Error(granted._nay.message);
+		const accountKey = await f.asOwner.mutation(api.public_api.api_credential_create, {
+			membershipId: f.db.membershipId,
+			serviceAccountId,
+			name: "One file",
+			scopes: ["files:list"],
+		});
+		if (accountKey._nay) throw new Error(accountKey._nay.message);
+
+		const paths = [
+			"/b.md",
+			"/notes",
+			"/secret",
+			"/secret/h01.md",
+			"/secret/shared",
+			"/secret/shared/ok.md",
+			"/box/team",
+			"/box/team/hidden.md",
+		];
+		const read_stat = async (credential: string) => {
+			const stat = await post(t, "/api/v1/files/stat", credential, { paths });
+			expect(stat.status).toBe(200);
+			const { items } = stat.body as api_schemas_Main["/api/v1/files/stat"]["POST"]["response"][200]["body"];
+			expect(JSON.stringify(items), "stat never names a folder id").not.toContain("parentNodeId");
+			return Object.fromEntries(
+				items.map((entry) => [
+					entry.path,
+					entry.item
+						? {
+								locked: entry.item.locked,
+								version: entry.item.contentVersion !== null,
+								restricted: entry.item.restricted,
+							}
+						: entry.status,
+				]),
+			);
+		};
+		const allDenied = Object.fromEntries(paths.map((path) => [path, "denied"]));
+		const file = { locked: false, version: true, restricted: null };
+		const folder = { locked: false, version: false, restricted: false };
+		const restrictedFolder = { locked: false, version: false, restricted: true };
+		const locked = { locked: true, version: false, restricted: null };
+		expect.soft(await read_stat(f.ownerCredential), "owner").toEqual({
+			"/b.md": file,
+			"/notes": folder,
+			"/secret": restrictedFolder,
+			"/secret/h01.md": file,
+			"/secret/shared": restrictedFolder,
+			"/secret/shared/ok.md": file,
+			"/box/team": folder,
+			"/box/team/hidden.md": file,
+		});
+		// The member was added on `/box/team`, which stands inside the locked `/box`.
+		expect.soft(await read_stat(f.memberCredential), "member").toEqual({
+			"/b.md": file,
+			"/notes": folder,
+			"/secret": locked,
+			"/secret/h01.md": "denied",
+			"/secret/shared": restrictedFolder,
+			"/secret/shared/ok.md": file,
+			"/box/team": folder,
+			"/box/team/hidden.md": locked,
+		});
+		expect.soft(await read_stat(guestCredential), "guest").toEqual({
+			...allDenied,
+			"/secret/shared": restrictedFolder,
+			"/secret/shared/ok.md": file,
+		});
+		expect.soft(await read_stat(accountKey._yay.credential), "service account").toEqual({
+			...allDenied,
+			"/secret/h01.md": file,
+		});
+
+		// A locked item shows its name, type, size, dates and ids. The folder that holds it can be opened,
+		// so `parentNodeId` names a folder that the caller already lists.
+		const root = await list(t, f.memberCredential, { path: "/" });
+		expect(root.body.items.find((item) => item.path === "/secret")).toEqual({
+			path: "/secret",
+			name: "secret",
+			kind: "folder",
+			nodeId: f.secretId,
+			parentNodeId: null,
+			contentType: null,
+			updatedAt: expect.any(Number),
+			status: null,
+			size: null,
+			contentVersion: null,
+			locked: true,
+			readOnly: null,
+			restricted: null,
+		});
+		const team = await list(t, f.memberCredential, { path: "/box/team" });
+		expect(team.body.items).toEqual([
+			{
+				path: "/box/team/hidden.md",
+				name: "hidden.md",
+				kind: "file",
+				nodeId: f.hiddenFileId,
+				parentNodeId: f.teamId,
+				contentType: "text/markdown;charset=utf-8",
+				updatedAt: expect.any(Number),
+				status: null,
+				size: expect.any(Number),
+				contentVersion: null,
+				locked: true,
+				readOnly: null,
+				restricted: null,
+			},
+		]);
+		expect(await list(t, guestCredential, { path: "/secret/shared" })).toMatchObject({
+			body: { items: [{ parentNodeId: f.sharedId, contentVersion: expect.any(String), restricted: null }] },
 		});
 	});
 
@@ -5965,25 +6144,132 @@ describe("locked and missing paths", () => {
 		expect((await post(t, "/api/v1/files/read", f.ownerCredential, { path: "/box/team/hidden.md" })).status).toBe(200);
 	});
 
-	test("download-urls reports a locked file with the permission text", async () => {
+	test("download-urls reports a locked file or folder with the permission text", async () => {
 		const t = test_convex();
+		install_r2_object_reads();
 		const f = await seed_hidden_folder(t);
 		const goneId = await seed_markdown_file({ t, ...f.db, path: "/gone.md", committedMarkdown: "# Gone" });
 		await t.run(async (ctx) => await ctx.db.delete("files_nodes", goneId));
-
-		expect(
-			await post(t, "/api/v1/files/download-urls", f.memberCredential, { fileNodeIds: [f.hiddenFileId, goneId] }),
-		).toEqual({
-			status: 200,
-			body: {
-				items: [],
-				errors: [
-					{ fileNodeId: f.hiddenFileId, message: "Permission denied", errorCode: "permission_denied" },
-					{ fileNodeId: goneId, message: "Not found", errorCode: "not_found" },
-				],
-				truncated: false,
-			},
+		// "Replace" moves the old file to the Trash and makes a new one at its path.
+		const replacedId = await t.run(
+			async (ctx) => (await ctx.db.query("files_nodes").collect()).find((node) => node.path === "/b.md")!._id,
+		);
+		const replaced = await post(t, "/api/v1/files/upload-urls", f.memberCredential, {
+			files: [{ path: "/b.md", contentType: "application/pdf", size: 6 }],
+			overwrite: "replace",
 		});
+		expect(replaced.status).toBe(200);
+		const stat = await post(t, "/api/v1/files/stat", f.memberCredential, { paths: ["/b.md"] });
+		expect(stat.body).toMatchObject({
+			items: [{ status: "found", item: { nodeId: expect.not.stringMatching(replacedId) } }],
+		});
+
+		for (const savedOnly of [undefined, true]) {
+			expect(
+				await post(t, "/api/v1/files/download-urls", f.memberCredential, {
+					fileNodeIds: [f.hiddenFileId, f.secretId, f.lockedFolderFileId, f.sharedId, replacedId, goneId],
+					savedOnly,
+				}),
+			).toEqual({
+				status: 200,
+				body: {
+					items: [],
+					errors: [
+						{ fileNodeId: f.hiddenFileId, message: "Permission denied", errorCode: "permission_denied" },
+						{ fileNodeId: f.secretId, message: "Permission denied", errorCode: "permission_denied" },
+						{ fileNodeId: f.lockedFolderFileId, message: "Permission denied", errorCode: "permission_denied" },
+						// A folder that the caller can open has no bytes to sign.
+						{ fileNodeId: f.sharedId, message: "Not found", errorCode: "not_found" },
+						{ fileNodeId: replacedId, message: "Not found", errorCode: "not_found" },
+						{ fileNodeId: goneId, message: "Not found", errorCode: "not_found" },
+					],
+					truncated: false,
+				},
+			});
+		}
+	});
+
+	test("download-urls with savedOnly signs the saved bytes and saves nothing", async () => {
+		const t = test_convex();
+		install_r2_object_reads();
+		const f = await seed_hidden_folder(t);
+		const written = await post(t, "/api/v1/files/write", f.ownerCredential, {
+			path: "/notes/plan.md",
+			content: "# Saved\n",
+		});
+		const { nodeId } = written.body as { nodeId: Id<"files_nodes"> };
+		const read_stored = () =>
+			t.run(async (ctx) => ({
+				nodes: await ctx.db.query("files_nodes").collect(),
+				heads: await ctx.db.query("files_saved_content_heads").collect(),
+				assets: await ctx.db.query("files_r2_assets").collect(),
+			}));
+		const read_listed_version = async () =>
+			(await list(t, f.ownerCredential, { path: "/notes" })).body.items[0]!.contentVersion;
+		const download = async (savedOnly?: boolean) => {
+			const response = await post(t, "/api/v1/files/download-urls", f.ownerCredential, {
+				fileNodeIds: [nodeId],
+				savedOnly,
+			});
+			const { items } =
+				response.body as api_schemas_Main["/api/v1/files/download-urls"]["POST"]["response"][200]["body"];
+			return { text: await (await fetch(items[0]!.url)).text(), contentVersion: items[0]!.contentVersion };
+		};
+
+		// Somebody types in the app. The text is in the collaboration log and not in the saved bytes yet.
+		const typedDoc = files_yjs_doc_create_from_text({ rootKind: "rich_text", text: "Typed text" });
+		if ("_nay" in typedDoc) throw new Error(typedDoc._nay.message);
+		const pushed = await f.asOwner.mutation(api.files_nodes.yjs_push_update, {
+			membershipId: f.db.membershipId,
+			nodeId,
+			expectedYjsLastSequenceId: (await test_get_file_yjs_pointers(t, nodeId)).yjsLastSequenceId,
+			update: files_u8_to_array_buffer(encodeStateAsUpdate(typedDoc)),
+			sessionId: "saved-only-session",
+		});
+		typedDoc.destroy();
+		if (pushed._nay) throw new Error(pushed._nay.message);
+
+		const storedBefore = await read_stored();
+		const saved = await download(true);
+		expect(saved, "the saved bytes with their own version").toEqual({
+			text: "# Saved\n",
+			contentVersion: await read_listed_version(),
+		});
+		expect(await read_stored(), "savedOnly saves nothing").toEqual(storedBefore);
+
+		// Control: without the option the route saves the typed text first, and answers the new version.
+		const latest = await download();
+		expect(latest.text).toContain("Typed text");
+		expect(latest.contentVersion).not.toBe(saved.contentVersion);
+		expect(latest.contentVersion).toBe(await read_listed_version());
+	});
+
+	test("a save while download-urls signs keeps the version of the signed bytes", async () => {
+		const t = test_convex();
+		install_r2_object_reads();
+		const f = await seed_hidden_folder(t);
+		const write = (content: string) =>
+			post(t, "/api/v1/files/write", f.ownerCredential, { path: "/notes/plan.md", content });
+		const { nodeId } = (await write("# One\n")).body as { nodeId: Id<"files_nodes"> };
+		const signedVersion = (await list(t, f.ownerCredential, { path: "/notes" })).body.items[0]!.contentVersion;
+
+		const deferred = defer_download_url();
+		const pending = post(t, "/api/v1/files/download-urls", f.ownerCredential, {
+			fileNodeIds: [nodeId],
+			savedOnly: true,
+		});
+		await deferred.started;
+		// The write below reads R2 too, so only the first link waits.
+		vi.spyOn(R2.prototype, "getUrl").mockImplementation(
+			async (key: string) => `https://r2.test/object?key=${encodeURIComponent(key)}`,
+		);
+		expect((await write("# Two\n")).status).toBe(200);
+		deferred.release();
+
+		const { items } = (await pending)
+			.body as api_schemas_Main["/api/v1/files/download-urls"]["POST"]["response"][200]["body"];
+		expect(await (await fetch(items[0]!.url)).text()).toBe("# One\n");
+		expect(items[0]!.contentVersion).toBe(signedVersion);
 	});
 
 	test("an overwrite of a locked file says Permission denied", async () => {
@@ -8499,12 +8785,12 @@ describe("files upload-urls", () => {
 			};
 		};
 
-		// Before the PUT lands: the minted file is pending, the seeded file is ready with its
-		// size, and folders carry no status.
+		// Before the PUT lands: the minted file is pending and has no version, the seeded file is ready
+		// with its size, and folders carry no status.
 		const before = await list("/imports");
 		expect(before.items).toEqual(
 			expect.arrayContaining([
-				expect.objectContaining({ path: "/imports/pending.bin", status: "pending", size: 512 }),
+				expect.objectContaining({ path: "/imports/pending.bin", status: "pending", size: 512, contentVersion: null }),
 				expect.objectContaining({ path: "/imports/doc.md", status: "ready", size: expect.any(Number) }),
 			]),
 		);
@@ -8539,7 +8825,14 @@ describe("files upload-urls", () => {
 
 		const after = await list("/imports");
 		expect(after.items).toEqual(
-			expect.arrayContaining([expect.objectContaining({ path: "/imports/pending.bin", status: "ready", size: 512 })]),
+			expect.arrayContaining([
+				expect.objectContaining({
+					path: "/imports/pending.bin",
+					status: "ready",
+					size: 512,
+					contentVersion: expect.any(String),
+				}),
+			]),
 		);
 	});
 
