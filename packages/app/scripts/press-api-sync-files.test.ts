@@ -41,8 +41,6 @@ type State = {
 	base: Map<string, unknown>;
 	looks: Looks;
 	save: (changes: Change[]) => void;
-	add_sent: (at: number, counts: { deletes?: number; sends?: number }) => void;
-	last_day: (now: number) => { deletes: number; sends: number };
 	close: () => void;
 };
 
@@ -51,7 +49,6 @@ const files = (await import(new URL("sync-files.mjs", scripts).href)) as {
 	QUIET_MS: number;
 	SKIPPED_NAMES: string[];
 	is_skipped_name: (name: string, skipped: string[]) => boolean;
-	is_clean_name: (name: string, kind: Kind) => boolean;
 	hidden_reason: (name: string, skipped: string[]) => string | null;
 	make_conflict_name: (name: string, kind: Kind, device: string, date: Date) => string;
 	scan_folder: (
@@ -67,7 +64,7 @@ const files = (await import(new URL("sync-files.mjs", scripts).href)) as {
 		now: number,
 	) => { local: Entry[]; unsure: string[] };
 	open_place: (root: string, state: string, device: string) => Place;
-	recover_tmp: (place: Place) => Promise<string[]>;
+	recover_tmp: (place: Place) => Promise<{ saved: string[]; busy: string[] }>;
 	finish_move: (place: Place, move: { from: string; to: string }) => Promise<void>;
 	save_download: (place: Place, chunks: AsyncIterable<Buffer> | Buffer[], size?: number) => Promise<Download>;
 	do_local_action: (
@@ -171,7 +168,7 @@ describe("names", () => {
 	test("the client and the server accept the same new names", () => {
 		const parts = ["a", "readme", "README", "Agents", "skill", "9", "é", "con", "n".repeat(250)];
 		const ends = ["", ".md", ".MD", ".txt", ".tar.gz", ".", "..md", " .md"];
-		const middles = ["", "-", "_", ".", "--", "._", " ", "-b", "_b", ".b", "+b", "/b"];
+		const middles = ["", "-", "_", ".", "--", "._", " ", "-b", "_b", ".b", "+b", "=b"];
 		const starts = ["", ".", "-", "_", " "];
 		const names = [".agents", ".AGENTS", ".system", ".git", "agents", "AGENTS.md", "agents.MD", "Skill.md"];
 		for (const start of starts) {
@@ -182,11 +179,13 @@ describe("names", () => {
 		expect(names.length).toBeGreaterThan(4000);
 
 		for (const kind of ["file", "folder"] as const) {
-			const wrong = names.filter((name) => {
-				// The server checks the length on its own. A slash is a path there.
-				if (name.length > 255 || name.includes("/")) return files.is_clean_name(name, kind);
-				return files.is_clean_name(name, kind) !== server_keeps(kind, name);
-			});
+			const look = { kind, fileId: "1", since: 0, hash: "h" };
+			const looks: Looks = new Map(names.map((name) => [name, look]));
+			const { local } = files.local_tree({ fileIds: true }, looks, [], files.QUIET_MS);
+			// The server checks the length on its own.
+			const wrong = local.filter(
+				({ path: name, badName }) => (badName === null) !== (name.length <= 255 && server_keeps(kind, name)),
+			);
 			expect(wrong, kind).toEqual([]);
 		}
 	});
@@ -216,12 +215,12 @@ describe("names", () => {
 		expect(files.hidden_reason("console.md", [])).toBeNull();
 	});
 
-	test("skipped names ignore upper and lower case", () => {
-		const skipped = [...files.SKIPPED_NAMES, "*.Log", "ab*ba"];
-		for (const name of ["claude.md", "CLAUDE.md", "~$report.docx", "debug.LOG", "node_modules"]) {
+	test("skipped names ignore upper and lower case, and each star is any text", () => {
+		const skipped = [...files.SKIPPED_NAMES, "*.Log", "ab*ba", "*draft*", "x*y*yz"];
+		for (const name of ["claude.md", "CLAUDE.md", "~$report.docx", "debug.LOG", "my-Draft-1.md", "draft", "x-y-yz"]) {
 			expect(files.is_skipped_name(name, skipped), name).toBe(true);
 		}
-		for (const name of ["claude.md.txt", "tmp", "logs", "a.tmp.md", "aba"]) {
+		for (const name of ["claude.md.txt", "tmp", "logs", "a.tmp.md", "aba", "draf-t", "x-yz"]) {
 			expect(files.is_skipped_name(name, skipped), name).toBe(false);
 		}
 	});
@@ -399,6 +398,21 @@ describe("do_local_action", () => {
 		expect(pc.read(copy)).toBe("typed just now");
 	});
 
+	test("a file that a program puts there while the replace waits is not replaced", async () => {
+		const pc = await start({ "report.md": "one" });
+		const report = path.join(pc.root, "report.md");
+		const rename = fs.renameSync;
+		vi.spyOn(fs, "renameSync").mockImplementationOnce(() => {
+			// The program had the old file open. Now it saves with a new file and a rename.
+			fs.writeFileSync(report + ".new", "saved just now");
+			rename(report + ".new", report);
+			throw Object.assign(new Error("busy"), { code: "EPERM" });
+		});
+		const target = { path: "report.md", expect: sha256("one"), fileId: pc.file_id("report.md") };
+		await expect(pc.act({ do: "write", ...target }, "from the cloud")).rejects.toEqual(changed);
+		expect(pc.read("report.md")).toBe("saved just now");
+	});
+
 	test("an edit between the check and the delete stays in the folder", async () => {
 		const pc = await start({ "a.md": "one" });
 		const rename = fs.renameSync;
@@ -413,17 +427,20 @@ describe("do_local_action", () => {
 	});
 
 	test("an edit goes to the safety folder when a new file has its place", async () => {
-		const pc = await start({ "a.md": "one" });
+		const pc = await start({ "d/": "", "d/a.md": "one" });
 		const rename = fs.renameSync;
 		vi.spyOn(fs, "renameSync").mockImplementationOnce((from, to) => {
 			fs.writeFileSync(from, "typed just now");
 			rename(from, to);
 			fs.writeFileSync(from, "a new file");
 		});
-		const target = { path: "a.md", expect: sha256("one"), fileId: pc.file_id("a.md") };
-		await expect(pc.act({ do: "remove", kind: "file", ...target })).rejects.toEqual(changed);
-		expect(pc.read("a.md")).toBe("a new file");
-		expect(pc.kept()).toEqual(["typed just now"]);
+		const target = { path: "d/a.md", expect: sha256("one"), fileId: pc.file_id("d/a.md") };
+		const failed = await pc.act({ do: "remove", kind: "file", ...target }).catch((error) => error);
+		expect(failed).toEqual(changed);
+		expect(pc.read("d/a.md")).toBe("a new file");
+		// The report needs the path. Nobody would look there without it.
+		expect(failed.savedTo.replaceAll("\\", "/")).toMatch(/\/safety\/[^/]+\/d\/a\.md$/u);
+		expect(fs.readFileSync(failed.savedTo, "utf8")).toBe("typed just now");
 	});
 
 	test("a file that goes away right before its action is a change, not an error", async () => {
@@ -444,6 +461,46 @@ describe("do_local_action", () => {
 			await expect(write, place).rejects.toMatchObject({ code: "unsafe_path" });
 		}
 		expect(fs.readdirSync(pc.folder).sort()).toEqual(["notes", "notes.bonobo-sync"]);
+	});
+
+	test.runIf(process.platform === "win32")(
+		"a file with the Read-only mark of Windows is replaced and deleted",
+		async () => {
+			const pc = await start({ "a.md": "one", "b.md": "two" });
+			for (const name of ["a.md", "b.md"]) fs.chmodSync(path.join(pc.root, name), 0o444);
+			let clock = Date.now();
+			vi.spyOn(Date, "now").mockImplementation(() => (clock += 2_000));
+			await pc.act({ do: "write", path: "a.md", expect: sha256("one"), fileId: pc.file_id("a.md") }, "new");
+			await pc.act({ do: "remove", kind: "file", path: "b.md", expect: sha256("two"), fileId: pc.file_id("b.md") });
+			expect([pc.names(), pc.read("a.md"), pc.kept()]).toEqual([["a.md"], "new", []]);
+		},
+	);
+
+	test.runIf(process.platform === "win32")(
+		"a local name that sync would not make can still be moved away",
+		async () => {
+			const pc = await start({ "d/": "" });
+			const aux = path.toNamespacedPath(path.join(pc.root, "d", "aux.md"));
+			fs.writeFileSync(aux, "edited");
+			const action = {
+				do: "to-safety",
+				kind: "file" as const,
+				path: "d/aux.md",
+				expect: sha256("edited"),
+				fileId: null,
+			};
+			await pc.act(action);
+			expect(fs.readdirSync(path.join(pc.root, "d"))).toEqual([]);
+			expect(pc.kept()).toEqual(["edited"]);
+		},
+	);
+
+	test("a new file that nobody can read right after the write is read by the next scan", async () => {
+		const pc = await start({});
+		vi.spyOn(fs.promises, "readFile").mockRejectedValueOnce(Object.assign(new Error("busy"), { code: "EBUSY" }));
+		await pc.act({ do: "write", path: "a.md", expect: null }, "new");
+		expect(pc.looks.get("a.md")).toMatchObject({ hash: null });
+		expect((await pc.scan()).tree.local).toMatchObject([{ busy: false, hash: sha256("new") }]);
 	});
 
 	test.runIf(process.platform === "win32")("a file is not deleted while a program can still write to it", async () => {
@@ -511,14 +568,6 @@ describe("do_local_action", () => {
 		await expect(pc.act({ do: "write", path: "d/a.md", expect: null }, "new")).rejects.toEqual(changed);
 		expect(fs.readdirSync(outside)).toEqual([]);
 	});
-
-	test("an edit without a place goes to the safety folder", async () => {
-		const pc = await start({ "a.md": "edited" });
-		const target = { path: "a.md", expect: sha256("edited"), fileId: pc.file_id("a.md") };
-		const done = await pc.act({ do: "to-safety", kind: "file", ...target });
-		expect(pc.names()).toEqual([]);
-		expect(fs.readFileSync(done.savedTo!, "utf8")).toBe("edited");
-	});
 });
 
 describe("save_download", () => {
@@ -542,7 +591,7 @@ describe("after a stop", () => {
 		write("download-0123456789abcdef", "half");
 		write(`user-${sha256("one")}-00000000-a.md`, "one");
 		write(`user-${sha256("one")}-11111111-b.md`, "typed just now");
-		const saved = await files.recover_tmp(pc.place);
+		const { saved } = await files.recover_tmp(pc.place);
 		expect(saved.map((file) => path.basename(file))).toEqual(["b.md"]);
 		expect(pc.kept()).toEqual(["typed just now"]);
 	});
@@ -583,18 +632,25 @@ describe("open_state", () => {
 		again.close();
 	});
 
-	test("counts the deletes and sends of the last 24 hours, also after a restart", async () => {
+	test("a second program cannot open the state, also when it does not see the lock of the first", async () => {
 		const file = path.join(scratch(), "state.sqlite");
-		const hour = 3_600_000;
-		const state = await open_state(file);
-		state.add_sent(0, { deletes: 5 });
-		state.add_sent(2 * hour, { deletes: 1, sends: 2 });
-		expect(state.last_day(3 * hour)).toEqual({ deletes: 6, sends: 2 });
-		expect(state.last_day(25 * hour)).toEqual({ deletes: 1, sends: 2 });
+		for (const _start of ["new", "again"]) {
+			const state = await open_state(file);
+			await expect(open_state(file)).rejects.toMatchObject({ code: "busy" });
+			state.close();
+		}
+	});
+
+	test("a full disk during a save has the code of a full disk", async () => {
+		const state = await open_state(path.join(scratch(), "state.sqlite"));
+		const { exec } = DatabaseSync.prototype;
+		vi.spyOn(DatabaseSync.prototype, "exec").mockImplementation(function (this: DatabaseSync, sql) {
+			if (sql === "COMMIT") throw Object.assign(new Error("full"), { code: "ERR_SQLITE_ERROR", errcode: 13 });
+			exec.call(this, sql);
+		});
+		expect(() => state.save([{ in: "base", id: "1", row: {} }])).toThrow(expect.objectContaining({ code: "ENOSPC" }));
+		expect(state.base.size).toBe(0);
 		state.close();
-		const again = await open_state(file);
-		expect(again.last_day(25 * hour)).toEqual({ deletes: 1, sends: 2 });
-		again.close();
 	});
 
 	test("refuses a state that it cannot understand and changes nothing in it", async () => {

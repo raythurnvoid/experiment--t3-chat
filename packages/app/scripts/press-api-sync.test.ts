@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -46,8 +47,10 @@ type Report = {
 /**
  * Code that runs in the CLI process before the CLI. Waiting takes no time there: a wait only moves the clock.
  *
- * SYNC_KILL_AT kills the process after that many steps on the disk. Without it, the last line of stderr has the
- * number of steps.
+ * - SYNC_KILL_AT kills the process after that many steps on the disk. Without it, the last line of stderr has the
+ *   number of steps.
+ * - SYNC_DISK_FULL lets each new download fail, as on a full disk. SYNC_FREE_BYTES is the free space on the disk.
+ * - SYNC_EDIT is a file. A program types in it right before new bytes replace it.
  */
 const HOOK = `
 	import fs from "node:fs";
@@ -68,6 +71,13 @@ const HOOK = `
 	DatabaseSync.prototype.exec = function (sql) { exec.call(this, sql); if (sql === "COMMIT") step(); };
 	if (process.env.SYNC_DISK_FULL) {
 		fs.promises.open = async () => { throw Object.assign(new Error("no space left"), { code: "ENOSPC" }); };
+	}
+	if (process.env.SYNC_EDIT) {
+		const rename = fs.renameSync;
+		fs.renameSync = (from, to) => {
+			if (to === process.env.SYNC_EDIT) fs.writeFileSync(to, "typed just now");
+			rename(from, to);
+		};
 	}
 	if (process.env.SYNC_FREE_BYTES) {
 		fs.statfsSync = () => ({ bavail: Number(process.env.SYNC_FREE_BYTES), bsize: 1 });
@@ -92,6 +102,8 @@ async function listen(answer: (request: IncomingMessage, response: ServerRespons
 	});
 	return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 }
+
+const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 
 const without_random = (name: string) => name.replace(/-\d{8}-\d{6}-[0-9a-f]{4}/u, "");
 
@@ -152,7 +164,9 @@ async function fixture() {
 			updatedAt: 100,
 		};
 	};
-	/** Everything that a recursive list of the folder shows, in path order. It never enters a locked folder. */
+	/**
+	 * Everything that a recursive list of the folder shows, in path order. It never enters a locked folder.
+	 */
 	function listed(parentId = "root", parentPath = "/notes"): ReturnType<typeof row>[] {
 		return [...items.values()]
 			.filter((item) => item.parentId === parentId && !item.gone)
@@ -197,16 +211,16 @@ async function fixture() {
 		} else if (route === "files/download-urls") {
 			// Without `savedOnly`, the real route saves the text that somebody is typing, and that makes a new version.
 			if (!body.savedOnly) throw new Error("A sync must not save a document.");
-			const isOpen = (id: string) => listed().some((each) => each.nodeId === id && each.contentVersion !== null);
+			const is_open = (id: string) => listed().some((each) => each.nodeId === id && each.contentVersion !== null);
 			json(response, {
-				items: body.fileNodeIds!.filter(isOpen).map((id) => ({
+				items: body.fileNodeIds!.filter(is_open).map((id) => ({
 					fileNodeId: id,
 					url: `${storage}/${id}`,
 					expiresAt: Date.now() + 900_000,
 					contentVersion: `${id}-v${items.get(id)!.version}`,
 				})),
 				errors: body
-					.fileNodeIds!.filter((id) => !isOpen(id))
+					.fileNodeIds!.filter((id) => !is_open(id))
 					.map((id) => ({ fileNodeId: id, message: "Permission denied", errorCode: "permission_denied" })),
 				truncated: false,
 			});
@@ -243,13 +257,32 @@ async function fixture() {
 			})
 			.sort();
 	const disk = () => read_files(target);
-	/** The bytes that sync keeps outside the synced folder. */
+	/**
+	 * The bytes that sync keeps outside the synced folder.
+	 */
 	const kept = () =>
 		["tmp", "safety"]
 			.flatMap((name) => read_files(path.join(target + ".bonobo-sync", name)))
 			.filter((name) => !name.endsWith("/"))
 			.map((name) => name.slice(name.indexOf("=") + 1));
-	return { folder, target, api, remote, items, calls, gets, add, change, listed, sync, file, write, disk, kept };
+	return {
+		folder,
+		target,
+		api,
+		storage,
+		remote,
+		items,
+		calls,
+		gets,
+		add,
+		change,
+		listed,
+		sync,
+		file,
+		write,
+		disk,
+		kept,
+	};
 }
 
 /**
@@ -298,6 +331,15 @@ describe("sync", () => {
 		expect(f.kept()).toEqual([]);
 	});
 
+	test("names a file that agents follow because of a rename", async () => {
+		const f = await synced();
+		f.change(f.c, { name: "AGENTS.md" });
+		f.change(f.d, { name: ".agents" });
+		const { report } = await f.sync();
+		expect(report.actions).toEqual({ rename: 2 });
+		expect(report.agentFiles.sort()).toEqual([".agents/a.md", ".agents/b.md", "AGENTS.md"]);
+	});
+
 	test("keeps local edits, and never sends anything", async () => {
 		const f = await synced();
 		f.write("d/a.md", "user-a");
@@ -317,6 +359,38 @@ describe("sync", () => {
 		expect(report.notes.map((note) => note.why).sort()).toEqual(["changed-here", "only-here", "only-here"]);
 		const routes = ["auth/verify", "files/download-urls", "files/list", "files/stat"];
 		expect([...new Set(f.calls.map((call) => call.route))].sort()).toEqual(routes);
+
+		// The device is remembered.
+		f.change(f.b, { content: "cloud-b2" });
+		await f.sync();
+		expect(f.disk()).toContain("d/b.conflict-laptop.md=user-b");
+	});
+
+	test("finds an edit that has the size and the time of the old file", async () => {
+		const f = await synced();
+		// A whole second, because Node cannot give a file the exact time of another one.
+		const time = new Date(2026, 0, 1);
+		fs.utimesSync(f.file("c.md"), time, time);
+		await f.sync();
+		f.write("c.md", "user--c");
+		fs.utimesSync(f.file("c.md"), time, time);
+		f.change(f.c, { content: "cloud-c2" });
+		expect((await f.sync()).code).toBe(0);
+		expect(f.disk().slice(0, 2)).toEqual(["c.conflict-pc.md=user--c", "c.md=cloud-c2"]);
+	});
+
+	test("an edit right before the new bytes come is a conflict copy, and the report has it", async () => {
+		const f = await synced();
+		f.change(f.a, { content: "cloud-a2" });
+		const { report } = await f.sync([], { SYNC_EDIT: fs.realpathSync.native(f.file("d/a.md")) });
+		expect(f.disk()).toEqual([
+			"c.md=cloud-c",
+			"d/",
+			"d/a.conflict-pc.md=typed just now",
+			"d/a.md=cloud-a2",
+			"d/b.md=cloud-b",
+		]);
+		expect(report.notes.map((note) => note.why)).toEqual(["only-here"]);
 	});
 
 	test("does not replace files that were there before the first sync", async () => {
@@ -340,7 +414,9 @@ describe("sync", () => {
 		const { report } = await f.sync();
 		expect(f.disk()).toEqual(["c.md=cloud-c"]);
 		expect(f.kept().sort()).toEqual(["user-b", "user-new"]);
-		expect(report.safety).toHaveLength(2);
+		// The user must see where each file was.
+		const places = report.safety.map((file) => file.replaceAll("\\", "/").split("/").slice(-2).join("/"));
+		expect(places.sort()).toEqual(["d/b.md", "d/new.md"]);
 		expect(report.notes).toEqual([{ why: "locked", path: "d" }]);
 		// A locked folder can hold very many files. Do not ask for each of them.
 		expect(new Set(f.calls.flatMap((call) => call.body.paths ?? []))).toEqual(new Set(["/notes"]));
@@ -377,7 +453,7 @@ describe("sync", () => {
 		expect(f.kept()).toEqual([]);
 	});
 
-	test("a file that changes in the cloud after the list is loaded only once", async () => {
+	test("loads a file once when it changes in the cloud after the list", async () => {
 		const f = await synced();
 		f.change(f.a, { content: "cloud-a2" });
 		f.remote.api = (route) => {
@@ -411,6 +487,26 @@ describe("sync", () => {
 			"d/renamed.md=user-b",
 		]);
 		expect((await f.sync()).report.actions).toEqual({});
+	});
+
+	test("a file that the user renames while its new version loads stays, also when a new file gets its name", async () => {
+		const f = await synced();
+		f.change(f.a, { content: "cloud-a2" });
+		f.remote.storage = () => {
+			f.remote.storage = undefined;
+			fs.renameSync(f.file("d/a.md"), f.file("d/mine.md"));
+			f.write("d/a.md", "user-a");
+			return false;
+		};
+		await f.sync();
+		expect(f.disk()).toEqual([
+			"c.md=cloud-c",
+			"d/",
+			"d/a.conflict-pc.md=user-a",
+			"d/a.md=cloud-a2",
+			"d/b.md=cloud-b",
+			"d/mine.md=cloud-a",
+		]);
 	});
 
 	test("a file that changes again and again is left for the next round", async () => {
@@ -449,6 +545,29 @@ describe("sync", () => {
 		},
 	);
 
+	test.runIf(process.platform === "win32")("a file that nobody can read does not stop the others", async () => {
+		const f = await synced();
+		f.write("mine.md", "only here");
+		const old = path.join(f.target + ".bonobo-sync", "tmp", `user-${sha256("old")}-00000000-old.md`);
+		fs.writeFileSync(old, "edited");
+		f.change(f.a, { content: "cloud-a2" });
+		const handles = [f.file("mine.md"), old].map((file) => fs.openSync(file, fs.constants.O_RDWR | 0x10000000));
+		const first = await f.sync();
+		for (const handle of handles) fs.closeSync(handle);
+		expect([first.code, first.report.notes]).toEqual([
+			1,
+			[
+				{ why: "busy", path: "old.md" },
+				{ why: "busy", path: "mine.md" },
+			],
+		]);
+		expect(f.disk()).toContain("d/a.md=cloud-a2");
+
+		const second = await f.sync();
+		expect(second.code).toBe(0);
+		expect(second.report.safety.map((file) => fs.readFileSync(file, "utf8"))).toEqual(["edited"]);
+	});
+
 	test("a file that is still uploading is listed, and comes when it is complete", async () => {
 		const f = await synced();
 		f.change(f.a, { gone: true });
@@ -464,10 +583,12 @@ describe("sync", () => {
 		expect(f.disk()).toEqual(["c.md=cloud-c", "d/", "d/a.md=cloud-next", "d/b.md=cloud-b"]);
 	});
 
-	test("a name that this disk cannot hold is listed, with everything inside", async () => {
+	test("a cloud item that cannot be on this disk is listed and not written", async () => {
 		const f = await fixture();
 		f.add(f.add("root", "../outside"), "a.md", "bad");
 		f.add("root", "claude.md", "for another agent");
+		// A folder with this name would be the state of another sync, and that stops each next round.
+		f.add(f.add("root", "old.bonobo-sync"), "a.md", "state");
 		f.add("root", "readme.md", "lower");
 		f.add("root", "README.md", "upper");
 		f.add("root", "ok.md", "ok");
@@ -478,6 +599,8 @@ describe("sync", () => {
 		expect(fs.readdirSync(f.folder).sort()).toEqual(["copy", "copy.bonobo-sync"]);
 		expect(report.notes).toContainEqual({ why: "name-refused", path: "../outside" });
 		expect(report.notes).toContainEqual({ why: "skipped", path: "claude.md" });
+		expect(report.notes).toContainEqual({ why: "skipped", path: "old.bonobo-sync" });
+		expect(disk.some((name) => name.includes("bonobo-sync"))).toBe(false);
 		// On a disk that ignores upper and lower case, only one of the two files can be there.
 		const readmes = disk.filter((name) => /^readme/iu.test(name));
 		const isOneFile = readmes.length === 1;
@@ -497,6 +620,31 @@ describe("sync", () => {
 		expect(f.disk()).toEqual(["a.md=cloud-a", "c.md=cloud-c", "d/", "d/b.md=cloud-b"]);
 		await f.sync(["--exclude", ""]);
 		expect(f.disk()).toEqual(["d/", "d/a.md=cloud-a2", "d/b.md=cloud-b"]);
+	});
+
+	test.runIf(process.platform === "win32")("works in a folder whose real path has another root", async () => {
+		const f = await synced();
+		const { code, report } = await f.sync([], {}, path.toNamespacedPath(f.target));
+		expect([code, report?.actions]).toEqual([0, {}]);
+	});
+
+	test("counts only the files that it writes when it looks at the free space", async () => {
+		const f = await fixture();
+		const big = "a text that is too long";
+		f.add(f.add("root", "videos"), "big.md", big);
+		f.add("root", "here.md", big);
+		f.add("root", "small.md", "small");
+		fs.mkdirSync(f.target);
+		f.write("here.md", big);
+		const { code } = await f.sync(["--exclude", "videos"], { SYNC_FREE_BYTES: "5" });
+		expect(code).toBe(0);
+		expect(f.disk()).toEqual([`here.md=${big}`, "small.md=small"]);
+	});
+
+	test("--exclude refuses a path, because it would never fit a name", async () => {
+		const f = await fixture();
+		for (const name of ["videos/", "d\\a.md"]) expect((await f.sync(["--exclude", name])).code, name).toBe(2);
+		expect(f.calls).toEqual([]);
 	});
 
 	test("a file is also skipped by the name that it has here", async () => {
@@ -523,6 +671,76 @@ describe("sync reads the cloud", () => {
 		};
 		const { report } = await f.sync();
 		expect([report.status, report.actions]).toEqual(["complete", {}]);
+		expect(f.disk()).toEqual(ALL);
+	});
+
+	test("removes a file that the list does not show and stat shows as locked", async () => {
+		const f = await synced();
+		f.remote.api = (route, _body, response) => {
+			if (route !== "files/list") return false;
+			f.change(f.a, { locked: true });
+			json(response, { items: f.listed().filter((row) => row.nodeId !== f.a), isDone: true, cursor: null });
+			return true;
+		};
+		await f.sync();
+		expect(f.disk()).toEqual(["c.md=cloud-c", "d/", "d/b.md=cloud-b"]);
+	});
+
+	test("stops at an answer that it does not understand, and changes nothing", async () => {
+		const f = await synced();
+		f.change(f.a, { content: "cloud-a2" });
+		f.change(f.c, { gone: true });
+		const [row] = f.listed();
+		const page = { items: f.listed(), isDone: true, cursor: null };
+		for (const [route, answer] of [
+			["files/list", null],
+			["files/list", { items: [] }],
+			["files/list", { isDone: true }],
+			["files/list", { items: [], isDone: false, cursor: null }],
+			["files/list", { items: [], isDone: false, cursor: "always the same" }],
+			["files/list", { ...page, items: [null] }],
+			["files/list", { ...page, items: [{ ...row, name: undefined }] }],
+			["files/list", { ...page, items: [{ ...row, locked: undefined }] }],
+			["files/list", { ...page, items: [{ ...row, kind: "link" }] }],
+			["files/stat", null],
+			["files/stat", { items: [] }],
+			["files/download-urls", null],
+			["files/download-urls", { items: [] }],
+		] as const) {
+			f.remote.api = (asked, _body, response) => {
+				if (asked !== route) return false;
+				json(response, answer);
+				return true;
+			};
+			const { code, report } = await f.sync();
+			expect([code, report.runError?.code], route + JSON.stringify(answer)).toEqual([1, "invalid_response"]);
+			// The cloud file that is gone goes before the download that fails.
+			if (route !== "files/download-urls") expect(f.disk()).toEqual(ALL);
+		}
+
+		// The folder itself is found, and the answer about the missing file is not complete.
+		f.change(f.b, { gone: true });
+		const before = f.disk();
+		f.remote.api = (route, body, response) => {
+			if (route !== "files/stat" || body.paths![0] === "/notes") return false;
+			json(response, { items: [] });
+			return true;
+		};
+		expect((await f.sync()).report.runError?.code).toBe("invalid_response");
+		expect(f.disk()).toEqual(before);
+	});
+
+	test("does not save bytes without their version", async () => {
+		const f = await synced();
+		f.change(f.a, { content: "cloud-a2" });
+		f.remote.api = (route, _body, response) => {
+			if (route !== "files/download-urls") return false;
+			const link = { fileNodeId: f.a, url: `${f.storage}/${f.a}`, expiresAt: Date.now() + 900_000 };
+			json(response, { items: [link], errors: [] });
+			return true;
+		};
+		const { report } = await f.sync();
+		expect(report.notes).toEqual([{ why: "not-downloaded", path: "d/a.md" }]);
 		expect(f.disk()).toEqual(ALL);
 	});
 
@@ -596,6 +814,13 @@ describe("sync stops and changes nothing", () => {
 		expect(f.disk()).toEqual(ALL);
 	});
 
+	test("when there is no network, with an exit code of its own", async () => {
+		const f = await synced();
+		const { code, report } = await f.sync([], { T3_API_ORIGIN: "http://127.0.0.1:1" });
+		expect([code, report.runError?.code]).toEqual([3, "network_error"]);
+		expect(f.disk()).toEqual(ALL);
+	});
+
 	test("when another folder takes the path in the cloud while it is listed", async () => {
 		const f = await synced();
 		f.remote.api = (route) => {
@@ -629,7 +854,7 @@ describe("sync stops and changes nothing", () => {
 
 	test("when the folder shares files with another sync", async () => {
 		const f = await synced();
-		const inside = [f.file("d"), f.file("d/new"), path.join(f.target + ".bonobo-sync", "copy")];
+		const inside = [f.file("d"), f.file("new/copy"), path.join(f.target + ".bonobo-sync", "copy")];
 		for (const destination of [...inside, f.folder]) {
 			const { code, report } = await f.sync([], {}, destination);
 			expect([code, report.runError?.code], destination).toEqual([1, "unsafe_path"]);
@@ -666,7 +891,7 @@ describe("sync stops and changes nothing", () => {
 		f.change(f.a, { content: "cloud-a2" });
 		f.change(f.b, { content: "cloud-b2" });
 		const { report } = await f.sync([], { SYNC_DISK_FULL: "1" });
-		expect(report.runError!.code).toBe("ENOSPC");
+		expect(report.runError!.code).toBe("disk_full");
 		expect(f.disk()).toEqual(ALL);
 		expect((await f.sync()).code).toBe(0);
 		expect(f.disk()).toEqual(["c.md=cloud-c", "d/", "d/a.md=cloud-a2", "d/b.md=cloud-b2"]);

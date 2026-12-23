@@ -858,6 +858,15 @@ function rename(pc: Pc, from: string, name: string) {
 	node.movedByUser = true;
 }
 
+/**
+ * The user gives each of two files in "d" the name of the other one.
+ */
+function swap(pc: Pc, one: string, two: string) {
+	rename(pc, `d/${one}`, "swapped");
+	rename(pc, `d/${two}`, one);
+	rename(pc, "d/swapped", two);
+}
+
 function remove(pc: Pc, path: string) {
 	pc.drop(pc.find(path)!);
 }
@@ -1651,6 +1660,23 @@ describe("plan_sync after a stop", () => {
 		expect(cloud.items.get(a)).toMatchObject({ name: "a.md", content: "cloud-a2" });
 	});
 
+	test("a file with a free name stays the same file when the user renames it and a program replaces it", () => {
+		const { cloud, pc, a, b, folder } = start(false);
+		cloud.items.get(a)!.name = "b.md";
+		cloud.items.get(b)!.name = "a.md";
+		for (const action of ["park", "settle", "rename"]) expect(stop_at_first_action(pc, "saved")).toBe(action);
+		pc.add(folder, "a.md", "file", "user-new");
+		sync(pc, undefined, ["d/a.md"]);
+		const node = pc.all().find((each) => each.name.startsWith(".parked"))!;
+		rename(pc, pc.path(node), "x.md");
+		sync(pc, undefined, ["d/a.md"]);
+		pc.drop(node);
+		pc.add(node.parent!, "x.md", "file", "user-edit", node.id);
+		sync(pc);
+
+		expect(on_disk(pc)).toEqual(["d/", "d/a.conflict.md=user-new", "d/a.md=user-edit", "d/b.md=cloud-a"]);
+	});
+
 	test("the next edit after a save is no conflict", () => {
 		const { cloud, pc } = start(true);
 		edit(pc, "d/a.md", "user-a1");
@@ -1866,6 +1892,18 @@ describe("plan_sync with a lost file that is at another place here", () => {
 		expect(on_disk(pc)).toEqual(["d/", "d/a.md=user-b", "d/b.md=cloud-b"]);
 		expect(cloud.items.get(a)!.content).toBe("cloud-a");
 		expect(pc.safety).toEqual([]);
+	});
+
+	test.each([true, false])("it goes when the user swapped two names and swapped them back (two-way %s)", (twoWay) => {
+		const { cloud, pc, b } = start(false);
+		swap(pc, "a.md", "b.md");
+		sync(pc);
+		swap(pc, "a.md", "b.md");
+		pc.options.twoWay = twoWay;
+		cloud.items.get(b)!.state = "locked";
+		sync(pc);
+
+		expect(on_disk(pc)).toEqual(["d/", "d/a.md=cloud-a"]);
 	});
 
 	test.each(["a.md", "a-old.md"])("nothing happens while one of the two files is still being written (%s)", (busy) => {
@@ -2207,6 +2245,69 @@ describe("plan_sync with a restricted folder that changes its name here", () => 
 		expect(pc.safety).toEqual(["user-a"]);
 	});
 
+	test("a folder that went to the Trash from in there is not made again as an open folder", () => {
+		const { cloud, pc, d, folder, secret } = start_with_secret();
+		edit(pc, "d/a.md", "user-a");
+		pc.add(folder, "new.md", "file", "user-new");
+		Object.assign(cloud.items.get(d)!, { parentId: secret, state: "trash" });
+		sync(pc);
+
+		expect(in_cloud(cloud)).toEqual(["secret/", "secret/plan.md=cloud-plan"]);
+		expect(pc.safety.sort()).toEqual(["user-a", "user-new"]);
+	});
+
+	test("a file that went in there is not sent as a new one because the user swapped its name with a deleted file", () => {
+		const { cloud, pc, a, b, secret } = start_with_secret();
+		edit(pc, "d/b.md", "user-b");
+		swap(pc, "a.md", "b.md");
+		cloud.items.get(a)!.state = "trash";
+		cloud.items.get(b)!.parentId = secret;
+		sync(pc);
+
+		expect(on_disk(pc).filter((path) => path.startsWith("d/"))).toEqual(["d/"]);
+		expect(in_cloud(cloud).filter((path) => path.startsWith("d/"))).toEqual(["d/"]);
+		expect(pc.safety).toEqual(["user-b"]);
+	});
+
+	test("a file that went in there is not saved into the open file that got its place here", () => {
+		const { cloud, pc, b, secret } = start_with_secret();
+		swap(pc, "a.md", "b.md");
+		cloud.items.get(b)!.parentId = secret;
+		sync(pc);
+
+		expect(in_cloud(cloud).filter((path) => path.startsWith("d/"))).toEqual(["d/", "d/a.md=cloud-a"]);
+	});
+
+	test("a second hard link of a file that went in there is not sent as a new file", () => {
+		const { cloud, pc, a, folder, secret } = start_with_secret();
+		pc.add(folder, "link.md", "file", "cloud-a").fileId = pc.find("d/a.md")!.fileId;
+		cloud.items.get(a)!.parentId = secret;
+		sync(pc);
+
+		expect(in_cloud(cloud).filter((path) => path.startsWith("d/"))).toEqual(["d/", "d/b.md=cloud-b"]);
+	});
+
+	test.each([true, false])(
+		"an edit of a file that went in there is no conflict copy in the open folder (new file id %s)",
+		(isNew) => {
+			const { cloud, pc, a, secret } = start_with_secret();
+			const node = pc.find("d/a.md")!;
+			// Many editors write a new file and put it at the place of the old one.
+			if (isNew) {
+				pc.drop(node);
+				pc.add(node.parent!, "a.md", "file", "user-a", node.id);
+			} else edit(pc, "d/a.md", "user-a");
+			cloud.save(a, "cloud-a2");
+			expect(stop_at_first_action(pc, "saved")).toBe("fetch");
+			pc.fetched.set(a, { version: cloud.items.get(a)!.version!, hash: "cloud-a2" });
+			cloud.items.get(a)!.parentId = secret;
+			sync(pc, undefined, ["secret/a.md"]);
+
+			expect(in_cloud(cloud).filter((path) => path.startsWith("d/"))).toEqual(["d/", "d/b.md=cloud-b"]);
+			expect(pc.safety).toEqual(["user-a"]);
+		},
+	);
+
 	test("a skipped file stays in a folder that comes back restricted, also when a new folder had its place", () => {
 		const { cloud, pc, d, a } = start(true);
 		pc.skip("a.md");
@@ -2475,6 +2576,38 @@ describe("plan_sync waits for what is on hold", () => {
 			{ why: "skipped", id: a },
 			{ why: "name-taken", id: b, path: "d/b.md" },
 		]);
+	});
+
+	test("a file goes back when the item that has its new name in the cloud has a skipped name here", () => {
+		const { cloud, pc, d, a, b, folder } = start(true);
+		const c = cloud.add("file", d, "c.md", "cloud-c");
+		sync(pc);
+		pc.skip("a.md");
+		cloud.items.get(a)!.name = "b.md";
+		cloud.items.get(b)!.name = "a.md";
+		const node = pc.find("d/c.md")!;
+		remove(pc, "d/b.md");
+		pc.move(node, folder, "b.md");
+		sync(pc);
+
+		expect(on_disk(pc)).toEqual(["d/", "d/a.md=cloud-a", "d/c.md=cloud-c"]);
+		expect(cloud.items.get(c)!.name).toBe("c.md");
+	});
+
+	test("a lost file from a folder that got a skipped name goes also from the place of another file", () => {
+		const { cloud, pc, d, folder } = start(true);
+		const old = cloud.add("folder", d, "old");
+		const lost = cloud.add("file", old, "lost.md", "cloud-lost");
+		sync(pc);
+		const node = pc.find("d/old/lost.md")!;
+		remove(pc, "d/b.md");
+		pc.move(node, folder, "b.md");
+		rename(pc, "d/old", "x.tmp");
+		pc.skip("x.tmp");
+		cloud.items.get(lost)!.state = "locked";
+		sync(pc);
+
+		expect(on_disk(pc)).toEqual([...BOTH, "d/x.tmp/"]);
 	});
 
 	test("files in a folder that got a skipped name do not count as deleted", () => {
