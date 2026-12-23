@@ -13,6 +13,8 @@ The [runbook](../../../packages/app/convex-self-hosted/README.md) describes the 
 
 **Two ways to get data.** From a cloud snapshot, follow this page. From another PC that keeps running (`dataFrom` in `pcs.ts`), follow [Copy the data of another PC](../../../packages/app/convex-self-hosted/README.md#copy-the-data-of-another-pc). That way has more risks, because both databases then hold the same users, plans and jobs. So such a PC never gets the shared Clerk key, Polar token or Polar endpoint of step 2 below. Its endpoint ID stays `null` in `pcs.ts`, and its credit balance stays as on the day of the copy.
 
+**Docker Desktop.** An agent must not start it from its own shell. The stack can then stop when the agent's session ends (likely, not proven). Start it through Explorer or by signing in to Windows: [Start and stop](../../../packages/app/convex-self-hosted/README.md#start-and-stop).
+
 ## First setup
 
 1. Give the laptop a unique label and its own tunnel, routes, writable bucket, queues, Workers and plugin backends. Record their nonsecret IDs, the owner and the laptop's Polar endpoint ID. Reserve the existing names for the first PC.

@@ -66,6 +66,15 @@ unless manually stopped. Start Gmail and Chitchat once with their own Compose fi
 restart policy. For unattended startup after sign-in, enable **Start Docker Desktop when you sign in**
 in Docker Desktop settings. It is off after an install.
 
+An agent must not start Docker Desktop from its own shell. When the agent's session ends, its programs
+can end too, and then the whole stack is down. On December 23 it was down for 19 minutes. The cause is
+likely, not proven: Docker ended in the same minute as the session that had started it. Sign in to Windows
+again, or start it through Explorer, with the full path of the program:
+
+```powershell
+Start-Process explorer.exe '"<path>\Docker Desktop.exe"'
+```
+
 `stop` keeps the data. The default volume is `bonobo-senate-convex-data`. After a restore to a fresh
 volume, stop both backends and set `BONOBO_CONVEX_DATA_VOLUME` in the ignored local env file to the
 verified volume name. Check the mount with `docker inspect` after startup. Keep the old volume and its
