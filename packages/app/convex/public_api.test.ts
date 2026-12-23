@@ -5532,7 +5532,7 @@ describe("locked and missing paths", () => {
 			status: response.status,
 			body: (await response.json()) as {
 				message?: string;
-				items: Array<{ path: string; contentVersion: string | null }>;
+				items: Array<{ path: string; locked: boolean; contentVersion: string | null }>;
 				cursor: string | null;
 				isDone: boolean;
 			},
@@ -5981,7 +5981,7 @@ describe("locked and missing paths", () => {
 		for (let cursor: string | null = null; ;) {
 			const page = await list(t, f.memberCredential, { path: "/", order: "desc", limit: 1, cursor });
 			expect(page.status).toBe(200);
-			for (const item of page.body.items as Array<{ path: string; locked: boolean }>) {
+			for (const item of page.body.items) {
 				paths.push(item.path);
 				if (item.locked) locked.push(item.path);
 			}
