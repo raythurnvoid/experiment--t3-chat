@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import { describe, expect, test } from "vitest";
-import { synced } from "./press-api-sync.test-fixtures.ts";
+import { fixture, synced } from "./press-api-sync.test-fixtures.ts";
 
 describe("sync after a kill", () => {
 	/**
@@ -35,10 +35,10 @@ describe("sync after a kill", () => {
 	/**
 	 * Kill a round after each of its steps, and collect what `check` finds wrong.
 	 */
-	async function kill_at_each_step(
+	async function kill_at_each_step<Folder extends Awaited<ReturnType<typeof fixture>>>(
 		steps: number,
-		prepare: () => ReturnType<typeof synced>,
-		check: (f: Awaited<ReturnType<typeof synced>>) => Promise<unknown>,
+		prepare: () => Promise<Folder>,
+		check: (f: Folder) => Promise<unknown>,
 	) {
 		const wrong: unknown[] = [];
 		const queue = Array.from({ length: steps }, (_, index) => index + 1);
@@ -130,4 +130,36 @@ describe("sync after a kill", () => {
 			expect(wrong).toEqual([]);
 		},
 	);
+
+	test.each([
+		["gets a new name", "cloud-text", { name: "moved.md" }],
+		["has an edit and gets a new name", "typed by the user", { name: "moved.md" }],
+		["must leave", "cloud-text", { locked: true }],
+	])("the next round goes on when the only file %s", { timeout: 60_000 }, async (_, text, facts) => {
+		async function prepare() {
+			const f = await fixture();
+			const only = f.add("root", "only.md", "cloud-text");
+			await f.sync();
+			f.write("only.md", text);
+			f.change(only, facts);
+			return f;
+		}
+		const { steps } = await (await prepare()).sync();
+		let emptyFolders = 0;
+		const wrong = await kill_at_each_step(steps, prepare, async (f) => {
+			// The folder of the user is empty now, because the only file is in `tmp/`.
+			if (f.disk().length === 0 && f.kept().join() === text) emptyFolders++;
+			const { code, report } = await f.sync();
+			if (code !== 0) return report;
+			const [disk, kept] = [f.disk(), f.kept()];
+			const saved = report.safety.map((file) => fs.readFileSync(file, "utf8"));
+			// Only an edit can be in `safety/`, and then the file in the folder has the text of the cloud.
+			const isInSafety = text !== "cloud-text" && saved.join() === text;
+			const files = "locked" in facts ? [] : ["moved.md=" + (isInSafety ? "cloud-text" : text)];
+			const right = [files, isInSafety ? [text] : []];
+			return JSON.stringify([disk, kept]) === JSON.stringify(right) ? null : { disk, kept, saved };
+		});
+		expect(wrong).toEqual([]);
+		expect(emptyFolders).toBeGreaterThan(0);
+	});
 });

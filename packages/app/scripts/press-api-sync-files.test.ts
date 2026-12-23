@@ -443,22 +443,38 @@ describe("do_local_action", () => {
 	});
 
 	test("a save at any step of a move is not lost", async () => {
-		const real = { renameSync: fs.renameSync, linkSync: fs.linkSync, rmSync: fs.rmSync };
-		for (const step of ["renameSync", "linkSync", "rmSync"] as const) {
-			for (const isBusy of [false, true]) {
-				const pc = await start({ "a.md": "one", "a.md.new": "typed just now" });
+		const real = { ...fs };
+		const reached: string[] = [];
+		for (const isBusy of [false, true]) {
+			// Save before the first step on the disk, then before the second one, until the move has no more steps.
+			for (let at = 1, isReached = true; isReached; at++) {
+				isReached = false;
+				const pc = await start({ "a.md": "one" });
 				const moved = { expect: sha256("one"), fileId: pc.file_id("a.md") };
-				// Many programs save with a new file and a rename.
-				vi.spyOn(fs, step).mockImplementationOnce((...args: unknown[]) => {
-					real.renameSync(path.join(pc.root, "a.md.new"), path.join(pc.root, "a.md"));
-					if (isBusy) throw Object.assign(new Error("busy"), { code: "EBUSY" });
-					(real[step] as (...args: unknown[]) => void)(...args);
-				});
+				let steps = 0;
+				for (const step of ["renameSync", "linkSync", "unlinkSync", "rmSync"] as const) {
+					vi.spyOn(fs, step).mockImplementation((...args: unknown[]) => {
+						if (++steps === at) {
+							isReached = true;
+							reached.push(step);
+							// Many programs save with a new file and a rename. This one is outside the synced folder, so the
+							// check below cannot find the text in it.
+							real.writeFileSync(path.join(pc.folder, "new"), "typed just now");
+							real.renameSync(path.join(pc.folder, "new"), path.join(pc.root, "a.md"));
+							if (isBusy) throw Object.assign(new Error("busy"), { code: "EBUSY" });
+						}
+						(real[step] as (...args: unknown[]) => void)(...args);
+					});
+				}
 				await pc.act({ do: "rename", kind: "file", from: "a.md", to: "b.md", ...moved });
+				vi.restoreAllMocks();
 				const texts = [...pc.names().map(pc.read), ...pc.kept()];
-				expect(texts, step + isBusy).toContain("typed just now");
+				if (isReached) expect(texts, `a save before ${reached.at(-1)}, busy: ${isBusy}`).toContain("typed just now");
 			}
 		}
+		// Out of the folder, to the new name, and out of `tmp/`. No step deletes the old name.
+		const steps = ["renameSync", "linkSync", "rmSync"];
+		expect(reached).toEqual([...steps, ...steps]);
 	});
 
 	test("a file that comes to the new name right before a move gives it is not replaced", async () => {
