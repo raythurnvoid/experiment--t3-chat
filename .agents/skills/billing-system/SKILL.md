@@ -130,7 +130,7 @@ Organization-scoped paid operations resolve the billed user before paid work sta
 
 ## Webhook ownership
 
-A signed, non-deleted `customer.state_changed` event can belong to a user on another laptop. If its external ID is invalid or its user is missing here, acknowledge the delivery with HTTP 202 and skip all billing writes.
+A signed, non-deleted `customer.state_changed` event can belong to a user that this database does not have, for example after a new import. If its external ID is invalid or its user is missing here, acknowledge the delivery with HTTP 202 and skip all billing writes.
 
 Polar webhooks are split by data ownership:
 

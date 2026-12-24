@@ -66,6 +66,10 @@ Installed plugin source trees live in `GLOBAL`/`PLUGINS`. Plugin-owned Mounts be
 | 4 anonymous members | Kept-workspace members | Preserved with their private data and home workspaces. Do not delete them as old QA leftovers or assume their sign-in state. |
 | Other approved anonymous accounts | Old headless runs | Tombstoned by the selective cleanup. They are not sign-in fixtures. |
 
+On the self-hosted backend of the laptop rt0, all test accounts are on the Free plan, `qa.paid.owner` too (read on 2026-12-24).
+So uploads and the cloud browser are refused there. The laptop has its own Polar sandbox organization, so a plan change
+there (checkout with a test card) does not touch the first PC.
+
 Sign-in steps for the `qa.perm.*` accounts are in
 [clerk-test-accounts.md](../../app-playwriter-harness/references/clerk-test-accounts.md).
 

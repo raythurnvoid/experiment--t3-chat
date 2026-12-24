@@ -15,7 +15,7 @@ page names the first PC (`rt0n`). On another PC, read its names from `pcs.ts`.
 | Files bucket        | R2 `bonobo-senate-local-files`                                                                                                                                      |
 | Workers             | `bonobo-senate-local-r2-upload-finalizer`, `bonobo-senate-local-r2-media-transformer`, `bonobo-senate-local-plugin-runner` (`--env local` in each `wrangler.jsonc`) |
 | Upload events       | R2 notification on the local bucket, queue `bonobo-senate-local-r2-upload-events`                                                                                   |
-| Polar billing       | Sandbox organization `bonobo-senate-local`, endpoint `bs-local` at `https://dev-site.bonobo-senate.com/polar/events` (cutover pending)                               |
+| Polar billing       | Sandbox organization `bonobo-senate-local`, endpoint `bs-local` at `https://dev-site.bonobo-senate.com/polar/events` (see "Local Polar sandbox")                    |
 | Clerk               | Its own development instance "Bonobo Senate local" (not the cloud's instance)                                                                                       |
 | Plugin backends     | Chitchat and Gmail in Docker, Council as the `bonobo-council-local` Worker (see "Plugins with their own backend")                                                   |
 
@@ -161,47 +161,70 @@ code `424242` there too. The shared local Clerk instance uses Restricted (invite
 
 ## Local Polar sandbox
 
-The new sandbox organization is **Bonobo Senate local** (`bonobo-senate-local`,
-`9e2dade1-72b7-46ca-a556-f5f1f72b0ab2`). The catalog and webhook exist. The local backend still
-uses the cloud's sandbox organization until the token is installed and the relink passes. All laptops will use the one local sandbox organization and share test balances. Give each laptop a webhook endpoint and signing secret for its own tunnel. Keep billable work paused until cutover.
+Each PC has its own Polar sandbox organization with the display name "Bonobo Senate local <pc name>". Never let two
+PCs share one:
 
-The local `Press app usage` meter sums `amount` on `press_usage_event`. Free is €0 per month.
-Pay As You Go costs €0.01 per metered unit. Pro is €40 per month plus the same unit price.
-The app grants monthly credits. Leave meter-credit benefits detached from the products.
-The `bs-local` webhook sends the 15 selected product, benefit, customer and subscription events
-to `https://dev-site.bonobo-senate.com/polar/events`.
+- After each usage event, Polar sends an event to every webhook endpoint of the organization. When one PC is off, the
+  work on the other PC makes these events fail, and Polar turns the endpoint off.
+- The app deletes a Polar customer that has the right email but an unknown user id. It also creates a Free plan when
+  the last plan ends. In a shared organization, a copied PC would do that to the plans of the first PC.
 
-Save this organization's token and the **local** endpoint's signing secret in the ignored env file.
-Use the app's billing scopes plus `webhooks:read` for the endpoint check and `events:read` for
-the monthly credit check. The backend uses `POLAR_SERVER=sandbox` and finds products by name.
-`live` requires both credentials, compares them with the cloud values and checks the local endpoint.
+| PC         | Organization                                                                                | Webhook endpoint                                                            |
+| ---------- | ------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| rt0n       | Bonobo Senate local rt0n (`bonobo-senate-local`, `9e2dade1-72b7-46ca-a556-f5f1f72b0ab2`)    | `bs-local` at `https://dev-site.bonobo-senate.com/polar/events`             |
+| laptop-rt0 | Bonobo Senate local rt0 (`bonobo-senate-local-rt0`, `1cb2a5bc-393e-4cef-abd2-22dfef04c843`) | `bs-laptop-rt0` at `https://laptop-rt0-site.bonobo-senate.com/polar/events` |
+
+[pcs.ts](pcs.ts) holds the organization ID and the endpoint ID of each PC. `live` and `polar-relink` stop when two PCs
+have the same organization.
+
+Give a new organization the same content as the others. The currency is Euro. The `Press app usage` meter sums `amount`
+on `press_usage_event`. Free is €0 per month. Pay As You Go costs €0.01 per metered unit. Pro is €40 per month plus the
+same unit price. The app finds products by name and grants monthly credits, so leave meter-credit benefits detached from
+the products. The endpoint sends the 15 selected product, benefit, customer and subscription events.
+
+Save the organization's token and the endpoint's signing secret in the ignored env file. Polar shows both values only
+once. The token needs these scopes: `products:read customers:read customers:write subscriptions:read subscriptions:write
+checkouts:write customer_sessions:write events:read events:write webhooks:read organizations:read`. The backend uses
+`POLAR_SERVER=sandbox`. `live` requires both values, stops when they equal the ones of the cloud or of the source PC, and
+checks the organization and the address of the endpoint. It cannot check the signing secret, because Polar does not
+show it again. Only a signed delivery with status 202 proves it. The token of the laptop rt0 ends on
+2027-12-24, and the one of rt0n on 2027-01-08. After that day, usage events and plan changes fail.
+
+**When Polar turns the endpoint off.** Polar tries each event 10 times in about 10 to 17 minutes. After 10 failed events
+in a row it turns the endpoint off and sends an email to every member of the organization. All plans of a relink renew
+at the same time each month, so this happens when the PC is off at that moment. No money and no plan is lost, but the
+balances here stay old. Run `polar-relink`, which reads the missed state. Then turn the endpoint on again in the Polar
+dashboard.
+
+**Before each `polar-relink`** on a PC in normal use, stop the tunnel (`docker compose … stop tunnel`) and close the app on
+this PC. The step reads whole tables and writes them back later. A visitor who comes in between loses the credit row, and
+then every save of that visitor is refused.
 
 `polar-relink` reads each signed-in user's immutable Convex ID as the Polar `external_id`.
 It reuses the matching customer even if their email changed. Only a missing customer is created.
 The local Polar component tables `products`, `customers` and `subscriptions` hold the catalog,
-user links and plans. The step removes imported cloud IDs from those local copies.
+user links and plans. The step removes imported IDs of another organization from those local copies.
 It keeps an existing local plan, including a paid plan. It uses the app's Free-plan setup when a user has no subscription.
 It rebuilds signed-in `billing_usage_snapshots` from local customer state and checks for a posted
 monthly grant before replaying a period. Anonymous users keep their credit and period.
 With the same provider state, a second run should report zero for every write count.
 
-After the live relink, check one billing event in the local sandbox and one signed webhook delivery
-on the local backend. Once those checks pass, remove the old `bs-press-local-self-hosted` endpoint
-from the **cloud sandbox organization** as a separate approved cleanup.
+After the relink, check one billing event in this PC's organization and one signed webhook delivery on this PC's backend.
 
 ## New laptop
 
-For several laptops running at once, use the [self-hosted laptops skill](../../../.agents/skills/self-hosted-laptops/SKILL.md). It covers shared local Clerk and Polar accounts, one signed endpoint per laptop and owner-run manual refreshes. To give a second PC the data of the first one while both keep running, follow "Copy the data of another PC". The transfer below assumes one active writer.
+For several laptops running at once, use the [self-hosted laptops skill](../../../.agents/skills/self-hosted-laptops/SKILL.md). It covers the shared local Clerk accounts, one Polar organization per PC and owner-run manual refreshes. To give a second PC the data of the first one while both keep running, follow "Copy the data of another PC". The transfer below assumes one active writer.
 
-Back up the local Clerk key, Polar organization token and Polar webhook secret in the NordPass
-item **Bonobo Senate local — self-hosted credentials**. The account holder must save this item.
-On the new laptop, restore these values directly into `packages/app/.env.self-hosted.local`.
+NordPass holds two items for the Polar organization of each PC: **polar.sh - Bonobo Senate local rt0 - organization
+token** and **polar.sh - Bonobo Senate local rt0 - webhook secret** for the laptop rt0, and the same two names without
+"rt0" for rt0n. The local Clerk key has no item. Copy it from the Clerk dashboard.
+On the new laptop, write these values directly into `packages/app/.env.self-hosted.local`.
 Restore the other local settings and secrets from the Secrets section, including the local Clerk issuer.
 Use the admin key for the target local backend. Verify its URL is `http://127.0.0.1:3210`.
 
 - **Fresh start from the cloud.** Follow the re-sync table below. The import keeps the Convex
   user IDs. After `live`, run `clerk-relink` and `polar-relink`. They find existing local Clerk
-  users and local Polar customers by external ID.
+  users by external ID, and Polar customers too when this PC's organization already has them.
 - **Move existing local data.** Pause writers on the old laptop. From `packages/app` there, run
   `vp env exec pnpm exec convex export --env-file .env.self-hosted.local --include-file-storage --path <backup.zip>`.
   Transfer that backup privately. On the fresh target, deploy the matching app code, run
@@ -217,7 +240,7 @@ Use the admin key for the target local backend. Verify its URL is `http://127.0.
 
 Use this when two PCs run at the same time and the second one starts with the first one's data. The PC's
 `dataFrom` in [pcs.ts](pcs.ts) names the source. `resync.mjs` then refuses the steps that would act twice
-on the shared accounts: `export`, `clerk-relink`, `polar-relink` and `r2`.
+on the shared Clerk accounts or read the cloud: `export`, `clerk-relink` and `r2`.
 
 After the copy, both databases hold the same users, plans, jobs and ids. These rules keep one PC from
 damaging the other:
@@ -233,19 +256,10 @@ damaging the other:
 - **No Clerk secret key.** The app uses it only to delete the shared Clerk user and to change the user id
   stored there. `live` writes a placeholder. Imported accounts sign in without the key. An account made after
   the export gets an error here. "Delete account" removes only this PC's data.
-- **A Polar token with few scopes.** The app deletes a Polar customer that has the right email but an unknown
-  user id. It also creates a Free plan when the last plan ends. Give the token these scopes only:
-  `products:read customers:read customer_meters:read meters:read subscriptions:read events:read events:write`.
-  `live` checks that it belongs to the shared local organization, and that it cannot write accounts, open the
-  customer page or read webhook secrets. Change plans on the source PC. Before you ever give this PC a
-  stronger token, empty the queue of Polar cancel jobs: a waiting job would end the shared plan.
-- **No Polar webhook endpoint.** Polar turns an endpoint off after 10 failed events in a row and sends an email
-  to every member of the organization. All PCs share one organization, so work on the source PC would cause
-  that whenever this PC is off. Put a new random value in `POLAR_WEBHOOK_SECRET`, so that this PC refuses every
-  webhook. The credit balance here stays as on the day of the copy. To update it, run
-  `billing:refresh_from_polar_customer_state` for the user, but only when both PCs run code from after
-  2026-12-22. Older code books the monthly credit a second time. In a new period, run it twice: the first
-  run adds the new credit to a balance that can already have it, and the second run reads the right balance.
+- **Own Polar organization.** `live` and `polar-relink` stop when this PC names the organization of another PC. The
+  imported plans, customers and balances belong to the source PC. `polar-relink` replaces them: every signed-in user
+  gets a customer and a Free plan in this PC's organization. Change a plan here with a checkout (test card). The
+  step needs `POLAR_QA_BILLING_MAILBOX` for the test accounts (see "Re-sync from the cloud").
 - **Plugins with a schedule start turned off.** A schedule that is due runs at once, and the source PC runs it
   too. T3 Code must stay off: its automations start work on the user's PC through one shared relay. Turn the
   others on again on the Plugins page after you check what they call. GitHub Sources only reads GitHub, and
@@ -285,6 +299,7 @@ Run from `packages/app`, in this order. `E` is the env file, `Z` the app export,
 | `queue-check`                      | Same as below.                                                                                                                                |
 | `schedules-off`                    | Turns off every plugin with a schedule, in every workspace.                                                                                   |
 | `live --base-env E`                | Refuses while a plugin with a schedule is on.                                                                                                 |
+| `polar-relink`                     | Same as below, in this PC's own Polar organization. Run it twice.                                                                             |
 | `registrations`                    | Only for the plugins that have a backend on this PC.                                                                                          |
 | `plugin-backends --chitchat-zip C` | Imports `C` before the Chitchat tunnel starts, without the Files connections. Press Connect Files again on the Chitchat page.                 |
 | `plugin-versions`                  | Same as below.                                                                                                                                |
@@ -311,6 +326,8 @@ The tunnel hosts answer with HTTP 530 until the laptop is back.
   `cleanup expired unfinalized assets` finds it in the bucket and publishes it. A second event for the same
   file changes nothing.
 - **Usage events to Polar.** They wait in the database and are sent later. Polar counts each one once.
+- **Polar events for a PC that is off.** Polar sends events at each monthly renewal, also when nobody works on the PC.
+  When too many fail, Polar turns the endpoint off (see "When Polar turns the endpoint off" above).
 - **Crons.** A missed cron runs once after the laptop wakes up, not once for every missed time.
 
 ## Re-sync from the cloud
@@ -442,7 +459,7 @@ public URL that returns 200 so the check also proves that allowed fetches work.
   Later uploads worked. If an asset stays without `etag`, put the same bytes again at the same key in
   `bonobo-senate-local-files` (`wrangler r2 object get`, then `put`). That sends a new event, and the
   ETag does not change. Without it, the hourly cleanup retries the upload only after 24 hours.
-- **Polar webhooks.** After cutover, inspect deliveries for `bs-local` in the local sandbox dashboard.
+- **Polar webhooks.** Inspect the deliveries of this PC's endpoint in the dashboard of its sandbox organization.
   Match one event to `POST /polar/events` with status 202 in the local backend logs and check the
   resulting local billing row.
 - **Plugin backends.** A Chitchat message sent on the local app lands in the local Chitchat backend

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { parse } from "jsonc-parser";
 import { describe, expect, test } from "vitest";
-import { PCS, select_pc } from "../convex-self-hosted/pcs.ts";
+import { PCS, check_own_polar_organization, select_pc } from "../convex-self-hosted/pcs.ts";
 
 function read_worker_env(name: string, wranglerEnv: string) {
 	return parse(readFileSync(new URL(`../../${name}/wrangler.jsonc`, import.meta.url), "utf8")).env[wranglerEnv];
@@ -23,8 +23,19 @@ describe("select_pc", () => {
 	});
 });
 
+describe("check_own_polar_organization", () => {
+	// polar-relink runs this check first. Without it, a copied PC could end the plans of its source PC.
+	test("refuses the organization of another PC", () => {
+		const [source, copy] = PCS;
+		expect(() => check_own_polar_organization(copy)).not.toThrow();
+		expect(() => check_own_polar_organization({ ...copy, polarOrganizationId: source.polarOrganizationId })).toThrow(
+			"laptop-rt0 must not use the Polar organization of rt0n",
+		);
+	});
+});
+
 describe("PCS", () => {
-	test("never shares a host, bucket, Worker or Polar endpoint between two PCs", () => {
+	test("never shares a host, bucket, Worker, Polar organization or Polar endpoint between two PCs", () => {
 		const names = PCS.flatMap((pc) => [
 			pc.computerName,
 			pc.apiUrl,
@@ -34,6 +45,7 @@ describe("PCS", () => {
 			pc.pluginRunnerUrl,
 			pc.mediaTransformerUrl,
 			pc.browserRunnerUrl,
+			pc.polarOrganizationId,
 			pc.polarEndpointId,
 			...Object.values(pc.pluginOrigins),
 			...["plugin-runner", "r2-media-transformer", "r2-upload-finalizer"].map(
