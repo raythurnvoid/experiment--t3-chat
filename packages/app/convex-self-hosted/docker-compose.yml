@@ -45,11 +45,12 @@ services:
       # Eight threads had 26 timeouts in that comparison, which ran with a 1 s limit.
       - FUNRUN_ISOLATE_ACTIVE_THREADS=4
       # Time limit for one query or mutation, in whole seconds. The cloud limit stays 1 s.
-      # The first call after a restart or deploy loads up to 10 MB of module code, and this PC is
-      # often busy. On 2026-12-03 first calls took up to 1.01 s and timed out at 1 s, while warm
-      # calls took under 30 ms. 2 s covers that with a 30% margin. A function that is slow when
-      # warm is still a real problem, because it fails in the cloud too: check its warm time.
-      - DATABASE_UDF_USER_TIMEOUT_SECONDS=2
+      # The first call after a restart or deploy loads up to 10 MB of module code, and a PC is
+      # often busy. A call over the limit also throws its worker away, so the next call is cold
+      # again. On 2026-12-24 a laptop at 100% load did this 153 times in two hours with a limit of
+      # 2 s. A function that is slow when warm is still a real problem, because it fails in the
+      # cloud too: check its warm time.
+      - DATABASE_UDF_USER_TIMEOUT_SECONDS=5
       # Time limit for checking the pushed modules during a deploy (default 4 s). On 2026-12-17, with
       # image a65a9f59 and the PC at a load of 26-29, two deploys failed with "Function execution timed
       # out (maximum duration: 4s)". The old image took the same code under the same load. With 15 s

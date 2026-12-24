@@ -633,18 +633,30 @@ four, eight and unlimited threads logged 1, 0, 26 and 0 timed-out completions in
 Four threads also passed ten single-tab restarts and three more reconnect tests. The owner could
 open both Files workspaces and Gmail.
 
-The local time limit is 2 s (`DATABASE_UDF_USER_TIMEOUT_SECONDS` in `docker-compose.yml`, whole
+The local time limit is 5 s (`DATABASE_UDF_USER_TIMEOUT_SECONDS` in `docker-compose.yml`, whole
 seconds). The cloud limit stays 1 s. The first call after a restart or deploy loads the module
 code, and this PC is often busy. On 2026-12-03 nine restarts with a 10 s limit measured first
 calls with the full tab set: chat, a rich text file with the agent sidebar, a Messages thread, a
 plugin page, API keys, and the user's own tabs. Three of them ran next to `lint:tsc:full`. After
 each restart a script posted a message, typed in the file, renamed a file, and opened API keys.
 The slowest first call took 0.68 s, but on a busier PC two first calls passed 1 s and timed out
-(`plugins:list_published_plugins` and the old `ai_chat:thread_get`). 1.01 s plus a 30% margin
-gives 2 s. Warm calls stayed under 30 ms, also under load.
+(`plugins:list_published_plugins` and the old `ai_chat:thread_get`). Warm calls stayed under
+30 ms, also under load.
+
+The limit was 2 s until 2026-12-24. The backend throws the worker away after a call over the limit,
+so the next call is cold again. On a laptop at 100% load this happened 153 times in two hours. With 5 s it
+happened 15 times in the first 5 minutes after the restart, and then not once in 30 minutes. No call was
+refused in these 30 minutes.
+
+A longer limit can hide a slow function, so look at the calls of 2 to 5 s now and then. The backend
+counts them since its last start. This prints one line for each length of time, with the count last:
+
+```bash
+curl -s http://127.0.0.1:3210/metrics | grep -E 'user_function_execution_seconds_bucket.*udf_type="(query|mutation)".*vmrange="[2-4]\.[0-9]+e0'
+```
 
 To check that the setting works, run a query that loops for a known time: the error text names
-the live limit (`Function execution timed out (maximum duration: 2s)`). Inside a query
+the live limit (`Function execution timed out (maximum duration: 5s)`). Inside a query
 `Date.now()` does not move, so loop a fixed number of steps instead of until a time.
 
 To tell a cold-load timeout from a slow function, look at the same function's warm calls in the
