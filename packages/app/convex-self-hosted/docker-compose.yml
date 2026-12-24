@@ -65,10 +65,13 @@ services:
       # sat at 11.4 of 12 GiB on 2026-12-14. Only 4 workers run at once (above), so 64 is plenty.
       - MAX_ISOLATE_WORKERS=64
       # Keep an idle worker warm for an hour, so a page after a meeting or lunch pause is not cold.
-      # After that, or an hour of life, the worker stays but gets a fresh JS isolate, so its cached
-      # JS state is reset. 10 minutes (the default) made pages cold again.
+      # After that the worker stays but gets a fresh JS isolate, so its cached JS state is reset.
+      # 10 minutes (the default) made pages cold again.
       - ISOLATE_IDLE_TIMEOUT_SECONDS=3600
-      - ISOLATE_MAX_LIFETIME_SECONDS=3600
+      # A worker in use gets a fresh JS isolate after a day. With one hour, all workers of a restart
+      # were reset at about the same time and loaded their code again: on 2026-12-24, 26 of 30
+      # timeouts in two hours came in the half hour after that.
+      - ISOLATE_MAX_LIFETIME_SECONDS=86400
       # Settings for jemalloc (backend/Dockerfile). With the default allocator, memory outside the JS
       # heaps grew about 1 GB per 2,000-file burst and never went back down. With these settings it
       # stayed near 0 in the same burst and in 15 minutes idle, and writes were not slower
