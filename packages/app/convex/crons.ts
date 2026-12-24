@@ -1,13 +1,21 @@
 import { cronJobs } from "convex/server";
 import { internal } from "./_generated/api.js";
 
+const GITHUB_MOUNTS_SYNC_CRON = process.env.GITHUB_MOUNTS_SYNC_CRON;
+
 const crons = cronJobs();
 
 // Once daily at 00:00 UTC.
 crons.cron("reset due anonymous billing credits", "0 0 * * *", internal.billing.reset_due_anonymous_credits, {});
 
-// Once daily at 03:00 UTC — refresh read-only GitHub repo mounts (real work only on commit movement).
-crons.cron("sync github mounts", "0 3 * * *", internal.github_mounts.sync_all_mounts, {});
+// Refresh read-only GitHub repo mounts (real work only on commit movement).
+//
+// `GITHUB_MOUNTS_SYNC_CRON` holds the cron expression, in UTC. Missing, empty, or `0 0 0 0 0` means off.
+// Convex reads it only during a deploy, so deploy again after you change it. Any other value goes to
+// Convex as it is, and a wrong expression makes the deploy fail.
+if (GITHUB_MOUNTS_SYNC_CRON && GITHUB_MOUNTS_SYNC_CRON !== "0 0 0 0 0") {
+	crons.cron("sync github mounts", GITHUB_MOUNTS_SYNC_CRON, internal.github_mounts.sync_all_mounts, {});
+}
 
 // Every 10 minutes — take the oldest due plugin schedules in one bounded pass.
 //

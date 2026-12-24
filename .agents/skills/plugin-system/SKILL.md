@@ -1661,7 +1661,7 @@ reads and write refusal passed. The stored copy and finished history stayed inta
 This patch marks `GITHUB_TOKEN` optional. Public repos need no token. Health is
 healthy after the update. Worker bytes, SDK pin and permissions are unchanged.
 TypeScript, ESLint, 110 tests and two stable builds passed. The app repo stays
-as a required system source at `/.mounts/t3-chat`, with daily system sync and
+as a required system source at `/.mounts/t3-chat`, with a system sync on a cron and
 normal chat read checks. It needs no workspace plugin or run-as grant.
 Ordinary external repos keep the workspace plugin permission model.
 
