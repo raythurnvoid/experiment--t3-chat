@@ -282,7 +282,8 @@ function make_import_zip(file, dir) {
 		let named = 0;
 		const rows = readFileSync(join(dir, path), "utf8")
 			.replace(new RegExp(`"${field}":\\s*"([^"]*)"`, "g"), (_, bucket) => {
-				if (bucket === SOURCE_FILES_BUCKET) named++;
+				// A backup of this PC names its own bucket (see "Backups" in the README).
+				if (bucket === SOURCE_FILES_BUCKET || bucket === PC.filesBucket) named++;
 				return `"${field}":"${PC.filesBucket}"`;
 			})
 			.replace(/("link":\s*"[^"]*?\/buckets\/)[^/"]+/g, (_, start) => start + PC.filesBucket);

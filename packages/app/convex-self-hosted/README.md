@@ -389,6 +389,105 @@ The tunnel hosts answer with HTTP 530 until the laptop is back.
   When too many fail, Polar turns the endpoint off (see "When Polar turns the endpoint off" above).
 - **Crons.** A missed cron runs once after the laptop wakes up, not once for every missed time.
 
+## Backups
+
+[backup.mjs](backup.mjs) backs up a PC that has a `backupBucket` in [pcs.ts](pcs.ts). Run it from `packages/app` with
+`vp env exec node convex-self-hosted/backup.mjs <step>`. The first lines of the file list the steps.
+
+| Backup     | Content                                                                               | Kept                                                             |
+| ---------- | ------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| `db`       | Export of the app backend with Convex file storage, without the job queues            | The last one of the 3 newest days and of the 2 weeks before them |
+| `chitchat` | The same for the Chitchat backend                                                     | Same                                                             |
+| `settings` | The env files, the files in `~/.bonobo-senate-selfhost`, and the env of both backends | Same                                                             |
+| `files`    | The files of this PC's bucket, in packs of about 32 MB. Each run packs only new files | Until every kept database is newer than the next full set        |
+
+- **Two places.** `~/.bonobo-senate-selfhost/backup` on this PC, and the PC's own private backup bucket. A backup
+  counts only after the script read it again from both places.
+- **Files in packs.** One bucket object per file would cost one write request per file. The own bucket of the laptop
+  has more than 140,000 small files.
+- **Deleted files** stay in their pack. So a new full set starts every 90 days, and the old one goes when the new one
+  is complete and no kept database needs the old one.
+- **Clean-up.** A day counts only when it has the database of the app. Nothing is deleted before two days have one.
+- **The key.** Everything is encrypted before the upload, for one key pair. This PC has only the public key
+  (`backup-public.pem`), so it can write backups and cannot open them. The private key is only in NordPass.
+  `make_key_pair` in [backup-format.ts](backup-format.ts) makes the pair for another PC.
+- **Limits.** The script stops when the backup bucket would grow over 5 GB, or when less than 10 GB are free on the disk.
+- **Convex keeps a copy of each export** inside its own volume for some weeks. The database export is about 0.3 GB.
+
+A backup needs these two files in `~/.bonobo-senate-selfhost`: `backup-public.pem`, and `backup-r2.env` with
+`BACKUP_R2_ENDPOINT`, `BACKUP_R2_BUCKET`, `BACKUP_R2_ACCESS_KEY_ID` and `BACKUP_R2_SECRET_ACCESS_KEY`. The key of the
+backup bucket has "Object Read & Write" on that bucket only. When the PC runs another branch than the checkout, write
+its name into `deployed-ref.txt` in the same folder. The backup then names the commit of that branch.
+
+This PowerShell command, run from `packages/app`, starts a backup every day at 13:00. A missed one starts later.
+
+```powershell
+New-Item -ItemType Directory -Force "$env:USERPROFILE\.bonobo-senate-selfhost\backup"
+$log = '%USERPROFILE%\.bonobo-senate-selfhost\backup\log.txt'
+$command = "vp env exec node convex-self-hosted/backup.mjs run >> `"$log`" 2>&1"
+Register-ScheduledTask -TaskName 'bonobo-senate-backup' `
+	-Action (New-ScheduledTaskAction -Execute conhost.exe -Argument "--headless cmd /c `"$command`"" -WorkingDirectory $PWD) `
+	-Trigger (New-ScheduledTaskTrigger -Daily -At 13:00) `
+	-Settings (New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit '06:00')
+```
+
+An agent must not run the step `run` itself. The Convex CLI hides env values from an agent, so the script stops. Start the
+task instead: `Start-ScheduledTask bonobo-senate-backup`.
+
+- **A failed backup makes no alarm.** `backup.mjs list` ends with the time of the last good run, and `log.txt` has the
+  reason.
+- **A killed run** leaves its export as plain text in `backup/tmp-…` until the next run.
+- **`state.json` is the memory of the script.** When it is lost and there are backups, `run` stops. Move the old local
+  backups to another folder, and make a new empty backup bucket. Delete the old ones only after a good run.
+- **Memory.** A file of the bucket is in memory a few times while it is packed. A file near 2 GB can stop the run.
+
+### Restore a backup
+
+Only one PC may run under one name. When the old PC still works, stop its backends first. Also stop every folder sync
+that uses this app: an old database does not know the newest files, so a sync would remove them from your PC.
+
+The backup fits only the code that made it. `fetch` prints that commit. **The laptop runs the branch `sync-cli`, and that
+branch does not have `backup.mjs`.** So you need two checkouts:
+
+- **`main`** for every `backup.mjs` and `resync.mjs` step, and for Docker.
+- **The printed commit** only for the two deploys in step 5.
+
+After `sync-cli` is merged into `main` and a new backup is made, the printed commit has both. Then one checkout is enough.
+
+Run all commands from `packages/app` in PowerShell 7.
+
+1. Check out `main` with its submodules and install the packages. A new PC also needs its computer name in `pcs.ts`.
+2. Write `backup-r2.env` with the values from NordPass. Then get the newest backup and all packs:
+   `backup.mjs fetch <folder>`.
+3. Open all files with the private key from NordPass. This asks for the key and does not show it:
+
+   ```powershell
+   $key = Read-Host -MaskInput
+   foreach ($file in Get-ChildItem <folder>/*.sealed) {
+   	$out = [IO.Path]::ChangeExtension($file.FullName, ($file.Name -match '^(db|chitchat)-' ? 'zip' : 'opened'))
+   	$key | vp env exec node convex-self-hosted/backup.mjs open $file.FullName $out
+   }
+   ```
+
+4. Settings: `backup.mjs restore-settings <folder>/settings-….opened` writes the env files to their places. Start only the
+   two backends: `up -d backend` with the Compose file of the app, and the same with the one of Chitchat. Keep the tunnels
+   off, so nobody writes into the empty database. The step also writes `….app-backend.env` and `….chitchat-backend.env`.
+   Load each one into its backend, from the folder of that backend, with
+   `Get-Content -Raw <file> | vp env exec pnpm exec convex env set --force --env-file .env.self-hosted.local`.
+5. Deploy the code. Make a second worktree at the commit that `fetch` printed for `db`, and one of the Chitchat repo at
+   the commit of `chitchat`. Install the packages, and copy the `.env.self-hosted.local` of each repo into it. Then run
+   `convex deploy --env-file .env.self-hosted.local --typecheck disable -y` in both.
+6. Run `resync.mjs pause`, then `convex import --replace-all --env-file .env.self-hosted.local <folder>/db-….zip`, and the
+   same import for Chitchat in its folder. When it stops with `TableNumberConflict` in the `docker logs` of the backend,
+   run it once more.
+7. Files: `backup.mjs restore-files (Get-ChildItem <folder>/files-*.opened).FullName` uploads every file that the bucket
+   does not have. After a stop, start it again. It goes on where it was.
+8. `resync.mjs compare --zip <folder>/db-….zip` compares all tables and files. Then run `resync.mjs resume`.
+9. Build the app with `build:self-hosted` in the worktree of step 5, start the tunnels, and open a document.
+10. Write `deployed-ref.txt` again when the PC runs a branch, and set up the scheduled task.
+
+Delete the opened files at the end. They hold user data and keys as plain text.
+
 ## Re-sync from the cloud
 
 [resync.mjs](resync.mjs) replaces all local data with a fresh copy of the cloud and reconnects what must

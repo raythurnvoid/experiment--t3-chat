@@ -20,6 +20,8 @@ export const PCS = [
 		// The public address of the built app. Null means that it opens only on this PC, at `http://localhost:4173`.
 		appUrl: null,
 		filesBucket: "bonobo-senate-local-files",
+		// The bucket of `backup.mjs`. Null means that this PC makes no backups.
+		backupBucket: null,
 		wranglerEnv: "local",
 		pluginRunnerUrl: "https://bonobo-senate-local-plugin-runner.ray-thurne-void.workers.dev",
 		mediaTransformerUrl: "https://bonobo-senate-local-r2-media-transformer.ray-thurne-void.workers.dev",
@@ -44,6 +46,7 @@ export const PCS = [
 		siteUrl: "https://laptop-rt0-site.bonobo-senate.com",
 		appUrl: "https://laptop-rt0-app.bonobo-senate.com",
 		filesBucket: "bonobo-senate-laptop-rt0-files",
+		backupBucket: "bonobo-senate-laptop-rt0-backup",
 		wranglerEnv: "laptop-rt0",
 		pluginRunnerUrl: "https://laptop-rt0-plugin-runner.bonobo-senate.com",
 		mediaTransformerUrl: "https://laptop-rt0-media-transformer.bonobo-senate.com",
