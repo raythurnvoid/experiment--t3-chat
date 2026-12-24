@@ -10430,6 +10430,90 @@ describe("plugins users.account.deleted dispatch", () => {
 	});
 });
 
+describe("delete_replaced_source_tree", () => {
+	beforeEach(() => {
+		vi.useFakeTimers();
+	});
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	async function fixture() {
+		const t = test_convex();
+		const db = await t.run((ctx) => test_mocks_fill_db_with.membership(ctx));
+		const publish = async (version: string, artifactHash: string) =>
+			(
+				await register_media_plugin({
+					t,
+					userId: db.userId,
+					version,
+					artifactHash,
+					sourceFiles: [{ path: "src/index.ts", rawText: "export const value = 1;" }],
+				})
+			).pluginVersionId;
+		const install = async (pluginVersionId: Id<"plugins_versions">) =>
+			await t.withIdentity(user_identity(db.userId)).mutation(api.plugins.install_version, {
+				membershipId: db.membershipId,
+				pluginVersionId,
+				...media_plugin_consent,
+			});
+		const has_tree = async (pluginVersionId: Id<"plugins_versions">) =>
+			await t.run(async (ctx) =>
+				(await ctx.db.query("files_nodes").collect()).some((node) => node.path.startsWith(`/${pluginVersionId}`)),
+			);
+		const wait = async (minutes: number) => {
+			for (let minute = 0; minute < minutes; minute++) {
+				vi.advanceTimersByTime(60_000);
+				await t.finishInProgressScheduledFunctions();
+			}
+		};
+		return { t, db, publish, install, has_tree, wait };
+	}
+
+	test("waits for the last upgrade and for running chats, then deletes the old tree and refuses its install", async () => {
+		const f = await fixture();
+		const first = await f.publish("0.1.0", `sha256:${"a".repeat(64)}`);
+		expect((await f.install(first))._nay).toBeUndefined();
+		const second = await f.publish("0.2.0", `sha256:${"b".repeat(64)}`);
+		await f.wait(15);
+		expect(await f.has_tree(first), "an installed version keeps its tree").toBe(true);
+
+		expect((await f.install(second))._nay).toBeUndefined();
+		await f.wait(1);
+		// Another workspace that upgraded at the same moment asks once more.
+		await f.t.mutation(internal.plugins.delete_replaced_source_tree, { pluginVersionId: first });
+		await f.wait(4);
+		expect(await f.has_tree(first), "a running chat can still read the old tree").toBe(true);
+		expect((await f.install(first))._nay?.message).toBe("This plugin version was replaced. Install the newest version");
+
+		await f.wait(10);
+		expect(await f.has_tree(first)).toBe(false);
+		expect(await f.has_tree(second)).toBe(true);
+	});
+
+	test("keeps the newest, the last created, an unready and an unpassed version", async () => {
+		const f = await fixture();
+		const first = await f.publish("0.1.0", `sha256:${"a".repeat(64)}`);
+		const second = await f.publish("0.2.0", `sha256:${"b".repeat(64)}`);
+		const is_marked = async (
+			pluginVersionId: Id<"plugins_versions">,
+			fields: Partial<Pick<Doc<"plugins_versions">, "isLatest" | "sourceStatus" | "reviewStatus">>,
+		) => {
+			await f.t.run((ctx) => ctx.db.patch("plugins_versions", pluginVersionId, fields));
+			await f.t.mutation(internal.plugins.delete_replaced_source_tree, { pluginVersionId });
+			const version = await f.t.run((ctx) => ctx.db.get("plugins_versions", pluginVersionId));
+			return version?.sourceTreeDeletedAt !== undefined;
+		};
+
+		expect(await is_marked(first, { isLatest: true }), "newest").toBe(false);
+		expect(await is_marked(first, { isLatest: false, sourceStatus: "failed" }), "unready").toBe(false);
+		expect(await is_marked(first, { sourceStatus: "ready", reviewStatus: "rejected" }), "unpassed").toBe(false);
+		expect(await is_marked(second, { isLatest: false }), "last created").toBe(false);
+		// Control: the same version goes when no reason is left.
+		expect(await is_marked(first, { reviewStatus: "passed" })).toBe(true);
+	});
+});
+
 describe("plugins admin hard delete", () => {
 	test.each(["😀", "\uffff"])("counts and deletes every %s source node", async (suffix) => {
 		const t = test_convex();

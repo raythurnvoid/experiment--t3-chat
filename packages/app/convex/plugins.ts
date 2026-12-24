@@ -146,6 +146,11 @@ const PUBLISH_CLEANUP_GRACE_MS = 60 * 60 * 1000;
 const PUBLISH_CLEANUP_KEYS_PER_RUN = 10;
 const PUBLISH_CLEANUP_RETRY_MS = 5 * 60 * 1000;
 const PUBLISH_CLEANUP_CRON_BATCH_SIZE = 10;
+/**
+ * A bash run reads its plugin mounts once, when it starts. Wait until the runs that still use a replaced
+ * version are over. A Convex Node action ends after 10 minutes at most.
+ */
+const REPLACED_SOURCE_TREE_DELETE_DELAY_MS = 10 * 60 * 1000;
 const PLUGIN_REGISTRY_DELETION_IN_PROGRESS_MESSAGE = "Plugin registry deletion is in progress";
 // Strip a leading BOM when parsing text formats such as the JSON manifest.
 const fatal_text_decoder = new TextDecoder("utf-8", { fatal: true });
@@ -591,6 +596,9 @@ export const finalize_plugin_version = internalMutation({
 			.first();
 		if (previousLatest && previousLatest._id !== version._id) {
 			await ctx.db.patch("plugins_versions", previousLatest._id, { isLatest: false });
+			await ctx.scheduler.runAfter(0, internal.plugins.delete_replaced_source_tree, {
+				pluginVersionId: previousLatest._id,
+			});
 		}
 
 		// Keep ready time strictly increasing. Indexes use it to match the transactional latest marker.
@@ -3805,6 +3813,9 @@ export const install_version = mutation({
 		if (pluginVersion.reviewStatus !== "passed") {
 			return Result({ _nay: { message: "Plugin version failed review and cannot be installed" } });
 		}
+		if (pluginVersion.sourceTreeDeletedAt !== undefined) {
+			return Result({ _nay: { message: "This plugin version was replaced. Install the newest version" } });
+		}
 		const existingInstallation = await ctx.db
 			.query("plugins_workspace_installations")
 			.withIndex("by_organization_workspace_pluginName", (q) =>
@@ -4047,6 +4058,9 @@ export const install_version = mutation({
 					updatedAt: now,
 				}),
 				...existingHandlers.map((handler) => ctx.db.delete("plugins_workspace_event_handlers", handler._id)),
+				ctx.scheduler.runAfter(0, internal.plugins.delete_replaced_source_tree, {
+					pluginVersionId: existingInstallation.pluginVersionId,
+				}),
 			]);
 		} else {
 			installationId = await ctx.db.insert("plugins_workspace_installations", {
@@ -4554,6 +4568,9 @@ export const uninstall_version = mutation({
 			organizationId: installation.organizationId,
 			workspaceId: installation.workspaceId,
 			installationId: installation._id,
+		});
+		await ctx.scheduler.runAfter(0, internal.plugins.delete_replaced_source_tree, {
+			pluginVersionId: installation.pluginVersionId,
 		});
 		// MCP grants are one per member per server, so they can also be more than one transaction may
 		// write. They are unusable already, because the installation is gone.
@@ -5872,6 +5889,60 @@ export const delete_plugin_source_tree_batch = internalMutation({
 			treePathPrefix: `/${args.pluginVersionId}/`,
 			batchSize: args._test_batchSize ?? 100,
 		});
+	},
+});
+
+/**
+ * Delete the source tree of a plugin version that nobody needs any more. Only `/.plugins/<name>` in the
+ * bash tool reads the tree, and only for the installed version. The plugin itself runs from its R2 files.
+ *
+ * The first call marks the version, so nobody can install it from then on. The calls after the delay delete
+ * the tree in batches. Every call checks the keep rule again, in the same transaction as its write.
+ */
+export const delete_replaced_source_tree = internalMutation({
+	args: { pluginVersionId: v.id("plugins_versions") },
+	returns: v.null(),
+	handler: async (ctx, args) => {
+		const version = await ctx.db.get("plugins_versions", args.pluginVersionId);
+		if (!version || version.isLatest || version.sourceStatus !== "ready" || version.reviewStatus !== "passed") {
+			return null;
+		}
+		const [installation, lastCreated] = await Promise.all([
+			// A disabled installation counts too: enabling it again must find the source.
+			ctx.db
+				.query("plugins_workspace_installations")
+				.withIndex("by_pluginVersion", (q) => q.eq("pluginVersionId", version._id))
+				.first(),
+			ctx.db
+				.query("plugins_versions")
+				.withIndex("by_name", (q) => q.eq("name", version.name))
+				.order("desc")
+				.first(),
+		]);
+		if (installation || lastCreated?._id === version._id) return null;
+
+		if (version.sourceTreeDeletedAt === undefined) {
+			await ctx.db.patch("plugins_versions", version._id, { sourceTreeDeletedAt: Date.now() });
+			await ctx.scheduler.runAfter(
+				REPLACED_SOURCE_TREE_DELETE_DELAY_MS,
+				internal.plugins.delete_replaced_source_tree,
+				args,
+			);
+			return null;
+		}
+		// Two workspaces can upgrade together, and each upgrade asks once. An early call must not end the wait.
+		if (Date.now() < version.sourceTreeDeletedAt + REPLACED_SOURCE_TREE_DELETE_DELAY_MS) return null;
+
+		const deleted = await files_nodes_db_delete_subtree_batch(ctx, {
+			organizationId: organizations_GLOBAL_ORGANIZATION_ID,
+			workspaceId: organizations_GLOBAL_PLUGINS_WORKSPACE_ID,
+			treePathPrefix: `/${version._id}/`,
+			batchSize: 100,
+		});
+		if (!deleted.done) {
+			await ctx.scheduler.runAfter(0, internal.plugins.delete_replaced_source_tree, args);
+		}
+		return null;
 	},
 });
 

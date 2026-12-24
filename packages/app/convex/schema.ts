@@ -7841,6 +7841,12 @@ const app_convex_schema = defineSchema({
 		/** Publication visibility for the `/<pluginVersionId>/...` source tree in GLOBAL/PLUGINS. */
 		sourceStatus: v.union(v.literal("preparing"), v.literal("failed"), v.literal("ready")),
 		sourceLastError: v.union(v.string(), v.null()),
+		/**
+		 * When the delete of a replaced version's source tree was requested. A version without it still has its
+		 * tree. Never clear it: `install_version` refuses a marked version, because the chat could not read its
+		 * source.
+		 */
+		sourceTreeDeletedAt: v.optional(v.number()),
 		createdBy: v.id("users"),
 		updatedAt: v.number(),
 	})
