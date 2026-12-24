@@ -1421,6 +1421,7 @@ The `SearchProvider` example above is the canonical attached-hook pattern.
 - For browser calls to app-owned HTTP routes, use helpers in `packages/app/src/lib/fetch.ts`, including `app_fetch_main_api_url(...)` when building an app URL.
 - Third-party services use their own documented base URLs and clients. Never use `VITE_CONVEX_HTTP_URL` as a third-party origin.
 - `LIST_CURSOR_SECRET` (Convex env, required on every deployment): seals the public files list cursor. It is read at module load, so a deploy without it, or with fewer than 32 characters, fails. Use 32 random bytes as hex, a new value per deployment. Rotation and details: `.agents/skills/public-api/SKILL.md`.
+- `GITHUB_MOUNTS_SYNC_CRON` (Convex env, optional): the cron expression, in UTC, for the copy of the app's GitHub repo under `/.mounts`. Example: `0 3 * * 1` is Mondays at 03:00. Missing, empty, or `0 0 0 0 0` means off. Convex reads it only during a deploy, so deploy again after you change it. A wrong expression makes the deploy fail.
 
 # Verifying a fix or a review report
 

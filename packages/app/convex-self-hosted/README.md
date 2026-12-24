@@ -34,6 +34,8 @@ plugin runner and media transformer URLs and secrets, `POLAR_ORGANIZATION_TOKEN`
 `VITE_CONVEX_HTTP_URL` (the tunnel site URL) and `APP_BASE_URL` (`http://localhost:4173`). The
 built app's origin is also in `ALLOWED_ORIGINS` for HTTP requests, plugin frames and Polar returns. Liveblocks
 names are left out. `resync.mjs fence` and `resync.mjs live` write this env (see "Re-sync from the cloud").
+`GITHUB_MOUNTS_SYNC_CRON` is in this env too: it says when this backend copies the app's GitHub repo. Without it,
+that job is off. After you change it, deploy again.
 
 The Chitchat and Gmail backends keep their secrets in `.env.self-hosted.local` in their own plugin repo,
 because the Convex CLI reads one env file per backend and the names would clash.
@@ -267,7 +269,7 @@ memory and drop the table before you write the file to disk. `import` leaves it 
 still there.
 
 Copy the bucket inside R2, from the source PC, right after the export. The source PC keeps running, and its
-nightly jobs (from 03:00 UTC) delete old files that the export still names. The copy must keep the size, the
+cleanup jobs delete old files that the export still names. The copy must keep the size, the
 ETag and the content type of every file. `compare` finds missing files, but most rows hold no ETag, so it
 cannot see a file with wrong content.
 
