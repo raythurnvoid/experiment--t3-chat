@@ -181,9 +181,10 @@ Tree-item components:
   show before their folder's page reaches them. When the top readable folder is not at the root,
   its row is hoisted to the root level. Trash pins still serve preview breadcrumbs, but the sidebar
   leaves them out of the normal tree.
-- Keep `files_INVITATIONS_ENABLED` off until the Read grants have been reissued and checked.
-  With it on, `FilesInvitations` replaces only the sidebar group and stops its old streams. The
-  picker still uses the old reader. The tree, pins, Archive and global search keep their own results.
+- `files_INVITATIONS_ENABLED` is on. Build a site with it only after the Read grants of its deployment
+  have been reissued and checked. With it on, `FilesInvitations` replaces only the sidebar group and
+  stops its old streams. The picker still uses the old reader. The tree, pins, Archive and global
+  search keep their own results.
   - Personal starts selected. Roles lists the member's current roles by ID. Arrow keys, Home and End
     select a tab. Search invitations matches a prefix of the saved label within the selected subject.
   - Use the Files pager with a fresh session per membership, role set, tab, role or prefix. Drop old

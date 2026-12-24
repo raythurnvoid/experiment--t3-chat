@@ -1563,7 +1563,8 @@ for an empty folded prefix. Otherwise use `by_invitation_label` and the exclusiv
 A list entry gives no authority. `files_tree.open_invitation` checks the same subject and the exact
 stamped Read, tenant, published placement, current direct root and access. A retired extended root,
 Trash, purge, missing node or stale grant gives null. Success returns only node ID and kind.
-Until cutover, `files_INVITATIONS_ENABLED` is false. Share sends the old request and the sidebar
+`files_INVITATIONS_ENABLED` is on. A site with it on hides every old Read grant without a date, so
+reissue and audit the deployment first. With it off, Share sends the old request and the sidebar
 uses the share rows below. Keep their sync while the picker or other readers use them.
 With the switch on, Share warns before Add that a personal invitation keeps the displayed name
 after a rename. Send that name and its `nodeUpdatedAt` together from the same view. Role shares,
