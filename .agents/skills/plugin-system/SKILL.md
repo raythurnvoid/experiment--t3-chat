@@ -365,7 +365,8 @@ checks the clock. Final mutations check the Activity status and time again. A re
 timeout ends as `timed_out`, clears the token, settles unfinished calls, and schedules staged-write
 cleanup in the same transaction. A late completion cannot change the outcome.
 
-Ordinary plugin history expires thirty days after finish. Scheduled history has no automatic expiry.
+Plugin history expires thirty days after finish. Scheduled history stays for six intervals when that is
+longer (a weekly plugin: 42 days), so the "last 5 runs failed" warning still has its runs.
 Cleanup drains calls and Activity dismissal docs
 before deleting the Activity and run together. It keeps published files and plugin documents.
 Registry deletion uses the same pair rule. Dismissal cleanup may need several bounded passes.
@@ -426,8 +427,8 @@ active scheduled Activities through the deadline index. It clears tokens and bot
 fails started calls, finishes as canceled, and cancels work on the scheduled pool. Disable, policy,
 assignment, consent, version/account changes, removal, deletion, and purge cannot revive old chains.
 
-Scheduled finish omits `expiresAt` but always clears credentials and temporary state. History and
-calls remain. `list_run_history` pages 25 runs and reports full Activity status, original user/grant,
+Scheduled finish always clears credentials and temporary state. History and calls remain until they expire.
+`list_run_history` pages 25 runs and reports full Activity status, original user/grant,
 and chain IDs. It exposes no token or state. Deleted actors show as Deleted user. File metadata still
 needs current target read access. `get_installation_schedule` reports due time, actor, payer, errors,
 and the latest scheduled result to exact managers. Members can view only their own run permissions.

@@ -150,17 +150,22 @@ export async function activities_db_finish(
 	if (!activity || !activities_is_active(activity.status)) {
 		return;
 	}
+
+	// Expiry allows cleanup attempts; the producer still checks whether deletion is safe.
+	let retentionMs = 7 * 24 * 60 * 60 * 1000;
+	// Keep a timed plugin run for six intervals when that is longer than 30 days. The "last 5 runs failed"
+	// warning reads this history, also for a plugin that runs once a week.
+	if (activity.source.kind === "plugin_run") {
+		const run = await ctx.db.get("plugins_event_runs", activity.source.id);
+		retentionMs = Math.max(30 * 24 * 60 * 60 * 1000, 6 * (run?.scheduleIntervalMinutes ?? 0) * 60 * 1000);
+	}
+
 	await ctx.db.patch("activities", activity._id, {
 		status: args.status,
 		errorMessage: args.errorMessage,
 		errorCode: args.errorCode,
 		finishedAt: args.now,
-		// Expiry allows cleanup attempts; the producer still checks whether deletion is safe.
-		// Scheduled history has no time limit. Other jobs keep their normal retention.
-		expiresAt:
-			activity.source.kind === "plugin_run" && activity.source.event === "schedule.interval.elapsed"
-				? undefined
-				: args.now + (activity.source.kind === "plugin_run" ? 30 : 7) * 24 * 60 * 60 * 1000,
+		expiresAt: args.now + retentionMs,
 		updatedAt: args.now,
 	});
 	// A Trash request batch can wait for this review. Wake it here so every finish path reaches it.

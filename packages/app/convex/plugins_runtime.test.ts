@@ -1212,7 +1212,7 @@ describe("scheduled cancellation and retention", () => {
 		expect(saved.run?.followUpState).toBeUndefined();
 		expect(saved.call?.status).toBe("failed");
 		expect(saved.activity?.status).toBe("canceled");
-		expect(saved.activity?.expiresAt).toBeUndefined();
+		expect(saved.activity?.expiresAt).toBe(Date.now() + 30 * 24 * 60 * 60_000);
 		expect(await f.t.run((ctx) => plugins_schedules_db_cancel(ctx, { installationId: f.installationId }))).toEqual({
 			canceledCount: 0,
 		});
@@ -1280,7 +1280,7 @@ describe("scheduled cancellation and retention", () => {
 		).toEqual([root._id]);
 	});
 
-	test("timeouts cancel the scheduled pool and preserve scheduled history forever", async () => {
+	test("timeouts cancel the scheduled pool and keep scheduled history for thirty days", async () => {
 		const f = await fixture();
 		const root = await root_run(f);
 		await start_run(f, root._id);
@@ -1296,12 +1296,34 @@ describe("scheduled cancellation and retention", () => {
 				.unique(),
 		);
 		expect(activity?.status).toBe("timed_out");
-		expect(activity?.expiresAt, "scheduled history must have no automatic expiry").toBeUndefined();
+		const expiresAt = Date.now() + 30 * 24 * 60 * 60_000;
+		expect(activity?.expiresAt).toBe(expiresAt);
 		await f.t.mutation(internal.activities.cleanup_history, {
-			_test_now: Date.now() + 365 * 24 * 60 * 60_000,
+			_test_now: expiresAt - 1,
 			_test_disableReschedule: true,
 		});
 		expect(await f.t.run((ctx) => ctx.db.get("plugins_event_runs", root._id))).not.toBeNull();
+		await f.t.mutation(internal.activities.cleanup_history, {
+			_test_now: expiresAt,
+			_test_disableReschedule: true,
+		});
+		expect(await f.t.run((ctx) => ctx.db.get("plugins_event_runs", root._id))).toBeNull();
+	});
+
+	test("a weekly plugin keeps its scheduled history for six weeks", async () => {
+		const f = await fixture();
+		const root = await root_run(f);
+		await f.t.run(async (ctx) => {
+			await ctx.db.patch("plugins_event_runs", root._id, { scheduleIntervalMinutes: 7 * 24 * 60 });
+			await activities_db_finish(ctx, { sourceId: root._id, status: "failed", errorMessage: null, now: Date.now() });
+		});
+		const activity = await f.t.run((ctx) =>
+			ctx.db
+				.query("activities")
+				.withIndex("by_source_id", (q) => q.eq("source.id", root._id))
+				.unique(),
+		);
+		expect(activity?.expiresAt).toBe(Date.now() + 42 * 24 * 60 * 60_000);
 	});
 
 	test("ordinary plugin runs retain their thirty-day history limit", async () => {
