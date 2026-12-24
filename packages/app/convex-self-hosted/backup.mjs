@@ -76,6 +76,7 @@ const FILES_AT_ONCE = 8;
 const BYTES_PER_SECOND = 3 * 1024 * 1024;
 const MAX_BUCKET_BYTES = 5 * 1024 ** 3;
 const MIN_FREE_BYTES = 10 * 1024 ** 3;
+const MAX_WAIT_SECONDS = 4 * 3600;
 
 const [step, ...rest] = process.argv.slice(2);
 // A new PC does not have the app's env file yet. It is in the settings backup.
@@ -106,7 +107,9 @@ async function list_bucket(client, bucket) {
 	const out = new Map();
 	let token;
 	do {
-		const page = await client.send(new ListObjectsV2Command({ Bucket: bucket, ContinuationToken: token }));
+		const page = await with_retries(() =>
+			client.send(new ListObjectsV2Command({ Bucket: bucket, ContinuationToken: token })),
+		);
 		for (const o of page.Contents ?? []) out.set(o.Key, { size: o.Size, etag: o.ETag });
 		token = page.IsTruncated ? page.NextContinuationToken : undefined;
 	} while (token);
@@ -126,6 +129,23 @@ async function* slowly(chunks) {
 	}
 }
 
+/**
+ * Wait until the bucket's host answers. A refusal is an answer too.
+ *
+ * Windows kills the task after 6 hours, and a killed task shows no notification. So give up before that.
+ */
+async function wait_for_internet() {
+	const answers = () =>
+		fetch(backup_env.BACKUP_R2_ENDPOINT).then(
+			() => true,
+			() => false,
+		);
+	while (!(await answers())) {
+		if (process.uptime() > MAX_WAIT_SECONDS) throw new Error("the internet was away for too long");
+		await sleep(60_000);
+	}
+}
+
 async function with_retries(work) {
 	for (let attempt = 1; ; attempt++) {
 		try {
@@ -134,6 +154,7 @@ async function with_retries(work) {
 			// A refused key and a deleted file do not get better.
 			if (attempt === 4 || [401, 403, 404].includes(error.$metadata?.httpStatusCode)) throw error;
 			await sleep(attempt * 5_000);
+			await wait_for_internet();
 		}
 	}
 }
@@ -151,7 +172,7 @@ async function remote_sha256(client, name) {
 async function delete_from_backup_bucket(client, name) {
 	if (BACKUP_BUCKET !== `bonobo-senate-${PC.label}-backup` || !is_backup_name(name))
 		throw new Error("this must not be deleted");
-	await client.send(new DeleteObjectCommand({ Bucket: BACKUP_BUCKET, Key: name }));
+	await with_retries(() => client.send(new DeleteObjectCommand({ Bucket: BACKUP_BUCKET, Key: name })));
 }
 // #endregion buckets
 

@@ -440,6 +440,8 @@ task instead: `Start-ScheduledTask bonobo-senate-backup`.
 
 - **A failed backup shows a Windows notification.** [backup-task.ps1](backup-task.ps1) shows it, also when the last good
   backup is older than 48 hours. `log.txt` has the reason. `backup.mjs list` ends with the time of the last good run.
+- **When the internet goes away,** the run waits for it, until 4 hours after its start. Then it fails, and the next run
+  uploads what is missing.
 - **No notification does not prove a backup.** The task runs only while the user is signed in to Windows, and a deleted
   task tells nobody. The `LastTaskResult` of the task is always 0, because `conhost` hides the exit code. Look at
   `backup.mjs list`.
