@@ -707,3 +707,35 @@ describe("settle_object_deletion_job", () => {
 		},
 	);
 });
+
+describe("cleanup_settled_reservations", () => {
+	test("deletes receipts settled more than 30 days ago, keeps newer ones and held ones of any age", async () => {
+		const t = test_convex();
+		const day = 24 * 60 * 60 * 1000;
+		const start = Date.now();
+		const ids = await t.run(async (ctx) => {
+			const db = await test_mocks_fill_db_with.membership(ctx);
+			const reserve = async (settledAt: number | null) => {
+				const held = await files_private_storage_db_reserve(ctx, {
+					...db,
+					resource: await create_asset(ctx, db),
+					byteCount: 1,
+				});
+				if (held._nay) throw new Error(held._nay.message);
+				if (settledAt !== null) {
+					await ctx.db.patch("files_private_storage_reservations", held._yay, {
+						settlement: { kind: "deleted", settledAt, proof: { kind: "database" } },
+					});
+				}
+				return held._yay;
+			};
+			return { held: await reserve(null), settled31: await reserve(start), settled29: await reserve(start + 2 * day) };
+		});
+
+		vi.setSystemTime(start + 31 * day);
+		await t.mutation(internal.files_private_storage.cleanup_settled_reservations, {});
+
+		const left = await t.run(async (ctx) => ctx.db.query("files_private_storage_reservations").collect());
+		expect(left.map((reservation) => reservation._id)).toEqual([ids.held, ids.settled29]);
+	});
+});

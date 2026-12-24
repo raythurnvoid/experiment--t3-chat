@@ -6053,6 +6053,7 @@ const app_convex_schema = defineSchema({
 	/**
 	 * A live storage hold becomes a receipt after Save or confirmed deletion. Retain it while a
 	 * producer or cleanup retry can still refer to the resource. Ownership transfers keep the hold.
+	 * `files_private_storage.cleanup_settled_reservations` deletes a receipt 30 days after it settled.
 	 */
 	files_private_storage_reservations: defineTable({
 		cohortContentId: v.optional(v.id("files_move_cohort_content")),
@@ -6088,16 +6089,14 @@ const app_convex_schema = defineSchema({
 		),
 	})
 		.index("by_resource", ["resource.kind", "resource.id"])
-		.index("by_cohortContent", ["cohortContentId"])
 		.index("by_r2_key", ["resource.r2Key"])
-		.index("by_organization_workspace_settlement", ["organizationId", "workspaceId", "settlement.kind"])
+		.index("by_settledAt", ["settlement.settledAt"])
 		.index("by_organization_workspace_settlement_resource", [
 			"organizationId",
 			"workspaceId",
 			"settlement.kind",
 			"resource.kind",
 		])
-		.index("by_user_settlement", ["userId", "settlement.kind"])
 		.index("by_user_settlement_resource", ["userId", "settlement.kind", "resource.kind"])
 		.index("by_userQuota_settlement", ["userQuotaId", "settlement.kind"])
 		.index("by_workspaceQuota_settlement", ["workspaceQuotaId", "settlement.kind"])

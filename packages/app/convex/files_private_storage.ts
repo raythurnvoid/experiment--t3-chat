@@ -1,6 +1,9 @@
+import { v } from "convex/values";
 import { Result } from "common/errors-as-values-utils.ts";
+import { internal } from "./_generated/api.js";
 import type { Doc, Id } from "./_generated/dataModel.js";
 import type { MutationCtx } from "./_generated/server.js";
+import { internalMutation } from "./functions.ts";
 import { should_never_happen } from "../shared/shared-utils.ts";
 import { quotas } from "../shared/quotas.ts";
 import { quotas_db_ensure } from "./quotas.ts";
@@ -8,6 +11,9 @@ import { quotas_db_ensure } from "./quotas.ts";
 // One maximum-size text publication needs 12 MiB of states, 4 MiB of Yjs, and 900 kB of text.
 const PUBLICATION_HEADROOM_BYTES = 20 * 1024 * 1024;
 const PUBLICATION_HEADROOM_MAX_RESOURCES = 128;
+
+const SETTLED_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+const CLEANUP_BATCH_SIZE = 200;
 
 /**
  * Reserve a physical resource before storing its payload or starting an R2 write. The caller
@@ -474,3 +480,27 @@ export async function files_private_storage_db_release_purged_resources(
 	}
 	return reservations.length;
 }
+
+/**
+ * Delete receipts 30 days after they settled. By then no producer or cleanup retry refers to the resource.
+ * A held reservation has no `settledAt`, so the index range never returns one, however old it is.
+ */
+export const cleanup_settled_reservations = internalMutation({
+	args: {},
+	returns: v.null(),
+	handler: async (ctx) => {
+		const settled = await ctx.db
+			.query("files_private_storage_reservations")
+			.withIndex("by_settledAt", (q) =>
+				q.gte("settlement.settledAt", 0).lt("settlement.settledAt", Date.now() - SETTLED_RETENTION_MS),
+			)
+			.take(CLEANUP_BATCH_SIZE);
+		for (const reservation of settled) {
+			await ctx.db.delete("files_private_storage_reservations", reservation._id);
+		}
+		if (settled.length === CLEANUP_BATCH_SIZE) {
+			await ctx.scheduler.runAfter(0, internal.files_private_storage.cleanup_settled_reservations, {});
+		}
+		return null;
+	},
+});

@@ -138,6 +138,14 @@ crons.cron(
 	{},
 );
 
+// Once daily at 06:41 UTC — delete private storage receipts that settled more than 30 days ago.
+crons.cron(
+	"cleanup settled private storage receipts",
+	"41 6 * * *",
+	internal.files_private_storage.cleanup_settled_reservations,
+	{},
+);
+
 // Once daily at 06:42 UTC — delete access feed docs older than 30 days, once the notice dispatcher passed them.
 crons.cron("cleanup old access changes", "42 6 * * *", internal.access_control_changes.delete_old_changes, {});
 
