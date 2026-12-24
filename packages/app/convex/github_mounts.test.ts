@@ -247,6 +247,32 @@ describe("github_mount_classify_rel_path", () => {
 		expect(github_mount_classify_rel_path("assets/logo.png").keep).toBe(false);
 		expect(github_mount_classify_rel_path("bin/tool.wasm").keep).toBe(false);
 	});
+
+	test("leaves out tests, the frontend, the browser QA skill and generated files, and keeps the rest", () => {
+		for (const [path, reason] of [
+			["packages/app/convex/billing.test.ts", "test"],
+			["packages/bonobo-plugin-sdk/frontend.test-d.ts", "test"],
+			["packages/app/src/lib/utils.ts", "frontend"],
+			[".agents/skills/app-playwriter-harness/SKILL.md", "browser QA skill"],
+			["packages/app/convex/_generated/api.d.ts", "generated"],
+			["packages/app/server/ai-chat-builtin-skills.ts", "generated"],
+			["packages/bonobo-plugin-sdk/convex-api.d.ts", "generated"],
+			["packages/browser-runner/src/child-bundle.gen.ts", "generated"],
+		] as const) {
+			expect(github_mount_classify_rel_path(path), path).toEqual({ keep: false, reason });
+		}
+
+		for (const path of [
+			"AGENTS.md",
+			".agents/skills/convex/SKILL.md",
+			"packages/app/convex/billing.ts",
+			"packages/app/shared/quotas.ts",
+			"packages/browser-runner/src/index.ts",
+			"packages/bonobo-plugin-sdk/index.d.ts",
+		]) {
+			expect(github_mount_classify_rel_path(path), path).toEqual({ keep: true });
+		}
+	});
 });
 
 describe("github_mount_is_lfs_pointer", () => {

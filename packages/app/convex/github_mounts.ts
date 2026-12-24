@@ -1208,6 +1208,20 @@ const GITHUB_SYNC_BINARY_EXTENSIONS = new Set([
 	"pdb",
 ]);
 
+/**
+ * Repo files that are left out to keep the copy small. The database pays for every copied file about seven
+ * times (text, search chunks, indexes), and a sync holds the old and the new copy for some minutes.
+ */
+const GITHUB_SYNC_EXCLUDED_PATHS = [
+	{ reason: "test", pattern: /\.(test|bench|test-d)\./ },
+	{ reason: "frontend", pattern: /^packages\/app\/src\// },
+	{ reason: "browser QA skill", pattern: /^\.agents\/skills\/app-playwriter-harness\// },
+	{
+		reason: "generated",
+		pattern: /\.gen\.|\/_generated\/|\/ai-chat-builtin-skills\.ts$|^packages\/bonobo-plugin-sdk\/.*api\.d\.ts$/,
+	},
+];
+
 /** Git-LFS pointer files start with this line; their content is a pointer, not the real bytes. */
 const GITHUB_SYNC_LFS_POINTER_PREFIX = "version https://git-lfs.github.com/spec/v1";
 
@@ -1223,7 +1237,7 @@ function github_mount_lowercase_extension(relPath: string): string | null {
 /**
  * Decide whether a repo-relative path (already stripped of the synthetic top-level folder) is ingestible.
  * Returns `{ keep: true }` or `{ keep: false, reason }`. Rejects traversal/absolute/empty paths and excludes
- * dep/build dirs, lockfiles, and binary extensions.
+ * dep/build dirs, lockfiles, binary extensions, and the paths of `GITHUB_SYNC_EXCLUDED_PATHS`.
  */
 export function github_mount_classify_rel_path(relPath: string): { keep: true } | { keep: false; reason: string } {
 	if (relPath.length === 0) {
@@ -1248,6 +1262,10 @@ export function github_mount_classify_rel_path(relPath: string): { keep: true } 
 	const extension = github_mount_lowercase_extension(relPath);
 	if (extension !== null && GITHUB_SYNC_BINARY_EXTENSIONS.has(extension)) {
 		return { keep: false, reason: `binary extension ".${extension}"` };
+	}
+	const excluded = GITHUB_SYNC_EXCLUDED_PATHS.find(({ pattern }) => pattern.test(relPath));
+	if (excluded) {
+		return { keep: false, reason: excluded.reason };
 	}
 	return { keep: true };
 }
