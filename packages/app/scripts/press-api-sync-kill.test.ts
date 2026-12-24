@@ -39,13 +39,14 @@ describe("sync after a kill", () => {
 		steps: number,
 		prepare: () => Promise<Folder>,
 		check: (f: Folder) => Promise<unknown>,
+		env: Record<string, string> = {},
 	) {
 		const wrong: unknown[] = [];
 		const queue = Array.from({ length: steps }, (_, index) => index + 1);
 		async function work() {
 			for (let step = queue.shift(); step !== undefined; step = queue.shift()) {
 				const f = await prepare();
-				const killed = await f.sync([], { SYNC_KILL_AT: String(step) });
+				const killed = await f.sync([], { ...env, SYNC_KILL_AT: String(step) });
 				const found = killed.report ?? (await check(f));
 				if (found) wrong.push({ step, found });
 			}
@@ -53,6 +54,26 @@ describe("sync after a kill", () => {
 		await Promise.all(Array.from({ length: 6 }, work));
 		return wrong;
 	}
+
+	test("the clean-up of a locked synced folder goes on, and loses no edit", { timeout: 60_000 }, async () => {
+		const later = { SYNC_LATER_MS: String(16 * 60_000) };
+		async function prepare() {
+			const f = await synced();
+			f.write("d/a.md", "my edit");
+			f.write("new.md", "my new file");
+			f.remote.root.locked = true;
+			await f.sync();
+			return f;
+		}
+		const { steps } = await (await prepare()).sync([], later);
+		expect(steps).toBeGreaterThan(10);
+		const check = async (f: Awaited<ReturnType<typeof prepare>>) => {
+			await f.sync([], later);
+			const left = [...f.disk(), ...f.kept().sort()];
+			return left.join() === "my edit,my new file" ? null : left;
+		};
+		expect(await kill_at_each_step(steps, prepare, check, later)).toEqual([]);
+	});
 
 	test("no copy stays when the access is lost before the next round", { timeout: 60_000 }, async () => {
 		async function prepare() {

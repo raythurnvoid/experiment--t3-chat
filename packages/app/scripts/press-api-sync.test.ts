@@ -584,6 +584,7 @@ describe("sync stops and changes nothing", () => {
 			[{ key: { sponsorUserId: "u2" } }, "other_source"],
 			[{ key: { serviceAccountId: "s1" } }, "other_source"],
 			[{ root: { nodeId: "another-folder" } }, "other_source"],
+			[{ key: { sponsorUserId: "u2" }, root: { locked: true } }, "other_source"],
 			[{ root: { locked: true } }, "permission_denied"],
 			[{ root: { isMissing: true } }, "missing_folder"],
 		] as const) {
@@ -695,6 +696,143 @@ describe("sync stops and changes nothing", () => {
 		expect(f.disk()).toEqual(ALL);
 		expect((await f.sync()).code).toBe(0);
 		expect(f.disk()).toEqual(["c.md=cloud-c", "d/", "d/a.md=cloud-a2", "d/b.md=cloud-b2"]);
+	});
+});
+
+describe("sync when the synced folder itself is locked", () => {
+	const later = (minutes: number) => ({ SYNC_LATER_MS: String(minutes * 60_000) });
+
+	test("the second look, 15 minutes later, removes the copies and never deletes an edited or a new file", async () => {
+		const f = await synced();
+		f.write("c.md", "my edit");
+		f.write("d/new.md", "my new file");
+		// This edit has the size and the time of the old file, so only the bytes show it.
+		const { atime, mtime } = fs.statSync(f.file("d/a.md"));
+		f.write("d/a.md", "mine--a");
+		fs.utimesSync(f.file("d/a.md"), atime, mtime);
+		const files = f.disk();
+		f.remote.root.locked = true;
+
+		const first = await f.sync();
+		expect([first.code, first.report.runError?.code]).toEqual([1, "permission_denied"]);
+		expect(first.report.message).toContain("Nothing was changed.");
+		expect(f.disk()).toEqual(files);
+		expect((await f.sync([], later(14))).report.actions).toEqual({});
+		expect(f.disk()).toEqual(files);
+
+		const { code, report } = await f.sync([], later(16));
+		expect([code, report.status, report.runError?.code]).toEqual([1, "stopped", "permission_denied"]);
+		expect(f.disk()).toEqual([]);
+		expect(f.kept().sort(), "only the files of the user, not the copy of b.md").toEqual([
+			"mine--a",
+			"my edit",
+			"my new file",
+		]);
+		expect(report.message).toMatch(/Copies deleted: 1\..*Items that are still in .*: 0\.$/);
+		expect(report.safety).toHaveLength(3);
+	});
+
+	test("files that the user had before the first sync go to the safety folder, also after an upload by hand", async () => {
+		const f = await fixture();
+		f.add("root", "copy.md", "cloud");
+		f.add("root", "mine.md", "my file");
+		fs.mkdirSync(f.target);
+		const edited = f.add("root", "edited.md", "cloud");
+		f.write("mine.md", "my file");
+		expect((await f.sync()).report.actions).toMatchObject({ join: 1 });
+		f.write("edited.md", "my edit");
+		f.change(edited, { content: "my edit" });
+		expect((await f.sync()).code).toBe(0);
+
+		f.remote.root.locked = true;
+		await f.sync();
+		const { report } = await f.sync([], later(16));
+		expect(f.disk()).toEqual([]);
+		expect(f.kept().sort()).toEqual(["my edit", "my file"]);
+		expect(report.message).toContain("Copies deleted: 1.");
+	});
+
+	test("another answer between two looks starts the time again", async () => {
+		const f = await synced();
+		f.remote.root.locked = true;
+		await f.sync();
+		f.remote.root.locked = false;
+		expect((await f.sync([], later(5))).code).toBe(0);
+		f.remote.root.locked = true;
+		await f.sync([], later(16));
+		expect(f.disk(), "after a good answer").toEqual(ALL);
+
+		f.remote.api = (route, _body, response) => {
+			if (route !== "files/download-urls") return false;
+			json(response, { items: [], errors: [{ fileNodeId: "root", message: "Not found", errorCode: "not_found" }] });
+			return true;
+		};
+		await f.sync([], later(20));
+		f.remote.api = undefined;
+		await f.sync([], later(32));
+		expect(f.disk(), "after the folder was in the Trash").toEqual(ALL);
+		await f.sync([], later(48));
+		expect(f.disk()).toEqual([]);
+	});
+
+	test("a first look with a wrong clock does not keep the copies for years", async () => {
+		const f = await synced();
+		f.remote.root.locked = true;
+		await f.sync([], later(1_000_000));
+		await f.sync();
+		expect(f.disk()).toEqual(ALL);
+		await f.sync([], later(16));
+		expect(f.disk()).toEqual([]);
+	});
+
+	test("every other answer about the folder changes nothing", async () => {
+		const f = await synced();
+		f.remote.root.locked = true;
+		const no = { fileNodeId: "root", message: "Permission denied", errorCode: "permission_denied" };
+		for (const [name, status, body] of [
+			["in the Trash", 200, { items: [], errors: [{ ...no, errorCode: "not_found" }] }],
+			["another folder", 200, { items: [], errors: [{ ...no, fileNodeId: "other" }] }],
+			["two answers", 200, { items: [], errors: [no, no] }],
+			["a link", 200, { items: [{ fileNodeId: "root" }], errors: [no] }],
+			["no list", 200, {}],
+			["refused", 403, { message: "Permission denied", errorCode: "permission_denied" }],
+			["broken", 500, { message: "Internal error", errorCode: "internal_error" }],
+		] as const) {
+			f.remote.api = undefined;
+			expect((await f.sync()).report.message).toContain("Nothing was changed.");
+			f.remote.api = (route, _body, response) => {
+				if (route !== "files/download-urls") return false;
+				json(response, body, status);
+				return true;
+			};
+			const { code, report } = await f.sync([], later(16));
+			expect([code, report.status, report.actions], name).toEqual([1, "stopped", {}]);
+			expect(f.disk(), name).toEqual(ALL);
+		}
+	});
+
+	test("a folder that moved into a locked folder is lost too", async () => {
+		const f = await synced();
+		Object.assign(f.remote.root, { locked: true, isMissing: true });
+		await f.sync();
+		expect(f.disk()).toEqual(ALL);
+		await f.sync([], later(16));
+		expect(f.disk()).toEqual([]);
+	});
+
+	test("when the access comes back, all files come again and the edit stays in the safety folder", async () => {
+		const f = await synced();
+		f.write("c.md", "my edit");
+		f.remote.root.locked = true;
+		await f.sync();
+		await f.sync([], later(16));
+		expect(f.disk()).toEqual([]);
+
+		f.remote.root.locked = false;
+		const { code, stderr } = await f.sync();
+		expect(code, stderr).toBe(0);
+		expect(f.disk()).toEqual(ALL);
+		expect(f.kept()).toEqual(["my edit"]);
 	});
 });
 

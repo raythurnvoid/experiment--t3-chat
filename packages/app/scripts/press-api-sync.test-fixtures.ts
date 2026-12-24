@@ -62,6 +62,7 @@ export type Fault = { on: string[]; path: string; code: string };
  * - SYNC_SAVE_AGAIN is a file that gets a new name in this round. A program saves it again right before it has the name.
  * - SYNC_FAULTS is a list of `Fault`. SYNC_CLOSE_FAILS lets the end of the state fail.
  * - SYNC_SILENT lets the time for a silent download pass 30 times faster.
+ * - SYNC_LATER_MS lets the program run this much later.
  *
  * The last line of stderr also has how long the process waited.
  */
@@ -71,8 +72,9 @@ const HOOK = `
 	import { DatabaseSync } from "node:sqlite";
 	import timers from "node:timers/promises";
 	const now = Date.now;
+	const later = Number(process.env.SYNC_LATER_MS ?? 0);
 	let shift = 0;
-	Date.now = () => now() + shift;
+	Date.now = () => now() + later + shift;
 	timers.setTimeout = async (ms) => { shift += ms; };
 	let steps = 0;
 	const step = () => { if (++steps === Number(process.env.SYNC_KILL_AT)) process.kill(process.pid, "SIGKILL"); };
@@ -268,6 +270,7 @@ export async function fixture() {
 			const is_open = (id: string) => listed().some((each) => each.nodeId === id && each.contentVersion !== null);
 			// An item in a locked folder is locked too. An item in the Trash, a pending file and an open folder are not found.
 			function is_locked(id: string): boolean {
+				if (id === "root") return remote.root.locked;
 				const item = items.get(id);
 				return item !== undefined && !item.gone && (item.locked || is_locked(item.parentId));
 			}

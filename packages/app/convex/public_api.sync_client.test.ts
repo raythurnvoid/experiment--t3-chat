@@ -262,7 +262,21 @@ describe("sync with the real routes", () => {
 			"team/t.md=t one\n",
 		]);
 		expect(local.kept(), "no copy of the locked file stays").toEqual([]);
-	});
+
+		// The guest loses the synced folder itself. By its path and by its id, the server says "locked" and not "missing".
+		await f.t.run(async (ctx) => {
+			for (const grant of await ctx.db.query("access_control_permission_grants").collect()) {
+				if (grant.resourceId === String(f.id_of("")))
+					await ctx.db.delete("access_control_permission_grants", grant._id);
+			}
+		});
+		const env = { T3_API_ORIGIN: f.origin, T3_API_KEY: f.guestKey };
+		const files = local.disk();
+		expect((await local.sync([], env)).report.message).toContain("Nothing was changed.");
+		expect(local.disk()).toEqual(files);
+		await local.sync([], { ...env, SYNC_LATER_MS: String(16 * 60_000) });
+		expect(local.disk()).toEqual([]);
+	}, 120_000);
 
 	test("the fake server of the other sync tests answers like the real routes", async () => {
 		const f = await notes_fixture();
