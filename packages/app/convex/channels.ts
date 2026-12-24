@@ -9,10 +9,10 @@ import app_convex_schema from "./schema.ts";
 import { convex_error, v_result } from "../server/convex-utils.ts";
 import { server_convex_get_user_fallback_to_anonymous, string_prefix_upper_bound } from "../server/server-utils.ts";
 import { organizations_db_get_membership } from "./organizations_memberships_db.ts";
-import { access_control_db_authorize_membership, access_control_db_authorize_node } from "./access_control.ts";
+import { access_control_db_authorize_membership } from "./access_control.ts";
 import { rate_limiter_limit_by_key } from "./rate_limiter.ts";
 import { channels_LIMITS, channels_normalize_name } from "../shared/channels.ts";
-import { files_saved_placement_db_get_node } from "../server/files-saved-placement.ts";
+import { files_saved_placement_db_get_node_place } from "../server/files-saved-placement.ts";
 import {
 	channels_notifications_db_ensure_summary,
 	channels_notifications_db_apply,
@@ -42,7 +42,8 @@ export async function channels_db_get_access(
 	if (channel.organizationId !== membership.organizationId || channel.workspaceId !== membership.workspaceId) {
 		return Result({ _nay: { message: "Not found" } });
 	}
-	const fileNode = channel.kind === "file" ? await files_saved_placement_db_get_node(ctx.db, channel.fileNodeId) : null;
+	const fileNode =
+		channel.kind === "file" ? await files_saved_placement_db_get_node_place(ctx.db, channel.fileNodeId) : null;
 	if (channel.kind === "file" && (!fileNode || fileNode.kind !== "file")) {
 		return Result({ _nay: { message: "Not found" } });
 	}
@@ -1045,13 +1046,15 @@ export const get_file_channel = query({
 			return null;
 		}
 		const { membership, userAuth } = context._yay;
-		const read = await access_control_db_authorize_node(ctx, {
+		const fileNode = await files_saved_placement_db_get_node_place(ctx.db, args.fileNodeId);
+		if (!fileNode || fileNode.kind !== "file") return null;
+		const read = await access_control_db_authorize_membership(ctx, {
 			membership,
 			userAuth,
-			nodeId: args.fileNodeId,
 			permission: "content.read",
+			fileNode,
 		});
-		if (read._nay || read._yay.fileNode.kind !== "file") return null;
+		if (read._nay) return null;
 		const channel = await ctx.db
 			.query("channels")
 			.withIndex("by_organization_workspace_fileNode", (q) =>
