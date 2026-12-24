@@ -423,10 +423,9 @@ This PowerShell command, run from `packages/app`, starts a backup every day at 1
 
 ```powershell
 New-Item -ItemType Directory -Force "$env:USERPROFILE\.bonobo-senate-selfhost\backup"
-$log = '%USERPROFILE%\.bonobo-senate-selfhost\backup\log.txt'
-$command = "vp env exec node convex-self-hosted/backup.mjs run >> `"$log`" 2>&1"
+$command = 'powershell -NoProfile -ExecutionPolicy Bypass -File convex-self-hosted\backup-task.ps1'
 Register-ScheduledTask -TaskName 'bonobo-senate-backup' `
-	-Action (New-ScheduledTaskAction -Execute conhost.exe -Argument "--headless cmd /c `"$command`"" -WorkingDirectory $PWD) `
+	-Action (New-ScheduledTaskAction -Execute conhost.exe -Argument "--headless $command" -WorkingDirectory $PWD) `
 	-Trigger (New-ScheduledTaskTrigger -Daily -At 13:00) `
 	-Settings (New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit '06:00')
 ```
@@ -434,8 +433,11 @@ Register-ScheduledTask -TaskName 'bonobo-senate-backup' `
 An agent must not run the step `run` itself. The Convex CLI hides env values from an agent, so the script stops. Start the
 task instead: `Start-ScheduledTask bonobo-senate-backup`.
 
-- **A failed backup makes no alarm.** `backup.mjs list` ends with the time of the last good run, and `log.txt` has the
-  reason.
+- **A failed backup shows a Windows notification.** [backup-task.ps1](backup-task.ps1) shows it, also when the last good
+  backup is older than 48 hours. `log.txt` has the reason. `backup.mjs list` ends with the time of the last good run.
+- **No notification does not prove a backup.** The task runs only while the user is signed in to Windows, and a deleted
+  task tells nobody. The `LastTaskResult` of the task is always 0, because `conhost` hides the exit code. Look at
+  `backup.mjs list`.
 - **A killed run** leaves its export as plain text in `backup/tmp-…` until the next run.
 - **`state.json` is the memory of the script.** When it is lost and there are backups, `run` stops. Move the old local
   backups to another folder, and make a new empty backup bucket. Delete the old ones only after a good run.
