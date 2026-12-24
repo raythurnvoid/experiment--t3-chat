@@ -46,7 +46,7 @@ import { createRequire } from "node:module";
 import { hostname, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { PCS, select_pc } from "./pcs.ts";
+import { PCS, check_own_polar_organization, select_pc } from "./pcs.ts";
 
 const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const ROOT = resolve(APP, "../..");
@@ -61,7 +61,6 @@ const LOCAL_SITE = PC.siteUrl;
 const CLOUD_FILES_BUCKET = "bonobo-senate-press-files";
 // The bucket that the rows of an export name.
 const SOURCE_FILES_BUCKET = PCS.find((pc) => pc.label === PC.dataFrom)?.filesBucket ?? CLOUD_FILES_BUCKET;
-const POLAR_LOCAL_ORG = "9e2dade1-72b7-46ca-a556-f5f1f72b0ab2";
 // Only the plugins whose backend runs on this PC.
 const PLUGINS = Object.fromEntries(
 	Object.entries({
@@ -92,9 +91,9 @@ function path_option(name) {
 
 const zip = path_option("--zip");
 
-// These steps read the cloud, or write to the Clerk and Polar accounts that all PCs share. After a copy
-// from another PC the rows already match those accounts, and a second relink could grant a credit twice.
-if (COPIES_ANOTHER_PC && ["export", "clerk-relink", "polar-relink", "r2"].includes(step)) {
+// These steps read the cloud, or write to the Clerk instance that all PCs share. After a copy from another PC
+// the rows already match that instance.
+if (COPIES_ANOTHER_PC && ["export", "clerk-relink", "r2"].includes(step)) {
 	throw new Error(`${PC.label} copies its data from ${PC.dataFrom}, so it must not run ${step}`);
 }
 
@@ -151,42 +150,11 @@ function require_polar_env(local) {
 }
 
 async function check_polar_endpoint(local) {
-	if (!PC.polarEndpointId) throw new Error(`add the Polar endpoint id of ${PC.label} to pcs.ts first`);
+	check_own_polar_organization(PC);
 	const hook = await polar_request(local.POLAR_ORGANIZATION_TOKEN, `webhooks/endpoints/${PC.polarEndpointId}`);
-	if (hook.organization_id !== POLAR_LOCAL_ORG || hook.url !== LOCAL_SITE + "/polar/events" ||
-		hook.secret !== local.POLAR_WEBHOOK_SECRET) throw new Error("local Polar endpoint or signing secret does not match");
-}
-
-/**
- * Two PCs with the same users must not both write their Polar customers and plans. The app deletes a customer
- * that has the right email but an unknown user id, for example one the source PC created later. It also creates
- * a Free plan when the last plan ends, and both PCs would do that. A member could also end the shared plan on
- * Polar's customer page, or start a second one with a checkout.
- *
- * No call here can change anything. Nothing has this id, and an empty body creates nothing. Polar answers 403
- * when the token lacks the scope, and 404 or 422 when it has it.
- */
-async function check_polar_token_is_limited(token) {
-	const nobody = "00000000-0000-4000-8000-000000000000";
-	for (const [scope, method, path] of [
-		["customers:write", "DELETE", `customers/${nobody}`],
-		["subscriptions:write", "DELETE", `subscriptions/${nobody}`],
-		["products:write", "PATCH", `products/${nobody}`],
-		["checkouts:write", "POST", "checkouts/"],
-		["customer_sessions:write", "POST", "customer-sessions/"],
-		// With this scope, the token could read the webhook signing secret of the source PC.
-		["webhooks:read or webhooks:write", "GET", `webhooks/endpoints/${nobody}`],
-	]) {
-		const response = await fetch(`https://sandbox-api.polar.sh/v1/${path}`, {
-			method,
-			redirect: "error",
-			headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-			body: ["PATCH", "POST"].includes(method) ? "{}" : undefined,
-		});
-		if (response.status !== 403) {
-			throw new Error(`the Polar token of ${PC.label} must not have ${scope} (HTTP ${response.status}, expected 403)`);
-		}
-	}
+	// Polar shows the signing secret only once, when the endpoint is made. So check it with one signed delivery.
+	if (hook.organization_id !== PC.polarOrganizationId || hook.url !== LOCAL_SITE + "/polar/events")
+		throw new Error("local Polar endpoint does not match");
 }
 
 /**
@@ -681,18 +649,14 @@ else if (step === "fence" || step === "live") {
 		throw new Error("local Clerk key equals the cloud one");
 	}
 	await check_r2_key(local, out.R2_ENDPOINT);
+	if (step === "live") await check_polar_endpoint(local);
 	if (step === "live" && COPIES_ANOTHER_PC) {
-		// The next check expects refusals, and a token of another organization is refused too.
-		const { items } = await polar_request(local.POLAR_ORGANIZATION_TOKEN, "products/?limit=1");
-		if (items[0]?.organization_id !== POLAR_LOCAL_ORG) throw new Error("the Polar token is of another organization");
-		await check_polar_token_is_limited(local.POLAR_ORGANIZATION_TOKEN);
 		if (scheduled_installations().length) throw new Error("run schedules-off first");
 	} else if (step === "live") {
 		for (const name of ["POLAR_ORGANIZATION_TOKEN", "POLAR_WEBHOOK_SECRET"]) {
 			if (!baseEnv[name]) throw new Error(`missing ${name} in the cloud env for comparison`);
 			if (out[name] === baseEnv[name]) throw new Error(`local ${name} equals the cloud one`);
 		}
-		await check_polar_endpoint(local);
 	}
 
 	const fenced = [];
@@ -830,7 +794,10 @@ else if (step === "polar-relink") {
 	async function list_polar(resource) {
 		const items = [];
 		for (let page = 1; ; page++) {
-			const result = await polar_request(token, `${resource}/?organization_id=${POLAR_LOCAL_ORG}&limit=100&page=${page}`);
+			const result = await polar_request(
+				token,
+				`${resource}/?organization_id=${PC.polarOrganizationId}&limit=100&page=${page}`,
+			);
 			items.push(...result.items);
 			if (page >= result.pagination.max_page) return items;
 		}
@@ -867,7 +834,7 @@ else if (step === "polar-relink") {
 	const products = new Map();
 	for (const raw of await list_polar("products")) {
 		const parsed = productFromJSON(JSON.stringify(raw));
-		if (!parsed.ok || raw.organization_id !== POLAR_LOCAL_ORG) throw new Error("invalid local Polar catalog");
+		if (!parsed.ok || raw.organization_id !== PC.polarOrganizationId) throw new Error("invalid local Polar catalog");
 		products.set(raw.id, JSON.parse(JSON.stringify(convertToDatabaseProduct(parsed.value))));
 	}
 	const free = [...products.values()].find((p) => p.name === "Free" && !p.isArchived);
@@ -883,7 +850,7 @@ else if (step === "polar-relink") {
 	const states = new Map();
 	async function customer_state(userId) {
 		const state = await polar_request(token, `customers/external/${encodeURIComponent(userId)}/state`, { allowMissing: true });
-		if (state && (state.organization_id !== POLAR_LOCAL_ORG || state.external_id !== userId ||
+		if (state && (state.organization_id !== PC.polarOrganizationId || state.external_id !== userId ||
 			state.deleted_at || state.active_subscriptions.length > 1)) throw new Error(`unexpected customer state for ${userId}`);
 		return state;
 	}
@@ -967,7 +934,7 @@ else if (step === "polar-relink") {
 		// Otherwise the normal refresh grants it. A zero timestamp resumes an interrupted replay.
 		let granted = false;
 		if (sub) {
-			const query = new URLSearchParams({ organization_id: POLAR_LOCAL_ORG, external_customer_id: userId,
+			const query = new URLSearchParams({ organization_id: PC.polarOrganizationId, external_customer_id: userId,
 				name: "press_usage_event", source: "user", "metadata[name]": "monthly_credit",
 				"metadata[subscriptionId]": sub.id, "metadata[periodStart]": sub.currentPeriodStart, limit: "1" });
 			const events = await polar_request(token, "events/?" + query);

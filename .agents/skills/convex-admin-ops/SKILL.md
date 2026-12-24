@@ -9,7 +9,7 @@ Before a live Convex operation, load the domain skill that owns the behavior bei
 
 # Safety Workflow
 
-For laptop setup, a local restore or a manual cloud snapshot refresh, use the [self-hosted laptops skill](../self-hosted-laptops/SKILL.md). It covers shared local Clerk and Polar accounts, per-laptop targets and the plugin-volume blocker.
+For laptop setup, a local restore or a manual cloud snapshot refresh, use the [self-hosted laptops skill](../self-hosted-laptops/SKILL.md). It covers the shared local Clerk accounts, one Polar organization per PC, per-laptop targets and the plugin-volume blocker.
 
 1. Identify the target deployment before running a write.
    - In this repo, deployment env lives under `packages/app`.
