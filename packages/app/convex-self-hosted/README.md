@@ -76,6 +76,11 @@ again, or start it through Explorer, with the full path of the program:
 Start-Process explorer.exe '"<path>\Docker Desktop.exe"'
 ```
 
+Docker can also end by itself, and nothing starts it again. On December 24 at 10:22 UTC its program
+`com.docker.backend.exe` (Docker Desktop 4.103.0) ended with `exit status 0xc0000005`, a memory access error.
+The whole stack was down for 5 minutes, until somebody started Docker. The logs show no cause. To see if this
+happened again, search for `exit status` in `%LOCALAPPDATA%\Docker\log\host\monitor.log*`.
+
 `stop` keeps the data. The default volume is `bonobo-senate-convex-data`. After a restore to a fresh
 volume, stop both backends and set `BONOBO_CONVEX_DATA_VOLUME` in the ignored local env file to the
 verified volume name. Check the mount with `docker inspect` after startup. Keep the old volume and its
