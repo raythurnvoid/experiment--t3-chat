@@ -683,6 +683,52 @@ describe("gc_sweep_mount_roots", () => {
 	});
 });
 
+describe("remove_copy", () => {
+	test("hides the mount at once, deletes its files after the delay, and lets a later sync copy again", async () => {
+		const t = test_convex();
+		install_fetch({ commitSha: COMMIT_1, treeSha: TREE_1, zip: build_repo_zip(COMMIT_1, { "README.md": "v1\n" }) });
+		const inserted = await t.mutation(internal.github_mounts.upsert_mount, {
+			name: MOUNT,
+			owner: OWNER,
+			repo: REPO,
+			ref: REF,
+		});
+		if (inserted._nay) throw new Error(inserted._nay.message);
+		const mountId = inserted._yay.mountId;
+		await t.action(internal.github_mounts.sync_mount, { mountId });
+		await drain_until_settled(t, mountId);
+		// Run the sweep that this sync scheduled, so the deletes below come only from remove_copy.
+		await drain_gc_sweep(t);
+
+		expect(await t.mutation(internal.github_mounts.remove_copy, { name: MOUNT })).toEqual({ _yay: null });
+		const removed = await t.query(internal.github_mounts.get_mount, { mountId });
+		expect(removed).toMatchObject({ status: "idle", lastCommitSha: null, lastTreeSha: null });
+
+		// A bash run that started before the call still reads the old root.
+		vi.advanceTimersByTime(GC_DELAY_MS - 1000);
+		await t.finishInProgressScheduledFunctions();
+		expect(await list_mount_file_paths(t, MOUNT)).toEqual([`/${MOUNT}/${COMMIT_1}/README.md`]);
+
+		await drain_gc_sweep(t);
+		expect(await list_mount_file_paths(t, MOUNT)).toEqual([]);
+
+		await t.action(internal.github_mounts.sync_mount, { mountId });
+		expect((await drain_until_settled(t, mountId)).lastCommitSha).toBe(COMMIT_1);
+		expect(await list_mount_file_paths(t, MOUNT)).toEqual([`/${MOUNT}/${COMMIT_1}/README.md`]);
+	});
+
+	test("refuses while a sync is running", async () => {
+		const t = test_convex();
+		const mountId = await create_running_mount(t, { name: MOUNT, syncRunId: "running-token" });
+		await t.run((ctx) => ctx.db.patch("github_mounts", mountId, { lastCommitSha: COMMIT_1 }));
+
+		const result = await t.mutation(internal.github_mounts.remove_copy, { name: MOUNT });
+
+		expect(result._nay?.message).toBe("Sync is running. Try again when it is finished");
+		expect((await t.run((ctx) => ctx.db.get("github_mounts", mountId)))?.lastCommitSha).toBe(COMMIT_1);
+	});
+});
+
 // #endregion pending-root barrier + gc
 
 // #region full sync pipeline

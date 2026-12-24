@@ -49,7 +49,7 @@ means look but do not change anything.
 | `sybill-demo/demo` | QA Edge profile | read-only | Large realistic import: `/people` (about 9,700 files), `/companies` (1,000+ in one folder), `/emails`, `/meetings`, `/email-attachments` (Office files). About 10 GB stored. Use it for load, paging, and search on big data. |
 | `sybill-demo/home` | QA Edge profile | reuse | Empty. |
 
-Installed plugin source trees live in `GLOBAL`/`PLUGINS`. Plugin-owned Mounts belong to their installation's workspace. The required app system source stays at `/.mounts/t3-chat` in `GLOBAL`/`GITHUB`, with a system sync on a cron and normal chat read checks. These trees are read-only data.
+Installed plugin source trees live in `GLOBAL`/`PLUGINS`. Plugin-owned Mounts belong to their installation's workspace. The app system source is at `/.mounts/t3-chat` in `GLOBAL`/`GITHUB`, with a system sync on a cron and normal chat read checks. It is missing when an operator deleted its copy. These trees are read-only data.
 
 ## Accounts
 

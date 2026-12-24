@@ -1080,6 +1080,36 @@ export const gc_sweep_mount_roots = internalMutation({
 	},
 });
 
+/**
+ * Manual entrypoint: delete the last copy of one mount. New bash runs stop seeing the mount at once. The
+ * sweep deletes the files after its normal delay, so running bash runs can finish. The mount doc stays,
+ * because the sweep needs it.
+ *
+ * The next sync writes a full copy again, so turn the cron off first (`GITHUB_MOUNTS_SYNC_CRON`).
+ */
+export const remove_copy = internalMutation({
+	args: { name: v.string() },
+	returns: v_result({ _yay: v.null() }),
+	handler: async (ctx, args) => {
+		const mount = await ctx.db
+			.query("github_mounts")
+			.withIndex("by_name", (q) => q.eq("name", args.name))
+			.first();
+		if (!mount) {
+			return Result({ _nay: { message: `No github_mount named "${args.name}"` } });
+		}
+		// A running sync would set `lastCommitSha` again when it ends.
+		if (mount.status === "running") {
+			return Result({ _nay: { message: "Sync is running. Try again when it is finished" } });
+		}
+		await ctx.db.patch("github_mounts", mount._id, { lastCommitSha: null, lastTreeSha: null });
+		await ctx.scheduler.runAfter(GITHUB_SYNC_GC_DELAY_MS, internal.github_mounts.gc_sweep_mount_roots, {
+			mountId: mount._id,
+		});
+		return Result({ _yay: null });
+	},
+});
+
 // #endregion sync
 
 // #region ingest filtering
