@@ -57,7 +57,6 @@ import {
 	files_db_create_path_lookups,
 	files_db_create_unshared_checker,
 	files_db_get_path_access,
-	files_unshared_refusal_reason,
 } from "../server/files.ts";
 import { files_saved_placement_db_get_node } from "../server/files-saved-placement.ts";
 import { files_trash_entries_db_range } from "../server/files-trash-entries.ts";
@@ -2669,9 +2668,9 @@ export async function public_api_files_organize_http_transfer(args: {
 		} as const;
 	}
 
-	const body = await (kind === "move"
-		? server_request_json_parse_and_validate(request, move_body_validator)
-		: server_request_json_parse_and_validate(request, transfer_body_validator));
+	const body_validator: z.ZodType<public_api_files_organize_http_move_Body> =
+		kind === "move" ? move_body_validator : transfer_body_validator;
+	const body = await server_request_json_parse_and_validate(request, body_validator);
 	if (body._nay) {
 		return { status: 400, body: { message: body._nay.message, errorCode: "invalid_input" } } as const;
 	}
@@ -2746,7 +2745,7 @@ export async function public_api_files_organize_http_transfer(args: {
 			// Like `mv` and `cp`: a move stops at a name that is taken, a copy replaces the file there.
 			onConflict: body._yay.onConflict ?? (kind === "move" ? "error" : "replace"),
 			requestId: body._yay.requestId,
-			unsharedOnly: "unsharedOnly" in body._yay ? body._yay.unsharedOnly : undefined,
+			unsharedOnly: body._yay.unsharedOnly,
 		})) as transfer_paths_Result;
 	} catch (error) {
 		const failure =

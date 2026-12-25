@@ -4636,9 +4636,9 @@ function file_save_failure(name: string | undefined) {
 function file_unshared_failure(unsharedOnly: boolean | undefined, name: string | undefined) {
 	if (!unsharedOnly) return null;
 	const reason = files_unshared_refusal_reason(name);
-	if (reason) return { status: 409 as const, errorCode: "shared" as const, reason };
-	if (name === "not_ready") return { status: 409 as const, errorCode: "not_ready" as const };
-	if (name === "move_busy") return { status: 409 as const, errorCode: "move_busy" as const };
+	if (reason) return { status: 409, errorCode: "shared", reason } as const;
+	if (name === "not_ready") return { status: 409, errorCode: "not_ready" } as const;
+	if (name === "move_busy") return { status: 409, errorCode: "move_busy" } as const;
 	return null;
 }
 
