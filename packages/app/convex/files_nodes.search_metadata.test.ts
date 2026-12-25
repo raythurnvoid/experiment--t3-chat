@@ -57,6 +57,9 @@ import {
 const generateTextMock = vi.hoisted(() => vi.fn());
 const streamTextMock = vi.hoisted(() => vi.fn());
 
+// The sorted merge of the search hooks is a plain function. Their Convex client needs a browser.
+vi.mock("../src/lib/app-convex-client.ts", () => ({}));
+
 vi.mock("ai", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("ai")>();
 	return {

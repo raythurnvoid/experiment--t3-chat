@@ -244,6 +244,21 @@ describe("get_channel", () => {
 		).toBeNull();
 	});
 
+	test("file access does not read the content head, so a typed edit does not run the open comments again", async () => {
+		const f = await fixture();
+		const { fileNodeId } = await file_in_folder(f, "plan.md");
+		const { membershipId } = f.owner;
+		const channelId = await test_run_with_flush(f.t, async (ctx) => {
+			const membership = (await ctx.db.get("organizations_workspaces_users", membershipId))!;
+			const channel = await channels_db_ensure_file_channel(ctx, { membership, userId: f.owner.userId, fileNodeId });
+			// Every typed edit changes the head. A read of a missing head throws, so both queries must answer without it.
+			await ctx.db.patch("files_nodes", fileNodeId, { contentHeadId: undefined });
+			return channel._id;
+		});
+		expect(await f.as(f.owner).query(api.channels.get_file_channel, { membershipId, fileNodeId })).toBe(channelId);
+		expect((await f.as(f.owner).query(api.channels.get_channel, { membershipId, channelId }))?.canPost).toBe(true);
+	});
+
 	test("a viewer can read public channels but cannot post or create", async () => {
 		const f = await fixture();
 		const channelId = await create(f, "public");

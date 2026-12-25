@@ -190,18 +190,13 @@ function apply_place(node: Doc<"files_nodes">, place: Doc<"files_saved_places">)
 	};
 }
 
-/**
- * Keep the saved identity and creation time while choosing its before or after header.
- */
-export async function files_saved_placement_db_get_node(
+async function db_get_placed_node(
 	db: QueryCtx["db"],
 	nodeId: Id<"files_nodes">,
 	fixedView?: files_saved_placement_FixedView,
 ): Promise<Doc<"files_nodes"> | null> {
 	const node = await db.get("files_nodes", nodeId);
-	if (!node) return null;
-	if (!node.moveCohortId)
-		return files_saved_content_apply_header(node, await files_saved_content_db_get_head(db, node, fixedView));
+	if (!node?.moveCohortId) return node;
 	const { cohort, view } = await get_cohort(db, node.moveCohortId, fixedView);
 	if (cohort.organizationId !== node.organizationId || cohort.workspaceId !== node.workspaceId)
 		throw should_never_happen("Saved placement has another workspace", { nodeId, cohortId: cohort._id });
@@ -228,10 +223,38 @@ export async function files_saved_placement_db_get_node(
 		place.nodeCreationTime !== node._creationTime
 	)
 		throw should_never_happen("Saved placement candidate does not match its node", { nodeId, placeId: place._id });
-	return files_saved_content_apply_header(
-		apply_place(node, place),
-		await files_saved_content_db_get_head(db, node, { cohortId: cohort._id, view }),
-	);
+	return apply_place(node, place);
+}
+
+/**
+ * Keep the saved identity and creation time while choosing its before or after header.
+ */
+export async function files_saved_placement_db_get_node(
+	db: QueryCtx["db"],
+	nodeId: Id<"files_nodes">,
+	fixedView?: files_saved_placement_FixedView,
+): Promise<Doc<"files_nodes"> | null> {
+	const node = await db_get_placed_node(db, nodeId, fixedView);
+	return node && files_saved_content_apply_header(node, await files_saved_content_db_get_head(db, node, fixedView));
+}
+
+/**
+ * Where a file is and who may open it, without its content fields.
+ *
+ * Every typed edit changes the content head. A query that reads the head runs again for each edit, so
+ * use this one when the query only checks access.
+ */
+export async function files_saved_placement_db_get_node_place(
+	db: QueryCtx["db"],
+	nodeId: Id<"files_nodes">,
+): Promise<Omit<
+	Doc<"files_nodes">,
+	| Exclude<keyof Doc<"files_saved_content_heads">, "_id" | "_creationTime" | "organizationId" | "workspaceId">
+	| "contentHeadId"
+	| "contentTypeEssence"
+	| "contentTypeFamily"
+> | null> {
+	return await db_get_placed_node(db, nodeId);
 }
 
 /**
