@@ -174,12 +174,14 @@ const github_mounts_workpool = new Workpool(components.github_mounts_workpool, {
 	} as const,
 });
 
-/** Cron target: schedule a sync for every configured mount. Real work only happens on SHA movement. */
+/**
+ * Cron target: schedule a sync for every mount that needs one. Real work only happens on SHA movement.
+ */
 export const sync_all_mounts = internalAction({
 	args: {},
 	returns: v.null(),
 	handler: async (ctx) => {
-		const mounts = await ctx.runQuery(internal.github_mounts.list_all_mount_ids, {});
+		const mounts = await ctx.runQuery(internal.github_mounts.list_mount_ids_to_sync, {});
 		for (const mountId of mounts) {
 			await ctx.scheduler.runAfter(0, internal.github_mounts.sync_mount, { mountId });
 		}
@@ -187,12 +189,35 @@ export const sync_all_mounts = internalAction({
 	},
 });
 
-export const list_all_mount_ids = internalQuery({
+/**
+ * When a user last had the app open. This is the rule for which users start a sync from the cron. Signed-in
+ * and anonymous users count, robots do not. A robot opens the public site as a new anonymous user and is
+ * gone within seconds.
+ *
+ * Only the heartbeat of an open app tab writes `users_last_active`. API keys, crons and plugins do not
+ * write it. After the first heartbeat, the time moves only when the user opens the app again, or after 5
+ * minutes in the same tab. So a user counts when the time moved.
+ */
+async function db_get_last_user_activity(ctx: QueryCtx) {
+	// This skips the robots since the last user. Only the cron runs it, so no user waits for the read.
+	for await (const lastActive of ctx.db.query("users_last_active").withIndex("by_lastActiveAt").order("desc")) {
+		// One page load starts two presence sessions within a few seconds, so ask for a full minute.
+		if (lastActive.lastActiveAt - lastActive._creationTime >= 60 * 1000) return lastActive.lastActiveAt;
+	}
+	return 0;
+}
+
+/**
+ * The mounts that the cron syncs: some user had the app open since the last sync of the mount started.
+ * A new copy costs database traffic, so do not make one that nobody reads.
+ */
+export const list_mount_ids_to_sync = internalQuery({
 	args: {},
 	returns: v.array(v.id("github_mounts")),
 	handler: async (ctx) => {
+		const lastUserActivity = await db_get_last_user_activity(ctx);
 		const mounts = await ctx.db.query("github_mounts").collect();
-		return mounts.map((mount) => mount._id);
+		return mounts.filter((mount) => lastUserActivity > (mount.startedAt ?? 0)).map((mount) => mount._id);
 	},
 });
 

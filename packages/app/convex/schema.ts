@@ -10857,11 +10857,14 @@ const app_convex_schema = defineSchema({
 	/**
 	 * The last presence heartbeat from any visible app tab. It is kept out of `users` because it
 	 * changes often, and many queries read `users`. Pending drafts do not expire while it is recent.
+	 * The GitHub mounts cron reads the newest docs: when no user was active, it copies nothing.
 	 */
 	users_last_active: defineTable({
 		userId: v.id("users"),
 		lastActiveAt: v.number(),
-	}).index("by_user", ["userId"]),
+	})
+		.index("by_user", ["userId"])
+		.index("by_lastActiveAt", ["lastActiveAt"]),
 
 	users_anagraphics: defineTable({
 		userId: v.id("users"),

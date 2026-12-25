@@ -1,7 +1,7 @@
 import { R2 } from "@convex-dev/r2";
 import { zipSync, strToU8 } from "fflate";
 import { afterEach, beforeEach, describe, expect, test as baseTest, vi } from "vitest";
-import { internal } from "./_generated/api.js";
+import { api, internal } from "./_generated/api.js";
 import { test_convex } from "./setup.test.ts";
 import {
 	github_mount_validate_name,
@@ -30,8 +30,10 @@ const COMMIT_2 = "c".repeat(40);
 const TREE_2 = "d".repeat(40);
 const COMMIT_3 = "e".repeat(40);
 
+const MINUTE_MS = 60 * 1000;
+
 /** Mirrors GITHUB_SYNC_GC_DELAY_MS: terminal sync mutations schedule the orphan-root sweep this far out. */
-const GC_DELAY_MS = 5 * 60 * 1000;
+const GC_DELAY_MS = 5 * MINUTE_MS;
 
 // Captured R2 PUT bodies keyed by R2 object key, so per-file content writes are visible to assertions and
 // the hard-delete path has a real key to clean. Mirrors install_r2_object_capture in
@@ -129,6 +131,21 @@ async function drain_until_settled(t: ReturnType<typeof test_convex>, mountId: I
 /** A bare user id, valid for the `v.id("users")` read arg (reserved-scope reads ignore the caller). */
 async function make_reader_user(t: ReturnType<typeof test_convex>): Promise<Id<"users">> {
 	return await t.run((ctx) => ctx.db.insert("users", { clerkUserId: null }));
+}
+
+/**
+ * Make a user and return a function that sends one heartbeat of an open app tab for them.
+ */
+async function create_heartbeat_sender(t: ReturnType<typeof test_convex>, args: { clerkUserId: string | null }) {
+	const userId = await t.run((ctx) => ctx.db.insert("users", { clerkUserId: args.clerkUserId }));
+	const identity = args.clerkUserId
+		? { issuer: "https://clerk.test", external_id: userId, name: "Test User" }
+		: { issuer: process.env.VITE_CONVEX_HTTP_URL!, subject: userId };
+	return async (sessionId: string) => {
+		await t
+			.withIdentity(identity)
+			.mutation(api.presence.heartbeat, { roomId: "room", userId, sessionId, interval: 10_000 });
+	};
 }
 
 async function create_running_mount(
@@ -758,6 +775,87 @@ describe("remove_copy", () => {
 // #endregion pending-root barrier + gc
 
 // #region full sync pipeline
+
+describe("sync_all_mounts", () => {
+	test("starts a sync only when a user had the app open since the last sync of that mount started", async () => {
+		const t = test_convex();
+		const now = Date.now();
+		const make_mount = async (name: string, startedAt: number | null) => {
+			const mountId = await create_running_mount(t, { name, syncRunId: name });
+			await t.run((ctx) => ctx.db.patch("github_mounts", mountId, { status: "idle", startedAt }));
+			return mountId;
+		};
+		await make_mount("copied-after-the-last-user", now + 20 * MINUTE_MS);
+		const copiedBeforeId = await make_mount("copied-before-the-last-user", now + 5 * MINUTE_MS);
+		const neverCopiedId = await make_mount("never-copied", null);
+		const list_started_mount_ids = () =>
+			t.run(async (ctx) =>
+				(await ctx.db.system.query("_scheduled_functions").collect()).map((run) => run.args[0].mountId),
+			);
+
+		await t.action(internal.github_mounts.sync_all_mounts, {});
+		expect(await list_started_mount_ids(), "no user at all").toEqual([]);
+
+		const send_heartbeat = await create_heartbeat_sender(t, { clerkUserId: null });
+		await send_heartbeat("first-visit");
+		vi.setSystemTime(now + 10 * MINUTE_MS);
+		await send_heartbeat("second-visit");
+		await t.action(internal.github_mounts.sync_all_mounts, {});
+		expect(await list_started_mount_ids()).toEqual([copiedBeforeId, neverCopiedId]);
+	});
+
+	test("does not count a robot, but counts users who stay or come back", async () => {
+		const t = test_convex();
+		const start = Date.now();
+		// Move only the clock. Running the timers would also run the disconnects that presence schedules.
+		const set_minute = (minute: number) => vi.setSystemTime(start + minute * MINUTE_MS);
+		const mountId = await create_running_mount(t, { name: "repo", syncRunId: "sync" });
+		await t.run((ctx) => ctx.db.patch("github_mounts", mountId, { status: "idle" }));
+		// Pretend that the cron copied the repo just now, and say if it would copy again.
+		const set_copied_now = () => t.run((ctx) => ctx.db.patch("github_mounts", mountId, { startedAt: Date.now() }));
+		const is_sync_due = async () => (await t.query(internal.github_mounts.list_mount_ids_to_sync, {})).length > 0;
+
+		const send_signed_in_heartbeat = await create_heartbeat_sender(t, { clerkUserId: "clerk-old-user" });
+		await send_signed_in_heartbeat("old-visit");
+
+		set_minute(100);
+		await set_copied_now();
+		set_minute(101);
+		const send_robot_heartbeat = await create_heartbeat_sender(t, { clerkUserId: null });
+		await send_robot_heartbeat("sidebar");
+		set_minute(101.05);
+		await send_robot_heartbeat("open-file");
+		expect(await is_sync_due(), "a robot").toBe(false);
+
+		set_minute(102);
+		await send_signed_in_heartbeat("new-visit");
+		expect(await is_sync_due(), "a signed-in user from earlier").toBe(true);
+		set_minute(103);
+		const send_next_robot_heartbeat = await create_heartbeat_sender(t, { clerkUserId: null });
+		await send_next_robot_heartbeat("sidebar-of-the-next-robot");
+		expect(await is_sync_due(), "a robot after that user").toBe(true);
+
+		set_minute(200);
+		await set_copied_now();
+		const send_staying_heartbeat = await create_heartbeat_sender(t, { clerkUserId: null });
+		await send_staying_heartbeat("only-visit");
+		set_minute(204);
+		await send_staying_heartbeat("only-visit");
+		expect(await is_sync_due(), "an anonymous user after 4 minutes").toBe(false);
+		set_minute(205);
+		await send_staying_heartbeat("only-visit");
+		expect(await is_sync_due(), "an anonymous user after 5 minutes").toBe(true);
+
+		set_minute(300);
+		await set_copied_now();
+		const send_returning_heartbeat = await create_heartbeat_sender(t, { clerkUserId: null });
+		await send_returning_heartbeat("first-visit");
+		set_minute(302);
+		expect(await is_sync_due(), "an anonymous user on the first visit").toBe(false);
+		await send_returning_heartbeat("second-visit");
+		expect(await is_sync_due(), "an anonymous user who came back").toBe(true);
+	});
+});
 
 describe("sync_mount", () => {
 	test("ingests a fresh repo into reserved scope, applying filters and finalizing to idle", async () => {
