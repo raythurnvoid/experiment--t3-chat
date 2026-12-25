@@ -37,6 +37,8 @@ plugin runner and media transformer URLs and secrets, `POLAR_ORGANIZATION_TOKEN`
 plugin frames and Polar returns. Liveblocks names are left out. `resync.mjs fence` and `resync.mjs live` write
 this env (see "Re-sync from the cloud"). `GITHUB_MOUNTS_SYNC_CRON` is in this env too: it says when this
 backend copies the app's GitHub repo. Without it, that job is off. After you change it, deploy again.
+`PLUGIN_VERSIONS_KEEP_COUNT` says how many versions of each plugin keep their source files. It works without
+a deploy.
 
 The Chitchat and Gmail backends keep their secrets in `.env.self-hosted.local` in their own plugin repo,
 because the Convex CLI reads one env file per backend and the names would clash.

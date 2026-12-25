@@ -10433,8 +10433,10 @@ describe("plugins users.account.deleted dispatch", () => {
 describe("delete_replaced_source_tree", () => {
 	beforeEach(() => {
 		vi.useFakeTimers();
+		vi.stubEnv("PLUGIN_VERSIONS_KEEP_COUNT", "1");
 	});
 	afterEach(() => {
+		vi.unstubAllEnvs();
 		vi.useRealTimers();
 	});
 
@@ -10497,7 +10499,7 @@ describe("delete_replaced_source_tree", () => {
 		const second = await f.publish("0.2.0", `sha256:${"b".repeat(64)}`);
 		const is_marked = async (
 			pluginVersionId: Id<"plugins_versions">,
-			fields: Partial<Pick<Doc<"plugins_versions">, "isLatest" | "sourceStatus" | "reviewStatus">>,
+			fields: Partial<Pick<Doc<"plugins_versions">, "isLatest" | "sourceStatus" | "reviewStatus" | "updatedAt">>,
 		) => {
 			await f.t.run((ctx) => ctx.db.patch("plugins_versions", pluginVersionId, fields));
 			await f.t.mutation(internal.plugins.delete_replaced_source_tree, { pluginVersionId });
@@ -10508,9 +10510,44 @@ describe("delete_replaced_source_tree", () => {
 		expect(await is_marked(first, { isLatest: true }), "newest").toBe(false);
 		expect(await is_marked(first, { isLatest: false, sourceStatus: "failed" }), "unready").toBe(false);
 		expect(await is_marked(first, { sourceStatus: "ready", reviewStatus: "rejected" }), "unpassed").toBe(false);
-		expect(await is_marked(second, { isLatest: false }), "last created").toBe(false);
 		// Control: the same version goes when no reason is left.
 		expect(await is_marked(first, { reviewStatus: "passed" })).toBe(true);
+		// An older version can get ready later than the last created one. Then the count alone does not keep it.
+		expect(await is_marked(second, { isLatest: false, updatedAt: 0 }), "last created").toBe(false);
+	});
+
+	test("keeps the newest versions of the count, and a publish deletes only the one that it pushes out", async () => {
+		const f = await fixture();
+		vi.stubEnv("PLUGIN_VERSIONS_KEEP_COUNT", undefined);
+		const first = await f.publish("0.1.0", `sha256:${"a".repeat(64)}`);
+		const second = await f.publish("0.2.0", `sha256:${"b".repeat(64)}`);
+		const third = await f.publish("0.3.0", `sha256:${"c".repeat(64)}`);
+		const list_trees = async () =>
+			await Promise.all([first, second, third].map((pluginVersionId) => f.has_tree(pluginVersionId)));
+
+		vi.stubEnv("PLUGIN_VERSIONS_KEEP_COUNT", "2");
+		await f.wait(15);
+		expect(await list_trees(), "a new count alone").toEqual([true, true, true]);
+
+		await f.publish("0.4.0", `sha256:${"d".repeat(64)}`);
+		await f.wait(15);
+		expect(await list_trees(), "a publish").toEqual([true, false, true]);
+
+		for (const pluginVersionId of [first, third]) {
+			await f.t.mutation(internal.plugins.delete_replaced_source_tree, { pluginVersionId });
+		}
+		await f.wait(15);
+		expect(await list_trees(), "a request by hand").toEqual([false, false, true]);
+	});
+
+	test.each([undefined, "", "0", "-2", "1.5", "two", "101"])("deletes nothing when the count is %j", async (count) => {
+		const f = await fixture();
+		vi.stubEnv("PLUGIN_VERSIONS_KEEP_COUNT", count);
+		const first = await f.publish("0.1.0", `sha256:${"a".repeat(64)}`);
+		await f.publish("0.2.0", `sha256:${"b".repeat(64)}`);
+		await f.t.mutation(internal.plugins.delete_replaced_source_tree, { pluginVersionId: first });
+		await f.wait(15);
+		expect(await f.has_tree(first)).toBe(true);
 	});
 });
 

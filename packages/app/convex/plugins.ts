@@ -151,6 +151,21 @@ const PUBLISH_CLEANUP_CRON_BATCH_SIZE = 10;
  * version are over. A Convex Node action ends after 10 minutes at most.
  */
 const REPLACED_SOURCE_TREE_DELETE_DELAY_MS = 10 * 60 * 1000;
+
+/**
+ * More is a wrong value. Each publish reads one version doc more than this count.
+ */
+const MAX_VERSIONS_KEEP_COUNT = 100;
+
+/**
+ * How many of the newest versions of each plugin keep their source tree, the current one included. Zero means all.
+ * Nobody can bring a deleted tree back, so a missing or wrong value means all too.
+ */
+function get_versions_keep_count() {
+	const count = Number(process.env.PLUGIN_VERSIONS_KEEP_COUNT);
+	return Number.isInteger(count) && count >= 1 && count <= MAX_VERSIONS_KEEP_COUNT ? count : 0;
+}
+
 const PLUGIN_REGISTRY_DELETION_IN_PROGRESS_MESSAGE = "Plugin registry deletion is in progress";
 // Strip a leading BOM when parsing text formats such as the JSON manifest.
 const fatal_text_decoder = new TextDecoder("utf-8", { fatal: true });
@@ -596,9 +611,6 @@ export const finalize_plugin_version = internalMutation({
 			.first();
 		if (previousLatest && previousLatest._id !== version._id) {
 			await ctx.db.patch("plugins_versions", previousLatest._id, { isLatest: false });
-			await ctx.scheduler.runAfter(0, internal.plugins.delete_replaced_source_tree, {
-				pluginVersionId: previousLatest._id,
-			});
 		}
 
 		// Keep ready time strictly increasing. Indexes use it to match the transactional latest marker.
@@ -609,6 +621,24 @@ export const finalize_plugin_version = internalMutation({
 			sourceLastError: null,
 			updatedAt: readyAt,
 		});
+
+		// This version pushes one other version out of the versions to keep. Ask only for that one. Older versions
+		// that still have their tree stay, so a new or smaller count alone never deletes anything.
+		const keepCount = get_versions_keep_count();
+		if (keepCount > 0) {
+			const newestReady = await ctx.db
+				.query("plugins_versions")
+				.withIndex("by_name_sourceStatus_updatedAt", (q) => q.eq("name", version.name).eq("sourceStatus", "ready"))
+				.order("desc")
+				.take(keepCount + 1);
+			const pushedOut = newestReady.at(keepCount);
+			if (pushedOut) {
+				await ctx.scheduler.runAfter(0, internal.plugins.delete_replaced_source_tree, {
+					pluginVersionId: pushedOut._id,
+				});
+			}
+		}
+
 		// A concurrent identical publish may have supplied the stored commit before this transaction.
 		return { sourceCommitSha: version.sourceCommitSha };
 	},
@@ -5895,6 +5925,7 @@ export const delete_plugin_source_tree_batch = internalMutation({
 /**
  * Delete the source tree of a plugin version that nobody needs any more. Only `/.plugins/<name>` in the
  * bash tool reads the tree, and only for the installed version. The plugin itself runs from its R2 files.
+ * `PLUGIN_VERSIONS_KEEP_COUNT` says how many of the newest versions keep their tree.
  *
  * The first call marks the version, so nobody can install it from then on. The calls after the delay delete
  * the tree in batches. Every call checks the keep rule again, in the same transaction as its write.
@@ -5903,11 +5934,14 @@ export const delete_replaced_source_tree = internalMutation({
 	args: { pluginVersionId: v.id("plugins_versions") },
 	returns: v.null(),
 	handler: async (ctx, args) => {
+		const keepCount = get_versions_keep_count();
+		if (keepCount === 0) return null;
+
 		const version = await ctx.db.get("plugins_versions", args.pluginVersionId);
 		if (!version || version.isLatest || version.sourceStatus !== "ready" || version.reviewStatus !== "passed") {
 			return null;
 		}
-		const [installation, lastCreated] = await Promise.all([
+		const [installation, lastCreated, newerReady] = await Promise.all([
 			// A disabled installation counts too: enabling it again must find the source.
 			ctx.db
 				.query("plugins_workspace_installations")
@@ -5918,8 +5952,14 @@ export const delete_replaced_source_tree = internalMutation({
 				.withIndex("by_name", (q) => q.eq("name", version.name))
 				.order("desc")
 				.first(),
+			ctx.db
+				.query("plugins_versions")
+				.withIndex("by_name_sourceStatus_updatedAt", (q) =>
+					q.eq("name", version.name).eq("sourceStatus", "ready").gt("updatedAt", version.updatedAt),
+				)
+				.take(keepCount),
 		]);
-		if (installation || lastCreated?._id === version._id) return null;
+		if (installation || lastCreated?._id === version._id || newerReady.length < keepCount) return null;
 
 		if (version.sourceTreeDeletedAt === undefined) {
 			await ctx.db.patch("plugins_versions", version._id, { sourceTreeDeletedAt: Date.now() });
