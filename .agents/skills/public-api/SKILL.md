@@ -97,7 +97,7 @@ Each public batch route states its commit rule. `write-many` checks the whole bo
 
 Every 4xx and 5xx answer of an `/api/v1` route is JSON `{ message, errorCode, ...extra }`. `errorCode` is a snake_case label. Extra fields such as `retryAfterMs`, `path`, `nodeId` and `runId` stay next to it. Clients branch on `errorCode`, never on the message.
 
-- One label has one meaning and one HTTP status in every route. Shared labels: 400 `invalid_input`, `invalid_cursor`, `too_many_folders`, `file_too_large`; 401 `unauthenticated`; 402 `insufficient_funds`; 403 `permission_denied`, `storage_full`, `plan_required`; 404 `not_found`; 409 `conflict`, `file_exists`, `file_changed`, `read_only`, `move_busy`, `path_busy`, `stale_write`, `request_id_reused`, `not_ready`, `transfer_busy`, `invoke_busy`, `upload_released`, `upload_expired`; 413 `request_too_large`; 429 `rate_limited`, `call_limit_reached`; 500 `storage_failure`, `internal_error`; 503 `storage_unavailable` (not 502: the deployed edge replaces 502 bodies). A route may keep its own labels too, for example `file_busy`, `text_not_found`, `transcript_changed`, or `revoked` (410).
+- One label has one meaning and one HTTP status in every route. Shared labels: 400 `invalid_input`, `invalid_cursor`, `too_many_folders`, `file_too_large`; 401 `unauthenticated`; 402 `insufficient_funds`; 403 `permission_denied`, `storage_full`, `plan_required`; 404 `not_found`; 409 `conflict`, `file_exists`, `file_changed`, `read_only`, `move_busy`, `path_busy`, `stale_write`, `shared`, `request_id_reused`, `not_ready`, `transfer_busy`, `invoke_busy`, `upload_released`, `upload_expired`; 413 `request_too_large`; 429 `rate_limited`, `call_limit_reached`; 500 `storage_failure`, `internal_error`; 503 `storage_unavailable` (not 502: the deployed edge replaces 502 bodies). A route may keep its own labels too, for example `file_busy`, `text_not_found`, `transcript_changed`, or `revoked` (410).
 - A Read-only target is 409 `read_only` in every route, also on `write`, `edit`, `append`, `write-many` and `touch`. It is not a plain `conflict`: a conflict can pass on a retry, a Read-only item stays refused until someone turns Read-only off.
 - Every body that is too large is 413 `request_too_large`, in every route.
 - Every `rate_limited` answer has `retryAfterMs`, the time to wait before a retry. A limit that never refills uses its own code instead, so a client does not wait and retry: a plugin run's 20 calls answer 429 `call_limit_reached`. The byte budget of an in-app read grant on `files/read` keeps 429 `read_budget_exhausted` without a wait time.
@@ -787,6 +787,27 @@ A save by path makes missing folders, like Dropbox. So after somebody renames, m
 - The check runs in the transaction that makes the item. For `write` and `write-many` that is `publish_file_write` (a new file) and `publish_file_fill` (an existing file, by `parentId`); `prepare_file_write` checks first, so a stale save uploads nothing. `skipIfUnchanged` never answers `unchanged` for a file in another folder.
 - For `upload-urls` it is `create_file_upload_targets`, which makes the file docs and signs the URLs. One wrong folder refuses the whole batch. After that the file exists, so a rename, move or restriction of the folder takes it along, and the PUT only fills the bytes of its asset.
 - In `write-many` a file with a wrong folder fails alone. Each file saves in its own transaction, so each one checks for itself. A new file reads its folder anyway, so the check adds no read. An existing file costs one more indexed read.
+
+## Only while nobody else can open the workspace
+
+A sync client must never send a text to a place that another person can open. It cannot decide this itself, because somebody can share the place right after it looked. So `unsharedOnly: true` lets the server decide in the transaction of the change. It is a general option: a backup script can use it too.
+
+`files_db_create_unshared_checker` in `server/files.ts` is the one rule. It lets a change through only when everybody who can read the changed item can already read the whole workspace:
+
+- **`not_personal`:** the organization must be the personal one. Nobody can be invited there, and its owner cannot change. If this changes, the option is not safe any more. The tests "rejects adding another user to the default organization" and "rejects invites to the default organization" in `organizations.test.ts` fail then.
+- **`public_link`:** no file of the workspace has a public link. A link on one file stops every change, because a linked document also shows its images.
+- **`restricted_folder`:** no restricted folder, live or in the Trash. A client could hold a text from it.
+- **`shared_folder`:** the item, or its nearest existing folder, has no Add people root above it.
+- **`not_ready`:** no scope job runs. In a big folder it marks the items step by step, and a program can read an item before its mark comes.
+- **`move_busy`:** no Move runs. During a Move, the index does not show a restricted folder that moves.
+
+A program with access to the whole workspace does not count: the user gave it this right. The answer is 409 `shared` with the `reason`, and names no link or folder.
+
+- Only API keys can send it, on `write-many`, `upload-urls`, `mkdir`, `move` and `delete`. `copy` refuses it as an unknown field. Without it, no route reads anything more or changes its answers.
+- With it, a request reads five docs once, always the same number. A normal save writes in none of these ranges, so two saves do not block each other.
+- `write-many` checks in `prepare_file_write`, so a refused save uploads nothing, and again in `publish_file_write` and `publish_file_fill`. Each file fails alone. `upload-urls` checks in `create_file_upload_targets`, and `mkdir` in `create_folders`: one refused item refuses all.
+- `move` and `delete` refuse the whole request, except for an item that is shared on its own. The job keeps the option. A Move checks at every step before it publishes. A delete checks while it still checks its items. Then it finishes, like after a lost key.
+- **Known limit:** `upload-urls` makes the file before the bytes come. A share during the upload shows the uploaded file. A public link on an unfinished file is refused.
 
 ## Edit and append
 
