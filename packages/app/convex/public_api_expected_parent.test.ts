@@ -8,6 +8,7 @@ import {
 	test_convex,
 	test_finish_archive_jobs,
 	test_finish_file_index,
+	test_finish_transfer_run,
 	test_mocks_fill_db_with,
 	test_rename_node,
 } from "./setup.test.ts";
@@ -15,6 +16,7 @@ import {
 afterEach(() => {
 	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
+	vi.useRealTimers();
 });
 
 /**
@@ -255,6 +257,38 @@ describe("expectedParentNodeId of an API key", () => {
 			code: "stale_write",
 		});
 		expect(await f.live_paths()).toEqual(["/salaries-2026", "/salaries-2026/report.md"]);
+	});
+
+	// The path is the same again after the move, so only the parent of the file shows the other folder.
+	test("refuses an existing file that moves to a new folder with the old name during the upload", async () => {
+		const f = await salaries_fixture();
+		f.hooks.on_upload = async () => {
+			await f.rename_folder();
+			const openId = await f.mkdir("/salaries");
+			vi.useFakeTimers();
+			const moved = await f.asOwner.mutation(api.files_transfer.accept_input, {
+				membershipId: f.db.membershipId,
+				requestId: "move-report",
+				kind: "move",
+				sourceIds: [f.reportId],
+				expectedSourceCount: 1,
+				targetParentId: openId,
+			});
+			if (moved._nay) throw new Error(moved._nay.message);
+			await test_finish_transfer_run(f.asOwner, moved._yay.runId);
+			vi.useRealTimers();
+		};
+		const saved = await f.call(f.ownerKey, "files/write", {
+			path: "/salaries/report.md",
+			content: "night two\n",
+			expectedParentNodeId: f.folderId,
+		});
+		expect(f.hooks.on_upload, "the move ran during the upload").toBeNull();
+		expect(await f.live_paths()).toContain("/salaries/report.md");
+		expect({ status: saved.status, code: JSON.parse(saved.text).errorCode }).toEqual({
+			status: 409,
+			code: "stale_write",
+		});
 	});
 
 	test("a wrong folder in write-many fails alone and names its file", async () => {
