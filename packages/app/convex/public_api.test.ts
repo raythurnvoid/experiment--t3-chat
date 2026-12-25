@@ -6521,8 +6521,16 @@ describe("locked and missing paths", () => {
 			body: {
 				items: [
 					{ path: "/b.md", status: "found", item: { kind: "file", locked: false } },
-					{ path: "/box/team/hidden.md", status: "found", item: { kind: "file", locked: true, status: null } },
-					{ path: "/secret", status: "found", item: { kind: "folder", locked: true } },
+					{
+						path: "/box/team/hidden.md",
+						status: "found",
+						item: { kind: "file", locked: true, status: null, revision: null, editableText: null },
+					},
+					{
+						path: "/secret",
+						status: "found",
+						item: { kind: "folder", locked: true, revision: null, editableText: null },
+					},
 					// Inside a locked folder, a file that exists and one that does not answer the same.
 					{ path: "/secret/h01.md", status: "denied" },
 					{ path: "/secret/nope.md", status: "denied" },
@@ -6537,6 +6545,28 @@ describe("locked and missing paths", () => {
 			status: 200,
 			body: { items: [{ path: "/secret/h01.md", status: "found", item: { locked: false } }] },
 		});
+	});
+
+	test("files stat has the revision that a conditional write needs", async () => {
+		const t = test_convex();
+		install_r2_object_reads();
+		const f = await seed_hidden_folder(t);
+		const write = async (content: string, expectedRevision?: string) =>
+			(await post(t, "/api/v1/files/write", f.ownerCredential, { path: "/notes/plan.md", content, expectedRevision }))
+				.body as { revision?: string; errorCode?: string };
+		const read_revision = async () =>
+			(
+				(await post(t, "/api/v1/files/stat", f.ownerCredential, { paths: ["/notes/plan.md"] })).body as {
+					items: Array<{ item: { revision: string } }>;
+				}
+			).items[0]!.item.revision;
+
+		const { revision: first } = await write("# One\n");
+		expect(await read_revision()).toBe(first);
+		const { revision: second } = await write("# Two\n", await read_revision());
+		expect(await read_revision()).toBe(second);
+		expect(second).not.toBe(first);
+		expect((await write("# Three\n", first)).errorCode).toBe("file_changed");
 	});
 
 	test("files stat refuses an overlong raw path before any path lookup", async () => {

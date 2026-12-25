@@ -237,7 +237,11 @@ export async function fixture() {
 		const item = rows.find((each) => each.path === itemPath);
 		if (item) {
 			const { parentNodeId: _parentNodeId, ...rest } = item;
-			return { path: itemPath, status: "found", item: rest };
+			const isOpenFile = item.kind === "file" && !item.locked;
+			const revision = isOpenFile ? `${item.nodeId}-r${items.get(item.nodeId)!.version}` : null;
+			// A file that is still uploading has no text yet.
+			const editableText = isOpenFile ? item.status === "ready" : null;
+			return { path: itemPath, status: "found", item: { ...rest, revision, editableText } };
 		}
 		const isDenied = rows.some((each) => each.locked && itemPath.startsWith(each.path + "/"));
 		return { path: itemPath, status: isDenied ? "denied" : "missing" };

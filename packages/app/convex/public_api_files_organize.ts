@@ -31,6 +31,7 @@ import {
 } from "./files_archive_runs.ts";
 import { files_archive_runs_parent_in_trash_message } from "../server/files-archive-runs.ts";
 import { files_nodes_db_archive_named_nodes, files_nodes_db_restore_named_nodes } from "./files_nodes.ts";
+import { files_nodes_db_get_file_revision } from "./files_nodes_content.ts";
 import { files_nodes_db_create_node_recursively_at_path } from "./files_nodes_create_db.ts";
 import { files_transfer_db_start_for_api } from "./files_transfer.ts";
 import { files_transfer_status_db_require_activity } from "./files_transfer_status.ts";
@@ -67,6 +68,7 @@ import { server_path_normalize, server_request_json_parse_and_validate } from ".
 import {
 	files_archive_operation_id_time,
 	files_check_request_path_length,
+	files_node_has_editable_text_content,
 	files_ROOT_ID,
 	files_TRANSFER_SELECTION_PAGE_SIZE,
 } from "../shared/files.ts";
@@ -101,6 +103,8 @@ export const get_paths = internalQuery({
 					locked: v.boolean(),
 					readOnly: v.union(v.boolean(), v.null()),
 					restricted: v.union(v.boolean(), v.null()),
+					revision: v.union(v.string(), v.null()),
+					editableText: v.union(v.boolean(), v.null()),
 				}),
 			}),
 			v.object({ path: v.string(), status: v.union(v.literal("missing"), v.literal("denied")) }),
@@ -114,6 +118,8 @@ export const get_paths = internalQuery({
 				if (access.status === "missing") return { path, status: "missing" as const };
 				// A locked item shows as a locked row only when its folder is readable, like in `files/list`.
 				if (!access.node) return { path, status: "denied" as const };
+				// A locked item must not tell when its content changes.
+				const openFile = access.status === "found" && access.node.kind === "file" ? access.node : null;
 				return {
 					path,
 					status: "found" as const,
@@ -128,6 +134,10 @@ export const get_paths = internalQuery({
 						readOnly: access.status === "locked" ? null : access.node.readOnly,
 						restricted:
 							access.node.kind === "folder" && access.status === "found" ? access.node.isRestrictedScopeRoot : null,
+						revision: openFile
+							? (await files_nodes_db_get_file_revision(ctx.db, { node: openFile, path })).revision
+							: null,
+						editableText: openFile && files_node_has_editable_text_content(openFile),
 					},
 				};
 			}),
@@ -242,6 +252,8 @@ export async function public_api_files_organize_http_stat(args: {
 						status: result.status,
 						// The same item shape as `files/list`, without `parentNodeId`: a path can name an item
 						// that is shared inside a locked folder, and the id of that folder stays private.
+						// `revision` and `editableText` are only here, for a caller that writes next. The revision costs
+						// more reads for each file.
 						item: {
 							path: result.path,
 							name: node.name,
@@ -255,6 +267,8 @@ export async function public_api_files_organize_http_stat(args: {
 								status === "ready" && node.assetId
 									? await public_api_get_content_version({ nodeId: node.nodeId, assetId: node.assetId })
 									: null,
+							revision: node.revision,
+							editableText: node.editableText,
 							locked: node.locked,
 							readOnly: node.readOnly,
 							restricted: node.restricted,

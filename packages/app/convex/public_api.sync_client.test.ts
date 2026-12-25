@@ -321,7 +321,9 @@ describe("sync with the real routes", () => {
 				let text = JSON.stringify(value);
 				for (const path of Object.keys(fakeIds)) text = text.replaceAll(`"${id_of(path)}"`, JSON.stringify(path));
 				return JSON.parse(text, (name, field: unknown) =>
-					["updatedAt", "expiresAt", "contentVersion", "url"].includes(name) && field !== null ? typeof field : field,
+					["updatedAt", "expiresAt", "contentVersion", "revision", "url"].includes(name) && field !== null
+						? typeof field
+						: field,
 				) as unknown;
 			};
 			const rows: unknown[] = [];
