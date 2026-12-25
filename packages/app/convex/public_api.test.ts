@@ -57,7 +57,11 @@ import { grant_plugin_file_access } from "./plugins.setup.test.ts";
 import { organizations_membership_lifetimes_db_ensure } from "./organizations_membership_lifetimes.ts";
 import { organizations_db_create_workspace } from "./organizations.ts";
 import { crypto_random_hex, crypto_seal_cursor, crypto_sha256_hex } from "../server/crypto-utils.ts";
-import { files_metadata_MAX_STRING_VALUE_BYTES, files_metadata_validate_entries } from "../shared/files-metadata.ts";
+import {
+	files_metadata_MAX_FRONTMATTER_FIELDS,
+	files_metadata_MAX_STRING_VALUE_BYTES,
+	files_metadata_validate_entries,
+} from "../shared/files-metadata.ts";
 import { plugins_file_grants_db_ensure_pair } from "../server/plugins-file-grants.ts";
 import {
 	files_get_utf8_byte_size,
@@ -9313,6 +9317,32 @@ describe("files write-many", () => {
 		]);
 		expect(await find_active_node({ t, db, path: "/thrown/a.md" })).not.toBeNull();
 		expect(pathLookups, "plain paths skip the path lookup query").toBe(0);
+	});
+
+	test("a new file with too many frontmatter fields is refused alone with a clear code", async () => {
+		const t = test_convex();
+		install_r2_object_reads();
+		const db = await seed_signed_in_membership({ t, clerkUserId: "clerk-write-many-fields" });
+		const { credential } = await seed_bulk_writer_credential({ t, db, clerkSubject: "write-many-fields" });
+		const with_fields = (count: number) =>
+			`---\n${Array.from({ length: count }, (_, index) => `field_${index}: ${index}`).join("\n")}\n---\n\n# Body\n`;
+
+		const response = await t.fetch("/api/v1/files/write-many", {
+			method: "POST",
+			headers: auth_headers(credential),
+			body: JSON.stringify({
+				files: [
+					{ path: "/fields/full.md", content: with_fields(files_metadata_MAX_FRONTMATTER_FIELDS) },
+					{ path: "/fields/over.md", content: with_fields(files_metadata_MAX_FRONTMATTER_FIELDS + 1) },
+				],
+			}),
+		});
+		expect(response.status).toBe(200);
+		const body = (await response.json()) as { written: Array<{ path: string }>; errors: unknown[] };
+		expect(body.errors).toEqual([
+			{ path: "/fields/over.md", message: expect.any(String), errorCode: "too_many_fields" },
+		]);
+		expect(body.written.map((item) => item.path)).toEqual(["/fields/full.md"]);
 	});
 
 	test("overwrites existing files in parallel", async () => {

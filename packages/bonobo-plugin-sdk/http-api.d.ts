@@ -1747,7 +1747,7 @@ export type BonoboHttpApi = {
 					};
 					body: {
 						message: string;
-						errorCode: "invalid_input" | "too_many_folders" | "file_reference_limit";
+						errorCode: "invalid_input" | "too_many_folders" | "file_reference_limit" | "too_many_fields";
 					} | {
 						message: "Invalid file operation ID";
 						errorCode: "invalid_input";

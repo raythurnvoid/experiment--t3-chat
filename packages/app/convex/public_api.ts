@@ -109,6 +109,12 @@ import { files_nodes_db_require_writable, type files_nodes_WriteContext } from "
 import { files_nodes_db_finalize_editable_text_node_creation } from "./files_nodes_create_db.ts";
 import { files_metadata_db_read_entry } from "./files_metadata.ts";
 import {
+	files_metadata_frontmatter_exceeds_index_caps,
+	files_metadata_MAX_FRONTMATTER_FIELDS,
+	files_metadata_MAX_FRONTMATTER_INDEX_DOCUMENTS,
+	files_metadata_preflight_frontmatter,
+} from "../shared/files-metadata.ts";
+import {
 	files_nodes_create_yjs_snapshot_update_from_text,
 	files_nodes_db_fill_text_node_content,
 	files_nodes_db_get_file_revision,
@@ -5596,6 +5602,21 @@ async function write_one_text_file_attempt(
 	const fileRefs = find_added_file_refs(content, null, createShape.rootKind);
 	if (fileRefs._nay) return fileRefs;
 
+	// The publish of a new file saves its frontmatter fields in the same transaction, and it throws when there are too
+	// many. So refuse such a file here. Saving over an existing file has no limit, because a background job indexes it.
+	if (createShape.rootKind === "rich_text") {
+		const frontmatter = files_metadata_preflight_frontmatter(content);
+		if (frontmatter._yay && files_metadata_frontmatter_exceeds_index_caps(frontmatter._yay)) {
+			return Result({
+				_nay: {
+					name: "nay",
+					message: `This new file has too many frontmatter fields. It can have at most ${files_metadata_MAX_FRONTMATTER_FIELDS} fields, and at most ${files_metadata_MAX_FRONTMATTER_INDEX_DOCUMENTS} fields and values together.`,
+					data: { status: 400, errorCode: "too_many_fields" },
+				},
+			});
+		}
+	}
+
 	// A non-collaborative file is created with committed content only, so there is no document to
 	// build and nothing to upload to the Yjs snapshot key.
 	let snapshotUpdate: ArrayBuffer | null = null;
@@ -7590,6 +7611,7 @@ export async function public_api_http_write_many(args: {
 			| "not_ready"
 			| "shared"
 			| "file_exists"
+			| "too_many_fields"
 			| "storage_failure"
 			| "file_changed"
 			| "file_not_latest"
