@@ -854,7 +854,8 @@ The full contract lives in
   children whose proposal is already gone through their workspace indexes.
 
 A draft is removed 4 hours after both its last edit and its owner's last visible app tab. A hidden
-tab does not count: the vendored presence hook stops its heartbeat while the page is hidden. The
+tab does not count: the vendored presence hook stops its heartbeat while the page is hidden. Only the
+load of a hidden tab counts once, because the file editor needs that first heartbeat to load. The
 code lives in `files_db_insert_pending_update`,
 `files_db_patch_pending_update`, and `files_db_ensure_pending_update_expiry_check` in
 `packages/app/server/files.ts`, and in `expire_file_pending_updates` in `files_pending_updates.ts`.
