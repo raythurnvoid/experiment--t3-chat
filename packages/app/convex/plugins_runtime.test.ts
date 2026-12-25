@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, expectTypeOf, test, vi } from 
 import { api, components, internal } from "./_generated/api.js";
 import type { Doc, Id } from "./_generated/dataModel.js";
 import { test_convex, test_mocks_fill_db_with } from "./setup.test.ts";
-import { activities_db_finish, activities_db_get_by_source_id, activities_db_start } from "./activities_db.ts";
+import { activities_db_finish, activities_db_start } from "./activities_db.ts";
 import { plugins_schedules_db_cancel, plugins_scheduled_runs_workpool } from "./plugins_schedules_db.ts";
 import {
 	plugins_runtime_db_enqueue_manual_run,
@@ -1324,38 +1324,6 @@ describe("scheduled cancellation and retention", () => {
 				.unique(),
 		);
 		expect(activity?.expiresAt).toBe(Date.now() + 42 * 24 * 60 * 60_000);
-	});
-
-	test("the one-time fill gives an old finished run its end date and leaves an active one alone", async () => {
-		const f = await fixture();
-		const root = await root_run(f);
-		const read = async () =>
-			await f.t.run((ctx) =>
-				ctx.db
-					.query("activities")
-					.withIndex("by_source_id", (q) => q.eq("source.id", root._id))
-					.unique(),
-			);
-		const fill = async () =>
-			await f.t.mutation(internal.migrations.fill_timed_run_expiry, {
-				cursor: null,
-				dryRun: false,
-				oneBatchOnly: true,
-			});
-
-		await fill();
-		expect((await read())?.expiresAt).toBeUndefined();
-
-		const finishedAt = Date.now();
-		await f.t.run(async (ctx) => {
-			await activities_db_finish(ctx, { sourceId: root._id, status: "succeeded", errorMessage: null, now: finishedAt });
-			await ctx.db.patch("activities", (await activities_db_get_by_source_id(ctx, root._id))!._id, {
-				expiresAt: undefined,
-			});
-		});
-		vi.setSystemTime(finishedAt + 60_000);
-		await fill();
-		expect((await read())?.expiresAt).toBe(finishedAt + 30 * 24 * 60 * 60_000);
 	});
 
 	test("ordinary plugin runs retain their thirty-day history limit", async () => {
