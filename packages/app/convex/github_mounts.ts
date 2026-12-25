@@ -996,8 +996,13 @@ async function db_maybe_finalize_sync(
 	});
 }
 
-/** Soft ceiling on doc deletions per root-delete batch mutation (keeps each transaction bounded). */
-const GITHUB_SYNC_MOUNT_DELETE_BATCH = 500;
+/**
+ * Soft ceiling on doc deletions per root-delete batch mutation (keeps each transaction bounded).
+ *
+ * Keep it small. A batch of 500 took up to 25 seconds on a self-hosted backend, and then one failed with "too
+ * many system operations". A failed sweep does not start the next batch, so the old copy stayed until the next sync.
+ */
+const GITHUB_SYNC_MOUNT_DELETE_BATCH = 100;
 
 /**
  * Delay before sweeping orphan roots after a terminal sync event. Bash pins the `name→commitSha` map
