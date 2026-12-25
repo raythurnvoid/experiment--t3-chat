@@ -3,12 +3,13 @@ import { public_api_http_action, type public_api_http_action_ResponseSpec } from
 import type { HttpRouter, RouteSpec } from "convex/server";
 import type { api_schemas_Main_Path } from "../shared/api-schemas.ts";
 import type {
+	public_api_files_organize_http_copy_Body,
 	public_api_files_organize_http_delete_Body,
 	public_api_files_organize_http_jobs_get_Body,
 	public_api_files_organize_http_mkdir_Body,
 	public_api_files_organize_http_restore_Body,
 	public_api_files_organize_http_stat_Body,
-	public_api_files_organize_http_transfer_Body,
+	public_api_files_organize_http_move_Body,
 	public_api_files_organize_http_trash_list_Body,
 } from "./public_api_files_organize.ts";
 
@@ -97,7 +98,7 @@ export function public_api_files_organize_http_routes(router: { route: HttpRoute
 						type SearchParams = never;
 						type PathParams = never;
 						type Headers = Record<string, string>;
-						type Body = public_api_files_organize_http_transfer_Body;
+						type Body = public_api_files_organize_http_move_Body;
 
 						router.route({
 							path,
@@ -129,7 +130,7 @@ export function public_api_files_organize_http_routes(router: { route: HttpRoute
 						type SearchParams = never;
 						type PathParams = never;
 						type Headers = Record<string, string>;
-						type Body = public_api_files_organize_http_transfer_Body;
+						type Body = public_api_files_organize_http_copy_Body;
 
 						router.route({
 							path,

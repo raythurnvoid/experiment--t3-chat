@@ -110,6 +110,7 @@ import {
 } from "./files_pending_update_runs_db.ts";
 import { files_transfer_db_record_cohort_publication } from "./files_transfer.ts";
 import {
+	files_db_create_unshared_checker,
 	files_db_delete_pending_update,
 	files_db_advance_pending_review_version,
 	files_db_retire_pending_update_yjs_states,
@@ -206,7 +207,10 @@ async function db_read_membership(
 	]);
 }
 
-type MembershipReads = { docs?: Awaited<ReturnType<typeof db_read_membership>> };
+type MembershipReads = {
+	docs?: Awaited<ReturnType<typeof db_read_membership>>;
+	checkUnshared?: ReturnType<typeof files_db_create_unshared_checker>;
+};
 type MessagesReset = { done: boolean };
 
 async function db_get_membership(
@@ -501,6 +505,10 @@ type MoveActor = {
 	 * True when an API key started the Move. It refuses each item alone, like `files/delete`.
 	 */
 	apiRun: boolean;
+	/**
+	 * The folder of a Move that the API key sent with `unsharedOnly`, or null for any other Move.
+	 */
+	unsharedTargetParent: Doc<"files_transfer_runs">["targetParent"] | null;
 };
 
 async function db_authorize_node(
@@ -2766,7 +2774,7 @@ async function db_get_running_write_context(
 			unit?.status === "preparing" &&
 			unit.attemptFence === cohort.attemptFence &&
 			unit.cohortId === cohort._id
-			? { writeContext: files_nodes_user_write_context(cohort.userId), apiRun: false }
+			? { writeContext: files_nodes_user_write_context(cohort.userId), apiRun: false, unsharedTargetParent: null }
 			: null;
 	}
 	const run = await ctx.db.get("files_transfer_runs", cohort.origin.runId);
@@ -2792,6 +2800,7 @@ async function db_get_running_write_context(
 			force: run.force,
 		}),
 		apiRun: run.origin.kind === "api",
+		unsharedTargetParent: run.origin.kind === "api" && run.origin.unsharedOnly ? run.targetParent : null,
 	};
 }
 
@@ -2847,6 +2856,23 @@ async function db_advance_step(
 		}
 		actor = { membership: authorized._yay.membership, ...running };
 		organization = authorized._yay.organization;
+		const targetParent = running.unsharedTargetParent;
+		if (targetParent) {
+			// A public link does not change the pins below, so every step before the publish checks again.
+			membershipReads.checkUnshared ??= files_db_create_unshared_checker(ctx, {
+				organizationId: cohort.organizationId,
+				workspaceId: cohort.workspaceId,
+				unsharedOnly: true,
+				isMoveStep: true,
+			});
+			const unshared = await membershipReads.checkUnshared(
+				targetParent.kind === "saved" ? await ctx.db.get("files_nodes", targetParent.id) : null,
+			);
+			if (unshared._nay) {
+				await db_abort(ctx, cohort, unshared._nay);
+				return null;
+			}
+		}
 		const pins = cohort.clockPins;
 		// Keep this check even with no media: the same pins catch write policy and access changes while staging.
 		if (

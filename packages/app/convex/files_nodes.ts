@@ -3374,6 +3374,7 @@ export async function files_nodes_db_archive_named_nodes(
 		nodeIds: Array<Id<"files_nodes">>;
 		credentialId: Id<"api_credentials"> | null;
 		force?: boolean;
+		unsharedOnly?: boolean;
 	},
 ) {
 	const { userAuth, membership, nodeIds } = args;
@@ -3491,6 +3492,7 @@ export async function files_nodes_db_archive_named_nodes(
 		userAuth,
 		membership,
 		credentialId: args.credentialId,
+		unsharedOnly: args.unsharedOnly,
 		archiveOperationId: files_archive_operation_id_new(Date.now()),
 		rootNodeIds: jobFileNodes.map((node) => node._id),
 		restoreRoots: [],

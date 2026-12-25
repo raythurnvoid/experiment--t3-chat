@@ -53,7 +53,12 @@ import { rate_limiter_limit_by_key } from "./rate_limiter.ts";
 import app_convex_schema, { files_refused_error_code_validator } from "./schema.ts";
 import { convex_error } from "../server/convex-utils.ts";
 import { crypto_open_cursor, crypto_seal_cursor, crypto_sha256_hex } from "../server/crypto-utils.ts";
-import { files_db_create_path_lookups, files_db_get_path_access } from "../server/files.ts";
+import {
+	files_db_create_path_lookups,
+	files_db_create_unshared_checker,
+	files_db_get_path_access,
+	files_unshared_refusal_reason,
+} from "../server/files.ts";
 import { files_saved_placement_db_get_node } from "../server/files-saved-placement.ts";
 import { files_trash_entries_db_range } from "../server/files-trash-entries.ts";
 import type { files_nodes_WriteContext } from "../server/files-write-policy.ts";
@@ -263,6 +268,17 @@ export async function public_api_files_organize_http_stat(args: {
 	} as const;
 }
 
+const unshared_refusal_reason_validator = z.enum(["not_personal", "public_link", "restricted_folder", "shared_folder"]);
+
+/**
+ * The status and code of a refusal of `files_db_create_unshared_checker`.
+ */
+function get_unshared_failure(name: "not_ready" | "move_busy" | z.infer<typeof unshared_refusal_reason_validator>) {
+	return name === "not_ready" || name === "move_busy"
+		? { status: 409 as const, errorCode: name }
+		: { status: 409 as const, errorCode: "shared" as const, reason: name };
+}
+
 const MKDIR_MAX_PATHS = 20;
 
 // One object per status, so the HTTP action can tie each code to its status.
@@ -273,7 +289,17 @@ const mkdir_failure_validator = z.discriminatedUnion("status", [
 	z.object({
 		path: z.string(),
 		status: z.literal(409),
-		errorCode: z.enum(["file_exists", "read_only", "move_busy", "path_busy", "stale_write", "conflict"]),
+		errorCode: z.enum([
+			"file_exists",
+			"read_only",
+			"move_busy",
+			"path_busy",
+			"stale_write",
+			"not_ready",
+			"shared",
+			"conflict",
+		]),
+		reason: unshared_refusal_reason_validator.optional(),
 	}),
 ]);
 
@@ -292,6 +318,7 @@ export const create_folders = internalMutation({
 		paths: v.array(v.string()),
 		/** The ID of the folder that every path goes directly into. */
 		expectedParentNodeId: v.optional(v.string()),
+		unsharedOnly: v.optional(v.boolean()),
 	},
 	returns: v.array(v.object({ path: v.string(), nodeId: v.id("files_nodes"), created: v.boolean() })),
 	handler: async (ctx, args) => {
@@ -324,6 +351,7 @@ export const create_folders = internalMutation({
 
 		const created: Array<{ path: string; nodeId: Id<"files_nodes">; created: boolean }> = [];
 		const lookups = await files_db_create_path_lookups(ctx, args);
+		const checkUnshared = files_db_create_unshared_checker(ctx, args);
 		// Folders already found or made by this request, so nested paths walk each folder once.
 		const folders = new Map<string, Doc<"files_nodes">>();
 		for (const path of args.paths) {
@@ -341,6 +369,12 @@ export const create_folders = internalMutation({
 			const expectedParent = await lookups.check_expected_parent(path, args.expectedParentNodeId);
 			if (expectedParent._nay) {
 				throw fail({ path, message: expectedParent._nay.message, status: 409, errorCode: "stale_write" });
+			}
+			const unshared = await checkUnshared(
+				access.status === "missing" ? (await lookups.find_existing_parent(path)).node : access.node,
+			);
+			if (unshared._nay) {
+				throw fail({ path, message: unshared._nay.message, ...get_unshared_failure(unshared._nay.name) });
 			}
 			// An existing folder is fine, like `mkdir -p`. A locked one in a readable folder already shows
 			// there as a locked row, so it is fine too.
@@ -420,6 +454,10 @@ const mkdir_body_validator = z
 		 * folder is no longer at the path.
 		 */
 		expectedParentNodeId: z.string().optional(),
+		/**
+		 * Make the folders only while no other person can open the workspace.
+		 */
+		unsharedOnly: z.boolean().optional(),
 	})
 	.strict();
 
@@ -501,6 +539,7 @@ export async function public_api_files_organize_http_mkdir(args: {
 			userId: principal.userId,
 			paths,
 			expectedParentNodeId: body._yay.expectedParentNodeId,
+			unsharedOnly: body._yay.unsharedOnly,
 		})) as create_folders_Result;
 	} catch (error) {
 		const failure =
@@ -520,7 +559,15 @@ export async function public_api_files_organize_http_mkdir(args: {
 		if (data.status === 403) {
 			return { status: 403, body: { message, errorCode: data.errorCode, path: data.path } } as const;
 		}
-		return { status: 409, body: { message, errorCode: data.errorCode, path: data.path } } as const;
+		return {
+			status: 409,
+			body: {
+				message,
+				errorCode: data.errorCode,
+				path: data.path,
+				...(data.reason ? { reason: data.reason } : {}),
+			},
+		} as const;
 	}
 	return { status: 200, body: { items }, headers: { "Cache-Control": "no-store" } } as const;
 }
@@ -552,7 +599,11 @@ const DELETE_MAX_PATHS = 200;
 const delete_failure_validator = z.discriminatedUnion("status", [
 	z.object({ status: z.literal(401), errorCode: z.literal("unauthenticated") }),
 	z.object({ status: z.literal(403), errorCode: z.literal("permission_denied") }),
-	z.object({ status: z.literal(409), errorCode: z.literal("request_id_reused") }),
+	z.object({
+		status: z.literal(409),
+		errorCode: z.enum(["request_id_reused", "not_ready", "move_busy", "shared"]),
+		reason: unshared_refusal_reason_validator.optional(),
+	}),
 	z.object({ status: z.literal(429), errorCode: z.literal("rate_limited"), retryAfterMs: z.number() }),
 ]);
 
@@ -573,6 +624,7 @@ export const delete_paths = internalMutation({
 		requestId: v.string(),
 		/** Absolute, normalized paths, not the root. */
 		paths: v.array(v.string()),
+		unsharedOnly: v.optional(v.boolean()),
 	},
 	returns: v.object({
 		jobId: v.union(v.id("activities"), v.null()),
@@ -624,9 +676,14 @@ export const delete_paths = internalMutation({
 		// in the request id keeps it apart from the request ids of other keys.
 		const requestId = `api:${args.credentialId}:${args.requestId}`;
 		// The "delete" tag keeps this hash apart from a restore's hash, which uses the same request ids.
-		// Only opting into force changes the request identity.
+		// Only opting into force or unsharedOnly changes the request identity.
 		const inputHash = await crypto_sha256_hex(
-			JSON.stringify(["delete", args.paths, ...(args.force === true ? [true] : [])]),
+			JSON.stringify([
+				"delete",
+				args.paths,
+				...(args.force === true ? [true] : []),
+				...(args.unsharedOnly === true ? ["unsharedOnly"] : []),
+			]),
 		);
 		const previous = await ctx.db
 			.query("files_archive_runs")
@@ -664,6 +721,12 @@ export const delete_paths = internalMutation({
 			});
 		}
 
+		const checkUnshared = files_db_create_unshared_checker(ctx, args);
+		const unsharedWorkspace = await checkUnshared(null);
+		if (unsharedWorkspace._nay) {
+			throw fail({ message: unsharedWorkspace._nay.message, ...get_unshared_failure(unsharedWorkspace._nay.name) });
+		}
+
 		// Resolve each path as the key. Locked answers "Permission denied", never "Not found".
 		const refused: Array<{
 			path: string;
@@ -673,15 +736,20 @@ export const delete_paths = internalMutation({
 		const pathByNodeId = new Map<Id<"files_nodes">, string>();
 		for (const path of args.paths) {
 			const access = await files_db_get_path_access(ctx, { ...args, subject, path });
-			if (access.status === "found") {
-				pathByNodeId.set(access.node._id, path);
-			} else {
+			if (access.status !== "found") {
 				refused.push(
 					access.status === "locked"
 						? { path, message: "Permission denied", errorCode: "permission_denied" }
 						: { path, message: "Not found", errorCode: "not_found" },
 				);
+				continue;
 			}
+			const unshared = await checkUnshared(access.node);
+			if (unshared._nay) {
+				refused.push({ path, message: unshared._nay.message, errorCode: "shared" });
+				continue;
+			}
+			pathByNodeId.set(access.node._id, path);
 		}
 		if (pathByNodeId.size === 0) {
 			return { jobId: null, isDone: true, refused };
@@ -693,6 +761,7 @@ export const delete_paths = internalMutation({
 			nodeIds: [...pathByNodeId.keys()],
 			credentialId: args.credentialId,
 			force: args.force === true,
+			unsharedOnly: args.unsharedOnly,
 		});
 		const refusedData = archived._nay?.data && "refusedItems" in archived._nay.data ? archived._nay.data : null;
 		// Refused before any file write. Its one message is for every found path.
@@ -753,6 +822,10 @@ const delete_body_validator = z
 	.object({
 		force: z.boolean().optional(),
 		paths: z.array(z.string()).min(1),
+		/**
+		 * Delete only while no other person can open the workspace. The job checks it again at its steps.
+		 */
+		unsharedOnly: z.boolean().optional(),
 		/**
 		 * Send the same `requestId` and body again to retry safely. The answer then names the same job.
 		 */
@@ -855,6 +928,7 @@ export async function public_api_files_organize_http_delete(args: {
 			userId: principal.userId,
 			requestId: body._yay.requestId,
 			paths,
+			unsharedOnly: body._yay.unsharedOnly,
 		})) as delete_paths_Result;
 	} catch (error) {
 		const failure =
@@ -870,7 +944,10 @@ export async function public_api_files_organize_http_delete(args: {
 			return { status: 403, body: { message, errorCode: data.errorCode } } as const;
 		}
 		if (data.status === 409) {
-			return { status: 409, body: { message, errorCode: data.errorCode } } as const;
+			return {
+				status: 409,
+				body: { message, errorCode: data.errorCode, ...(data.reason ? { reason: data.reason } : {}) },
+			} as const;
 		}
 		return {
 			status: 429,
@@ -2230,7 +2307,16 @@ const transfer_failure_validator = z.discriminatedUnion("status", [
 	z.object({
 		path: z.string().optional(),
 		status: z.literal(409),
-		errorCode: z.enum(["request_id_reused", "transfer_busy", "read_only", "conflict"]),
+		errorCode: z.enum([
+			"request_id_reused",
+			"transfer_busy",
+			"read_only",
+			"not_ready",
+			"move_busy",
+			"shared",
+			"conflict",
+		]),
+		reason: unshared_refusal_reason_validator.optional(),
 	}),
 	z.object({
 		path: z.string().optional(),
@@ -2261,6 +2347,8 @@ export const transfer_paths = internalMutation({
 		to: v.string(),
 		onConflict: v.union(v.literal("error"), v.literal("replace"), v.literal("skip")),
 		requestId: v.string(),
+		/** Only a Move takes it. A Copy does not check it at its steps, so the route refuses it. */
+		unsharedOnly: v.optional(v.boolean()),
 	},
 	returns: v.object({
 		jobId: v.union(v.id("activities"), v.null()),
@@ -2312,7 +2400,14 @@ export const transfer_paths = internalMutation({
 		// id in the request id keeps it apart from the app's and the agent's request ids.
 		const requestId = `api:${args.credentialId}:${args.requestId}`;
 		const inputHash = await crypto_sha256_hex(
-			JSON.stringify([args.kind, args.from, args.to, args.onConflict, ...(args.force === true ? [true] : [])]),
+			JSON.stringify([
+				args.kind,
+				args.from,
+				args.to,
+				args.onConflict,
+				...(args.force === true ? [true] : []),
+				...(args.unsharedOnly === true ? ["unsharedOnly"] : []),
+			]),
 		);
 		const previous = await ctx.db
 			.query("files_transfer_runs")
@@ -2334,6 +2429,12 @@ export const transfer_paths = internalMutation({
 				isDone: !activities_is_active(activity.status),
 				refused: previous.origin.refused,
 			};
+		}
+
+		const checkUnshared = files_db_create_unshared_checker(ctx, args);
+		const unsharedWorkspace = await checkUnshared(null);
+		if (unsharedWorkspace._nay) {
+			throw fail({ message: unsharedWorkspace._nay.message, ...get_unshared_failure(unsharedWorkspace._nay.name) });
 		}
 
 		// Resolve each path as the key. Locked answers "Permission denied", never "Not found". The job
@@ -2364,6 +2465,11 @@ export const transfer_paths = internalMutation({
 				refused.push({ path, message: "Not a folder", errorCode: "conflict" });
 				continue;
 			}
+			const unshared = await checkUnshared(access.node);
+			if (unshared._nay) {
+				refused.push({ path, message: unshared._nay.message, errorCode: "shared" });
+				continue;
+			}
 			sources.push({ kind: "saved", id: access.node._id });
 		}
 		if (sources.length === 0) {
@@ -2384,10 +2490,11 @@ export const transfer_paths = internalMutation({
 		}
 
 		let targetPath = toPath;
-		let targetParent: { kind: "root" } | { kind: "saved"; id: Id<"files_nodes"> } = { kind: "root" };
+		// The folder the items land in, or null for the root.
+		let targetParent: Doc<"files_nodes"> | null = null;
 		let targetName: string | null = null;
 		if (destination.status === "found" && (!destination.node || destination.node.kind === "folder")) {
-			if (destination.node) targetParent = { kind: "saved", id: destination.node._id };
+			targetParent = destination.node;
 		} else {
 			// Count the paths the caller sent, not the ones left after refusals, so a refused path never
 			// turns "put inside" into "rename".
@@ -2432,7 +2539,7 @@ export const transfer_paths = internalMutation({
 					path: args.to,
 				});
 			}
-			if (parent.node) targetParent = { kind: "saved", id: parent.node._id };
+			targetParent = parent.node;
 
 			// The API never renames on its own, like the write routes. A name that is taken keeps its
 			// spelling, so only a new name must be clean.
@@ -2445,13 +2552,22 @@ export const transfer_paths = internalMutation({
 			}
 		}
 
+		const unsharedTarget = await checkUnshared(targetParent);
+		if (unsharedTarget._nay) {
+			throw fail({
+				message: unsharedTarget._nay.message,
+				...get_unshared_failure(unsharedTarget._nay.name),
+				path: args.to,
+			});
+		}
+
 		const started = await files_transfer_db_start_for_api(ctx, {
 			force: args.force === true,
 			membership,
 			requestId,
 			kind: args.kind,
 			sources,
-			targetParent,
+			targetParent: targetParent ? { kind: "saved", id: targetParent._id } : { kind: "root" },
 			targetPath,
 			targetName,
 			// Like the agent's `mv` and `cp`. Nobody can answer a question for an API job, so never "ask".
@@ -2459,7 +2575,7 @@ export const transfer_paths = internalMutation({
 				args.kind === "copy"
 					? { file: args.onConflict, folder: "merge" }
 					: { file: args.onConflict, folder: args.onConflict === "skip" ? "skip" : "error" },
-			origin: { kind: "api", credentialId: args.credentialId, inputHash, refused },
+			origin: { kind: "api", credentialId: args.credentialId, inputHash, unsharedOnly: args.unsharedOnly, refused },
 		});
 		if (started._nay) {
 			const { name, message } = started._nay;
@@ -2510,7 +2626,16 @@ const transfer_body_validator = z
 	})
 	.strict();
 
-export type public_api_files_organize_http_transfer_Body = z.infer<typeof transfer_body_validator>;
+const move_body_validator = transfer_body_validator.extend({
+	/**
+	 * Move only while no other person can open the workspace. The job checks it again until it is saved.
+	 */
+	unsharedOnly: z.boolean().optional(),
+});
+
+export type public_api_files_organize_http_move_Body = z.infer<typeof move_body_validator>;
+
+export type public_api_files_organize_http_copy_Body = z.infer<typeof transfer_body_validator>;
 
 export async function public_api_files_organize_http_transfer(args: {
 	ctx: ActionCtx;
@@ -2544,7 +2669,9 @@ export async function public_api_files_organize_http_transfer(args: {
 		} as const;
 	}
 
-	const body = await server_request_json_parse_and_validate(request, transfer_body_validator);
+	const body = await (kind === "move"
+		? server_request_json_parse_and_validate(request, move_body_validator)
+		: server_request_json_parse_and_validate(request, transfer_body_validator));
 	if (body._nay) {
 		return { status: 400, body: { message: body._nay.message, errorCode: "invalid_input" } } as const;
 	}
@@ -2619,6 +2746,7 @@ export async function public_api_files_organize_http_transfer(args: {
 			// Like `mv` and `cp`: a move stops at a name that is taken, a copy replaces the file there.
 			onConflict: body._yay.onConflict ?? (kind === "move" ? "error" : "replace"),
 			requestId: body._yay.requestId,
+			unsharedOnly: "unsharedOnly" in body._yay ? body._yay.unsharedOnly : undefined,
 		})) as transfer_paths_Result;
 	} catch (error) {
 		const failure =
@@ -2639,7 +2767,15 @@ export async function public_api_files_organize_http_transfer(args: {
 			return { status: 403, body: { message, errorCode: data.errorCode, path: data.path } } as const;
 		}
 		if (data.status === 409) {
-			return { status: 409, body: { message, errorCode: data.errorCode, path: data.path } } as const;
+			return {
+				status: 409,
+				body: {
+					message,
+					errorCode: data.errorCode,
+					path: data.path,
+					...(data.reason ? { reason: data.reason } : {}),
+				},
+			} as const;
 		}
 		return {
 			status: 429,

@@ -447,6 +447,7 @@ export const files_refused_error_code_validator = v.union(
 	v.literal("read_only"),
 	v.literal("path_busy"),
 	v.literal("move_busy"),
+	v.literal("shared"),
 	v.literal("conflict"),
 );
 
@@ -2353,6 +2354,10 @@ const app_convex_schema = defineSchema({
 		 * The ID of the folder the caller expects right above the file, checked again at publication.
 		 */
 		expectedParentNodeId: v.optional(v.id("files_nodes")),
+		/**
+		 * True when the caller sent `unsharedOnly`, checked again at publication. Missing for every other write.
+		 */
+		unsharedOnly: v.optional(v.boolean()),
 		overwrite: v.union(v.literal("replace"), v.literal("fail")),
 		/**
 		 * The type and document shape a created file gets. Settled at staging, so the publish
@@ -6600,6 +6605,11 @@ const app_convex_schema = defineSchema({
 				 */
 				inputHash: v.string(),
 				/**
+				 * True when the caller sent `unsharedOnly`. Every step before the publish checks it again.
+				 * Missing for every other job.
+				 */
+				unsharedOnly: v.optional(v.boolean()),
+				/**
 				 * The `from` paths refused before the job started, at most 100. A retry and `jobs/get` show them.
 				 */
 				refused: v.array(
@@ -7048,6 +7058,11 @@ const app_convex_schema = defineSchema({
 		 * checks once the key is revoked or loses `files:write`, like it does when the person leaves.
 		 */
 		credentialId: v.optional(v.id("api_credentials")),
+		/**
+		 * True when an API key started this delete with `unsharedOnly`. The job checks it again until its
+		 * own check has passed. Missing for every other job.
+		 */
+		unsharedOnly: v.optional(v.boolean()),
 		/**
 		 * Set when a plugin run started this restore. Missing means the app or an API key started the job.
 		 * A plugin job has no `credentialId`. The job keeps the installation, version, account, and member

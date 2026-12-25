@@ -468,6 +468,132 @@ export async function files_db_create_path_lookups(
 }
 
 /**
+ * The `reason` of a 409 `shared` answer, or null for any other refusal of
+ * `files_db_create_unshared_checker`.
+ */
+export function files_unshared_refusal_reason(name: string | undefined) {
+	return name === "not_personal" || name === "public_link" || name === "restricted_folder" || name === "shared_folder"
+		? name
+		: null;
+}
+
+/**
+ * Get the check of the public API option `unsharedOnly`. It lets a change through only while no other
+ * person can open the workspace, and everybody who can read the changed item can read the whole
+ * workspace. So a sync client can never show a text to a reader who could not open it before.
+ *
+ * A program with access to the whole workspace does not count: the user gave it this right.
+ *
+ * The workspace reads run once per checker, so make one checker per transaction. No answer names the
+ * link or the folder, because the key may not be allowed to see it.
+ */
+export function files_db_create_unshared_checker(
+	ctx: QueryCtx | MutationCtx,
+	args: {
+		organizationId: Id<"organizations">;
+		workspaceId: Id<"organizations_workspaces">;
+		/**
+		 * Missing or false: the check reads nothing and lets everything through.
+		 */
+		unsharedOnly?: boolean;
+		/**
+		 * Set in the steps of a Move job. It holds the Move slot itself, so the slot must not refuse it.
+		 */
+		isMoveStep?: true;
+	},
+) {
+	const refuse = <Name extends string>(name: Name, message: string) =>
+		Result({ _nay: { name, message: `Refused by unsharedOnly: ${message}` } });
+
+	async function check_workspace() {
+		const [organization, link, restrictedFolder, accessChange, moveSlot] = await Promise.all([
+			ctx.db.get("organizations", args.organizationId),
+			ctx.db
+				.query("files_share_links")
+				.withIndex("by_organization_workspace_node", (q) =>
+					q.eq("organizationId", args.organizationId).eq("workspaceId", args.workspaceId),
+				)
+				.first(),
+			// Only a restricted folder has `parentScopeNodeId`, live or in the Trash.
+			ctx.db
+				.query("files_nodes")
+				.withIndex("by_org_ws_parentScope_archive_treePath", (q) =>
+					q
+						.eq("organizationId", args.organizationId)
+						.eq("workspaceId", args.workspaceId)
+						.eq("moveCohortId", undefined)
+						.gt("parentScopeNodeId", undefined),
+				)
+				.first(),
+			ctx.db
+				.query("files_subtree_ops")
+				.withIndex("by_organization_workspace_kind", (q) =>
+					q.eq("organizationId", args.organizationId).eq("workspaceId", args.workspaceId).eq("kind", "scope"),
+				)
+				.first(),
+			args.isMoveStep
+				? null
+				: ctx.db
+						.query("files_move_workspace_slots")
+						.withIndex("by_workspace", (q) =>
+							q.eq("organizationId", args.organizationId).eq("workspaceId", args.workspaceId),
+						)
+						.unique(),
+		]);
+
+		// Nobody can be invited into a personal organization, and its owner cannot change.
+		if (!organization?.default) {
+			return refuse(
+				"not_personal",
+				"it works only in your personal organization, because nobody can be invited there. Use a key from there, or send the request without unsharedOnly.",
+			);
+		}
+		if (link) {
+			return refuse(
+				"public_link",
+				"a file in this workspace has a public link. Turn the link off, then send it again.",
+			);
+		}
+		if (restrictedFolder) {
+			return refuse(
+				"restricted_folder",
+				"this workspace has a restricted folder, maybe in the Trash. Open it to the workspace or delete it permanently, then send it again.",
+			);
+		}
+		// A new share marks the items of a big folder step by step. Until then `extendedScopeNodeId` below can
+		// still be null on an item that a program can read already.
+		if (accessChange) {
+			return refuse("not_ready", "an access change is running in this workspace. Send it again when it has finished.");
+		}
+		// While a Move runs, the index above does not show the restricted folders that it moves. The slot
+		// stays after a Move, with no cohort.
+		if (moveSlot && moveSlot.cohortId !== null) {
+			return refuse("move_busy", "a Move is running in this workspace. Send it again when it has finished.");
+		}
+		return Result({ _yay: null });
+	}
+	let workspaceCheck: ReturnType<typeof check_workspace> | undefined;
+
+	/**
+	 * Check the workspace, and the item that changes. For a new item, pass its nearest existing folder, or
+	 * null at the root.
+	 */
+	return async function check(node: Pick<Doc<"files_nodes">, "extendedScopeNodeId"> | null) {
+		if (!args.unsharedOnly) return Result({ _yay: null });
+
+		const workspace = await (workspaceCheck ??= check_workspace());
+		if (workspace._nay) return workspace;
+		if (node && node.extendedScopeNodeId !== null) {
+			return refuse(
+				"shared_folder",
+				"this item is shared on its own, or a folder above it is. Stop sharing it, then send it again.",
+			);
+		}
+		return Result({ _yay: null });
+	};
+}
+
+/**
  * Say whether a saved path is found, locked or missing for the subject, like a file system does.
  *
  * - `locked`: the item exists and the subject cannot open it, or the path is below a folder they

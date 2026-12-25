@@ -61,6 +61,7 @@ import {
 	files_MAX_UPLOADS_BYTES,
 	files_ROOT_ID,
 	files_db_create_path_lookups,
+	files_db_create_unshared_checker,
 	files_db_get_path_access,
 	files_default_text_shape_for_name,
 	files_editable_text_content_type_of,
@@ -72,6 +73,7 @@ import {
 	files_normalize_text_document_input,
 	files_resolve_upload_content_type,
 	files_u8_to_array_buffer,
+	files_unshared_refusal_reason,
 	type files_ContentType,
 	type files_YjsRootKind,
 } from "../server/files.ts";
@@ -2543,6 +2545,7 @@ export const prepare_file_write = internalMutation({
 		requestReadOnly: v.optional(v.boolean()),
 		path: v.string(),
 		expectedParentNodeId: v.optional(v.string()),
+		unsharedOnly: v.optional(v.boolean()),
 		externalFileWrite: doc(app_convex_schema, "public_api_file_write_stages").fields.externalFileWrite,
 		overwrite: v.union(v.literal("replace"), v.literal("fail")),
 		contentSize: v.number(),
@@ -2624,6 +2627,14 @@ export const prepare_file_write = internalMutation({
 		if (expectedParent._nay) {
 			return expectedParent;
 		}
+		// Refuse before the caller uploads anything. Publish checks it again.
+		const checkUnshared = files_db_create_unshared_checker(ctx, args);
+		const unshared = await checkUnshared(
+			(await lookups.get(args.path)) ?? (await lookups.find_existing_parent(args.path)).node,
+		);
+		if (unshared._nay) {
+			return unshared;
+		}
 
 		// Refuse a stale conditional write before the caller uploads anything.
 		if (args.expectedRevision !== undefined) {
@@ -2679,6 +2690,7 @@ export const prepare_file_write = internalMutation({
 					: { credentialId: args.principalRef.credentialId }),
 			path: args.path,
 			expectedParentNodeId: expectedParentNodeId ?? undefined,
+			unsharedOnly: args.unsharedOnly,
 			externalFileWrite: args.externalFileWrite,
 			overwrite: args.overwrite,
 			contentType: args.contentType,
@@ -2953,6 +2965,12 @@ export const publish_file_write = internalMutation({
 				deletionReason: "failed_create",
 			});
 			return expectedParent;
+		}
+		// Somebody can share the folder between the prepare and this publish. Check in the same transaction
+		// as the write.
+		const unshared = await files_db_create_unshared_checker(ctx, stage)(activeNode ?? parentNode);
+		if (unshared._nay) {
+			return unshared;
 		}
 		// A replacement keeps the saved flag and decision. A new item gets its own decision.
 		const readOnly = activeNode?.readOnly ?? stage.requestReadOnly;
@@ -3295,6 +3313,10 @@ export const publish_file_fill = internalMutation({
 				deletionReason: "read_only_stage",
 			});
 			return writable;
+		}
+		const unshared = await files_db_create_unshared_checker(ctx, stage)(fileNode);
+		if (unshared._nay) {
+			return unshared;
 		}
 
 		// After ACL and lock checks, require the exact active editable target and collaboration
@@ -4041,6 +4063,7 @@ export const create_file_upload_targets = internalMutation({
 				size: v.number(),
 			}),
 		),
+		unsharedOnly: v.optional(v.boolean()),
 		skipProcessing: v.boolean(),
 		overwrite: v.union(v.literal("replace"), v.literal("fail")),
 	},
@@ -4102,6 +4125,7 @@ export const create_file_upload_targets = internalMutation({
 		}> = [];
 		// One set of lookups for the whole call: during a Move, each folder on the way is read once.
 		const lookups = await files_db_create_path_lookups(ctx, args);
+		const checkUnshared = files_db_create_unshared_checker(ctx, args);
 		for (const rawItem of args.items) {
 			// Existing literal targets win, including locked files. Only missing paths are cased.
 			let existingNode = await lookups.get(rawItem.path);
@@ -4185,6 +4209,8 @@ export const create_file_upload_targets = internalMutation({
 			if (folderCounts._nay) return Result({ _nay: { ...folderCounts._nay, data: { path: item.path } } });
 			const expectedParent = await lookups.check_expected_parent(item.path, item.expectedParentNodeId);
 			if (expectedParent._nay) return Result({ _nay: { ...expectedParent._nay, data: { path: item.path } } });
+			const unshared = await checkUnshared(existingNode ?? parentNode);
+			if (unshared._nay) return Result({ _nay: { ...unshared._nay, data: { path: item.path } } });
 
 			// New conventional names are cased above. Other cleanup remains invalid.
 			if (!item.path.startsWith("/") || item.path === "/" || server_path_normalize(item.path) !== item.path) {
@@ -4604,6 +4630,19 @@ function file_save_failure(name: string | undefined) {
 }
 
 /**
+ * The answer for a refusal of `files_db_create_unshared_checker`, or null for any other refusal. A write
+ * without `unsharedOnly` keeps its own answers, for example `conflict` while a Move holds the folder.
+ */
+function file_unshared_failure(unsharedOnly: boolean | undefined, name: string | undefined) {
+	if (!unsharedOnly) return null;
+	const reason = files_unshared_refusal_reason(name);
+	if (reason) return { status: 409 as const, errorCode: "shared" as const, reason };
+	if (name === "not_ready") return { status: 409 as const, errorCode: "not_ready" as const };
+	if (name === "move_busy") return { status: 409 as const, errorCode: "move_busy" as const };
+	return null;
+}
+
+/**
  * The revision of a written file. Only a replayed writer-mode write has none, and its route answers
  * with the write receipt instead.
  */
@@ -4677,6 +4716,10 @@ async function write_one_text_file_attempt(
 		force?: boolean;
 		path: string;
 		expectedParentNodeId?: string;
+		/**
+		 * Write only while no other person can open the workspace. Only `write-many` offers it.
+		 */
+		unsharedOnly?: boolean;
 		externalFileWrite?: Doc<"public_api_file_write_stages">["externalFileWrite"];
 		/**
 		 * A write saves its own text. An edit or append changes an existing text file: each attempt
@@ -5044,6 +5087,7 @@ async function write_one_text_file_attempt(
 			requestReadOnly: args.requestReadOnly,
 			path: args.path,
 			expectedParentNodeId: args.expectedParentNodeId,
+			unsharedOnly: args.unsharedOnly,
 			externalFileWrite: args.externalFileWrite,
 			overwrite: args.overwrite,
 			contentSize: contentBytes,
@@ -5080,9 +5124,10 @@ async function write_one_text_file_attempt(
 					},
 				});
 			}
-			const revisionFailure = file_revision_failure(prepared._nay.name);
-			if (revisionFailure) {
-				return Result({ _nay: { name: "nay", message: prepared._nay.message, data: revisionFailure } });
+			const failure =
+				file_revision_failure(prepared._nay.name) ?? file_unshared_failure(args.unsharedOnly, prepared._nay.name);
+			if (failure) {
+				return Result({ _nay: { name: "nay", message: prepared._nay.message, data: failure } });
 			}
 			return Result({
 				_nay: { name: "nay", message: prepared._nay.message, data: { status: 401, errorCode: "unauthenticated" } },
@@ -5151,6 +5196,7 @@ async function write_one_text_file_attempt(
 				file_reference_failure(published._nay.name) ??
 				file_revision_failure(published._nay.name) ??
 				file_save_failure(published._nay.name) ??
+				file_unshared_failure(args.unsharedOnly, published._nay.name) ??
 				(published._nay.message === "Unauthenticated"
 					? { status: 401 as const, errorCode: "unauthenticated" as const }
 					: published._nay.message === "Permission denied"
@@ -5281,6 +5327,7 @@ async function write_one_text_file_attempt(
 				requestReadOnly: args.requestReadOnly,
 				path: args.path,
 				expectedParentNodeId: args.expectedParentNodeId,
+				unsharedOnly: args.unsharedOnly,
 				externalFileWrite: args.externalFileWrite,
 				overwrite: args.overwrite,
 				contentSize: contentBytes,
@@ -5316,9 +5363,10 @@ async function write_one_text_file_attempt(
 						},
 					});
 				}
-				const revisionFailure = file_revision_failure(prepared._nay.name);
-				if (revisionFailure) {
-					return Result({ _nay: { name: "nay", message: prepared._nay.message, data: revisionFailure } });
+				const failure =
+					file_revision_failure(prepared._nay.name) ?? file_unshared_failure(args.unsharedOnly, prepared._nay.name);
+				if (failure) {
+					return Result({ _nay: { name: "nay", message: prepared._nay.message, data: failure } });
 				}
 				return Result({
 					_nay: { name: "nay", message: prepared._nay.message, data: { status: 401, errorCode: "unauthenticated" } },
@@ -5489,6 +5537,7 @@ async function write_one_text_file_attempt(
 					file_reference_failure(published._nay.name) ??
 					file_revision_failure(published._nay.name) ??
 					file_save_failure(published._nay.name) ??
+					file_unshared_failure(args.unsharedOnly, published._nay.name) ??
 					(published._nay.message === "Unauthenticated"
 						? { status: 401 as const, errorCode: "unauthenticated" as const }
 						: published._nay.message === "Permission denied"
@@ -5576,6 +5625,7 @@ async function write_one_text_file_attempt(
 		requestReadOnly: args.requestReadOnly,
 		path: args.path,
 		expectedParentNodeId: args.expectedParentNodeId,
+		unsharedOnly: args.unsharedOnly,
 		externalFileWrite: args.externalFileWrite,
 		overwrite: args.overwrite,
 		contentSize: contentBytes,
@@ -5606,9 +5656,10 @@ async function write_one_text_file_attempt(
 				},
 			});
 		}
-		const revisionFailure = file_revision_failure(prepared._nay.name);
-		if (revisionFailure) {
-			return Result({ _nay: { name: "nay", message: prepared._nay.message, data: revisionFailure } });
+		const failure =
+			file_revision_failure(prepared._nay.name) ?? file_unshared_failure(args.unsharedOnly, prepared._nay.name);
+		if (failure) {
+			return Result({ _nay: { name: "nay", message: prepared._nay.message, data: failure } });
 		}
 		return Result({
 			_nay: { name: "nay", message: prepared._nay.message, data: { status: 401, errorCode: "unauthenticated" } },
@@ -5685,6 +5736,7 @@ async function write_one_text_file_attempt(
 		const failure =
 			file_reference_failure(published._nay.name) ??
 			file_save_failure(published._nay.name) ??
+			file_unshared_failure(args.unsharedOnly, published._nay.name) ??
 			(published._nay.message === "Unauthenticated"
 				? { status: 401 as const, errorCode: "unauthenticated" as const }
 				: published._nay.message === "Permission denied"
@@ -6886,6 +6938,10 @@ export async function public_api_http_write_file(args: {
 	if (written._nay) {
 		const message = written._nay.message;
 		const failure = written._nay.data;
+		// Only `write-many` sends `unsharedOnly`.
+		if (failure.errorCode === "shared" || failure.errorCode === "not_ready" || failure.errorCode === "move_busy") {
+			throw should_never_happen("Unshared refusal in a write", { path: requestedPath });
+		}
 		// Branch per status and build the body inside the branch. Then the route types tie each code to
 		// its own status.
 		if (failure.status === 400) {
@@ -7167,6 +7223,10 @@ export async function public_api_http_change_file(args: {
 const write_many_body_validator = z
 	.object({
 		force: z.boolean().optional(),
+		/**
+		 * Write only while no other person can open the workspace. Each file is checked when it is saved.
+		 */
+		unsharedOnly: z.boolean().optional(),
 		files: z
 			.array(
 				z
@@ -7469,6 +7529,7 @@ export async function public_api_http_write_many(args: {
 						principalRef,
 						path: file.path,
 						expectedParentNodeId: file.expectedParentNodeId,
+						unsharedOnly: body.data.unsharedOnly,
 						change: { kind: "write", content: file.content },
 						overwrite: file.overwrite,
 						skipIfUnchanged: body.data.skipIfUnchanged ?? false,
@@ -7525,12 +7586,19 @@ export async function public_api_http_write_many(args: {
 			| "read_only"
 			| "stale_write"
 			| "path_busy"
+			| "move_busy"
+			| "not_ready"
+			| "shared"
 			| "file_exists"
 			| "storage_failure"
 			| "file_changed"
 			| "file_not_latest"
 			| "file_needs_repair"
 			| "file_busy";
+		/**
+		 * Why `unsharedOnly` refused the file. Only with the code `shared`.
+		 */
+		reason?: NonNullable<ReturnType<typeof files_unshared_refusal_reason>>;
 	}> = [];
 	// Report in request order. Skipped files have no result.
 	for (const [index, file] of validatedFiles.entries()) {
@@ -7570,6 +7638,7 @@ export async function public_api_http_write_many(args: {
 				path: file.path,
 				message: result._nay.message,
 				errorCode: result._nay.data.errorCode,
+				...(result._nay.data.errorCode === "shared" ? { reason: result._nay.data.reason } : {}),
 			});
 			continue;
 		}
@@ -8352,6 +8421,10 @@ export async function public_api_http_download_urls(args: {
 const upload_urls_body_validator = z
 	.object({
 		force: z.boolean().optional(),
+		/**
+		 * Same meaning as on the write-many route. One refused file refuses the whole batch.
+		 */
+		unsharedOnly: z.boolean().optional(),
 		files: z
 			.array(
 				z
@@ -8432,6 +8505,7 @@ export async function public_api_http_upload_urls(args: {
 		principalRef: { kind: "user_api_key", credentialId: principal.credentialId },
 		force: body._yay.force === true,
 		items: body._yay.files,
+		unsharedOnly: body._yay.unsharedOnly,
 		skipProcessing: body._yay.skipProcessing ?? false,
 		overwrite: body._yay.overwrite ?? "replace",
 	})) as create_file_upload_targets_Result;
@@ -8450,7 +8524,17 @@ export async function public_api_http_upload_urls(args: {
 		if (name === "storage_full" || name === "plan_required") {
 			return { status: 403, body: { message, errorCode: name, path: failedPath } } as const;
 		}
-		if (name === "read_only" || name === "move_busy" || name === "path_busy" || name === "stale_write") {
+		const reason = files_unshared_refusal_reason(name);
+		if (reason) {
+			return { status: 409, body: { message, errorCode: "shared", reason, path: failedPath } } as const;
+		}
+		if (
+			name === "read_only" ||
+			name === "move_busy" ||
+			name === "path_busy" ||
+			name === "stale_write" ||
+			name === "not_ready"
+		) {
 			return { status: 409, body: { message, errorCode: name, path: failedPath } } as const;
 		}
 		if (message === "A file already exists at this path") {
