@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import { describe, expect, test } from "vitest";
-import { fixture, synced } from "./press-api-sync.test-fixtures.ts";
+import { fixture, synced, synced_two_way } from "./press-api-sync.test-fixtures.ts";
 
 describe("sync after a kill", () => {
 	/**
@@ -190,6 +190,73 @@ describe("sync after a kill", () => {
 			return code === 0 && isSame ? null : { code, disk, kept };
 		});
 		expect(wrong).toEqual([]);
+	});
+
+	test("a two-way round finishes the work, whatever step was the last one", { timeout: 240_000 }, async () => {
+		async function prepare() {
+			const f = await synced_two_way();
+			f.add(f.add("root", "old"), "old.md", "cloud-old");
+			const both = f.add("root", "both.md", "cloud-both");
+			await f.sync();
+
+			f.write("d/a.md", "user-a");
+			fs.mkdirSync(f.file("new"));
+			f.write("new/new.md", "user-new");
+			f.write("new/photo.png", "user-photo");
+			fs.renameSync(f.file("d/b.md"), f.file("new/moved.md"));
+			fs.renameSync(f.file("d"), f.file("named"));
+			fs.rmSync(f.file("c.md"));
+			fs.rmSync(f.file("old"), { recursive: true });
+			f.write("both.md", "user-both");
+			f.change(both, { content: "cloud-both2" });
+			return f;
+		}
+		const expected = await prepare();
+		const { steps, report } = await expected.sync();
+		expect(Object.keys(report.actions).sort()).toEqual([
+			"fetch",
+			"forget",
+			"move",
+			"save",
+			"send-folder",
+			"send-new",
+			"set-aside",
+			"trash",
+			"write",
+		]);
+		expect(steps).toBeGreaterThan(50);
+		const right = [
+			"both.conflict-pc.md=user-both",
+			"both.md=cloud-both2",
+			"named/",
+			"named/a.md=user-a",
+			"new/",
+			"new/moved.md=cloud-b",
+			"new/new.md=user-new",
+			"new/photo.png=user-photo",
+		];
+		expect(expected.cloud()).toEqual(right);
+
+		let undone = 0;
+		const wrong = await kill_at_each_step(steps, prepare, async (f) => {
+			const { code, report, stderr } = await f.sync();
+			if (!report) return { code, stderr };
+			const [cloud, disk, kept] = [f.cloud(), f.disk(), f.kept()];
+			// An edit that was on its way to its conflict copy is in `safety/` after a stop. The report must name it.
+			const isInSafety = report.safety.some((file) => fs.readFileSync(file, "utf8") === "user-both");
+			const [files, edits] = isInSafety ? [right.slice(1), ["user-both"]] : [[...right], []];
+			// Nobody knows if a delete ran when its answer is lost. When it did not, the files come back here.
+			if (cloud.includes("c.md=cloud-c")) {
+				undone++;
+				files.push("c.md=cloud-c", "old/", "old/old.md=cloud-old");
+				files.sort();
+			}
+			const isSame = JSON.stringify([cloud, disk, kept]) === JSON.stringify([files, files, edits]);
+			return code === 0 && isSame ? null : { code, notes: report.notes, cloud, disk, kept };
+		});
+		expect(wrong).toEqual([]);
+		// Right before the call, and while it is on its way.
+		expect(undone).toBeLessThanOrEqual(2);
 	});
 
 	test.each(["cloud-c", "typed by the user"])(

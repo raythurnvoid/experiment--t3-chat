@@ -21,7 +21,7 @@ const scratchRoot = path.resolve(
 
 /**
  * An item in the fake cloud. `gone`: it is in the Trash or in a folder outside the synced one. A list and `stat` do not
- * tell which.
+ * tell which. `history`: the texts that it had before.
  */
 type Item = {
 	id: string;
@@ -33,11 +33,43 @@ type Item = {
 	locked: boolean;
 	restricted: boolean;
 	pending: boolean;
+	readOnly: boolean;
 	gone: boolean;
+	history: string[];
 };
-type Body = { fileNodeIds?: string[]; cursor?: string | null; path?: string; paths?: string[]; savedOnly?: boolean };
+type SentFile = {
+	path: string;
+	content?: string;
+	contentType?: string;
+	size?: number;
+	overwrite?: "fail" | "replace";
+	expectedRevision?: string;
+	expectedParentNodeId?: string;
+};
+type Body = {
+	fileNodeIds?: string[];
+	cursor?: string | null;
+	path?: string;
+	paths?: string[];
+	savedOnly?: boolean;
+	files?: SentFile[];
+	from?: string[];
+	to?: string;
+	unsharedOnly?: boolean;
+	overwrite?: "fail" | "replace";
+	skipIfUnchanged?: boolean;
+	expectedParentNodeId?: string;
+	requestId?: string;
+	jobId?: string;
+};
+/**
+ * How the server refuses a change of one item or of a whole call.
+ */
+type Refusal = { status: number; errorCode: string; reason?: string };
 type Report = {
 	status: string;
+	mode?: "one-way" | "two-way";
+	waiting?: number;
 	message?: string;
 	runError?: { code: string };
 	actions: Record<string, number>;
@@ -54,8 +86,8 @@ export type Fault = { on: string[]; path: string; code: string };
 /**
  * Code that runs in the CLI process before the CLI. Waiting takes no time there: a wait only moves the clock.
  *
- * - SYNC_KILL_AT kills the process after that many steps on the disk. Without it, the last line of stderr has the
- *   number of steps.
+ * - SYNC_KILL_AT kills the process after that many steps. A step is a change on the disk, a call to a server that starts,
+ *   or its answer. Without it, the last line of stderr has the number of steps.
  * - SYNC_DISK_FULL lets each new download fail, as on a full disk. SYNC_FREE_BYTES is the free space on the disk
  *   while `tmp/` is empty.
  * - SYNC_EDIT is a file. A program types in it right before new bytes replace it.
@@ -131,6 +163,8 @@ const HOOK = `
 			return { bavail: Number(process.env.SYNC_FREE_BYTES) - used, bsize: 1 };
 		};
 	}
+	const send = globalThis.fetch;
+	globalThis.fetch = async (...args) => { step(); const answer = await send(...args); step(); return answer; };
 	syncBuiltinESMExports();
 	process.on("exit", () => process.stderr.write("\\nwaited=" + shift + "\\nsteps=" + steps));
 `;
@@ -179,6 +213,14 @@ export async function fixture() {
 			scopes: ["files:list", "files:download"],
 		},
 		root: { nodeId: "root", locked: false, isMissing: false },
+		/**
+		 * Why another person can open the workspace, or why the server does not know that now. Then it refuses each change.
+		 */
+		shared: null as Refusal | null,
+		/**
+		 * The error code for a text that the server does not save.
+		 */
+		refuse: undefined as ((path: string) => string | undefined) | undefined,
 		api: undefined as ((route: string, body: Body, response: ServerResponse) => boolean) | undefined,
 		storage: undefined as ((id: string, response: ServerResponse) => boolean) | undefined,
 	};
@@ -186,12 +228,13 @@ export async function fixture() {
 	function add(parentId: string, name: string, content?: string) {
 		const id = `n${items.size + 1}`;
 		const kind = content === undefined ? "folder" : "file";
-		const rest = { version: 1, locked: false, restricted: false, pending: false, gone: false };
-		items.set(id, { id, parentId, name, kind, content: content ?? "", ...rest });
+		const rest = { version: 1, locked: false, restricted: false, pending: false, readOnly: false, gone: false };
+		items.set(id, { id, parentId, name, kind, content: content ?? "", ...rest, history: [] });
 		return id;
 	}
 	function change(id: string, facts: Partial<Item>) {
 		const item = items.get(id)!;
+		if (facts.content !== undefined) item.history.push(item.content);
 		Object.assign(item, facts, facts.content === undefined ? {} : { version: item.version + 1 });
 	}
 
@@ -207,7 +250,7 @@ export async function fixture() {
 			status: item.kind === "file" && isOpen ? (item.pending ? "pending" : "ready") : null,
 			contentType: item.kind === "file" ? "text/markdown;charset=utf-8" : null,
 			contentVersion: item.kind === "file" && isOpen && !item.pending ? `${item.id}-v${item.version}` : null,
-			readOnly: isOpen ? false : null,
+			readOnly: isOpen ? item.readOnly : null,
 			restricted: item.kind === "folder" && isOpen ? item.restricted : null,
 			size: item.kind === "file" ? item.content.length : null,
 			updatedAt: 100,
@@ -240,15 +283,185 @@ export async function fixture() {
 			const isOpenFile = item.kind === "file" && !item.locked;
 			const revision = isOpenFile ? `${item.nodeId}-r${items.get(item.nodeId)!.version}` : null;
 			// A file that is still uploading has no text yet.
-			const editableText = isOpenFile ? item.status === "ready" : null;
+			const editableText = isOpenFile ? item.status === "ready" && !item.name.endsWith(".png") : null;
 			return { path: itemPath, status: "found", item: { ...rest, revision, editableText } };
 		}
 		const isDenied = rows.some((each) => each.locked && itemPath.startsWith(each.path + "/"));
 		return { path: itemPath, status: isDenied ? "denied" : "missing" };
 	}
 
+	/**
+	 * The item at a path of the cloud: its id, `null` for nothing, or `undefined` when its folder is not there.
+	 */
+	function find(itemPath: string): string | null | undefined {
+		if (itemPath === "/notes") return "root";
+		if (itemPath === "/") return undefined;
+		const parentId = find(path.posix.dirname(itemPath));
+		if (!parentId) return undefined;
+		const name = path.posix.basename(itemPath);
+		return (
+			[...items.values()].find((item) => item.parentId === parentId && item.name === name && !item.gone)?.id ?? null
+		);
+	}
+	const is_clean = (itemPath: string) => /^(?:\/(?:[a-z0-9._-]+|README\.md|AGENTS\.md))+$/u.test(itemPath);
+
+	/**
+	 * Why the server does not save this file, or `null`.
+	 */
+	function refuse_file(sent: SentFile, overwrite = sent.overwrite): Refusal | null {
+		const id = find(sent.path);
+		const parentId = find(path.posix.dirname(sent.path));
+		const old = id ? items.get(id)! : null;
+		if (sent.expectedParentNodeId !== undefined && parentId !== sent.expectedParentNodeId) {
+			return { status: 409, errorCode: "stale_write" };
+		}
+		if (!parentId) throw new Error(`The fake server makes no folder for ${sent.path}`);
+		if ([old, items.get(parentId)].some((item) => item?.locked)) return { status: 403, errorCode: "permission_denied" };
+		if (old && overwrite === "fail") return { status: 409, errorCode: "file_exists" };
+		if (sent.expectedRevision !== undefined && sent.expectedRevision !== `${id}-r${old?.version}`) {
+			return { status: 409, errorCode: "file_changed" };
+		}
+		if ((old ?? items.get(parentId))?.readOnly) return { status: 409, errorCode: "read_only" };
+		return null;
+	}
+	/**
+	 * Move an item or put it in the Trash. The answer says why not, or `null`.
+	 */
+	function change_item(id: string | null | undefined, facts: Partial<Item>): Refusal | null {
+		const item = id ? items.get(id)! : null;
+		if (!item) return { status: 404, errorCode: "not_found" };
+		if (item.locked) return { status: 403, errorCode: "permission_denied" };
+		if (item.readOnly || items.get(item.parentId)?.readOnly) return { status: 409, errorCode: "read_only" };
+		Object.assign(item, facts);
+		return null;
+	}
+	let jobStatus = "succeeded";
+	/**
+	 * Answer a call that changes something.
+	 */
+	function write(route: string, body: Body, response: ServerResponse) {
+		const refuse = ({ status, ...rest }: Refusal, itemPath?: string) =>
+			json(response, { message: "Not done.", ...rest, ...(itemPath === undefined ? {} : { path: itemPath }) }, status);
+		if (body.unsharedOnly !== true) throw new Error("A sync must not send without `unsharedOnly`.");
+		const paths = body.files?.map((sent) => sent.path) ?? body.paths ?? [];
+		const wrong = paths.find(
+			(itemPath) => !is_clean(itemPath) || paths.indexOf(itemPath) !== paths.lastIndexOf(itemPath),
+		);
+		if (wrong !== undefined) return refuse({ status: 400, errorCode: "invalid_input" }, wrong);
+		if (route === "files/write-many") {
+			const empty = body.files!.find((sent) => sent.content === "");
+			if (empty) return refuse({ status: 400, errorCode: "invalid_input" }, empty.path);
+		}
+		if (remote.shared) {
+			// The real route answers for each text. For uploads and folders it names the first one.
+			if (route === "files/write-many") {
+				const { status: _status, ...rest } = remote.shared;
+				const errors = paths.map((itemPath) => ({ path: itemPath, message: "Not saved.", ...rest }));
+				return json(response, { written: [], errors });
+			}
+			return refuse(remote.shared, /upload-urls|mkdir/u.test(route) ? paths[0] : undefined);
+		}
+
+		if (route === "files/write-many") {
+			const written: unknown[] = [];
+			const errors: unknown[] = [];
+			for (const sent of body.files!) {
+				const errorCode = remote.refuse?.(sent.path) ?? refuse_file(sent)?.errorCode;
+				if (errorCode) {
+					errors.push({ path: sent.path, message: "Not saved.", errorCode });
+					continue;
+				}
+				const content = sent.content!.replace(/\r\n?/gu, "\n");
+				const old = find(sent.path);
+				const isSame = old && items.get(old)!.content === content;
+				const id = old ?? add(find(path.posix.dirname(sent.path))!, path.posix.basename(sent.path), content);
+				if (old && !isSame) change(id, { content });
+				const normalizations = content === sent.content ? [] : ["line_endings"];
+				written.push({
+					path: sent.path,
+					nodeId: id,
+					contentType: "text/markdown;charset=utf-8",
+					revision: `${id}-r${items.get(id)!.version}`,
+					size: Buffer.byteLength(content),
+					contentChanged: normalizations.length > 0,
+					normalizations,
+					usedEditorText: false,
+					...(isSame ? { unchanged: true } : {}),
+				});
+			}
+			return json(response, { written, errors });
+		}
+		if (route === "files/upload-urls") {
+			for (const sent of body.files!) {
+				const refusal = refuse_file(sent, body.overwrite);
+				if (refusal) return refuse(refusal, sent.path);
+			}
+			const files = body.files!.map((sent) => {
+				const id = add(find(path.posix.dirname(sent.path))!, path.posix.basename(sent.path), "");
+				change(id, { pending: true });
+				const headers = { "Content-Type": sent.contentType, "If-None-Match": "*" };
+				return { path: sent.path, nodeId: id, uploadUrl: `${storage}/${id}`, headers };
+			});
+			return json(response, { files });
+		}
+		if (route === "files/mkdir") {
+			for (const itemPath of body.paths!) {
+				const parentId = find(path.posix.dirname(itemPath));
+				if (body.expectedParentNodeId !== undefined && parentId !== body.expectedParentNodeId) {
+					return refuse({ status: 409, errorCode: "stale_write" }, itemPath);
+				}
+				const id = find(itemPath);
+				if (id && id !== "root" && items.get(id)!.kind === "file") {
+					return refuse({ status: 409, errorCode: "file_exists" }, itemPath);
+				}
+			}
+			const made = body.paths!.map((itemPath) => {
+				const id = find(itemPath);
+				const name = path.posix.basename(itemPath);
+				return { path: itemPath, nodeId: id ?? add(find(path.posix.dirname(itemPath))!, name), created: !id };
+			});
+			return json(response, { items: made });
+		}
+
+		// The real server does this in a job. Here it is done at once.
+		const refused: unknown[] = [];
+		const targetId = body.to === undefined ? undefined : find(body.to);
+		const isInto = Boolean(targetId) && (targetId === "root" || items.get(targetId!)!.kind === "folder");
+		const place_of = (itemPath: string) => (isInto ? `${body.to}/${path.posix.basename(itemPath)}` : body.to!);
+		if (body.to !== undefined && !find(path.posix.dirname(place_of("x")))) {
+			return refuse({ status: 409, errorCode: "conflict" }, body.to);
+		}
+		// When one new path is taken, the job of a move fails, and nothing moves.
+		const isTaken = Boolean(body.from?.some((itemPath) => find(itemPath) && find(place_of(itemPath))));
+		jobStatus = isTaken ? "failed" : "succeeded";
+		for (const itemPath of body.from ?? body.paths!) {
+			const id = find(itemPath);
+			if (isTaken && id) continue;
+			const place = body.to === undefined ? null : place_of(itemPath);
+			const refusal = change_item(
+				id,
+				place === null
+					? { gone: true }
+					: { parentId: find(path.posix.dirname(place))!, name: path.posix.basename(place) },
+			);
+			if (refusal) refused.push({ path: itemPath, message: "Not done.", errorCode: refusal.errorCode });
+		}
+		const isJob = refused.length < (body.from ?? body.paths!).length;
+		json(response, { jobId: isJob ? "job1" : null, isDone: true, refused });
+	}
+
 	const storage = await listen(async (request, response) => {
 		const id = request.url!.slice(1);
+		if (request.method === "PUT") {
+			const chunks: Buffer[] = [];
+			for await (const chunk of request) chunks.push(chunk as Buffer);
+			if (remote.storage?.(id, response)) return;
+			const item = items.get(id)!;
+			// The link works one time.
+			if (item.pending) Object.assign(item, { content: Buffer.concat(chunks).toString("utf8"), pending: false });
+			response.end();
+			return;
+		}
 		gets.push(id);
 		if (!remote.storage?.(id, response)) response.end(items.get(id)!.content);
 	});
@@ -262,7 +475,7 @@ export async function fixture() {
 		if (route === "auth/verify") json(response, remote.key);
 		else if (route === "files/stat") json(response, { items: body.paths!.map(stat) });
 		else if (route === "files/list") {
-			const rows = listed();
+			const rows = listed(find(body.path!)!, body.path);
 			const start = Number(body.cursor ?? 0);
 			const isDone = start + 4 >= rows.length;
 			json(response, { items: rows.slice(start, start + 4), isDone, cursor: isDone ? null : String(start + 4) });
@@ -296,7 +509,10 @@ export async function fixture() {
 					),
 				truncated: ids.length < body.fileNodeIds!.length,
 			});
-		} else json(response, { message: "Unknown route" }, 404);
+		} else if (route === "files/jobs/get") {
+			json(response, { jobId: body.jobId, status: jobStatus, progress: null, errorMessage: null, refused: [] });
+		} else if (/^files\/(?:write-many|upload-urls|mkdir|move|delete)$/u.test(route)) write(route, body, response);
+		else json(response, { message: "Unknown route" }, 404);
 	});
 
 	async function sync(args: string[] = [], env: Record<string, string> = {}, destination = target) {
@@ -319,7 +535,7 @@ export async function fixture() {
 	}
 
 	const file = (name: string) => path.join(target, name);
-	const write = (name: string, content: string) => fs.writeFileSync(file(name), content);
+	const write_file = (name: string, content: string) => fs.writeFileSync(file(name), content);
 	const read_files = (root: string) =>
 		fs
 			.readdirSync(root, { recursive: true, withFileTypes: true })
@@ -329,13 +545,13 @@ export async function fixture() {
 				return entry.isDirectory() ? name + "/" : `${name}=${fs.readFileSync(full, "utf8")}`;
 			})
 			.sort();
-	const disk = () => read_files(target);
+	const disk = (root = target) => read_files(root);
 	/**
 	 * The bytes that sync keeps outside the synced folder.
 	 */
-	const kept = () =>
+	const kept = (root = target) =>
 		["tmp", "safety"]
-			.flatMap((name) => read_files(path.join(target + ".bonobo-sync", name)))
+			.flatMap((name) => read_files(path.join(root + ".bonobo-sync", name)))
 			.filter((name) => !name.endsWith("/"))
 			.map((name) => name.slice(name.indexOf("=") + 1));
 	return {
@@ -350,9 +566,10 @@ export async function fixture() {
 		add,
 		change,
 		listed,
+		find,
 		sync,
 		file,
-		write,
+		write: write_file,
 		disk,
 		kept,
 	};
@@ -372,5 +589,49 @@ export async function synced() {
 	f.calls.length = 0;
 	f.gets.length = 0;
 	return { ...f, d, a, b, c };
+}
+
+/**
+ * The same folder with a two-way sync on two PCs. `copy` and `copy-2` are their folders.
+ */
+export async function synced_two_way() {
+	const f = await fixture();
+	f.remote.key.scopes.push("files:write");
+	const d = f.add("root", "d");
+	const a = f.add(d, "a.md", "cloud-a");
+	const b = f.add(d, "b.md", "cloud-b");
+	const c = f.add("root", "c.md", "cloud-c");
+	const target2 = f.target + "-2";
+	const sync2 = (args: string[] = [], env: Record<string, string> = {}) => f.sync(args, env, target2);
+	for (const { code, stderr } of [await f.sync(["--two-way"]), await sync2(["--two-way", "--device", "pc2"])]) {
+		expect(code, stderr).toBe(0);
+	}
+	f.calls.length = 0;
+	f.gets.length = 0;
+
+	const cloud = () =>
+		f
+			.listed()
+			.map(({ path: itemPath, kind, nodeId }) => {
+				const name = without_random(itemPath.slice("/notes/".length));
+				return kind === "folder" ? name + "/" : `${name}=${f.items.get(nodeId)!.content}`;
+			})
+			.sort();
+	/**
+	 * Every text that is somewhere: on a PC, in its state folder, or in the cloud with its Trash and old versions.
+	 */
+	const texts = () => [
+		...[f.target, target2].flatMap((root) => [
+			...f.disk(root).map((name) => name.slice(name.indexOf("=") + 1)),
+			...f.kept(root),
+		]),
+		...[...f.items.values()].flatMap((item) => [item.content, ...item.history]),
+	];
+	const file2 = (name: string) => path.join(target2, name);
+	const disk2 = () => f.disk(target2);
+	const kept2 = () => f.kept(target2);
+	const sends = () =>
+		f.calls.map(({ route }) => route).filter((route) => /write-many|upload-urls|mkdir|move|delete/u.test(route));
+	return { ...f, d, a, b, c, target2, sync2, file2, disk2, kept2, cloud, texts, sends };
 }
 export const ALL = ["c.md=cloud-c", "d/", "d/a.md=cloud-a", "d/b.md=cloud-b"];
