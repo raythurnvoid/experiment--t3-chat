@@ -7,17 +7,27 @@ import { createPortal } from "react-dom";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { app_convex_Id } from "@/lib/app-convex-client.ts";
 import { files_unsaved_text_capture, files_unsaved_text_set_user } from "@/lib/files-unsaved-text.ts";
+import { app_presence_GLOBAL_ROOM_ID } from "../../../../../shared/shared-presence-constants.ts";
 
-const { authMock, membershipMock, fileNodeMock, openSignInMock, paramsMock, setWorkspaceFocusTargetMock } = vi.hoisted(
-	() => ({
-		authMock: vi.fn(),
-		membershipMock: vi.fn(),
-		fileNodeMock: vi.fn(),
-		openSignInMock: vi.fn(),
-		paramsMock: vi.fn(),
-		setWorkspaceFocusTargetMock: vi.fn(),
-	}),
-);
+const {
+	authMock,
+	membershipMock,
+	fileNodeMock,
+	isMobileMock,
+	openSignInMock,
+	paramsMock,
+	setWorkspaceFocusTargetMock,
+	usePresenceMock,
+} = vi.hoisted(() => ({
+	authMock: vi.fn(),
+	membershipMock: vi.fn(),
+	fileNodeMock: vi.fn(),
+	isMobileMock: vi.fn(),
+	openSignInMock: vi.fn(),
+	paramsMock: vi.fn(),
+	setWorkspaceFocusTargetMock: vi.fn(),
+	usePresenceMock: vi.fn(),
+}));
 
 vi.mock("@clerk/clerk-react", () => ({
 	useClerk: () => ({ openSignIn: openSignInMock }),
@@ -26,8 +36,13 @@ vi.mock("@clerk/clerk-react", () => ({
 vi.mock("@/components/app-auth.tsx", () => ({
 	AppAuthProvider: {
 		useAuth: () => authMock(),
+		useAuthenticated: () => authMock(),
 	},
 }));
+
+vi.mock("@/hooks/presence-hooks.ts", () => ({ usePresence: usePresenceMock }));
+
+vi.mock("@/hooks/use-mobile.ts", () => ({ useIsMobile: () => isMobileMock() }));
 
 vi.mock("@tanstack/react-router", () => ({
 	createFileRoute: (_path: string) => (options: unknown) => ({
@@ -113,6 +128,7 @@ describe("RouteTenantOrganizationWorkspaceLayout", () => {
 		paramsMock.mockReturnValue({ organizationName: "team", workspaceName: "home" });
 		membershipMock.mockReturnValue(undefined);
 		fileNodeMock.mockReturnValue(null);
+		isMobileMock.mockReturnValue(false);
 		authMock.mockReturnValue({ isAnonymous: false, userId: "user_1" });
 	});
 
@@ -274,6 +290,21 @@ describe("RouteTenantOrganizationWorkspaceLayout", () => {
 		render(<PageComponent />);
 
 		expect(screen.getByRole("region", { name: "team/home workspace content" })).toBeTruthy();
+	});
+
+	test("sends the presence heartbeat on the phone chat, where no sidebar does it", () => {
+		isMobileMock.mockReturnValue(true);
+		membershipMock.mockReturnValue({
+			_id: "membership_1",
+			organizationId: "organization_1",
+			workspaceId: "workspace_1",
+		});
+		render(<PageComponent />);
+
+		expect(screen.queryByText("Sidebar")).toBeNull();
+		expect(usePresenceMock).toHaveBeenCalledWith(
+			expect.objectContaining({ roomId: app_presence_GLOBAL_ROOM_ID, userId: "user_1" }),
+		);
 	});
 
 	test("does not move focus when the user picked another target during loading", () => {

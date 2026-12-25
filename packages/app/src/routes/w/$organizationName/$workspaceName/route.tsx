@@ -13,6 +13,7 @@ import { Logo } from "@/components/logo.tsx";
 import { MyButton } from "@/components/my-button.tsx";
 import { MainAppHeader } from "@/components/main-app-header.tsx";
 import { MainAppSidebar } from "@/components/main-app-sidebar.tsx";
+import { usePresence } from "@/hooks/presence-hooks.ts";
 import { useFn } from "@/hooks/utils-hooks.ts";
 import { useIsMobile } from "@/hooks/use-mobile.ts";
 import { AppTenantProvider } from "@/lib/app-tenant-context.tsx";
@@ -21,6 +22,7 @@ import { cn } from "@/lib/utils.ts";
 import type { AppElementId } from "@/lib/dom-utils.ts";
 import { AppLoadingCard } from "@/components/app-loading-card.tsx";
 import { PluginsPublishSessionProvider } from "@/components/plugins-publish-session.tsx";
+import { app_presence_GLOBAL_ROOM_ID } from "../../../../../shared/shared-presence-constants.ts";
 
 import type { RootLayout_ClassNames } from "@/routes/__root.tsx";
 
@@ -87,6 +89,21 @@ const RouteTenantOrganizationWorkspaceLogin = memo(function RouteTenantOrganizat
 			</div>
 		</main>
 	);
+});
+
+/**
+ * Tell the server that a phone user has the app open. On other pages the sidebar does it, but the phone
+ * chat has no sidebar. Pending drafts and the copy of the app's GitHub repo depend on this.
+ */
+const RouteTenantOrganizationWorkspacePhonePresence = memo(function RouteTenantOrganizationWorkspacePhonePresence() {
+	const authenticated = AppAuthProvider.useAuthenticated();
+	usePresence({
+		roomId: app_presence_GLOBAL_ROOM_ID,
+		userId: authenticated.userId,
+		disconnectOnDocumentHidden: false,
+	});
+
+	return null;
 });
 
 function RouteTenantOrganizationWorkspaceLayout() {
@@ -208,7 +225,7 @@ function RouteTenantOrganizationWorkspaceLayout() {
 				{/* Answers the chat agent's screen reads and plugin page tool calls for this tab. */}
 				<AiChatUiCallResponder />
 				{!isPhoneChat && <MainAppHeader />}
-				{!isPhoneChat && <MainAppSidebar />}
+				{isPhoneChat ? <RouteTenantOrganizationWorkspacePhonePresence /> : <MainAppSidebar />}
 				<div
 					ref={handleFocusTargetRef}
 					// `view_screenshot` crops the shared tab to this element.
