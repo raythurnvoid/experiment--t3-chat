@@ -290,6 +290,8 @@ vi.mock("@/lib/files-tree-context.tsx", async (importOriginal) => {
 	};
 });
 
+// These tests cover the old "Shared with you" group. The new list has its own tests.
+vi.mock("@/lib/files-invitations.ts", () => ({ files_INVITATIONS_ENABLED: false }));
 vi.mock("@/lib/activities.ts", () => ({ useFileNodeActivities: () => [] }));
 vi.mock("@/lib/files-yjs-snapshot.ts", () => ({ files_yjs_preload_snapshot: preloadSnapshot }));
 // The Properties dialog mounts Monaco editors when it opens. Monaco cannot run in happy-dom, and these
