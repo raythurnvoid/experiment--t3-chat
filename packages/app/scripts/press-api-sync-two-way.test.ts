@@ -66,6 +66,18 @@ describe("two-way sync", () => {
 		expect(f.sends()).toEqual([]);
 	});
 
+	test("an edit with the size and the time of the old file is sent", async () => {
+		const f = await synced_two_way();
+		// A whole second, because Node cannot give a file the exact time of another one.
+		const time = new Date(2026, 0, 1);
+		fs.utimesSync(f.file("c.md"), time, time);
+		await f.sync();
+		f.write("c.md", "user--c");
+		fs.utimesSync(f.file("c.md"), time, time);
+		await f.sync();
+		expect(f.items.get(f.c)!.content).toBe("user--c");
+	});
+
 	test("an edit on both PCs keeps both texts", async () => {
 		const f = await synced_two_way();
 		f.write("d/a.md", "user-1");
@@ -411,6 +423,19 @@ describe("two-way sync", () => {
 	});
 
 	describe("many changes", () => {
+		test("a folder that is empty but for skipped files does not empty the cloud", async () => {
+			const f = await synced_two_way();
+			fs.mkdirSync(f.file("private"));
+			f.write("private/p.md", "user-p");
+			f.write("desktop.ini", "user-ini");
+			await f.sync(["--exclude", "private"]);
+			const before = f.cloud();
+			fs.rmSync(f.file("d"), { recursive: true });
+			fs.rmSync(f.file("c.md"));
+			expect((await f.sync()).report).toMatchObject({ status: "stopped", runError: { code: "folder_lost" } });
+			expect(f.cloud()).toEqual(before);
+		});
+
 		async function twelve() {
 			const f = await synced_two_way();
 			const many = f.add("root", "many");
@@ -496,6 +521,7 @@ describe("two-way sync", () => {
 				{ why: "refused", path: "text.abc", code: "not_text" },
 			]);
 			expect(f.disk()).toContain("photo.png=user-photo");
+			expect(report.waiting, "nothing here can go out later").toBe(0);
 		});
 
 		test("a cloud that changes again and again does not hold sync for ever", async () => {

@@ -285,18 +285,22 @@ describe("scan_folder", () => {
 		});
 	});
 
-	test("a file that changes while it is read is still busy", async () => {
+	test("a file that changes while it is read is still busy, also with the same size and time", async () => {
 		const pc = await start({ "a.md": "one" });
+		// A whole second, because Node cannot give a file the exact time of another one.
+		const time = new Date(2026, 0, 1);
+		fs.utimesSync(path.join(pc.root, "a.md"), time, time);
 		await pc.scan();
 		const read = fs.promises.readFile;
 		vi.spyOn(fs.promises, "readFile").mockImplementationOnce((async (file: string) => {
 			const bytes = await read(file);
-			fs.writeFileSync(file, "two, longer");
+			fs.writeFileSync(file, "two");
+			fs.utimesSync(file, time, time);
 			return bytes;
 		}) as never);
 		expect((await pc.scan(files.QUIET_MS)).tree.local).toMatchObject([{ busy: true, hash: null }]);
 		await pc.scan();
-		expect((await pc.scan(files.QUIET_MS)).tree.local).toMatchObject([{ busy: false, hash: sha256("two, longer") }]);
+		expect((await pc.scan(files.QUIET_MS)).tree.local).toMatchObject([{ busy: false, hash: sha256("two") }]);
 	});
 
 	test("a folder that cannot be read is not an empty folder", async () => {
