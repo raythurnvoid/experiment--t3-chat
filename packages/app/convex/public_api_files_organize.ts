@@ -273,7 +273,7 @@ const mkdir_failure_validator = z.discriminatedUnion("status", [
 	z.object({
 		path: z.string(),
 		status: z.literal(409),
-		errorCode: z.enum(["file_exists", "read_only", "move_busy", "path_busy", "conflict"]),
+		errorCode: z.enum(["file_exists", "read_only", "move_busy", "path_busy", "stale_write", "conflict"]),
 	}),
 ]);
 
@@ -290,6 +290,8 @@ export const create_folders = internalMutation({
 		userId: v.id("users"),
 		/** Absolute, canonical folder paths. */
 		paths: v.array(v.string()),
+		/** The ID of the folder that every path goes directly into. */
+		expectedParentNodeId: v.optional(v.string()),
 	},
 	returns: v.array(v.object({ path: v.string(), nodeId: v.id("files_nodes"), created: v.boolean() })),
 	handler: async (ctx, args) => {
@@ -334,6 +336,11 @@ export const create_folders = internalMutation({
 			// A path inside a locked folder answers the same, whether the name exists there or not.
 			if (access.status === "locked" && !access.node) {
 				throw fail({ path, message: "Permission denied", status: 403, errorCode: "permission_denied" });
+			}
+			// Check an existing folder too: somebody can make the old path again after a rename.
+			const expectedParent = await lookups.check_expected_parent(path, args.expectedParentNodeId);
+			if (expectedParent._nay) {
+				throw fail({ path, message: expectedParent._nay.message, status: 409, errorCode: "stale_write" });
 			}
 			// An existing folder is fine, like `mkdir -p`. A locked one in a readable folder already shows
 			// there as a locked row, so it is fine too.
@@ -408,6 +415,11 @@ const mkdir_body_validator = z
 	.object({
 		force: z.boolean().optional(),
 		paths: z.array(z.string()).min(1),
+		/**
+		 * The ID of the folder that every path goes directly into. The request is refused when that
+		 * folder is no longer at the path.
+		 */
+		expectedParentNodeId: z.string().optional(),
 	})
 	.strict();
 
@@ -488,6 +500,7 @@ export async function public_api_files_organize_http_mkdir(args: {
 			workspaceId: principal.workspaceId,
 			userId: principal.userId,
 			paths,
+			expectedParentNodeId: body._yay.expectedParentNodeId,
 		})) as create_folders_Result;
 	} catch (error) {
 		const failure =

@@ -2350,7 +2350,7 @@ const app_convex_schema = defineSchema({
 		 */
 		path: v.string(),
 		/**
-		 * Invoke-only immediate parent identity, checked again at publication.
+		 * The ID of the folder the caller expects right above the file, checked again at publication.
 		 */
 		expectedParentNodeId: v.optional(v.id("files_nodes")),
 		overwrite: v.union(v.literal("replace"), v.literal("fail")),

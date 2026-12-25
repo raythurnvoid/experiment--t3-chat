@@ -2573,7 +2573,8 @@ export const prepare_file_write = internalMutation({
 			args.expectedParentNodeId === undefined
 				? undefined
 				: ctx.db.normalizeId("files_nodes", args.expectedParentNodeId);
-		if (expectedParentNodeId === null) {
+		// For an API key, a text that is no ID gets the same answer as any other wrong ID, after the access checks.
+		if (expectedParentNodeId === null && args.principalRef.kind !== "user_api_key") {
 			return Result({ _nay: { name: "invalid_input", message: "expectedParentNodeId must be a file node ID" } });
 		}
 		// The principal check and the preflight share these reads: during a Move each folder is read once.
@@ -2586,7 +2587,7 @@ export const prepare_file_write = internalMutation({
 			force: args.force === true,
 			requestReadOnly: args.requestReadOnly === true,
 			path: args.path,
-			expectedParentNodeId,
+			expectedParentNodeId: expectedParentNodeId ?? undefined,
 			externalFileWrite: args.externalFileWrite,
 			now,
 			lookups,
@@ -2599,6 +2600,7 @@ export const prepare_file_write = internalMutation({
 		}
 		if (
 			expectedParentNodeId !== undefined &&
+			args.principalRef.kind !== "user_api_key" &&
 			args.externalFileWrite === undefined &&
 			revalidated._yay.pluginRun?.event !== "ui.invoke.requested"
 		) {
@@ -2617,6 +2619,10 @@ export const prepare_file_write = internalMutation({
 		});
 		if (preflight._nay) {
 			return preflight;
+		}
+		const expectedParent = await lookups.check_expected_parent(args.path, args.expectedParentNodeId);
+		if (expectedParent._nay) {
+			return expectedParent;
 		}
 
 		// Refuse a stale conditional write before the caller uploads anything.
@@ -2672,7 +2678,7 @@ export const prepare_file_write = internalMutation({
 					? { grantId: args.principalRef.grantId }
 					: { credentialId: args.principalRef.credentialId }),
 			path: args.path,
-			expectedParentNodeId,
+			expectedParentNodeId: expectedParentNodeId ?? undefined,
 			externalFileWrite: args.externalFileWrite,
 			overwrite: args.overwrite,
 			contentType: args.contentType,
@@ -2935,6 +2941,18 @@ export const publish_file_write = internalMutation({
 				deletionReason: "read_only_stage",
 			});
 			return canCreate;
+		}
+		// The folder can move away between the prepare and this publish. Check it again before the first write.
+		const expectedParent = await lookups.check_expected_parent(stage.path, stage.expectedParentNodeId);
+		if (expectedParent._nay) {
+			await db_abandon_file_write_stage_conflict(ctx, {
+				stage,
+				putAssetIds: [stage.yjsSnapshotAssetId, stage.contentSnapshotAssetId],
+				refusalMessage: expectedParent._nay.message,
+				refusalName: expectedParent._nay.name,
+				deletionReason: "failed_create",
+			});
+			return expectedParent;
 		}
 		// A replacement keeps the saved flag and decision. A new item gets its own decision.
 		const readOnly = activeNode?.readOnly ?? stage.requestReadOnly;
@@ -3286,6 +3304,7 @@ export const publish_file_fill = internalMutation({
 		// answer with its own repair state. It answers `changed_during_write` instead.
 		if (
 			fileNode.path !== stage.path ||
+			(stage.expectedParentNodeId !== undefined && fileNode.parentId !== stage.expectedParentNodeId) ||
 			fileNode.archiveOperationId !== null ||
 			!files_node_has_editable_text_content(fileNode) ||
 			(fileNode.collaborationEnabled === false) !== (args.nonCollaborative === true) ||
@@ -4017,6 +4036,7 @@ export const create_file_upload_targets = internalMutation({
 		items: v.array(
 			v.object({
 				path: v.string(),
+				expectedParentNodeId: v.optional(v.string()),
 				contentType: v.string(),
 				size: v.number(),
 			}),
@@ -4163,6 +4183,8 @@ export const create_file_upload_targets = internalMutation({
 			// searches far for its deepest existing folder.
 			const folderCounts = lookups.check_folder_counts(item.path, found.depth);
 			if (folderCounts._nay) return Result({ _nay: { ...folderCounts._nay, data: { path: item.path } } });
+			const expectedParent = await lookups.check_expected_parent(item.path, item.expectedParentNodeId);
+			if (expectedParent._nay) return Result({ _nay: { ...expectedParent._nay, data: { path: item.path } } });
 
 			// New conventional names are cased above. Other cleanup remains invalid.
 			if (!item.path.startsWith("/") || item.path === "/" || server_path_normalize(item.path) !== item.path) {
@@ -4787,6 +4809,8 @@ async function write_one_text_file_attempt(
 	) => {
 		if ((!args.skipIfUnchanged && args.change.kind === "write") || args.principalRef.kind !== "user_api_key")
 			return null;
+		// The file is in another folder than the caller expects. Fall through, and the write below refuses it.
+		if (args.expectedParentNodeId !== undefined && node.parentId !== args.expectedParentNodeId) return null;
 
 		// Read the revision before the text. If a save lands between the two reads, the caller gets the
 		// older revision, so a later conditional write is refused instead of erasing that save. A stale
@@ -6422,7 +6446,8 @@ const write_file_body_validator = z
 		force: z.boolean().optional(),
 		path: z.string(),
 		/**
-		 * Invoke and conditional service writes can pin the immediate parent.
+		 * The ID of the folder the file goes into. The write is refused when that folder is no longer at
+		 * the path. API keys, invoke runs and conditional service writes can send it.
 		 */
 		expectedParentNodeId: z.string().optional(),
 		content: z.string(),
@@ -6580,6 +6605,7 @@ export async function public_api_http_write_file(args: {
 	}
 	if (
 		body._yay.expectedParentNodeId !== undefined &&
+		principal.kind !== "user_api_key" &&
 		!(principal.kind === "plugin_run" && principal.outputParentPath === null) &&
 		!(principal.kind === "plugin_service" && body._yay.writer)
 	) {
@@ -7146,6 +7172,10 @@ const write_many_body_validator = z
 				z
 					.object({
 						path: z.string(),
+						/**
+						 * Same meaning as on the single write route. Each file is checked on its own.
+						 */
+						expectedParentNodeId: z.string().optional(),
 						content: z.string(),
 						overwrite: z.enum(["replace", "fail"]).optional(),
 						/**
@@ -7223,6 +7253,7 @@ export async function public_api_http_write_many(args: {
 	// workspace state, not on the request shape.
 	const validatedFiles: Array<{
 		path: string;
+		expectedParentNodeId: string | undefined;
 		content: string;
 		contentBytes: number;
 		overwrite: "replace" | "fail";
@@ -7338,6 +7369,7 @@ export async function public_api_http_write_many(args: {
 		seenPaths.add(requestedPath);
 		validatedFiles.push({
 			path: requestedPath,
+			expectedParentNodeId: file.expectedParentNodeId,
 			content,
 			contentBytes,
 			overwrite: file.overwrite ?? "replace",
@@ -7436,6 +7468,7 @@ export async function public_api_http_write_many(args: {
 						subject: principal.subject,
 						principalRef,
 						path: file.path,
+						expectedParentNodeId: file.expectedParentNodeId,
 						change: { kind: "write", content: file.content },
 						overwrite: file.overwrite,
 						skipIfUnchanged: body.data.skipIfUnchanged ?? false,
@@ -8324,6 +8357,10 @@ const upload_urls_body_validator = z
 				z
 					.object({
 						path: z.string(),
+						/**
+						 * Same meaning as on the write route. One wrong folder refuses the whole batch.
+						 */
+						expectedParentNodeId: z.string().optional(),
 						contentType: z.string().min(1).max(200),
 						size: z.number().int().min(1),
 					})
@@ -8413,7 +8450,7 @@ export async function public_api_http_upload_urls(args: {
 		if (name === "storage_full" || name === "plan_required") {
 			return { status: 403, body: { message, errorCode: name, path: failedPath } } as const;
 		}
-		if (name === "read_only" || name === "move_busy" || name === "path_busy") {
+		if (name === "read_only" || name === "move_busy" || name === "path_busy" || name === "stale_write") {
 			return { status: 409, body: { message, errorCode: name, path: failedPath } } as const;
 		}
 		if (message === "A file already exists at this path") {

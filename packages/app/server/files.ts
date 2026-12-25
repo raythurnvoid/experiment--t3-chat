@@ -22,7 +22,7 @@ import {
 import { path_extract_segments_from } from "../shared/paths.ts";
 import { organizations_is_global_organization_id } from "../shared/organizations.ts";
 import { Result } from "common/errors-as-values-utils.ts";
-import { should_never_happen } from "./server-utils.ts";
+import { server_path_parent_of, should_never_happen } from "./server-utils.ts";
 import {
 	files_private_storage_db_reserve,
 	files_private_storage_db_release_deleted_resource,
@@ -440,7 +440,31 @@ export async function files_db_create_path_lookups(
 		return files_check_request_folder_count(named.size);
 	}
 
-	return { get, find_existing_parent, check_folder_counts };
+	/**
+	 * Check that the direct folder of `path` is still the folder the caller knows by its ID.
+	 *
+	 * A folder that was renamed, moved or deleted leaves its path free. A save by path alone would then
+	 * make a new open folder there, also when the old one was restricted.
+	 *
+	 * Call after the access checks. Every wrong ID gets the same answer, so it tells nothing about the
+	 * item the ID belongs to.
+	 */
+	async function check_expected_parent(path: string, expectedParentNodeId: string | undefined) {
+		if (expectedParentNodeId === undefined) return Result({ _yay: null });
+		const parent = await get(server_path_parent_of(path));
+		if (parent?.kind !== "folder" || parent._id !== expectedParentNodeId) {
+			return Result({
+				_nay: {
+					name: "stale_write" as const,
+					message:
+						"Not saved: the folder in expectedParentNodeId is not at this path. It may have been renamed, moved or deleted. Find its new path with files/list, then send it again.",
+				},
+			});
+		}
+		return Result({ _yay: null });
+	}
+
+	return { get, find_existing_parent, check_folder_counts, check_expected_parent };
 }
 
 /**
