@@ -825,7 +825,8 @@ async function db_check_archive(ctx: MutationCtx, args: StepArgs): Promise<StepO
 				continue;
 			}
 			progress.discovered += 1;
-			if (node.kind === "file") {
+			// Protected sync checks for one child at the stamp. It never needs a walk inside the folder.
+			if (node.kind === "file" || run.unsharedOnly) {
 				await ctx.db.delete("files_subtree_op_nodes", row._id);
 				continue;
 			}
@@ -931,6 +932,23 @@ async function db_archive_node(
 	args.budget.nodes -= 1;
 }
 
+const NOT_EMPTY = { name: "not_empty", message: "This folder still contains items." };
+
+// Move holds can hide children. Both stamp paths wait for Move before this indexed read.
+async function db_has_active_child(ctx: MutationCtx, node: Doc<"files_nodes">) {
+	return await ctx.db
+		.query("files_nodes")
+		.withIndex("by_organization_workspace_parent_archiveOperation_name", (q) =>
+			q
+				.eq("organizationId", node.organizationId)
+				.eq("workspaceId", node.workspaceId)
+				.eq("moveCohortId", undefined)
+				.eq("parentId", node._id)
+				.eq("archiveOperationId", null),
+		)
+		.first();
+}
+
 async function db_finish_forced_item(
 	ctx: MutationCtx,
 	args: StepArgs & {
@@ -957,7 +975,10 @@ async function db_finish_forced_item(
 		if (args.row.forceArchive?.rootNodeId === args.row.nodeId) {
 			args.run.refusedItems.push({
 				nodeId: args.row.nodeId,
-				refusal: { name: null, message: "Some items could not be moved to Trash. See the job results." },
+				refusal:
+					args.run.unsharedOnly && args.reason === "not_empty"
+						? NOT_EMPTY
+						: { name: null, message: "Some items could not be moved to Trash. See the job results." },
 			});
 		}
 	}
@@ -1044,7 +1065,7 @@ async function db_apply_forced_archive(ctx: MutationCtx, args: StepArgs): Promis
 			!root ||
 			root.archiveOperationId !== null ||
 			root.treePath !== frame.rootTreePath ||
-			(args.run.unsharedOnly && !(await db_matches_delete_target(ctx, args.run, root))) ||
+			(args.run.unsharedOnly && (node._id !== root._id || !(await db_matches_delete_target(ctx, args.run, root)))) ||
 			node.organizationId !== args.run.organizationId ||
 			node.workspaceId !== args.run.workspaceId ||
 			node.parentId !== frame.parentId ||
@@ -1055,7 +1076,7 @@ async function db_apply_forced_archive(ctx: MutationCtx, args: StepArgs): Promis
 		}
 		// The top of this function returned when the membership is missing. A job that ended early never gets here.
 		const parentCheck = await db_check_archive_parent(ctx, { ...args, membership: args.membership!, node });
-		const unshared = await args.checkUnshared(node);
+		const unshared = await args.checkUnshared(node, args.run.unsharedOnly ? "subtree" : undefined);
 		if (parentCheck._nay || unshared._nay || (await db_check_writable_nodes({ ctx, ...args, nodes: [node] }))) {
 			await db_finish_forced_item(ctx, {
 				...args,
@@ -1065,7 +1086,7 @@ async function db_apply_forced_archive(ctx: MutationCtx, args: StepArgs): Promis
 			});
 			continue;
 		}
-		if (node.kind === "folder") {
+		if (node.kind === "folder" && !args.run.unsharedOnly) {
 			const children = await ctx.db
 				.query("files_nodes")
 				.withIndex("by_organization_workspace_parent_archiveOperation_name", (q) => {
@@ -1094,22 +1115,11 @@ async function db_apply_forced_archive(ctx: MutationCtx, args: StepArgs): Promis
 				});
 				continue;
 			}
-			// A denied child or a new name behind the cursor keeps the folder active. Never rescan it.
-			const remaining = await ctx.db
-				.query("files_nodes")
-				.withIndex("by_organization_workspace_parent_archiveOperation_name", (q) =>
-					q
-						.eq("organizationId", args.run.organizationId)
-						.eq("workspaceId", args.run.workspaceId)
-						.eq("moveCohortId", undefined)
-						.eq("parentId", node._id)
-						.eq("archiveOperationId", null),
-				)
-				.first();
-			if (remaining) {
-				await db_finish_forced_item(ctx, { ...args, row, reason: "not_empty", keptNode: node });
-				continue;
-			}
+		}
+		// Protected sync never enters the folder. For ordinary force also catch a new child behind the cursor.
+		if (node.kind === "folder" && (await db_has_active_child(ctx, node))) {
+			await db_finish_forced_item(ctx, { ...args, row, reason: "not_empty", keptNode: node });
+			continue;
 		}
 		await db_archive_node({ ctx, ...args, node, trashEntry: node._id === frame.rootNodeId });
 		await db_finish_forced_item(ctx, { ...args, row });
@@ -1515,7 +1525,9 @@ async function db_check_protected_archive_root(ctx: MutationCtx, args: StepArgs,
 	const parent = await db_check_archive_parent(ctx, { ...args, membership: args.membership, node });
 	if (parent._nay) return { name: parent._nay.name ?? null, message: parent._nay.message };
 	const refusal = await db_check_writable_nodes({ ctx, ...args, nodes: [node] });
-	return refusal ? get_named_item_refusal(refusal.nay, null) : null;
+	if (refusal) return get_named_item_refusal(refusal.nay, null);
+	if (node.kind === "folder" && (await db_has_active_child(ctx, node))) return NOT_EMPTY;
+	return null;
 }
 
 /**

@@ -441,6 +441,7 @@ export const file_quote_validator = v.object({ fileNodeId: v.union(v.string(), v
  * these codes too.
  */
 export const files_refused_error_code_validator = v.union(
+	v.literal("not_empty"),
 	v.literal("parent_in_trash"),
 	v.literal("permission_denied"),
 	v.literal("not_found"),

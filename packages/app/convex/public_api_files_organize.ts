@@ -602,6 +602,7 @@ function get_refusal_error_code(refusal: { name?: string | null; message: string
 		return "not_found" as const;
 	}
 	if (refusal.name === "parent_in_trash") return "parent_in_trash" as const;
+	if (refusal.name === "not_empty") return "not_empty" as const;
 	if (refusal.name === "read_only") return "read_only" as const;
 	if (refusal.name === "move_busy") return "move_busy" as const;
 	// `busy`: another job holds these items, or a purge has started the item.
@@ -640,7 +641,16 @@ export const delete_paths = internalMutation({
 		requestId: v.string(),
 		/** Absolute, normalized paths, not the root. */
 		paths: v.array(v.string()),
-		targets: v.optional(v.array(v.object({ nodeId: v.string(), expectedRevision: v.optional(v.string()) }))),
+		targets: v.optional(
+			v.array(
+				v.object({
+					nodeId: v.string(),
+					expectedRevision: v.optional(v.string()),
+					revisionPath: v.optional(v.string()),
+					emptyOnly: v.optional(v.literal(true)),
+				}),
+			),
+		),
 		unsharedOnly: v.optional(v.boolean()),
 	},
 	returns: v.object({
@@ -700,7 +710,16 @@ export const delete_paths = internalMutation({
 				args.paths,
 				...(args.force === true ? [true] : []),
 				...(args.unsharedOnly === true ? ["unsharedOnly"] : []),
-				...(args.targets ? [args.targets.map((target) => [target.nodeId, target.expectedRevision ?? null])] : []),
+				...(args.targets
+					? [
+							args.targets.map((target) => [
+								target.nodeId,
+								target.expectedRevision ?? null,
+								...(target.revisionPath === undefined ? [] : [target.revisionPath]),
+								...(target.emptyOnly ? [true] : []),
+							]),
+						]
+					: []),
 			]),
 		);
 		const previous = await ctx.db
@@ -785,11 +804,19 @@ export const delete_paths = internalMutation({
 				const node = access.node;
 				if (node.kind === "file" && !target.expectedRevision) throw updateRequired();
 				const current = await files_archive_runs_db_delete_target(ctx, node);
+				// Compare the original revision on this same node. Never open the earlier path.
+				// The job keeps the revision at the current path so a later move also stops it.
+				const original =
+					node.kind === "file" && target.revisionPath !== undefined
+						? (await files_nodes_db_get_file_revision(ctx.db, { node, path: target.revisionPath })).revision
+						: current;
 				if (
 					!current ||
 					node._id !== target.nodeId ||
 					node.path !== path ||
-					(node.kind === "file" ? current !== target.expectedRevision : target.expectedRevision !== undefined) ||
+					(node.kind === "file"
+						? target.emptyOnly || original !== target.expectedRevision
+						: target.expectedRevision !== undefined || target.revisionPath !== undefined) ||
 					(node.kind === "folder" && args.paths.some((other) => other.startsWith(path + "/")))
 				) {
 					throw fail({ message: "Delete targets changed or overlap.", status: 409, errorCode: "conflict" });
@@ -874,7 +901,15 @@ const delete_body_validator = z
 			z.array(z.string()).min(1),
 			z
 				.array(
-					z.object({ path: z.string(), nodeId: z.string().min(1), expectedRevision: z.string().optional() }).strict(),
+					z
+						.object({
+							path: z.string(),
+							nodeId: z.string().min(1),
+							expectedRevision: z.string().optional(),
+							revisionPath: z.string().startsWith("/").optional(),
+							emptyOnly: z.literal(true).optional(),
+						})
+						.strict(),
 				)
 				.min(1),
 		]),
@@ -939,10 +974,16 @@ export async function public_api_files_organize_http_delete(args: {
 	}
 
 	const paths: string[] = [];
-	const targets: Array<{ nodeId: string; expectedRevision?: string }> = [];
+	const targets: Array<{ nodeId: string; expectedRevision?: string; revisionPath?: string; emptyOnly?: true }> = [];
 	for (const entry of body._yay.paths) {
 		const rawPath = typeof entry === "string" ? entry : entry.path;
-		if (typeof entry !== "string") targets.push({ nodeId: entry.nodeId, expectedRevision: entry.expectedRevision });
+		if (typeof entry !== "string")
+			targets.push({
+				nodeId: entry.nodeId,
+				expectedRevision: entry.expectedRevision,
+				revisionPath: entry.revisionPath,
+				emptyOnly: entry.emptyOnly,
+			});
 		if (!rawPath.startsWith("/")) {
 			return {
 				status: 400,
@@ -3037,6 +3078,12 @@ export const get_job = internalQuery({
 				continue;
 			}
 			if (item.kind !== "force_archive") continue;
+			// A protected root already has its actionable refusal in the job.
+			if (
+				run.unsharedOnly &&
+				run.refusedItems.some((root) => root.nodeId === item.nodeId && root.refusal.name === "not_empty")
+			)
+				continue;
 			const node = await files_saved_placement_db_get_node(ctx.db, item.nodeId);
 			const readable = node && (await checker.can(node, "content.read"));
 			if (readable && item.reason === "shared") {

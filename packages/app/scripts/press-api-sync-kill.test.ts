@@ -213,14 +213,16 @@ describe("sync after a kill", () => {
 		}
 		const expected = await prepare();
 		const { steps, report } = await expected.sync();
+		expect(report.notes).toEqual([{ why: "folder-not-empty", path: "old" }]);
 		expect(Object.keys(report.actions).sort()).toEqual([
 			"fetch",
-			"forget",
+			"make-folder",
 			"move",
 			"save",
 			"send-folder",
 			"send-new",
 			"set-aside",
+			"settle",
 			"trash",
 			"write",
 		]);
@@ -234,6 +236,8 @@ describe("sync after a kill", () => {
 			"new/moved.md=cloud-b",
 			"new/new.md=user-new",
 			"new/photo.png=user-photo",
+			"old/",
+			"old/old.md=cloud-old",
 		];
 		expect(expected.cloud()).toEqual(right);
 
@@ -248,11 +252,16 @@ describe("sync after a kill", () => {
 			// Nobody knows if a delete ran when its answer is lost. When it did not, the files come back here.
 			if (cloud.includes("c.md=cloud-c")) {
 				undone++;
-				files.push("c.md=cloud-c", "old/", "old/old.md=cloud-old");
+				files.push("c.md=cloud-c");
 				files.sort();
 			}
 			const isSame = JSON.stringify([cloud, disk, kept]) === JSON.stringify([files, files, edits]);
-			return code === 0 && isSame ? null : { code, notes: report.notes, cloud, disk, kept };
+			const keptFolder =
+				code === 1 &&
+				report.notes.length === 1 &&
+				report.notes[0]?.why === "folder-not-empty" &&
+				report.notes[0].path === "old";
+			return (code === 0 || keptFolder) && isSame ? null : { code, notes: report.notes, cloud, disk, kept };
 		});
 		expect(wrong).toEqual([]);
 		// Right before the call, and while it is on its way.

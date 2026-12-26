@@ -301,6 +301,31 @@ describe("sync with the real routes", () => {
 		expect(result.code, result.stderr).toBe(0);
 		expect((await f.live()).some((node) => node.name === "after.md")).toBe(false);
 	});
+	test("moving a folder twice keeps the original file revision without downloads", async () => {
+		const f = await personal_fixture({ "keep.md": "stay", "before/a.md": "unchanged", "before/b.md": "untouched" });
+		const { local } = f;
+		const original = (await f.live()).find((node) => node.path === "/notes/before/a.md")!;
+		f.downloads.length = 0;
+		for (const [from, to] of [
+			["before", "between"],
+			["between", "after"],
+		] as const) {
+			fs.renameSync(local.file(from), local.file(to));
+			const first = await f.sync();
+			expect(first.code, first.stderr).toBe(0);
+			const second = await f.sync2();
+			expect(second.code, second.stderr).toBe(0);
+			expect(f.disk2()).toContain(to + "/a.md=unchanged");
+		}
+		expect(f.downloads, "the moves on both PCs need no new bytes").toEqual([]);
+		expect((await f.live()).find((node) => node._id === original._id)?.path).toBe("/notes/after/a.md");
+		fs.rmSync(local.file("after/a.md"));
+		const deleted = await f.sync();
+		expect(deleted.code, deleted.stderr).toBe(0);
+		expect((await f.live()).some((node) => node._id === original._id)).toBe(false);
+		expect((await f.live()).some((node) => node.path === "/notes/after/b.md")).toBe(true);
+	});
+
 	test("copies, follows changes and removes what the caller cannot open any more", async () => {
 		const f = await notes_fixture();
 		const local = await sync_fixture();
@@ -410,7 +435,16 @@ describe("sync with the real routes", () => {
 		fs.renameSync(local.file("swap/x"), local.file("swap/2.md"));
 
 		const { code, report, stderr } = await f.sync();
-		expect({ code, notes: report.notes }, stderr).toEqual({ code: 0, notes: [{ why: "empty", path: "empty.md" }] });
+		expect(code, stderr).toBe(1);
+		expect(report.status).toBe("partial");
+		expect(report.notes).toEqual(
+			expect.arrayContaining([
+				{ why: "empty", path: "empty.md" },
+				{ why: "folder-not-empty", path: "old" },
+			]),
+		);
+		expect(report.message).toContain("old is still online");
+		expect(local.disk()).toContain("old/o.md=o one\n");
 		const second = await f.sync2();
 		expect(second.code, second.stderr).toBe(0);
 		expect(f.disk2()).toEqual([
@@ -423,6 +457,8 @@ describe("sync with the real routes", () => {
 			"new/deep/",
 			"new/deep/n.md=n one\n",
 			"new/photo.png=not really a photo",
+			"old/",
+			"old/o.md=o one\n",
 			"swap/",
 			"swap/1.md=two\n",
 			"swap/2.md=one\n",
@@ -652,12 +688,14 @@ describe("sync with the real routes", () => {
 			await ask("two moves, the last name is taken", "files/move", move("/notes/f", "/notes/d", "/notes/new.md"));
 			await ask("a move into no folder", "files/move", move("/notes/no/new.md", "/notes/new.md"));
 
-			await ask("a delete", "files/delete", { paths: [{ path: "/notes/e", nodeId: (await find("/e")).nodeId }] });
+			await ask("a nonempty folder", "files/delete", {
+				paths: [{ path: "/notes/e", nodeId: (await find("/e")).nodeId, emptyOnly: true }],
+			});
 			await ask("a delete of nothing", "files/delete", {
 				paths: [{ path: "/notes/nope.md", nodeId: "gone", expectedRevision: "old" }],
 			});
 			await ask(
-				"a text into a deleted folder",
+				"a text into a kept folder",
 				"files/write-many",
 				write({ path: "/notes/e/n.md", content: "x", ...isNew }),
 			);

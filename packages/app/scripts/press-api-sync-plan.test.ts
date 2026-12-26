@@ -1089,7 +1089,7 @@ const cases: Case[] = [
 			remove(pc, "d");
 		},
 		oneWay: { disk: ["d/", "d/a.md=cloud-a"], cloud: BOTH },
-		twoWay: { disk: ["d/"], cloud: ONLY_B },
+		twoWay: { disk: ["d/", "d/a.md=cloud-a"], cloud: BOTH },
 	},
 	{
 		title: "12: deleted here, changed in the cloud",
@@ -1419,16 +1419,23 @@ describe("plan_sync with the case table", () => {
 
 	test.each(["d/a.md", "d"])("a delete of %s that the user takes back before its turn is not sent", (path) => {
 		const { cloud, pc, d } = start(true);
-		// The folder stays in the cloud because of this file, so each deleted file has its own action.
+		// Removing the folder must never count as deleting each file inside it.
 		cloud.add("file", d, "new.md", "cloud-new");
 		const node = pc.find(path)!;
 		pc.drop(node);
 		pc.read_cloud();
-		const trash = pc.plan().actions.find((action) => action.do === "trash")!;
+		const trash = pc.plan().actions.find((action) => action.do === "trash");
+		if (path === "d") {
+			expect(trash).toBeUndefined();
+			pc.put_back(node);
+			sync(pc);
+			expect(in_cloud(cloud)).toContain("d/a.md=cloud-a");
+			return;
+		}
 		expect(trash).toMatchObject({ path: "d/a.md", there: null });
 		pc.put_back(node);
 
-		expect(pc.run(trash)).toBeNull();
+		expect(pc.run(trash!)).toBeNull();
 	});
 
 	test("15: a folder goes back when the folder that it went into cannot leave it", () => {
@@ -1679,12 +1686,12 @@ describe("plan_sync after a stop", () => {
 	});
 
 	test.each(["before", "unsaved", "saved"] as const)(
-		"a folder deleted here comes back with its files after a restore (stop: %s)",
+		"a nonempty folder comes back without sending any delete (stop: %s)",
 		(moment) => {
-			const { cloud, pc, d } = start(true);
+			const { cloud, pc } = start(true);
 			remove(pc, "d");
-			expect(stop_at_first_action(pc, moment)).toBe("trash");
-			cloud.items.get(d)!.state = "ready";
+			expect(stop_at_first_action(pc, moment)).toBe("settle");
+			expect(in_cloud(cloud)).toEqual(BOTH);
 			sync(pc);
 
 			expect(on_disk(pc)).toEqual(BOTH);
@@ -2301,7 +2308,8 @@ describe("plan_sync with a restricted folder", () => {
 
 		expect(in_cloud(cloud)).toEqual(before);
 		expect(pc.find("d/a.md")!.content).toBe("cloud-a2");
-		expect(waiting.map(({ id, path }) => path ?? cloud.path(id!)).sort()).toEqual(["d/b.md", "d/new.md", "secret"]);
+		expect(waiting.map(({ id, path }) => path ?? cloud.path(id!)).sort()).toEqual(["d/b.md", "d/new.md"]);
+		expect(pc.find("secret/plan.md")!.content).toBe("cloud-plan");
 	});
 
 	test("the changes go when the folder is open again", () => {
@@ -2487,12 +2495,15 @@ describe("plan_sync waits for what is on hold", () => {
 		expect(pc.plan({ unsure: ["d/a.md"] }).actions).toEqual([]);
 	});
 
-	test("a deleted folder goes to the Trash as one, also when one file in it is not sure yet", () => {
-		const { pc, d } = start(true);
+	test("a missing folder with an uncertain child never sends child deletes", () => {
+		const { pc, cloud } = start(true);
 		remove(pc, "d");
 		pc.read_cloud();
-		expect(pc.plan({ unsure: ["d/b.md"] }).actions).toEqual([]);
-		expect(pc.plan().actions.map((action) => [action.do, action.id])).toEqual([["trash", d]]);
+		expect(pc.plan({ unsure: ["d/b.md"] }).actions.filter(is_send)).toEqual([]);
+		expect(pc.plan().actions.filter(is_send)).toEqual([]);
+		sync(pc);
+		expect(on_disk(pc)).toEqual(BOTH);
+		expect(in_cloud(cloud)).toEqual(BOTH);
 	});
 
 	test("a folder that got a skipped name stays in the cloud, also when a new folder has its old name", () => {
@@ -2734,7 +2745,7 @@ describe("plan_sync with two names that are one on this disk", () => {
 		expect(cloud.items.get(b)!.state).toBe("ready");
 	});
 
-	test("a file is deleted also when another folder has the name of its folder now, in capital letters", () => {
+	test("a missing folder keeps its files when another folder takes the same name in capital letters", () => {
 		const { cloud, pc, d, a } = start(true);
 		cloud.add("folder", null, "e");
 		sync(pc);
@@ -2744,7 +2755,8 @@ describe("plan_sync with two names that are one on this disk", () => {
 		cloud.add("file", d, "c.md", "cloud-c");
 		sync(pc);
 
-		expect(cloud.items.get(a)!.state).toBe("trash");
+		expect(cloud.items.get(a)!.state).toBe("ready");
+		expect(cloud.items.get(a)!.content).toBe("cloud-a");
 	});
 
 	test("a conflict copy does not get the name of a cloud file", () => {

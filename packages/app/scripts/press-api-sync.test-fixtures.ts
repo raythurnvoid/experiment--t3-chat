@@ -52,7 +52,7 @@ type Body = {
 	cursor?: string | null;
 	path?: string;
 	paths?: string[];
-	targets?: Array<{ path: string; nodeId: string; expectedRevision?: string }>;
+	targets?: Array<{ path: string; nodeId: string; expectedRevision?: string; revisionPath?: string; emptyOnly?: true }>;
 	savedOnly?: boolean;
 	includeRevision?: boolean;
 	files?: SentFile[];
@@ -466,12 +466,18 @@ export async function fixture() {
 				}
 			}
 		}
+		let keptFolder = false;
 		const isTaken = Boolean(body.from?.some((itemPath) => find(itemPath) && find(place_of(itemPath))));
 		jobStatus = isTaken ? "failed" : "succeeded";
 		for (const itemPath of body.from ?? body.paths!) {
 			const id = find(itemPath);
 			if (isTaken && id) continue;
 			const place = body.to === undefined ? null : place_of(itemPath);
+			if (place === null && id && [...items.values()].some((child) => child.parentId === id && !child.gone)) {
+				keptFolder = true;
+				refused.push({ path: itemPath, message: "This folder still contains items.", errorCode: "not_empty" });
+				continue;
+			}
 			const refusal = change_item(
 				id,
 				place === null
@@ -481,7 +487,8 @@ export async function fixture() {
 			if (refusal) refused.push({ path: itemPath, message: "Not done.", errorCode: refusal.errorCode });
 		}
 		const isJob = refused.length < (body.from ?? body.paths!).length;
-		json(response, { jobId: isJob ? "job1" : null, isDone: true, refused });
+		if (keptFolder) jobStatus = isJob ? "partial" : "failed";
+		json(response, { jobId: isJob || keptFolder ? "job1" : null, isDone: true, refused });
 	}
 
 	const storage = await listen(async (request, response) => {

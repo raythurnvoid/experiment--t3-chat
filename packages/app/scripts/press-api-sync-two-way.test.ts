@@ -274,13 +274,16 @@ describe("two-way sync", () => {
 		fs.renameSync(f.file("swap/2.md"), f.file("swap/1.md"));
 		fs.renameSync(f.file("swap/tmp"), f.file("swap/2.md"));
 		const { code, report, stderr } = await f.sync();
-		expect(report.notes).toEqual([]);
-		expect(code, stderr).toBe(0);
+		expect(report.notes).toEqual([{ why: "folder-not-empty", path: "old" }]);
+		expect(code, stderr).toBe(1);
+		expect(report.message).toContain("old is still online");
 
 		const right = [
 			"e/",
 			"e/a.md=user-a\nmore",
 			"new.md=user-new",
+			"old/",
+			"old/o.md=cloud-o",
 			"sub/",
 			"sub/b2.md=cloud-b",
 			"sub/deep/",
@@ -527,18 +530,15 @@ describe("two-way sync", () => {
 		test("a new file of another person in a folder that was deleted here stays", async () => {
 			const f = await synced_two_way();
 			fs.rmSync(f.file("d"), { recursive: true });
-			let isAdded = false;
-			f.remote.api = (route) => {
-				if (route === "files/stat" && !isAdded && f.calls.length > 4) {
-					isAdded = true;
-					f.add(f.d, "theirs.md", "cloud-theirs");
-				}
-				return false;
-			};
-			await f.sync();
-			expect(isAdded).toBe(true);
-			expect(f.cloud()).toEqual(["c.md=cloud-c", "d/", "d/theirs.md=cloud-theirs"]);
-			expect(f.disk()).toEqual(["c.md=cloud-c", "d/", "d/theirs.md=cloud-theirs"]);
+			f.add(f.d, "theirs.md", "cloud-theirs");
+			const before = f.cloud();
+			const first = await f.sync();
+			expect(first.report.status).toBe("partial");
+			expect(first.report.message).toContain("Review it in Bonobo Senate");
+			expect(f.cloud()).toEqual(before);
+			expect(f.disk()).toEqual(before);
+			expect((await f.sync()).code).toBe(0);
+			expect(f.sends()).not.toContain("files/delete");
 		});
 	});
 
