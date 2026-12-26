@@ -731,7 +731,7 @@ describe("two-way sync", () => {
 			expect(f.disk()).toEqual(f.cloud());
 		});
 
-		test("a partial Move counts only the item that arrived", async () => {
+		test("a partial Move reports the completed count without guessing which item moved", async () => {
 			const f = await synced_two_way();
 			for (const name of ["a.md", "b.md"]) fs.renameSync(f.file("d/" + name), f.file(name));
 			f.remote.api = (route, _body, response) => {
@@ -740,19 +740,61 @@ describe("two-way sync", () => {
 					json(response, { jobId: "partial", isDone: false, refused: [] });
 				} else if (route === "files/jobs/get") {
 					f.remote.api = undefined;
-					json(response, { status: "partial", progress: { completed: 1 }, refused: [] });
+					json(response, { status: "partial", progress: { completed: 1, total: 2 }, refused: [] });
 				} else return false;
 				return true;
 			};
 			const { report } = await f.sync();
 			expect(report.status).toBe("partial");
 			expect(report.actions.move).toBe(1);
-			expect(report.notes).toMatchObject([{ why: "not-sent", path: "b.md" }]);
+			expect(report.message).toContain("1 of 2");
+			expect(report.notes).toEqual([]);
 			expect(f.sends()).toEqual(["files/move"]);
 			expect((await f.sync()).code).toBe(0);
+			expect(f.calls.filter(({ route }) => route === "files/move").map(({ body }) => body.from)).toEqual([
+				["/notes/d/a.md", "/notes/d/b.md"],
+				["/notes/d/b.md"],
+			]);
 			expect(f.disk()).toEqual(f.cloud());
 			expect(f.find("/notes/a.md")).toBe(f.a);
 			expect(f.find("/notes/b.md")).toBe(f.b);
+		});
+
+		test("a Move can finish after the client leaves without repeating it or losing a local edit", async () => {
+			const f = await synced_two_way();
+			const ids = Array.from({ length: 99 }, (_, i) => f.add("root", "folder" + i));
+			expect((await f.sync()).code).toBe(0);
+			ids.push(f.c);
+			for (const id of ids) {
+				const name = f.items.get(id)!.name;
+				fs.renameSync(f.file(name), f.file("d/" + name));
+			}
+			let submitted = false;
+			f.remote.api = (route, body, response) => {
+				if (route === "files/move") {
+					expect(submitted).toBe(false);
+					expect(body.from).toHaveLength(ids.length);
+					submitted = true;
+					json(response, { jobId: "large", isDone: false, refused: [] });
+				} else if (route === "files/jobs/get") {
+					json(response, { status: "running", progress: { completed: 0, total: ids.length }, refused: [] });
+				} else return false;
+				return true;
+			};
+			const { report } = await f.sync();
+			expect(submitted).toBe(true);
+			expect(report.status).toBe("partial");
+			expect(report.message).toContain("still running");
+			expect(report.actions.move).toBeUndefined();
+			expect(report.notes).toEqual([]);
+			f.write("d/c.md", "edit after exit");
+			for (const id of ids) f.change(id, { parentId: f.d });
+			f.remote.api = undefined;
+			expect((await f.sync()).code).toBe(0);
+			expect((await f.sync()).code).toBe(0);
+			expect(f.sends()).toEqual(["files/move", "files/write-many"]);
+			expect(f.items.get(f.c)!.content).toBe("edit after exit");
+			expect(f.disk()).toEqual(f.cloud());
 		});
 
 		test("a move that its job refuses goes out again", async () => {
