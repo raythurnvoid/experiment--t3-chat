@@ -3,6 +3,16 @@ import { describe, expect, test } from "vitest";
 import { fixture, synced, synced_two_way } from "./press-api-sync.test-fixtures.ts";
 
 describe("sync after a kill", () => {
+	test("a scheduled kill counts only when the child reached the step", async () => {
+		const f = await synced();
+		const stopped = await f.sync([], { SYNC_KILL_AT: "1" });
+		expect(stopped.killed).toBe(true);
+		expect(stopped.report).toBeNull();
+		const finished = await f.sync([], { SYNC_KILL_AT: "1000000" });
+		expect(finished.killed).toBe(false);
+		expect(finished.code).toBe(0);
+	});
+
 	/**
 	 * A folder in which one round does each kind of action.
 	 */
@@ -46,8 +56,8 @@ describe("sync after a kill", () => {
 		async function work() {
 			for (let step = queue.shift(); step !== undefined; step = queue.shift()) {
 				const f = await prepare();
-				const killed = await f.sync([], { ...env, SYNC_KILL_AT: String(step) });
-				const found = killed.report ?? (await check(f));
+				const { killed, code, signal, timedOut, report } = await f.sync([], { ...env, SYNC_KILL_AT: String(step) });
+				const found = killed && !timedOut && !report ? await check(f) : { code, signal, timedOut, killed };
 				if (found) wrong.push({ step, found });
 			}
 		}

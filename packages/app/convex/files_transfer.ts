@@ -1054,6 +1054,9 @@ async function db_resolve_name(
 				args.item.kind === "folder" ? files_normalize_name("folder", name) : files_normalize_file_rename_name(name);
 			if (normalized._nay) return normalized;
 			if (normalized._yay !== name) {
+				if (args.run.origin.kind === "api" && args.run.origin.unsharedOnly) {
+					return Result({ _nay: { message: "This Move would change the spelling of the name." } });
+				}
 				targetName = normalized._yay;
 				continue;
 			}

@@ -477,6 +477,12 @@ describe("unsharedOnly", () => {
 		expect((await call({ onConflict: "replace" })).body.errorCode).toBe("invalid_input");
 		expect((await call({ unsharedOnly: false })).body.errorCode).toBe("invalid_input");
 		expect((await call({ moveIntent: { ...moveIntent, sourceNodeIds: [] } })).body.errorCode).toBe("invalid_input");
+		const mismatch = await call({ moveIntent: { ...moveIntent, sourceNodeIds: moveIntent.sourceNodeIds.slice(1) } });
+		expect(mismatch.body.errorCode).toBe("invalid_input");
+		expect(mismatch.body.message).toContain("one ID per source");
+		const from = Array.from({ length: 101 }, (_, index) => `/notes/${index}.md`);
+		const over = await call({ from, moveIntent: { ...moveIntent, sourceNodeIds: from.map((_, i) => String(i)) } });
+		expect(over.body.message).toContain("Move at most 100 paths");
 		const changed = [
 			{ ...moveIntent, sourceNodeIds: [...moveIntent.sourceNodeIds].reverse() },
 			{ ...moveIntent, parentNodeId: f.notesId },
@@ -508,6 +514,38 @@ describe("unsharedOnly", () => {
 		const moved = await f.call("files/move", rename);
 		expect((await f.finish_job(moved.body.jobId)).status).toBe("succeeded");
 		expect((await f.find_node("/new.md"))!._id).toBe(body.moveIntent.sourceNodeIds[0]);
+	});
+
+	test("a protected rename cannot change the spelling of a free name", async () => {
+		const f = await notes_fixture();
+		const body = await move_into(f);
+		const to = "/done/readme.md";
+		const moveIntent = { ...body.moveIntent, kind: "rename" };
+		const moved = await f.call("files/move", { ...body, to, moveIntent, requestId: "exact", force: true });
+		expect((await f.finish_job(moved.body.jobId)).status).toBe("failed");
+		expect((await f.find_node("/notes/one.md"))!._id).toBe(moveIntent.sourceNodeIds[0]);
+		expect(await f.find_node("/done/README.md")).toBeNull();
+		const ordinary = await f.call("files/move", { from: body.from, to, requestId: "ordinary" });
+		expect((await f.finish_job(ordinary.body.jobId)).status).toBe("succeeded");
+		expect((await f.find_node("/done/README.md"))!._id).toBe(moveIntent.sourceNodeIds[0]);
+	});
+
+	test("protected Move keeps a literal source and an existing literal target", async () => {
+		const f = await notes_fixture();
+		const original = (await f.find_node("/notes/one.md"))!;
+		const literal = "/notes/readme.md";
+		await f.t.run((ctx) => ctx.db.patch("files_nodes", original._id, { name: "readme.md", path: literal }));
+		const body = await move_into(f, [literal]);
+		const moved = await f.call("files/move", { ...body, requestId: "literal" });
+		expect((await f.finish_job(moved.body.jobId)).status).toBe("failed");
+		expect((await f.find_node(literal))!._id).toBe(original._id);
+		const other = await move_into(f, ["/notes/two.md"], "/notes");
+		const moveIntent = { ...other.moveIntent, kind: "rename" };
+		const taken = await f.call("files/move", { ...other, moveIntent, to: literal, requestId: "taken" });
+		expect((await f.finish_job(taken.body.jobId)).status).toBe("failed");
+		expect((await f.find_node(literal))!._id).toBe(original._id);
+		expect((await f.find_node("/notes/two.md"))!._id).toBe(moveIntent.sourceNodeIds[0]);
+		expect(await f.find_node("/notes/README.md")).toBeNull();
 	});
 
 	test("a protected Move stops if the selected item changes names while queued", async () => {

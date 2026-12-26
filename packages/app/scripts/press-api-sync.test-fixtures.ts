@@ -114,7 +114,11 @@ const HOOK = `
 	Date.now = () => now() + later + shift;
 	timers.setTimeout = async (ms) => { shift += ms; };
 	let steps = 0;
-	const step = () => { if (++steps === Number(process.env.SYNC_KILL_AT)) process.kill(process.pid, "SIGKILL"); };
+	const step = () => {
+		if (++steps !== Number(process.env.SYNC_KILL_AT)) return;
+		fs.writeSync(2, "sync-kill=" + steps + "\\n");
+		process.kill(process.pid, "SIGKILL");
+	};
 	for (const name of ["renameSync", "linkSync", "unlinkSync", "rmSync", "mkdirSync", "rmdirSync"]) {
 		const real = fs[name];
 		fs[name] = (...args) => { const result = real(...args); step(); return result; };
@@ -603,6 +607,7 @@ export async function fixture() {
 			code,
 			signal: child.signalCode,
 			timedOut,
+			killed: !!env.SYNC_KILL_AT && stderr.includes(`sync-kill=${env.SYNC_KILL_AT}\n`),
 			report: (stdout ? JSON.parse(stdout) : null) as Report,
 			stderr,
 			steps,

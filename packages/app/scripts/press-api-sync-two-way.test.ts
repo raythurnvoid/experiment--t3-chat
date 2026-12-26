@@ -548,6 +548,45 @@ describe("two-way sync", () => {
 			expect(f.disk()).toContain("moved/new.md=user-new");
 		});
 
+		test("restart after saving only the missing parent keeps a skipped child online", async () => {
+			const f = await synced_two_way();
+			fs.rmSync(f.file("d"), { recursive: true });
+			f.change(f.d, { name: "moved" });
+			// A stop after saving the folder's absence left both child rows marked present.
+			const db = new DatabaseSync(f.target + ".bonobo-sync/state.sqlite");
+			db.prepare("UPDATE base SET row = json_set(row, '$.here', json('false')) WHERE id = ?").run(f.d);
+			db.close();
+			await f.sync(["--exclude", "b.md"]);
+			expect(f.disk()).toContain("moved/a.md=cloud-a");
+			expect(f.disk()).not.toContain("moved/b.md=cloud-b");
+			expect((await f.sync(["--exclude", ""])).code).toBe(0);
+			expect(f.find("/notes/moved/b.md")).toBe(f.b);
+			expect((await f.sync()).code).toBe(0);
+			expect(f.disk()).toEqual(f.cloud());
+			expect(f.sends()).toEqual([]);
+		});
+
+		test.each([false, true])(
+			"an excluded folder follows its own move after an edit, replacement %s",
+			async (replace) => {
+				const f = await synced_two_way();
+				f.change(f.d, { name: "moved" });
+				await f.sync(["--exclude", "d"]);
+				f.write("d/b.md", "edited while excluded");
+				const replacement = replace ? f.add("root", "d") : null;
+				await f.sync();
+				expect(f.disk()).toContain("d/b.md=edited while excluded");
+				expect(f.sends()).toEqual([]);
+				expect((await f.sync(["--exclude", ""])).code).toBe(0);
+				expect(f.find("/notes/d")).toBe(replacement);
+				expect(f.find("/notes/moved/b.md")).toBe(f.b);
+				expect(f.items.get(f.b)!.content).toBe("edited while excluded");
+				expect((await f.sync()).code).toBe(0);
+				expect(f.disk()).toEqual(f.cloud());
+				expect(f.sends()).toEqual(["files/write-many"]);
+			},
+		);
+
 		test.each(["d", "moved"])(
 			"clearing an exclusion after %s comes back keeps the missing child online",
 			async (name) => {
@@ -666,6 +705,54 @@ describe("two-way sync", () => {
 			await f.sync();
 			expect(f.cloud()).toEqual(ALL.slice(1));
 			expect(f.disk()).toEqual(ALL.slice(1));
+		});
+
+		test.each(["failed", "canceled", "timed_out"])("a %s Move stays unsent until another sync", async (status) => {
+			const f = await synced_two_way();
+			fs.renameSync(f.file("c.md"), f.file("local.md"));
+			f.remote.api = (route, _body, response) => {
+				if (route === "files/move") {
+					if (status !== "canceled") f.change(f.c, { name: "local.md" });
+					json(response, { jobId: "pending", isDone: status === "failed", refused: [] });
+				} else if (route === "files/jobs/get") {
+					f.remote.api = undefined;
+					json(response, { status, refused: [] });
+				} else return false;
+				return true;
+			};
+			const { report } = await f.sync();
+			expect(report.status).toBe("partial");
+			expect(report.actions.move).toBeUndefined();
+			expect(report.notes).toMatchObject([{ why: "not-sent", path: "local.md" }]);
+			expect(f.sends()).toEqual(["files/move"]);
+			expect(f.disk()).toContain("local.md=cloud-c");
+			expect((await f.sync()).code).toBe(0);
+			expect(f.find("/notes/local.md")).toBe(f.c);
+			expect(f.disk()).toEqual(f.cloud());
+		});
+
+		test("a partial Move counts only the item that arrived", async () => {
+			const f = await synced_two_way();
+			for (const name of ["a.md", "b.md"]) fs.renameSync(f.file("d/" + name), f.file(name));
+			f.remote.api = (route, _body, response) => {
+				if (route === "files/move") {
+					f.change(f.a, { parentId: "root" });
+					json(response, { jobId: "partial", isDone: false, refused: [] });
+				} else if (route === "files/jobs/get") {
+					f.remote.api = undefined;
+					json(response, { status: "partial", progress: { completed: 1 }, refused: [] });
+				} else return false;
+				return true;
+			};
+			const { report } = await f.sync();
+			expect(report.status).toBe("partial");
+			expect(report.actions.move).toBe(1);
+			expect(report.notes).toMatchObject([{ why: "not-sent", path: "b.md" }]);
+			expect(f.sends()).toEqual(["files/move"]);
+			expect((await f.sync()).code).toBe(0);
+			expect(f.disk()).toEqual(f.cloud());
+			expect(f.find("/notes/a.md")).toBe(f.a);
+			expect(f.find("/notes/b.md")).toBe(f.b);
 		});
 
 		test("a move that its job refuses goes out again", async () => {

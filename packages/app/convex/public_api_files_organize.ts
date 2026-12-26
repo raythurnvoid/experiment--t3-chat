@@ -2549,15 +2549,9 @@ export const transfer_paths = internalMutation({
 				errorCode: "update_required",
 			});
 		}
-		if (
-			moveIntent &&
-			(!args.unsharedOnly ||
-				args.kind !== "move" ||
-				args.onConflict !== "error" ||
-				moveIntent.sourceNodeIds.length !== args.from.length)
-		) {
+		if (moveIntent && (!args.unsharedOnly || args.kind !== "move" || args.onConflict !== "error")) {
 			throw fail({
-				message: "Use moveIntent with unsharedOnly, one ID per source and onConflict set to error.",
+				message: "Use moveIntent with unsharedOnly and onConflict set to error.",
 				status: 400,
 				errorCode: "invalid_input",
 			});
@@ -2787,7 +2781,7 @@ const move_body_validator = transfer_body_validator.extend({
 	/** Required with unsharedOnly. Use "root" for the workspace root. */
 	moveIntent: z
 		.object({
-			sourceNodeIds: z.array(z.string().min(1)).min(1).max(TRANSFER_MAX_PATHS),
+			sourceNodeIds: z.array(z.string().min(1)).min(1),
 			parentNodeId: z.string().min(1),
 			kind: z.union([z.literal("rename"), z.literal("into")]),
 		})
@@ -2846,6 +2840,10 @@ export async function public_api_files_organize_http_transfer(args: {
 				errorCode: "invalid_input",
 			},
 		} as const;
+	}
+
+	if (body._yay.moveIntent && body._yay.moveIntent.sourceNodeIds.length !== body._yay.from.length) {
+		return { status: 400, body: { message: "Send one ID per source.", errorCode: "invalid_input" } } as const;
 	}
 
 	const from: string[] = [];

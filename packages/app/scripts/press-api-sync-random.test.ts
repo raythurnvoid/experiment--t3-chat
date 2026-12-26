@@ -183,12 +183,12 @@ async function play(seed: number) {
 			return false;
 		};
 		const before = cloud_now();
-		const { code, signal, timedOut, report, stderr } = await sync(pc, chance(0.3) ? ["--yes"] : [], env);
+		const { code, signal, timedOut, killed, report, stderr } = await sync(pc, chance(0.3) ? ["--yes"] : [], env);
 		f.remote.api = undefined;
 		log.push(
 			`sync pc${pc + 1} ${JSON.stringify(env)} ${report ? report.status + " " + JSON.stringify(report.actions) : code}`,
 		);
-		if (!report && (!env.SYNC_KILL_AT || timedOut)) return { log, code, signal, timedOut, stderr };
+		if (!report && (!killed || timedOut)) return { log, code, signal, timedOut, stderr };
 		if (report?.runError && !["network_error", "folder_lost"].includes(report.runError.code)) return { log, stderr };
 		if (f.remote.shared && !isWebAtWork && before !== cloud_now()) return { log, wrong: "sent while shared" };
 		if (lost_texts().length > 0) return { log, wrong: "lost", texts: lost_texts() };
