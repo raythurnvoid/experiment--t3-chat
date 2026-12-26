@@ -22,7 +22,7 @@ import {
 import { path_extract_segments_from } from "../shared/paths.ts";
 import { organizations_is_global_organization_id } from "../shared/organizations.ts";
 import { Result } from "common/errors-as-values-utils.ts";
-import { server_path_parent_of, should_never_happen } from "./server-utils.ts";
+import { path_tree_prefix_upper_bound, server_path_parent_of, should_never_happen } from "./server-utils.ts";
 import {
 	files_private_storage_db_reserve,
 	files_private_storage_db_release_deleted_resource,
@@ -578,7 +578,10 @@ export function files_db_create_unshared_checker(
 	 * Check the workspace, and the item that changes. For a new item, pass its nearest existing folder, or
 	 * null at the root.
 	 */
-	return async function check(node: Pick<Doc<"files_nodes">, "extendedScopeNodeId"> | null) {
+	return async function check(
+		node: Pick<Doc<"files_nodes">, "extendedScopeNodeId" | "kind" | "treePath"> | null,
+		includeContents = false,
+	) {
 		if (!args.unsharedOnly) return Result({ _yay: null });
 
 		const workspace = await (workspaceCheck ??= check_workspace());
@@ -588,6 +591,23 @@ export function files_db_create_unshared_checker(
 				"shared_folder",
 				"this item is shared on its own, or a folder above it is. Stop sharing it, then send it again.",
 			);
+		}
+		// Moving a folder or sending it to Trash also changes each item inside. The first share below
+		// an unshared folder has no parent share. Its physical path stays put until a Move publishes.
+		if (includeContents && node?.kind === "folder") {
+			const shared = await ctx.db
+				.query("files_nodes")
+				.withIndex("by_org_ws_parentExtendedScope_archive_treePath", (q) =>
+					q
+						.eq("organizationId", args.organizationId)
+						.eq("workspaceId", args.workspaceId)
+						.eq("parentExtendedScopeNodeId", null)
+						.eq("archiveOperationId", null)
+						.gt("treePath", node.treePath)
+						.lt("treePath", path_tree_prefix_upper_bound(node.treePath)),
+				)
+				.first();
+			if (shared) return refuse("shared_folder", "an item inside is shared. Stop sharing it, then send it again.");
 		}
 		return Result({ _yay: null });
 	};

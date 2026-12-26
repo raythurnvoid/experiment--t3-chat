@@ -506,9 +506,13 @@ type MoveActor = {
 	 */
 	apiRun: boolean;
 	/**
-	 * The folder of a Move that the API key sent with `unsharedOnly`, or null for any other Move.
+	 * The items to check until a protected API Move publishes.
 	 */
-	unsharedTargetParent: Doc<"files_transfer_runs">["targetParent"] | null;
+	unsharedMove: {
+		targetParent: Doc<"files_transfer_runs">["targetParent"];
+		source: Doc<"files_transfer_items">["source"];
+		replacement: Doc<"files_transfer_items">["conflictTarget"];
+	} | null;
 };
 
 async function db_authorize_node(
@@ -2774,7 +2778,7 @@ async function db_get_running_write_context(
 			unit?.status === "preparing" &&
 			unit.attemptFence === cohort.attemptFence &&
 			unit.cohortId === cohort._id
-			? { writeContext: files_nodes_user_write_context(cohort.userId), apiRun: false, unsharedTargetParent: null }
+			? { writeContext: files_nodes_user_write_context(cohort.userId), apiRun: false, unsharedMove: null }
 			: null;
 	}
 	const run = await ctx.db.get("files_transfer_runs", cohort.origin.runId);
@@ -2800,7 +2804,10 @@ async function db_get_running_write_context(
 			force: run.force,
 		}),
 		apiRun: run.origin.kind === "api",
-		unsharedTargetParent: run.origin.kind === "api" && run.origin.unsharedOnly ? run.targetParent : null,
+		unsharedMove:
+			run.origin.kind === "api" && run.origin.unsharedOnly
+				? { targetParent: run.targetParent, source: item.source, replacement: item.conflictTarget }
+				: null,
 	};
 }
 
@@ -2856,8 +2863,7 @@ async function db_advance_step(
 		}
 		actor = { membership: authorized._yay.membership, ...running };
 		organization = authorized._yay.organization;
-		const targetParent = running.unsharedTargetParent;
-		if (targetParent) {
+		if (running.unsharedMove) {
 			// A public link does not change the pins below, so every step before the publish checks again.
 			membershipReads.checkUnshared ??= files_db_create_unshared_checker(ctx, {
 				organizationId: cohort.organizationId,
@@ -2865,12 +2871,29 @@ async function db_advance_step(
 				unsharedOnly: true,
 				isMoveStep: true,
 			});
-			const unshared = await membershipReads.checkUnshared(
-				targetParent.kind === "saved" ? await ctx.db.get("files_nodes", targetParent.id) : null,
-			);
+			const { targetParent, source, replacement } = running.unsharedMove;
+			const parent = targetParent.kind === "saved" ? await ctx.db.get("files_nodes", targetParent.id) : null;
+			if (targetParent.kind !== "root" && (!parent || parent.archiveOperationId !== null)) {
+				await db_abort(ctx, cohort, { name: "destination_changed", message: "The destination changed." });
+				return null;
+			}
+			const unshared = await membershipReads.checkUnshared(parent);
 			if (unshared._nay) {
 				await db_abort(ctx, cohort, unshared._nay);
 				return null;
+			}
+			for (const target of [source, replacement]) {
+				if (!target) continue;
+				const node = target.kind === "saved" ? await ctx.db.get("files_nodes", target.id) : null;
+				if (!node || node.archiveOperationId !== null) {
+					await db_abort(ctx, cohort, { name: "source_changed", message: "An item changed." });
+					return null;
+				}
+				const item = await membershipReads.checkUnshared(node, true);
+				if (item._nay) {
+					await db_abort(ctx, cohort, { name: "permission_denied", message: item._nay.message });
+					return null;
+				}
 			}
 		}
 		const pins = cohort.clockPins;

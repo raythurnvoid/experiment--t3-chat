@@ -184,6 +184,7 @@ type StepArgs = {
 	 */
 	run: RunFields;
 	progress: RunProgress;
+	checkUnshared: ReturnType<typeof files_db_create_unshared_checker>;
 	userAuth: { id: Id<"users"> };
 	/**
 	 * Who the archive and restore checks act as. A job that an API key bound to a service account
@@ -1051,7 +1052,10 @@ async function db_apply_forced_archive(ctx: MutationCtx, args: StepArgs): Promis
 		}
 		// The top of this function returned when the membership is missing. A job that ended early never gets here.
 		const parentCheck = await db_check_archive_parent(ctx, { ...args, membership: args.membership!, node });
-		const refusal = parentCheck._nay || (await db_check_writable_nodes({ ctx, ...args, nodes: [node] }));
+		const refusal =
+			parentCheck._nay ||
+			(await args.checkUnshared(node))._nay ||
+			(await db_check_writable_nodes({ ctx, ...args, nodes: [node] }));
 		if (refusal) {
 			await db_finish_forced_item(ctx, { ...args, row, reason: "permission", keptNode: node });
 			continue;
@@ -1483,15 +1487,24 @@ async function db_apply_purge(ctx: MutationCtx, args: StepArgs): Promise<StepOut
 	return { kind: "continue" };
 }
 
+async function db_check_protected_archive_root(ctx: MutationCtx, args: StepArgs, node: Doc<"files_nodes">) {
+	const unshared = await args.checkUnshared(node, true);
+	if (unshared._nay) return unshared._nay;
+	if (!args.membership) return { name: null, message: MEMBERSHIP_LOST.nay.message };
+	const parent = await db_check_archive_parent(ctx, { ...args, membership: args.membership, node });
+	if (parent._nay) return get_named_item_refusal(parent._nay, null);
+	const refusal = await db_check_writable_nodes({ ctx, ...args, nodes: [node] });
+	return refusal ? get_named_item_refusal(refusal.nay, null) : null;
+}
+
 /**
  * Stamp every named item first, so each one leaves the file tree at once. Then stamp the active
  * children of each folder this job stamped, the first named item's folder first. A stamped child
  * leaves the index range the page reads, so each page starts again from the first active child, and
  * a folder is done when that range is empty. The request stops before the first child (`isRequest`).
  *
- * The check already ran on every node, or the request proved with index reads that it would pass
- * (`files_archive_runs_db_check_fast`). The job cannot stop. So a lock or grant that changes
- * later does not stop the stamps. A child that somebody moved out is no longer under the folder. A
+ * A protected job checks again before each named item goes to Trash. A folder already in Trash
+ * must finish stamping its children. A child that somebody moved out is no longer under the folder. A
  * child that somebody archived on their own keeps their stamp and their Restore.
  */
 async function db_apply_archive(ctx: MutationCtx, args: StepArgs): Promise<StepOutcome> {
@@ -1505,7 +1518,7 @@ async function db_apply_archive(ctx: MutationCtx, args: StepArgs): Promise<StepO
 		}
 		count += 1;
 
-		const index = run.applyRootIndex;
+		const index = run.applyRootIndex++;
 		const node = await ctx.db.get("files_nodes", run.rootNodeIds[index]!);
 		// A named item archived or deleted by somebody else in the meantime keeps that state, with
 		// everything inside. Count it as skipped. The check counted it already, but a fast archive ran no check.
@@ -1513,6 +1526,14 @@ async function db_apply_archive(ctx: MutationCtx, args: StepArgs): Promise<StepO
 			args.progress.skipped += 1;
 			if (args.progress.total === null) args.progress.discovered += 1;
 		} else {
+			const refusal = run.unsharedOnly ? await db_check_protected_archive_root(ctx, args, node) : null;
+			if (refusal) {
+				run.refusedItems.push({ nodeId: node._id, refusal });
+				args.progress.blocked += 1;
+				if (args.progress.total === null) args.progress.discovered += 1;
+				args.budget.nodes -= 1;
+				continue;
+			}
 			await db_archive_node({ ctx, ...args, node, trashEntry: true });
 			// The check kept the numbers below `rootNodeIds.length` for these rows. The first named item
 			// gets the highest one, and every folder found later gets a higher one still. So the walk ends
@@ -1526,7 +1547,6 @@ async function db_apply_archive(ctx: MutationCtx, args: StepArgs): Promise<StepO
 				});
 			}
 		}
-		run.applyRootIndex += 1;
 	}
 
 	while (true) {
@@ -3373,6 +3393,7 @@ export async function files_archive_runs_db_start(
 		opId,
 		runId,
 		run,
+		checkUnshared: files_db_create_unshared_checker(ctx, run),
 		progress,
 		userAuth: args.userAuth,
 		writeContext:
@@ -3611,6 +3632,7 @@ export async function files_archive_runs_db_start_purge(
 		opId,
 		runId,
 		run,
+		checkUnshared: files_db_create_unshared_checker(ctx, run),
 		progress,
 		userAuth: args.userAuth,
 		writeContext: await public_api_credentials_db_get_write_context(ctx, {
@@ -3723,11 +3745,12 @@ export async function files_archive_runs_db_advance(
 			membershipId: activity.membershipId,
 			membershipLifetime: activity.membershipLifetime,
 		}));
-	// The workspace of an `unsharedOnly` delete can become shared before the job runs. The named items were
-	// checked in the request.
-	const unshared = await files_db_create_unshared_checker(ctx, storedRun)(null);
+	// A share can change between steps. Keep one workspace check for the step and all its items.
+	const checkUnshared = files_db_create_unshared_checker(ctx, storedRun);
+	const unshared = await checkUnshared(null);
 	const stepOutcome = await db_step(ctx, {
 		opId: args.op._id,
+		checkUnshared,
 		runId,
 		run,
 		progress,

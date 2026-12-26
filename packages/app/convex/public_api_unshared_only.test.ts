@@ -13,6 +13,7 @@ import {
 	test_finish_transfer_run,
 	test_mocks_fill_db_with,
 } from "./setup.test.ts";
+import * as overlay from "../server/files-pending-overlay.ts";
 
 // Scheduled steps never run on their own under fake timers. Each test drives the jobs itself.
 beforeEach(() => {
@@ -174,10 +175,10 @@ async function notes_fixture(args: { organizationName: "personal" | "acme" } = {
 	/**
 	 * Run the job of a move or a delete to its end, and return its Activity.
 	 */
-	const finish_job = async (jobId: unknown) => {
+	const finish_job = async (jobId: unknown, onStep?: () => Promise<void>) => {
 		const read = async () => (await t.run((ctx) => ctx.db.get("activities", jobId as Id<"activities">)))!;
 		const { source } = await read();
-		if (source.kind === "files_transfer_run") await test_finish_transfer_run(t, source.id);
+		if (source.kind === "files_transfer_run") await test_finish_transfer_run(t, source.id, onStep);
 		else await test_finish_archive_jobs(t);
 		return await read();
 	};
@@ -414,6 +415,64 @@ describe("unsharedOnly", () => {
 		expect((await f.find_node("/notes/one.md"))!.updatedAt).toBe(revision);
 	});
 
+	test("a Move refuses a source shared while the job was queued", async () => {
+		const f = await notes_fixture();
+		const before = await f.live_paths();
+		const move = await f.call("files/move", {
+			from: ["/notes/one.md"],
+			to: "/done",
+			requestId: "source",
+			unsharedOnly: true,
+		});
+		expect(move.body.jobId).toBeTruthy();
+		await f.share(f.notesId, await f.create_account());
+		await f.finish_scope_jobs();
+		const activity = await f.finish_job(move.body.jobId);
+		expect(await f.live_paths(), "the shared source stays in place").toEqual(before);
+		expect(activity.status).toBe("failed");
+	});
+
+	test.each(["source", "replacement", "child"])("a share on the %s just before Move publishes", async (item) => {
+		const f = await notes_fixture();
+		const account = await f.create_account();
+		const before = await f.live_paths();
+		const node = (await f.find_node(item === "replacement" ? "/notes/two.md" : "/notes/one.md"))!;
+		const move = await f.call("files/move", {
+			from: [item === "child" ? "/notes" : "/notes/one.md"],
+			to: item === "child" ? "/done" : "/notes/two.md",
+			onConflict: "replace",
+			requestId: item,
+			unsharedOnly: true,
+		});
+		expect(move.status, move.text).toBe(200);
+		let shared = false;
+		// Even a small Move must take a separate transaction to publish in this test.
+		vi.spyOn(overlay, "files_pending_overlay_db_can_join_step").mockResolvedValue(false);
+		const activity = await f.finish_job(move.body.jobId, async () => {
+			const cohort = await f.t.run((ctx) => ctx.db.query("files_move_cohorts").first());
+			if (shared || cohort?.workPhase !== "publish") return;
+			await f.share(node._id, account);
+			shared = true;
+		});
+		expect(shared, "the Move reached publication").toBe(true);
+		expect(await f.live_paths(), "the original and the replacement stay put").toEqual(before);
+		expect((await f.find_node(node.path))!._id).toBe(node._id);
+		expect(activity.status).toBe("failed");
+	});
+
+	test("sharing one source still lets the other Move finish", async () => {
+		const f = await notes_fixture();
+		const move = await f.call("files/move", {
+			from: ["/notes/one.md", "/notes/two.md"],
+			to: "/done",
+			requestId: "two",
+			unsharedOnly: true,
+		});
+		await f.share((await f.find_node("/notes/one.md"))!._id, await f.create_account());
+		expect((await f.finish_job(move.body.jobId)).status).toBe("partial");
+		expect(await f.live_paths()).toEqual(["/done", "/done/two.md", "/notes", "/notes/one.md"]);
+	});
+
 	test("a Move job stops when its workspace or its folder is shared before it is saved", async () => {
 		const f = await notes_fixture();
 		const serviceAccountId = await f.create_account();
@@ -437,6 +496,54 @@ describe("unsharedOnly", () => {
 			errorMessage: expect.stringContaining("is shared on its own"),
 		});
 		expect(await f.live_paths()).toEqual(before);
+	});
+
+	test("a link between archive steps keeps the remaining named items out of Trash", async () => {
+		const f = await notes_fixture();
+		await seed_tree(f, { name: "many", folderCount: 1, filesPerFolder: 16 });
+		const paths = (await f.live_paths()).filter((path) => path.startsWith("/many/d0/"));
+		const body = { paths, requestId: "archive-batch", unsharedOnly: true };
+		const deleted = await f.call("files/delete", body);
+		expect(deleted.body, deleted.text).toMatchObject({ isDone: false });
+		const remaining = (await f.live_paths()).filter((path) => paths.includes(path));
+		expect(remaining.length).toBeGreaterThan(0);
+		expect(remaining.length).toBeLessThan(paths.length);
+		await f.set_link(true);
+		const activity = await f.finish_job(deleted.body.jobId);
+		expect(
+			(await f.live_paths()).filter((path) => paths.includes(path)),
+			"no further named item enters Trash after sharing",
+		).toEqual(remaining);
+		expect(activity.status).toBe("partial");
+		expect((await f.call("files/delete", body)).body.jobId).toBe(deleted.body.jobId);
+	});
+
+	test.each([false, true])("Archive keeps a separately shared child in place (force %s)", async (force) => {
+		const f = await notes_fixture();
+		const child = (await f.find_node("/notes/one.md"))!;
+		await f.share(child._id, await f.create_account());
+		const removed = await f.call("files/delete", { paths: ["/notes"], requestId: "folder", unsharedOnly: true, force });
+		expect(removed.status, removed.text).toBe(200);
+		const activity = await f.finish_job(removed.body.jobId);
+		expect((await f.find_node(child.path))?._id, "the shared child stays active").toBe(child._id);
+		expect((await f.find_node("/notes"))?._id).toBe(f.notesId);
+		expect(activity.status).toBe(force ? "partial" : "failed");
+	});
+
+	test("Archive finishes the children of committed roots and leaves the next folder alone", async () => {
+		const f = await notes_fixture();
+		await seed_tree(f, { name: "many", folderCount: 11, filesPerFolder: 1 });
+		const paths = Array.from({ length: 11 }, (_, i) => `/many/d${i}`);
+		const removed = await f.call("files/delete", { paths, requestId: "folders", unsharedOnly: true });
+		const remaining = (await f.live_paths()).filter((path) => paths.includes(path));
+		expect(remaining).toHaveLength(1);
+		await f.set_link(true);
+		const activity = await f.finish_job(removed.body.jobId);
+		expect((await f.live_paths()).filter((path) => path.startsWith("/many/"))).toEqual([
+			remaining[0],
+			`${remaining[0]}/f000.md`,
+		]);
+		expect(activity).toMatchObject({ status: "partial", progress: { completed: 20, blocked: 1 } });
 	});
 
 	test("a delete job stops when a link is made before it has checked its items", async () => {

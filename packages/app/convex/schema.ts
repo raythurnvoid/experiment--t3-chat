@@ -5529,6 +5529,14 @@ const app_convex_schema = defineSchema({
 			"archiveOperationId",
 			"treePath",
 		])
+		// Keep the physical path indexed until Move publishes, even while the node has two placements.
+		.index("by_org_ws_parentExtendedScope_archive_treePath", [
+			"organizationId",
+			"workspaceId",
+			"parentExtendedScopeNodeId",
+			"archiveOperationId",
+			"treePath",
+		])
 		.index("by_organization_workspace_archiveOperation_treePath", [
 			"organizationId",
 			"workspaceId",

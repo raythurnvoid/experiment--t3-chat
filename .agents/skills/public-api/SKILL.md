@@ -804,9 +804,11 @@ A sync client must never send a text to a place that another person can open. It
 A program with access to the whole workspace does not count: the user gave it this right. The answer is 409 `shared` with the `reason`, and names no link or folder.
 
 - Only API keys can send it, on `write-many`, `upload-urls`, `mkdir`, `move` and `delete`. `copy` refuses it as an unknown field. Without it, no route reads anything more or changes its answers.
-- With it, a request reads five docs once, always the same number. A normal save writes in none of these ranges, so two saves do not block each other.
+- The workspace check reads at most five docs once per checker. Before moving a folder or sending the whole folder to Trash, an index lookup also checks for a separate share inside. The first such share has a null parent share. The index includes physical nodes held by a Move until it publishes.
 - `write-many` checks in `prepare_file_write`, so a refused save uploads nothing, and again in `publish_file_write` and `publish_file_fill`. Each file fails alone. `upload-urls` checks in `create_file_upload_targets`, and `mkdir` in `create_folders`: one refused item refuses all.
-- `move` and `delete` refuse the whole request, except for an item that is shared on its own. The job keeps the option. A Move checks at every step before it publishes. A delete checks while it still checks its items. Then it finishes, like after a lost key.
+- `move` and `delete` keep the option on the job and on retries. A Move checks the source, destination folder and any replacement in the transaction that publishes. A source or replacement refusal leaves the other items free to move. A workspace or destination refusal stops the job.
+- An Archive checks again before each named item goes to Trash. A refused root stays in place. A folder already in Trash must finish marking its children. A forced Archive checks each item before it goes to Trash and keeps its usual cleanup for items already moved.
+- Across a release or rollback, keep both the saved request fields and the code that checks them. An HTTP action, an uploaded stage or a queued job can resume under another version. Counts of running jobs cannot rule this out.
 - **Known limit:** `upload-urls` makes the file before the bytes come. A share during the upload shows the uploaded file. A public link on an unfinished file is refused.
 
 ## Edit and append
