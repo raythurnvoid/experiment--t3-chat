@@ -18,7 +18,7 @@ type Row = Place & {
 	writing: Bytes | null;
 	sending: string | null;
 	skipped: boolean;
-	localPlace: (Place & { parked?: boolean; aside?: boolean }) | null;
+	localPlace: (Place & { folderFileId?: string | null; parked?: boolean; aside?: boolean }) | null;
 };
 type Item = Place & {
 	id: string;
@@ -768,6 +768,11 @@ class Pc {
 	 */
 	row_path(row: Row, below: Row[] = []): string {
 		const { parentId, name } = row.localPlace ?? row;
+		const folderFileId = row.localPlace?.folderFileId;
+		if (folderFileId != null) {
+			const folder = this.all().find((node) => node.fileId === folderFileId && !this.is_outside(node));
+			if (folder) return this.path(folder) + "/" + name.split("/").at(-1);
+		}
 		if (parentId === null) return name;
 		const parent = this.base.get(parentId);
 		const is_folder = (node: DiskNode) =>
@@ -2359,13 +2364,32 @@ describe("plan_sync with a restricted folder", () => {
 });
 
 describe("plan_sync with names and ids of the disk", () => {
+	test("a file follows a folder with a refused name when the user renames it", () => {
+		const { pc, a, folder } = start(true);
+		const node = pc.find("d/a.md")!;
+		pc.move(node, pc.add(folder, "New folder", "folder"), "a.md");
+		node.movedByUser = true;
+		sync(pc);
+		rename(pc, "d/New folder", "done");
+		expect(pc.row_path(pc.base.get(a)!)).toBe("d/done/a.md");
+	});
+
 	test("two hard links are two files, and nothing is planned for ever", () => {
-		const { cloud, pc } = start(true);
+		const { cloud, pc, a, b } = start(true);
 		edit(pc, "d/b.md", "cloud-a");
 		pc.find("d/b.md")!.fileId = pc.find("d/a.md")!.fileId;
 		sync(pc);
 
 		expect(in_cloud(cloud)).toEqual(["d/", "d/a.md=cloud-a", "d/b.md=cloud-a"]);
+		// The renamed link comes first in the scan after a restart.
+		rename(pc, "d/a.md", "aa.md");
+		const link = pc.find("d/b.md")!;
+		pc.drop(link);
+		pc.put_back(link);
+		rename(pc, "d", "moved");
+		sync(pc);
+		expect(cloud.items.get(a)).toMatchObject({ name: "aa.md", state: "ready" });
+		expect(cloud.items.get(b)).toMatchObject({ name: "b.md", state: "ready" });
 	});
 
 	test("upper and lower case are two files on a disk that can hold both", () => {

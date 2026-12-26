@@ -472,6 +472,37 @@ describe("two-way sync", () => {
 			},
 		);
 
+		test.each(["removed parent", "refused name"])("an editor save keeps the file ID after a %s", async (change) => {
+			const f = await synced_two_way();
+			const outer = change === "removed parent" ? "outer/" : "";
+			if (outer) {
+				fs.mkdirSync(f.file("outer"));
+				expect((await f.sync()).code).toBe(0);
+			}
+			fs.mkdirSync(f.file(outer + "new"));
+			fs.renameSync(f.file("c.md"), f.file(outer + "new/c.md"));
+			f.remote.shared = { status: 409, errorCode: "shared", reason: "public_link" };
+			expect((await f.sync()).report.status).toBe("partial");
+			if (outer) {
+				fs.renameSync(f.file("outer/new"), f.file("done"));
+				fs.rmdirSync(f.file("outer"));
+			} else {
+				fs.renameSync(f.file("new"), f.file("New folder"));
+				const { report } = await f.sync();
+				expect(report.status).toBe("complete");
+				expect(report.notes.map((note) => note.why).sort()).toEqual(["bad-name", "only-here"]);
+				expect(f.find("/notes/c.md")).toBe(f.c);
+				fs.renameSync(f.file("New folder"), f.file("done"));
+			}
+			f.write("temp", "edited");
+			fs.renameSync(f.file("temp"), f.file("done/c.md"));
+			f.remote.shared = null;
+			expect((await f.sync()).code).toBe(0);
+			expect(f.find("/notes/done/c.md")).toBe(f.c);
+			expect(f.items.get(f.c)!.content).toBe("edited");
+			expect((await f.sync()).report.actions).toEqual({});
+		});
+
 		test("an editor save keeps the ID while a renamed folder waits for its inner folder", async () => {
 			const f = await synced_two_way();
 			fs.mkdirSync(f.file("outer/inner"), { recursive: true });
