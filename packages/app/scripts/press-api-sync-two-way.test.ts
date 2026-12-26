@@ -469,6 +469,28 @@ describe("two-way sync", () => {
 			},
 		);
 
+		test("an editor save keeps the ID while a renamed folder waits for its inner folder", async () => {
+			const f = await synced_two_way();
+			fs.mkdirSync(f.file("outer/inner"), { recursive: true });
+			fs.renameSync(f.file("c.md"), f.file("outer/inner/c.md"));
+			right_before(f, "files/mkdir", () => {
+				right_before(f, "files/mkdir", () => {
+					f.remote.shared = { status: 409, errorCode: "shared", reason: "public_link" };
+				});
+			});
+			expect((await f.sync()).report.status).toBe("partial");
+			expect(f.cloud()).toEqual([...ALL, "outer/"]);
+			fs.renameSync(f.file("outer"), f.file("renamed"));
+			f.write("temp", "edited");
+			fs.renameSync(f.file("temp"), f.file("renamed/inner/c.md"));
+			f.remote.shared = null;
+			expect((await f.sync()).code).toBe(0);
+			expect(f.sends()).not.toContain("files/delete");
+			expect(f.find("/notes/renamed/inner/c.md")).toBe(f.c);
+			expect(f.items.get(f.c)!.content).toBe("edited");
+			expect((await f.sync()).report.actions).toEqual({});
+		});
+
 		test("a link that comes between two calls stops the rest", async () => {
 			const f = await synced_two_way();
 			f.write("d/a.md", "user-a");
@@ -498,6 +520,21 @@ describe("two-way sync", () => {
 	});
 
 	describe("the cloud changes right before a call", () => {
+		test("one missing target holds the whole Trash request until the next sync", async () => {
+			const f = await synced_two_way();
+			fs.unlinkSync(f.file("c.md"));
+			fs.unlinkSync(f.file("d/a.md"));
+			right_before(f, "files/delete", () => f.change(f.c, { gone: true }));
+			const { report } = await f.sync();
+			expect(f.sends()).toEqual(["files/delete"]);
+			expect(report.status).toBe("partial");
+			expect(report.notes).toContainEqual({ why: "not-sent", path: "c.md", code: "not_found" });
+			expect(report.notes).toContainEqual({ why: "not-sent", path: "d/a.md", code: "batch_refused" });
+			expect(f.items.get(f.a)!.gone).toBe(false);
+			expect((await f.sync()).code).toBe(0);
+			expect(f.items.get(f.a)!.gone).toBe(true);
+		});
+
 		test.each(["files/stat", "files/write-many"])("an edit of another person is not lost (%s)", async (route) => {
 			const f = await synced_two_way();
 			f.write("d/a.md", "user-a");
@@ -1132,6 +1169,48 @@ describe("two-way sync", () => {
 			expect(f.listed()).toHaveLength(17);
 			expect((await f.sync(["--yes"])).code).toBe(0);
 			expect(f.listed()).toHaveLength(8);
+		});
+
+		test.each([false, true])("the daily warning counts a pending file once, extra sync %s", async (extra) => {
+			const f = await synced_two_way();
+			for (let i = 0; i < 20; i++) f.add("root", i + ".md", "text");
+			expect((await f.sync()).code).toBe(0);
+			for (let i = 0; i < 11; i++) fs.unlinkSync(f.file(i + ".md"));
+			f.remote.api = (route, body, response) => {
+				if (route === "files/delete") {
+					expect(body.targets).toHaveLength(11);
+					for (const { nodeId } of body.targets!.slice(0, 10)) f.change(nodeId, { gone: true });
+					json(response, { jobId: "job", isDone: false, refused: [] });
+				} else if (route === "files/jobs/get") {
+					json(response, { kind: "delete", status: "running", progress: { completed: 10, total: 11 }, refused: [] });
+				} else return false;
+				return true;
+			};
+			expect((await f.sync()).report.actions.trash).toBe(10);
+			f.remote.api = undefined;
+			if (extra) await f.sync();
+			fs.unlinkSync(f.file("11.md"));
+			const next = await f.sync();
+			expect(f.sends()).toEqual(["files/delete"]);
+			expect(next.report.message).toContain("You deleted 12 files");
+		});
+
+		test("the daily warning includes earlier counts saved without file IDs", async () => {
+			const f = await synced_two_way();
+			for (let i = 0; i < 4; i++) f.add("root", i + ".md", "text");
+			expect((await f.sync()).code).toBe(0);
+			const db = new DatabaseSync(f.target + ".bonobo-sync/state.sqlite");
+			const hour = Math.floor(Date.now() / 3_600_000) * 3_600_000;
+			db.prepare("INSERT OR REPLACE INTO about (id, row) VALUES ('sent', ?)").run(
+				JSON.stringify([{ hour, deletes: 3, sends: 0 }]),
+			);
+			db.close();
+			fs.unlinkSync(f.file("0.md"));
+			fs.unlinkSync(f.file("1.md"));
+			expect((await f.sync()).report.actions.trash).toBe(2);
+			fs.unlinkSync(f.file("2.md"));
+			expect((await f.sync()).report.message).toContain("You deleted 6 files");
+			expect(f.sends()).toEqual(["files/delete"]);
 		});
 
 		test("a refusal keeps the daily warning at ten files", async () => {
