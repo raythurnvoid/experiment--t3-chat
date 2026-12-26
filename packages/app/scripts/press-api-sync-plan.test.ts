@@ -2364,6 +2364,18 @@ describe("plan_sync with a restricted folder", () => {
 });
 
 describe("plan_sync with names and ids of the disk", () => {
+	test("a refused delete also explains the new file at the cloud name", () => {
+		const { cloud, pc, a, folder } = start(true);
+		rename(pc, "d/a.md", "My file");
+		sync(pc);
+		remove(pc, "d/My file");
+		pc.add(folder, "a.md", "file", "user-new");
+		cloud.items.get(a)!.denies = true;
+		expect(sync(pc).notes).toContainEqual({ why: "name-taken", path: "d/a.md" });
+		expect(pc.find("d/a.md")!.content).toBe("user-new");
+		expect(cloud.items.get(a)!.state).toBe("ready");
+	});
+
 	test("a file follows a folder with a refused name when the user renames it", () => {
 		const { pc, a, folder } = start(true);
 		const node = pc.find("d/a.md")!;
@@ -2372,6 +2384,20 @@ describe("plan_sync with names and ids of the disk", () => {
 		sync(pc);
 		rename(pc, "d/New folder", "done");
 		expect(pc.row_path(pc.base.get(a)!)).toBe("d/done/a.md");
+	});
+
+	test("two hard links with the same old name cannot be told apart by name", () => {
+		const { pc } = start(true);
+		const first = pc.find("d/a.md")!;
+		const second = pc.add(pc.root, "a.md", "file", first.content);
+		second.fileId = first.fileId;
+		sync(pc);
+		const next = pc.add(pc.root, "next", "folder");
+		pc.move(first, next, "other.md");
+		pc.move(second, next, "a.md");
+		first.movedByUser = true;
+		second.movedByUser = true;
+		expect(sync(pc).waiting).toHaveLength(2);
 	});
 
 	test("two hard links are two files, and nothing is planned for ever", () => {
@@ -2390,6 +2416,26 @@ describe("plan_sync with names and ids of the disk", () => {
 		sync(pc);
 		expect(cloud.items.get(a)).toMatchObject({ name: "aa.md", state: "ready" });
 		expect(cloud.items.get(b)).toMatchObject({ name: "b.md", state: "ready" });
+		expect(in_cloud(cloud)).toEqual(["moved/", "moved/aa.md=cloud-a", "moved/b.md=cloud-a"]);
+
+		// Move both names into the root together.
+		for (const name of ["aa.md", "b.md"]) {
+			const node = pc.find("moved/" + name)!;
+			pc.move(node, pc.root, name);
+			node.movedByUser = true;
+		}
+		sync(pc);
+		expect(cloud.items.get(a)).toMatchObject({ parentId: null, name: "aa.md", state: "ready" });
+		expect(cloud.items.get(b)).toMatchObject({ parentId: null, name: "b.md", state: "ready" });
+
+		rename(pc, "aa.md", "one.md");
+		rename(pc, "b.md", "two.md");
+		expect(sync(pc).waiting).toHaveLength(2);
+		expect(in_cloud(cloud)).toEqual(["aa.md=cloud-a", "b.md=cloud-a", "moved/"]);
+		rename(pc, "one.md", "aa.md");
+		sync(pc);
+		expect(cloud.items.get(a)).toMatchObject({ name: "aa.md", state: "ready" });
+		expect(cloud.items.get(b)).toMatchObject({ name: "two.md", state: "ready" });
 	});
 
 	test("upper and lower case are two files on a disk that can hold both", () => {
