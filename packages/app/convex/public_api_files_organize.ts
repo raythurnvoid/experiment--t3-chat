@@ -2910,9 +2910,7 @@ export const get_job = internalQuery({
 									message: item.errorMessage ?? "Failed",
 									// Keep the refusal that tells the caller to stop sending this item.
 									errorCode:
-										item.errorCode === "permission_denied" || item.errorCode === "shared"
-											? item.errorCode
-											: "conflict",
+										item.errorCode === "permission_denied" || item.errorCode === "shared" ? item.errorCode : "conflict",
 								} as const)
 							: { path: item.sourcePath, message: "Permission denied", errorCode: "permission_denied" as const },
 					),
