@@ -2995,7 +2995,7 @@ export const get_job = internalQuery({
 				),
 			),
 			/**
-			 * Restore lists the names chosen by Keep both. Move and copy use only the requested names.
+			 * Only Restore lists the names chosen by Keep both.
 			 */
 			renamed: v.array(v.object({ path: v.string(), newPath: v.string() })),
 			/** Set when more refused or renamed items follow. Send it back as `cursor`. */

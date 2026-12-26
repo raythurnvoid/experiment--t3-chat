@@ -445,6 +445,30 @@ describe("two-way sync", () => {
 			},
 		);
 
+		test.each([false, true])(
+			"an editor save keeps the file ID while sharing blocks its new folder, parent moved %s",
+			async (parentMoved) => {
+				const f = await synced_two_way();
+				fs.mkdirSync(f.file("new"));
+				const id = parentMoved ? f.b : f.c;
+				fs.renameSync(f.file(parentMoved ? "d/b.md" : "c.md"), f.file("new/c.md"));
+				if (parentMoved) fs.renameSync(f.file("d"), f.file("dd"));
+				right_before(f, "files/mkdir", () => {
+					f.remote.shared = { status: 409, errorCode: "shared", reason: "public_link" };
+				});
+				expect((await f.sync()).report.status).toBe("partial");
+				expect(f.find(parentMoved ? "/notes/dd/b.md" : "/notes/c.md")).toBe(id);
+				f.write("temp", "edited");
+				fs.renameSync(f.file("temp"), f.file("new/c.md"));
+				f.remote.shared = null;
+				expect((await f.sync()).code).toBe(0);
+				expect(f.sends()).not.toContain("files/delete");
+				expect(f.find("/notes/new/c.md")).toBe(id);
+				expect(f.items.get(id)!.content).toBe("edited");
+				expect((await f.sync()).report.actions).toEqual({});
+			},
+		);
+
 		test("a link that comes between two calls stops the rest", async () => {
 			const f = await synced_two_way();
 			f.write("d/a.md", "user-a");
@@ -932,6 +956,48 @@ describe("two-way sync", () => {
 			expect(f.kept()).toEqual([]);
 		});
 
+		test.each(["failed", "succeeded"])(
+			"a %s Trash job keeps restored folders and counts only completed items",
+			async (status) => {
+				const f = await synced_two_way();
+				const ids = Array.from({ length: 11 }, (_, i) => f.add("root", "empty" + i));
+				expect((await f.sync()).code).toBe(0);
+				for (const id of ids) fs.rmdirSync(f.file(f.items.get(id)!.name));
+				const failed = status === "failed";
+				f.remote.api = (route, body, response) => {
+					if (route === "files/delete") {
+						expect(body.targets).toHaveLength(11);
+						for (const id of ids.slice(0, 10)) {
+							if (failed) f.add(id, "late.md", "stay");
+							else f.change(id, { gone: true });
+						}
+						f.change(ids[10]!, { gone: true });
+						json(response, { jobId: "job", isDone: false, refused: [] });
+					} else if (route === "files/jobs/get") {
+						const refused = failed
+							? ids.slice(0, 10).map((id) => ({
+									path: "/notes/" + f.items.get(id)!.name,
+									errorCode: "not_empty",
+									message: "Folder is not empty.",
+								}))
+							: [];
+						const progress = { completed: failed ? 0 : 10, total: 11, skipped: 1, blocked: refused.length };
+						json(response, { kind: "delete", status, progress, refused });
+						f.remote.api = undefined;
+					} else return false;
+					return true;
+				};
+				const { report } = await f.sync();
+				expect(report.actions.trash ?? 0).toBe(failed ? 0 : 10);
+				expect(report.status).toBe("partial");
+				if (!failed) expect(report.message).toContain("finished with 1 skipped");
+				f.change(ids[10]!, { gone: false });
+				await f.sync();
+				expect(f.sends()).toEqual(["files/delete"]);
+				expect(f.disk()).toContain("empty10/");
+			},
+		);
+
 		test("Trash keeps a file restored before the successful job reply", async () => {
 			const f = await synced_two_way();
 			fs.unlinkSync(f.file("c.md"));
@@ -1066,6 +1132,37 @@ describe("two-way sync", () => {
 			expect(f.listed()).toHaveLength(17);
 			expect((await f.sync(["--yes"])).code).toBe(0);
 			expect(f.listed()).toHaveLength(8);
+		});
+
+		test("a refusal keeps the daily warning at ten files", async () => {
+			const f = await synced_two_way();
+			for (let i = 0; i < 7; i++) f.add("root", i + ".md", "text");
+			expect((await f.sync()).code).toBe(0);
+			for (let i = 0; i < 5; i++) fs.unlinkSync(f.file(i + ".md"));
+			f.remote.api = (route, body, response) => {
+				if (route === "files/delete") {
+					expect(body.targets).toHaveLength(5);
+					for (const { nodeId, path } of body.targets!) {
+						if (path !== "/notes/4.md") f.change(nodeId, { gone: true });
+					}
+					json(response, { jobId: "job", isDone: true, refused: [] });
+				} else if (route === "files/jobs/get") {
+					f.remote.api = undefined;
+					json(response, {
+						kind: "delete",
+						status: "partial",
+						progress: { completed: 4, total: 5, blocked: 1 },
+						refused: [{ path: "/notes/4.md", errorCode: "read_only", message: "Read only." }],
+					});
+				} else return false;
+				return true;
+			};
+			expect((await f.sync()).report.actions.trash).toBe(4);
+			for (let i = 5; i < 7; i++) fs.unlinkSync(f.file(i + ".md"));
+			const next = await f.sync();
+			expect(f.sends()).toEqual(["files/delete"]);
+			expect(next.report.message).toContain("You deleted 6 files");
+			expect(f.disk()).toContain("4.md=text");
 		});
 
 		test("a few deletes in each round count together", async () => {

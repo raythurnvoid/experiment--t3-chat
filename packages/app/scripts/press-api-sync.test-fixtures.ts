@@ -477,10 +477,15 @@ export async function fixture() {
 			if (!body.targets) return refuse({ status: 409, errorCode: "update_required" });
 			for (const target of body.targets) {
 				const item = stat(target.path).item;
-				if (item && (target.nodeId !== item.nodeId || target.expectedRevision !== (item.revision ?? undefined))) {
+				if (!item) {
+					refused.push({ path: target.path, message: "Not found.", errorCode: "not_found" });
+					continue;
+				}
+				if (target.nodeId !== item.nodeId || target.expectedRevision !== (item.revision ?? undefined)) {
 					return refuse({ status: 409, errorCode: "conflict" });
 				}
 			}
+			if (refused.length) return json(response, { jobId: null, isDone: true, refused });
 		}
 		let keptFolder = false;
 		// When one new path is taken, the job of a move fails, and nothing moves.

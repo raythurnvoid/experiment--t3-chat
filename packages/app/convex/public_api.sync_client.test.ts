@@ -790,6 +790,14 @@ describe("sync with the real routes", () => {
 			await ask("a nonempty folder", "files/delete", {
 				paths: [{ path: "/notes/e", nodeId: (await find("/e")).nodeId, emptyOnly: true }],
 			});
+			const kept = await find("/a.md");
+			await ask("a protected delete with one missing file", "files/delete", {
+				paths: [
+					{ path: "/notes/a.md", nodeId: kept.nodeId, expectedRevision: kept.revision },
+					{ path: "/notes/nope.md", nodeId: "gone", expectedRevision: "old" },
+				],
+			});
+
 			await ask("a delete of nothing", "files/delete", {
 				paths: [{ path: "/notes/nope.md", nodeId: "gone", expectedRevision: "old" }],
 			});
