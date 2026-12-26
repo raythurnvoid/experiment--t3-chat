@@ -4032,6 +4032,16 @@ async function db_advance(
 			return null;
 		}
 		if (run.origin.kind === "api" && run.origin.unsharedOnly && !run.origin.moveIntentVerified) {
+			// Repair can finish the last published item after the upgrade. There is no new Move to stop.
+			if (activity.progress.completed > 0 && activity.progress.completed === activity.progress.total) {
+				await activities_db_finish(ctx, {
+					sourceId: run._id,
+					status: "succeeded",
+					errorMessage: null,
+					now: Date.now(),
+				});
+				return null;
+			}
 			await db_stop_run({
 				ctx,
 				run,

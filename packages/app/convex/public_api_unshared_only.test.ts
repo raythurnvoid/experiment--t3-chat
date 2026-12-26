@@ -521,6 +521,32 @@ describe("unsharedOnly", () => {
 		expect(await f.find_node("/done/later.md")).toBeNull();
 	});
 
+	test.each(["before", "after"])("an older Move resumes %s publication", async (when) => {
+		const f = await notes_fixture();
+		const body = await move_into(f);
+		const move = await f.call("files/move", { ...body, requestId: "older" });
+		vi.spyOn(overlay, "files_pending_overlay_db_can_join_step").mockResolvedValue(false);
+		let resumed = false;
+		const result = await f.finish_job(move.body.jobId, async () => {
+			if (resumed) return;
+			await f.t.run(async (ctx) => {
+				const cohort = await ctx.db.query("files_move_cohorts").first();
+				if (!cohort || cohort.phase === "complete" || cohort.origin.kind !== "transfer") return;
+				if (when === "before" ? cohort.workPhase !== "publish" : cohort.publishedAt === null) return;
+				const run = (await ctx.db.get("files_transfer_runs", cohort.origin.runId))!;
+				if (run.origin.kind !== "api") throw new Error("Expected an API Move");
+				await ctx.db.patch("files_transfer_runs", run._id, {
+					origin: { ...run.origin, moveIntentVerified: undefined },
+				});
+				resumed = true;
+			});
+		});
+		expect(resumed).toBe(true);
+		expect(result.status).toBe(when === "before" ? "failed" : "succeeded");
+		const path = when === "before" ? "/notes/one.md" : "/done/one.md";
+		expect((await f.find_node(path))!._id).toBe(body.moveIntent.sourceNodeIds[0]);
+	});
+
 	test("a Move refuses a source shared while the job was queued", async () => {
 		const f = await notes_fixture();
 		const before = await f.live_paths();
