@@ -118,6 +118,44 @@ describe("two-way sync", () => {
 		expect(f.disk()).toEqual([]);
 	});
 
+	test.each(["locked", "edited", "missing parent"])("two renamed hard links (%s)", async (mode) => {
+		const f = await synced_two_way();
+		f.change(f.b, { content: "cloud-a" });
+		expect((await f.sync()).code).toBe(0);
+		expect(f.disk()).toContain("d/b.md=cloud-a");
+		fs.unlinkSync(f.file("d/b.md"));
+		fs.linkSync(f.file("d/a.md"), f.file("d/b.md"));
+		expect((await f.sync()).code).toBe(0);
+		fs.renameSync(f.file("d/a.md"), f.file("one.md"));
+		fs.renameSync(f.file("d/b.md"), f.file("two.md"));
+		f.calls.length = 0;
+		if (mode === "missing parent") {
+			fs.rmdirSync(f.file("d"));
+			expect((await f.sync()).report.status).toBe("partial");
+			expect((await f.sync()).report.status).toBe("partial");
+			expect(f.sends()).toEqual([]);
+			fs.renameSync(f.file("one.md"), f.file("a.md"));
+			expect((await f.sync()).code).toBe(0);
+			expect(f.find("/notes/a.md")).toBe(f.a);
+			expect(f.find("/notes/two.md")).toBe(f.b);
+			expect(f.cloud()).toEqual(f.disk());
+			return;
+		}
+
+		if (mode === "edited") f.write("one.md", "user-edit");
+		const before = f.disk();
+		f.remote.root.locked = true;
+		expect((await f.sync()).report.message).toContain("Nothing was changed.");
+		expect(f.disk()).toEqual(before);
+		expect(f.kept()).toEqual([]);
+		for (const minutes of [16, 17]) {
+			await f.sync([], { SYNC_LATER_MS: String(minutes * 60_000) });
+			expect(f.disk()).toEqual([]);
+			expect(f.kept()).toEqual(mode === "edited" ? ["user-edit", "user-edit"] : []);
+		}
+		expect(f.sends()).toEqual([]);
+	});
+
 	test("a renamed local upload stays in safety when another file takes its place and the root locks", async () => {
 		const f = await synced_two_way();
 		f.write("photo.png", "original");

@@ -2975,6 +2975,18 @@ describe("plan_sync asks first", () => {
 		expect(pc.plan({ confirmed: [] })).toMatchObject({ actions: [], asks: [{ ask: "mass-delete", files: 201 }] });
 	});
 
+	test("an editor replacement keeps its ID while many sends wait", () => {
+		const { cloud, pc, a } = start(true);
+		pc.lastDay = { deletes: 0, sends: 100 };
+		edit(pc, "d/a.md", "user-a");
+		pc.find("d/a.md")!.fileId = "new";
+		run_without_answer(pc);
+		expect(pc.plan({ confirmed: [] }).asks).toEqual([{ ask: "many-sends", files: 101 }]);
+		rename(pc, "d/a.md", "c.md");
+		sync(pc);
+		expect(cloud.items.get(a)).toMatchObject({ name: "c.md", content: "user-a", state: "ready" });
+	});
+
 	test("many sends wait, and the count is for the whole day", () => {
 		const { pc, folder } = start(true);
 		pc.add(folder, "new.md", "file", "user-new");
