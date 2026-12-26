@@ -112,7 +112,7 @@ import {
 	files_archive_runs_REQUEST_MAX_CHECK_NODES,
 	files_archive_runs_REQUEST_MAX_NODES,
 } from "../server/files-archive-runs.ts";
-import { files_ROOT_ID } from "../server/files.ts";
+import { files_db_create_unshared_checker, files_ROOT_ID } from "../server/files.ts";
 import { files_move_reservations_db_find_blocker } from "../server/files-move-reservations.ts";
 import {
 	files_saved_placement_db_get_node,
@@ -3152,6 +3152,10 @@ export async function files_archive_runs_db_start(
 		 */
 		credentialId: Id<"api_credentials"> | null;
 		/**
+		 * Archive from an API key: stop the check when another person could open the workspace.
+		 */
+		unsharedOnly?: boolean;
+		/**
 		 * Missing for work that is not owned by an approved Trash request.
 		 */
 		trashRequestId?: Id<"files_trash_requests">;
@@ -3285,6 +3289,7 @@ export async function files_archive_runs_db_start(
 		workspaceId: args.membership.workspaceId,
 		userId: args.userAuth.id,
 		credentialId: args.credentialId ?? undefined,
+		unsharedOnly: args.unsharedOnly,
 		trashRequestId: args.trashRequestId,
 		plugin: args.plugin,
 		force,
@@ -3718,6 +3723,9 @@ export async function files_archive_runs_db_advance(
 			membershipId: activity.membershipId,
 			membershipLifetime: activity.membershipLifetime,
 		}));
+	// The workspace of an `unsharedOnly` delete can become shared before the job runs. The named items were
+	// checked in the request.
+	const unshared = await files_db_create_unshared_checker(ctx, storedRun)(null);
 	const stepOutcome = await db_step(ctx, {
 		opId: args.op._id,
 		runId,
@@ -3741,7 +3749,7 @@ export async function files_archive_runs_db_advance(
 						subject: pluginCheck.writeContext.subject,
 					})
 				: null,
-		membership: isApiKeyLost || pluginCheck?.isLost ? null : membership,
+		membership: isApiKeyLost || pluginCheck?.isLost || unshared._nay ? null : membership,
 		now: args.now,
 		budget: {
 			nodes: files_archive_runs_STEP_MAX_NODES,
@@ -3761,7 +3769,9 @@ export async function files_archive_runs_db_advance(
 				? API_KEY_LOST
 				: pluginCheck?.isLost
 					? PLUGIN_LOST
-					: stepOutcome;
+					: membership && unshared._nay
+						? { kind: "failed" as const, nay: unshared._nay }
+						: stepOutcome;
 
 	await db_settle_step(ctx, {
 		opId: args.op._id,

@@ -62,6 +62,9 @@ import {
 } from "./files_ingestion.ts";
 import { rate_limiter_limit_by_key } from "./rate_limiter.ts";
 
+// Make Convex reuse the loaded module between calls. No mutable module state is allowed here.
+export const experimental_reuseContext = true;
+
 const IDLE_MS = 10 * 60 * 1000;
 const TOTAL_MS = 60 * 60 * 1000;
 

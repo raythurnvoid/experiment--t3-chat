@@ -650,16 +650,16 @@ export type BonoboHttpApi = {
 						isDone: boolean;
 						refused: ({
 							path: string;
-							errorCode: "parent_in_trash" | "permission_denied" | "not_found" | "read_only" | "path_busy" | "move_busy" | "conflict";
+							errorCode: "parent_in_trash" | "permission_denied" | "not_found" | "read_only" | "path_busy" | "move_busy" | "shared" | "conflict";
 							message: string;
 						} | {
 							path: string | null;
-							errorCode: "parent_in_trash" | "permission_denied" | "not_found" | "read_only" | "path_busy" | "move_busy" | "conflict";
+							errorCode: "parent_in_trash" | "permission_denied" | "not_found" | "read_only" | "path_busy" | "move_busy" | "shared" | "conflict";
 							message: string;
 							nodeId: string;
 						} | {
 							path: null;
-							errorCode: "parent_in_trash" | "permission_denied" | "not_found" | "read_only" | "path_busy" | "move_busy" | "conflict";
+							errorCode: "parent_in_trash" | "permission_denied" | "not_found" | "read_only" | "path_busy" | "move_busy" | "shared" | "conflict";
 							message: string;
 						})[];
 					} | {
@@ -667,16 +667,16 @@ export type BonoboHttpApi = {
 						complete: boolean;
 						refused: ({
 							path: string;
-							errorCode: "parent_in_trash" | "permission_denied" | "not_found" | "read_only" | "path_busy" | "move_busy" | "conflict";
+							errorCode: "parent_in_trash" | "permission_denied" | "not_found" | "read_only" | "path_busy" | "move_busy" | "shared" | "conflict";
 							message: string;
 						} | {
 							path: string | null;
-							errorCode: "parent_in_trash" | "permission_denied" | "not_found" | "read_only" | "path_busy" | "move_busy" | "conflict";
+							errorCode: "parent_in_trash" | "permission_denied" | "not_found" | "read_only" | "path_busy" | "move_busy" | "shared" | "conflict";
 							message: string;
 							nodeId: string;
 						} | {
 							path: null;
-							errorCode: "parent_in_trash" | "permission_denied" | "not_found" | "read_only" | "path_busy" | "move_busy" | "conflict";
+							errorCode: "parent_in_trash" | "permission_denied" | "not_found" | "read_only" | "path_busy" | "move_busy" | "shared" | "conflict";
 							message: string;
 						})[];
 						jobs: ({
@@ -695,13 +695,26 @@ export type BonoboHttpApi = {
 							} | undefined;
 							refused: {
 								path: string;
-								errorCode: "parent_in_trash" | "permission_denied" | "not_found" | "read_only" | "path_busy" | "move_busy" | "conflict";
+								errorCode: "parent_in_trash" | "permission_denied" | "not_found" | "read_only" | "path_busy" | "move_busy" | "shared" | "conflict";
 								message: string;
-							}[] | {
+							}[] | ({
+								path: string;
+								errorCode: "parent_in_trash" | "permission_denied" | "not_found" | "read_only" | "path_busy" | "move_busy" | "shared" | "conflict";
+								message: string;
+							} | {
+								path: string | null;
+								errorCode: "parent_in_trash" | "permission_denied" | "not_found" | "read_only" | "path_busy" | "move_busy" | "shared" | "conflict";
+								message: string;
+								nodeId: string;
+							} | {
+								path: null;
+								errorCode: "parent_in_trash" | "permission_denied" | "not_found" | "read_only" | "path_busy" | "move_busy" | "shared" | "conflict";
+								message: string;
+							} | {
 								path: string | null;
 								message: string;
 								errorCode: "parent_in_trash" | "permission_denied" | "not_found" | "read_only" | "path_busy" | "move_busy" | "conflict";
-							}[];
+							})[];
 							renamed: {
 								path: string;
 								newPath: string;
@@ -726,16 +739,16 @@ export type BonoboHttpApi = {
 							} | undefined;
 							refused: ({
 								path: string;
-								errorCode: "parent_in_trash" | "permission_denied" | "not_found" | "read_only" | "path_busy" | "move_busy" | "conflict";
+								errorCode: "parent_in_trash" | "permission_denied" | "not_found" | "read_only" | "path_busy" | "move_busy" | "shared" | "conflict";
 								message: string;
 							} | {
 								path: string | null;
-								errorCode: "parent_in_trash" | "permission_denied" | "not_found" | "read_only" | "path_busy" | "move_busy" | "conflict";
+								errorCode: "parent_in_trash" | "permission_denied" | "not_found" | "read_only" | "path_busy" | "move_busy" | "shared" | "conflict";
 								message: string;
 								nodeId: string;
 							} | {
 								path: null;
-								errorCode: "parent_in_trash" | "permission_denied" | "not_found" | "read_only" | "path_busy" | "move_busy" | "conflict";
+								errorCode: "parent_in_trash" | "permission_denied" | "not_found" | "read_only" | "path_busy" | "move_busy" | "shared" | "conflict";
 								message: string;
 							} | {
 								path: string | null;
@@ -932,12 +945,15 @@ export type BonoboHttpApi = {
 							name: string;
 							kind: "file" | "folder";
 							nodeId: import("convex/values").GenericId<"files_nodes">;
+							parentNodeId: import("convex/values").GenericId<"files_nodes"> | null;
 							contentType: string | null;
 							updatedAt: number;
 							status: "pending" | "ready" | null;
 							size: number | null;
+							contentVersion: string | null;
 							locked: boolean;
 							readOnly: boolean | null;
+							restricted: boolean | null;
 						}[];
 						cursor: string | null;
 						isDone: boolean;
@@ -1439,7 +1455,7 @@ export type BonoboHttpApi = {
 						errorMessage: string | null;
 						refused: {
 							path: string;
-							errorCode: "parent_in_trash" | "permission_denied" | "not_found" | "read_only" | "path_busy" | "move_busy" | "conflict";
+							errorCode: "parent_in_trash" | "permission_denied" | "not_found" | "read_only" | "path_busy" | "move_busy" | "shared" | "conflict";
 							message: string;
 						}[];
 						renamed: {
@@ -1462,11 +1478,24 @@ export type BonoboHttpApi = {
 							total: number | null;
 						} | undefined;
 						errorMessage: string | null;
-						refused: {
+						refused: ({
+							path: string;
+							errorCode: "parent_in_trash" | "permission_denied" | "not_found" | "read_only" | "path_busy" | "move_busy" | "shared" | "conflict";
+							message: string;
+						} | {
+							path: string | null;
+							errorCode: "parent_in_trash" | "permission_denied" | "not_found" | "read_only" | "path_busy" | "move_busy" | "shared" | "conflict";
+							message: string;
+							nodeId: string;
+						} | {
+							path: null;
+							errorCode: "parent_in_trash" | "permission_denied" | "not_found" | "read_only" | "path_busy" | "move_busy" | "shared" | "conflict";
+							message: string;
+						} | {
 							path: string | null;
 							message: string;
 							errorCode: "parent_in_trash" | "permission_denied" | "not_found" | "read_only" | "path_busy" | "move_busy" | "conflict";
-						}[];
+						})[];
 						renamed: {
 							path: string;
 							newPath: string;
@@ -1490,16 +1519,16 @@ export type BonoboHttpApi = {
 						errorMessage: string | null;
 						refused: ({
 							path: string;
-							errorCode: "parent_in_trash" | "permission_denied" | "not_found" | "read_only" | "path_busy" | "move_busy" | "conflict";
+							errorCode: "parent_in_trash" | "permission_denied" | "not_found" | "read_only" | "path_busy" | "move_busy" | "shared" | "conflict";
 							message: string;
 						} | {
 							path: string | null;
-							errorCode: "parent_in_trash" | "permission_denied" | "not_found" | "read_only" | "path_busy" | "move_busy" | "conflict";
+							errorCode: "parent_in_trash" | "permission_denied" | "not_found" | "read_only" | "path_busy" | "move_busy" | "shared" | "conflict";
 							message: string;
 							nodeId: string;
 						} | {
 							path: null;
-							errorCode: "parent_in_trash" | "permission_denied" | "not_found" | "read_only" | "path_busy" | "move_busy" | "conflict";
+							errorCode: "parent_in_trash" | "permission_denied" | "not_found" | "read_only" | "path_busy" | "move_busy" | "shared" | "conflict";
 							message: string;
 						} | {
 							path: string | null;
@@ -1718,7 +1747,7 @@ export type BonoboHttpApi = {
 					};
 					body: {
 						message: string;
-						errorCode: "invalid_input" | "too_many_folders" | "file_reference_limit";
+						errorCode: "invalid_input" | "too_many_folders" | "file_reference_limit" | "too_many_fields";
 					} | {
 						message: "Invalid file operation ID";
 						errorCode: "invalid_input";
@@ -1960,6 +1989,7 @@ export type BonoboHttpApi = {
 				fileNodeIds: string[];
 				expiresInSeconds?: number | undefined;
 				download?: boolean | undefined;
+				savedOnly?: boolean | undefined;
 			};
 			response: {
 				200: {
@@ -1973,6 +2003,7 @@ export type BonoboHttpApi = {
 							fileNodeId: string;
 							url: string;
 							expiresAt: number;
+							contentVersion: string;
 						}[];
 						errors: ({
 							fileNodeId: string;

@@ -226,7 +226,7 @@ describe("read", () => {
 });
 
 describe("write", () => {
-	test("sends the local text unchanged, maps --if-revision, and refuses local file mistakes without a request", async () => {
+	test("sends the local text unchanged, maps its options, and refuses local file mistakes without a request", async () => {
 		const answer = {
 			path: "/notes/a.md",
 			nodeId: "n1",
@@ -247,10 +247,22 @@ describe("write", () => {
 			const text = "\uFEFF# Café\r\nline\r\n";
 			const local = path.join(folder, "a.md");
 			writeFileSync(local, text, "utf8");
-			const written = await run_cli(api.origin, ["write", "/notes/a.md", "--from", local, "--if-revision", "r1"]);
+			const written = await run_cli(api.origin, [
+				"write",
+				"/notes/a.md",
+				"--from",
+				local,
+				"--if-revision",
+				"r1",
+				"--folder-id",
+				"f1",
+			]);
 			expect(written.code, written.stderr).toBe(0);
 			expect(api.requests).toEqual([
-				{ route: "/api/v1/files/write", body: { path: "/notes/a.md", content: text, expectedRevision: "r1" } },
+				{
+					route: "/api/v1/files/write",
+					body: { path: "/notes/a.md", content: text, expectedRevision: "r1", expectedParentNodeId: "f1" },
+				},
 			]);
 			expect(JSON.parse(written.stdout.toString("utf8"))).toEqual(answer);
 
@@ -453,7 +465,7 @@ describe("status", () => {
 			response.end(
 				JSON.stringify(
 					request.route === "/.well-known/agent-skills/index.json"
-						? { skills: [{ name: "press-api", version: "1.11.0" }] }
+						? { skills: [{ name: "press-api", version: "99.0.0" }] }
 						: verified,
 				),
 			);
@@ -461,8 +473,8 @@ describe("status", () => {
 		try {
 			const result = await run_cli(api.origin, ["status"]);
 			expect(result.code, result.stderr).toBe(0);
-			expect(JSON.parse(result.stdout.toString("utf8"))).toMatchObject({ ...verified, servedVersion: "1.11.0" });
-			expect(result.stderr).toContain("serves 1.11.0");
+			expect(JSON.parse(result.stdout.toString("utf8"))).toMatchObject({ ...verified, servedVersion: "99.0.0" });
+			expect(result.stderr).toContain("serves 99.0.0");
 			expect(result.stderr).toContain("Update the skill");
 			expect(api.requests).toEqual([
 				{ route: "/api/v1/auth/verify", body: {} },

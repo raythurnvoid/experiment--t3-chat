@@ -94,6 +94,9 @@ import type { files_nodes_get_file_text_content_db_state_by_path_Result } from "
 // Only users on a paid plan (Pay As You Go or Pro) may start a browser, in either mode. Browser time
 // is billed per started minute from the runner's own start and end times, once per session.
 
+// Make Convex reuse the loaded module between calls. No mutable module state is allowed here.
+export const experimental_reuseContext = true;
+
 const BROWSER_HTML_MAX_BYTES = 900_000;
 
 type BrowserActionResult<Value, ErrorData = never> =
