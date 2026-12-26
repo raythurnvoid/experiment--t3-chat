@@ -3210,7 +3210,9 @@ async function db_select_sources(
 					? "The source path needs too many reads"
 					: missing
 						? "Not found"
-						: "Permission denied",
+						: entry && run.origin.kind === "api" && run.origin.unsharedOnly
+							? "Source changed"
+							: "Permission denied",
 			});
 			return false;
 		}

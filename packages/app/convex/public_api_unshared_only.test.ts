@@ -516,6 +516,16 @@ describe("unsharedOnly", () => {
 		expect((await f.find_node("/new.md"))!._id).toBe(body.moveIntent.sourceNodeIds[0]);
 	});
 
+	test("a protected rename cannot trim the requested name", async () => {
+		const f = await notes_fixture();
+		const body = await move_into(f);
+		const moveIntent = { ...body.moveIntent, kind: "rename" };
+		const moved = await f.call("files/move", { ...body, to: "/done/new.md ", moveIntent, requestId: "trim" });
+		expect(moved.body.errorCode).toBe("invalid_input");
+		expect((await f.find_node("/notes/one.md"))!._id).toBe(moveIntent.sourceNodeIds[0]);
+		expect(await f.find_node("/done/new.md")).toBeNull();
+	});
+
 	test("a protected rename cannot change the spelling of a free name", async () => {
 		const f = await notes_fixture();
 		const body = await move_into(f);
@@ -554,7 +564,7 @@ describe("unsharedOnly", () => {
 		const move = await f.call("files/move", { ...body, requestId: "queued" });
 		const id = body.moveIntent.sourceNodeIds[0]!;
 		await f.t.run((ctx) => ctx.db.patch("files_nodes", id, { name: "later.md", path: "/notes/later.md" }));
-		expect((await f.finish_job(move.body.jobId)).status).toBe("failed");
+		expect(await f.finish_job(move.body.jobId)).toMatchObject({ status: "failed", errorMessage: "Source changed" });
 		expect((await f.find_node("/notes/later.md"))!._id).toBe(id);
 		expect(await f.find_node("/done/later.md")).toBeNull();
 	});

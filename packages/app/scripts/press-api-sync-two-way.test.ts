@@ -548,6 +548,26 @@ describe("two-way sync", () => {
 			expect(f.disk()).toContain("moved/new.md=user-new");
 		});
 
+		test("an excluded folder moved out of a missing parent keeps its edited child", async () => {
+			const f = await synced_two_way();
+			const parent = f.add("root", "p");
+			f.change(f.d, { parentId: parent });
+			expect((await f.sync()).code).toBe(0);
+			await f.sync(["--exclude", "d"]);
+			fs.renameSync(f.file("p/d"), f.file("d"));
+			fs.rmdirSync(f.file("p"));
+			const replacement = f.add("root", "d");
+			await f.sync();
+			f.write("d/a.md", "edit in d");
+			await f.sync(["--exclude", ""]);
+			expect(f.find("/notes/d")).toBe(replacement);
+			expect(f.find("/notes/d/a.md")).toBeNull();
+			expect(f.find("/notes/p/d/a.md")).toBe(f.a);
+			expect(f.items.get(f.a)!.content).toBe("edit in d");
+			expect((await f.sync()).code).toBe(0);
+			expect(f.disk()).toEqual(f.cloud());
+		});
+
 		test("restart after saving only the missing parent keeps a skipped child online", async () => {
 			const f = await synced_two_way();
 			fs.rmSync(f.file("d"), { recursive: true });
@@ -705,6 +725,76 @@ describe("two-way sync", () => {
 			await f.sync();
 			expect(f.cloud()).toEqual(ALL.slice(1));
 			expect(f.disk()).toEqual(ALL.slice(1));
+		});
+
+		test.each(["canceled", "running"])("a file replaced after a %s Move keeps its ID", async (status) => {
+			const f = await synced_two_way();
+			fs.renameSync(f.file("c.md"), f.file("d/c.md"));
+			f.remote.api = (route, _body, response) => {
+				if (route === "files/move") json(response, { jobId: "job", isDone: false, refused: [] });
+				else if (route === "files/jobs/get") json(response, { status, progress: { completed: 0, total: 1 } });
+				else return false;
+				return true;
+			};
+			expect((await f.sync()).report.status).toBe("partial");
+			f.remote.api = undefined;
+			f.write("new.md", "edited after exit");
+			fs.renameSync(f.file("new.md"), f.file("d/c.md"));
+			if (status === "running") {
+				f.change(f.c, { parentId: f.d });
+				f.write("c.md", "new at old path");
+			}
+			expect((await f.sync()).code).toBe(0);
+			expect(f.sends()).not.toContain("files/delete");
+			expect(f.find("/notes/d/c.md")).toBe(f.c);
+			expect(f.items.get(f.c)!.content).toBe("edited after exit");
+			if (status === "running") expect(f.cloud()).toContain("c.md=new at old path");
+			expect((await f.sync()).report.actions).toEqual({});
+			expect(f.disk()).toEqual(f.cloud());
+			expect(f.kept()).toEqual([]);
+		});
+
+		test("a Move that refuses every item reports the job result", async () => {
+			const f = await synced_two_way();
+			fs.renameSync(f.file("c.md"), f.file("local.md"));
+			f.remote.api = (route, _body, response) => {
+				if (route === "files/move") json(response, { jobId: "job", isDone: false, refused: [] });
+				else if (route === "files/jobs/get") {
+					const message = "The source folder is shared.";
+					json(response, {
+						status: "failed",
+						progress: { completed: 0, total: 1 },
+						errorMessage: message,
+						refused: [{ path: "/notes/c.md", errorCode: "shared", message }],
+					});
+				} else return false;
+				return true;
+			};
+			const { report } = await f.sync();
+			expect(report.status).toBe("partial");
+			expect(report.message).toContain("Move failed.");
+			expect(report.message).toContain("0 of 1");
+			expect(report.message).toContain("The source folder is shared.");
+			expect(f.sends()).toEqual(["files/move"]);
+		});
+
+		test.each([false, true])("a failed Trash job waits for another sync, isDone %s", async (isDone) => {
+			const f = await synced_two_way();
+			fs.unlinkSync(f.file("c.md"));
+			f.remote.api = (route, _body, response) => {
+				if (route === "files/delete") json(response, { jobId: "job", isDone, refused: [] });
+				else if (route === "files/jobs/get") {
+					f.remote.api = undefined;
+					json(response, { kind: "delete", status: "failed", errorMessage: "The workspace is shared.", refused: [] });
+				} else return false;
+				return true;
+			};
+			const { report } = await f.sync();
+			expect(f.sends()).toEqual(["files/delete"]);
+			expect(report.status).toBe("partial");
+			expect(report.message).toContain("Trash failed.");
+			expect(report.message).toContain("The workspace is shared.");
+			expect(f.find("/notes/c.md")).toBe(f.c);
 		});
 
 		test.each(["failed", "canceled", "timed_out"])("a %s Move stays unsent until another sync", async (status) => {

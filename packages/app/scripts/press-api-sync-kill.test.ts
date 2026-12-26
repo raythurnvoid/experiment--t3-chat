@@ -324,7 +324,8 @@ describe("sync after a kill", () => {
 		const wrong = await kill_at_each_step(steps, prepare, async (f) => {
 			// The folder of the user is empty now, because the only file is in `tmp/`.
 			if (f.disk().length === 0 && f.kept().join() === text) emptyFolders++;
-			const { code, report } = await f.sync();
+			const { code, report, signal, timedOut, stderr } = await f.sync();
+			if (!report) return { code, signal, timedOut, stderr };
 			if (code !== 0) return report;
 			const [disk, kept] = [f.disk(), f.kept()];
 			const saved = report.safety.map((file) => fs.readFileSync(file, "utf8"));

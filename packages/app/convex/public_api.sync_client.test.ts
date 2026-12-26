@@ -436,6 +436,27 @@ describe("sync with the real routes", () => {
 		expect(local.disk()).toEqual([]);
 	}, 120_000);
 
+	test("two-way: moving a folder and its child to the same parent keeps them side by side", async () => {
+		const f = await personal_fixture({ "d/a.md": "one", "dest/keep.md": "stay" });
+		const before = await f.live();
+		const folder = before.find((node) => node.path === "/notes/d")!;
+		const file = before.find((node) => node.path === "/notes/d/a.md")!;
+		fs.renameSync(f.local.file("d"), f.local.file("dest/d"));
+		fs.renameSync(f.local.file("dest/d/a.md"), f.local.file("dest/a.md"));
+
+		const { code, report, stderr } = await f.sync();
+		expect(code, stderr).toBe(0);
+		expect(report.actions.move).toBe(2);
+		const after = await f.live();
+		expect(after.find((node) => node._id === folder._id)?.path).toBe("/notes/dest/d");
+		expect(after.find((node) => node._id === file._id)).toMatchObject({
+			path: "/notes/dest/a.md",
+			assetId: file.assetId,
+		});
+		expect((await f.sync()).report.actions).toEqual({});
+		expect(f.local.disk()).toContain("dest/a.md=one");
+	}, 120_000);
+
 	test("two-way: each kind of change goes to the cloud, and to the second PC", async () => {
 		const f = await personal_fixture({
 			"a.md": "a one\n",

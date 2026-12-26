@@ -2842,6 +2842,12 @@ export async function public_api_files_organize_http_transfer(args: {
 		} as const;
 	}
 
+	if (body._yay.moveIntent?.kind === "rename" && body._yay.to.trimEnd() !== body._yay.to) {
+		return {
+			status: 400,
+			body: { message: "Remove the space at the end of the name.", errorCode: "invalid_input" },
+		} as const;
+	}
 	if (body._yay.moveIntent && body._yay.moveIntent.sourceNodeIds.length !== body._yay.from.length) {
 		return { status: 400, body: { message: "Send one ID per source.", errorCode: "invalid_input" } } as const;
 	}
