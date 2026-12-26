@@ -293,9 +293,15 @@ describe("scan_folder", () => {
 		await pc.scan();
 		const read = fs.promises.readFile;
 		vi.spyOn(fs.promises, "readFile").mockImplementationOnce((async (file: string) => {
+			expect(file).toBe(path.join(pc.root, "a.md"));
+			const before = fs.statSync(file, { bigint: true }).ctimeNs;
 			const bytes = await read(file);
 			fs.writeFileSync(file, "two");
-			fs.utimesSync(file, time, time);
+			// The simulated quiet period does not advance the Windows file clock.
+			await vi.waitFor(() => {
+				fs.utimesSync(file, time, time);
+				expect(fs.statSync(file, { bigint: true }).ctimeNs).not.toBe(before);
+			});
 			return bytes;
 		}) as never);
 		expect((await pc.scan(files.QUIET_MS)).tree.local).toMatchObject([{ busy: true, hash: null }]);
