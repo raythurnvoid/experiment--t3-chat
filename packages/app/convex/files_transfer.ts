@@ -1660,6 +1660,7 @@ async function db_start(
 		requestId: string;
 		kind: Doc<"files_transfer_runs">["kind"];
 		sources: files_PendingTarget[];
+		sourcePaths?: string[];
 		expectedSourceCount?: number;
 		targetParent: files_PendingParent;
 		targetPath: string;
@@ -1882,7 +1883,13 @@ async function db_start(
 	});
 
 	for (const [order, source] of args.sources.entries()) {
-		await ctx.db.insert("files_transfer_selection_items", { runId, order, source, path: null, kind: null });
+		await ctx.db.insert("files_transfer_selection_items", {
+			runId,
+			order,
+			source,
+			path: args.sourcePaths?.[order] ?? null,
+			kind: null,
+		});
 	}
 
 	const activityId = await activities_db_start(ctx, {
@@ -1931,6 +1938,7 @@ export async function files_transfer_db_start_for_api(
 		requestId: string;
 		kind: Doc<"files_transfer_runs">["kind"];
 		sources: files_PendingTarget[];
+		sourcePaths?: string[];
 		targetParent: files_PendingParent;
 		targetPath: string;
 		targetName: string | null;
@@ -3189,7 +3197,7 @@ async function db_select_sources(
 		}
 		const entry = await files_transfer_status_db_get_entry({ ctx, run: scope, target: item.source, reader });
 		if (reader.exhausted && cursor !== selection.cursor) break;
-		if (!entry || (run.step === "normalize" && entry.path !== item.path)) {
+		if (!entry || (item.path !== null && entry.path !== item.path)) {
 			// A source deleted after it was picked is not found, like `mv` on Linux. A locked one is denied.
 			const missing = !entry && reader.active && (await reader.resolveTargetAccess(item.source)).status === "missing";
 			await db_stop_run({
@@ -4021,6 +4029,14 @@ async function db_advance(
 		const cohort = checked ? null : await db_get_active_move_cohort(ctx, run);
 		if (cohort?.origin.kind === "transfer" && cohort.origin.runId === run._id) {
 			await files_move_cohorts_db_schedule(ctx, { cohortId: cohort._id });
+			return null;
+		}
+		if (run.origin.kind === "api" && run.origin.unsharedOnly && !run.origin.moveIntentVerified) {
+			await db_stop_run({
+				ctx,
+				run,
+				errorMessage: "This older Move could not verify the items. Update your client and sync again.",
+			});
 			return null;
 		}
 		if (activity.deadlineAt <= Date.now()) {

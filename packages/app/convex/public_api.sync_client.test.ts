@@ -703,20 +703,41 @@ describe("sync with the real routes", () => {
 			await ask("a folder in another folder", "files/mkdir", { paths: ["/notes/d/g"], expectedParentNodeId: root });
 			await ask("a folder with a wrong name", "files/mkdir", { paths: ["/notes/g?"], expectedParentNodeId: root });
 
-			const move = (to: string, ...from: string[]) => ({ from, to, onConflict: "error" });
-			await ask("a new name", "files/move", move("/notes/b2.md", "/notes/b.md"));
-			await ask("into a folder", "files/move", move("/notes/f", "/notes/b2.md", "/notes/nope.md"));
-			await ask("a move of nothing", "files/move", move("/notes/f", "/notes/nope.md"));
-			await ask("a move to a taken name", "files/move", move("/notes/a.md", "/notes/new.md"));
-			const inFolder = { overwrite: "fail", expectedParentNodeId: (await find("/f")).nodeId };
+			const { body } = await send("files/stat", { paths: ["/notes/b.md", "/notes/d", "/notes/f", "/notes/new.md"] });
+			const [b, d, folder, created] = (body.items as { item: { nodeId: string } }[]).map(({ item }) => item.nodeId);
+			const move = (to: string, parentNodeId: string, ...sources: [string, string][]) => ({
+				from: sources.map(([name]) => name),
+				to,
+				onConflict: "error",
+				moveIntent: {
+					sourceNodeIds: sources.map(([, id]) => id),
+					parentNodeId,
+					kind: parentNodeId === root ? "rename" : "into",
+				},
+			});
+			const missing: [string, string] = ["/notes/nope.md", "missing"];
+			const newFile: [string, string] = ["/notes/new.md", created!];
+			await ask("a new name", "files/move", move("/notes/b2.md", root, ["/notes/b.md", b!]));
+			await ask("into a folder", "files/move", move("/notes/f", folder!, ["/notes/b2.md", b!], missing));
+			await ask("a move of nothing", "files/move", move("/notes/f", folder!, missing));
+			await ask("a move to a taken name", "files/move", move("/notes/a.md", root, newFile));
+			const inFolder = { overwrite: "fail", expectedParentNodeId: folder! };
 			await ask(
 				"a text in a new folder",
 				"files/write-many",
 				write({ path: "/notes/f/new.md", content: "x", ...inFolder }),
 			);
-			await ask("two moves, the first name is taken", "files/move", move("/notes/f", "/notes/new.md", "/notes/a.md"));
-			await ask("two moves, the last name is taken", "files/move", move("/notes/f", "/notes/d", "/notes/new.md"));
-			await ask("a move into no folder", "files/move", move("/notes/no/new.md", "/notes/new.md"));
+			await ask(
+				"two moves, the first name is taken",
+				"files/move",
+				move("/notes/f", folder!, newFile, ["/notes/a.md", first.nodeId]),
+			);
+			await ask(
+				"two moves, the last name is taken",
+				"files/move",
+				move("/notes/f", folder!, ["/notes/d", d!], newFile),
+			);
+			await ask("a move into no folder", "files/move", move("/notes/no/new.md", root, newFile));
 
 			await ask("a nonempty folder", "files/delete", {
 				paths: [{ path: "/notes/e", nodeId: (await find("/e")).nodeId, emptyOnly: true }],
@@ -734,7 +755,7 @@ describe("sync with the real routes", () => {
 			await ask("shared: text", "files/write-many", write({ path: "/notes/s.md", content: "x", ...isNew }));
 			await ask("shared: upload", "files/upload-stages", upload("/notes/s.png"));
 			await ask("shared: folder", "files/mkdir", { paths: ["/notes/s"], expectedParentNodeId: root });
-			await ask("shared: move", "files/move", move("/notes/d", "/notes/new.md"));
+			await ask("shared: move", "files/move", move("/notes/d", d!, newFile));
 			const target = await find("/new.md");
 			const paths = [{ path: "/notes/new.md", nodeId: target.nodeId, expectedRevision: target.revision }];
 			await ask("shared: delete", "files/delete", { paths });

@@ -6629,6 +6629,8 @@ const app_convex_schema = defineSchema({
 				 * Missing for every other job.
 				 */
 				unsharedOnly: v.optional(v.boolean()),
+				/** Older protected Moves only knew paths. Stop them before another item is published. */
+				moveIntentVerified: v.optional(v.literal(true)),
 				/**
 				 * The `from` paths refused before the job started, at most 100. A retry and `jobs/get` show them.
 				 */

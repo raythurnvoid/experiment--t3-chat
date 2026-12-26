@@ -2783,6 +2783,8 @@ async function db_get_running_write_context(
 	}
 	const run = await ctx.db.get("files_transfer_runs", cohort.origin.runId);
 	const item = await ctx.db.get("files_transfer_items", cohort.origin.itemId);
+	// Published Moves finish repair. An older protected Move cannot prove the original request.
+	if (run?.origin.kind === "api" && run.origin.unsharedOnly && !run.origin.moveIntentVerified) return null;
 	// A Move that an API key started stops at its next step once the key is revoked or loses write, or
 	// its service account is revoked.
 	if (

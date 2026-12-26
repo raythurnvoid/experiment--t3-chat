@@ -2410,6 +2410,7 @@ const transfer_failure_validator = z.discriminatedUnion("status", [
 		status: z.literal(409),
 		errorCode: z.enum([
 			"request_id_reused",
+			"update_required",
 			"transfer_busy",
 			"read_only",
 			"not_ready",
@@ -2450,6 +2451,13 @@ export const transfer_paths = internalMutation({
 		requestId: v.string(),
 		/** Only a Move takes it. A Copy does not check it at its steps, so the route refuses it. */
 		unsharedOnly: v.optional(v.boolean()),
+		moveIntent: v.optional(
+			v.object({
+				sourceNodeIds: v.array(v.string()),
+				parentNodeId: v.string(),
+				kind: v.union(v.literal("rename"), v.literal("into")),
+			}),
+		),
 	},
 	returns: v.object({
 		jobId: v.union(v.id("activities"), v.null()),
@@ -2500,6 +2508,7 @@ export const transfer_paths = internalMutation({
 		// Look for an earlier run first: after a finished Move, the `from` paths no longer exist. The key's
 		// id in the request id keeps it apart from the app's and the agent's request ids.
 		const requestId = `api:${args.credentialId}:${args.requestId}`;
+		const { moveIntent } = args;
 		const inputHash = await crypto_sha256_hex(
 			JSON.stringify([
 				args.kind,
@@ -2508,6 +2517,7 @@ export const transfer_paths = internalMutation({
 				args.onConflict,
 				...(args.force === true ? [true] : []),
 				...(args.unsharedOnly === true ? ["unsharedOnly"] : []),
+				...(moveIntent ? [moveIntent.sourceNodeIds, moveIntent.parentNodeId, moveIntent.kind] : []),
 			]),
 		);
 		const previous = await ctx.db
@@ -2532,6 +2542,27 @@ export const transfer_paths = internalMutation({
 			};
 		}
 
+		if (args.unsharedOnly && !moveIntent) {
+			throw fail({
+				message: "Update your client. A protected Move needs the original item IDs, parent ID and destination kind.",
+				status: 409,
+				errorCode: "update_required",
+			});
+		}
+		if (
+			moveIntent &&
+			(!args.unsharedOnly ||
+				args.kind !== "move" ||
+				args.onConflict !== "error" ||
+				moveIntent.sourceNodeIds.length !== args.from.length)
+		) {
+			throw fail({
+				message: "Use moveIntent with unsharedOnly, one ID per source and onConflict set to error.",
+				status: 400,
+				errorCode: "invalid_input",
+			});
+		}
+
 		const checkUnshared = files_db_create_unshared_checker(ctx, args);
 		const unsharedWorkspace = await checkUnshared(null);
 		if (unsharedWorkspace._nay) {
@@ -2546,7 +2577,8 @@ export const transfer_paths = internalMutation({
 			errorCode: Infer<typeof files_refused_error_code_validator>;
 		}> = [];
 		const sources: Array<{ kind: "saved"; id: Id<"files_nodes"> }> = [];
-		for (const path of args.from) {
+		const sourcePaths: string[] | undefined = moveIntent ? [] : undefined;
+		for (const [index, path] of args.from.entries()) {
 			const mustBeFolder = path.endsWith("/");
 			const access = await files_db_get_path_access(ctx, {
 				...args,
@@ -2571,7 +2603,11 @@ export const transfer_paths = internalMutation({
 				refused.push({ path, message: unshared._nay.message, errorCode: "shared" });
 				continue;
 			}
+			if (moveIntent && moveIntent.sourceNodeIds[index] !== access.node._id) {
+				throw fail({ message: "The item at this path changed.", status: 409, errorCode: "conflict", path });
+			}
 			sources.push({ kind: "saved", id: access.node._id });
+			sourcePaths?.push(access.node.path);
 		}
 		if (sources.length === 0) {
 			return { jobId: null, isDone: true, refused };
@@ -2662,12 +2698,21 @@ export const transfer_paths = internalMutation({
 			});
 		}
 
+		if (
+			moveIntent &&
+			(moveIntent.parentNodeId !== (targetParent?._id ?? files_ROOT_ID) ||
+				moveIntent.kind !== (targetName === null ? "into" : "rename"))
+		) {
+			throw fail({ message: "The destination changed.", status: 409, errorCode: "conflict", path: args.to });
+		}
+
 		const started = await files_transfer_db_start_for_api(ctx, {
 			force: args.force === true,
 			membership,
 			requestId,
 			kind: args.kind,
 			sources,
+			sourcePaths,
 			targetParent: targetParent ? { kind: "saved", id: targetParent._id } : { kind: "root" },
 			targetPath,
 			targetName,
@@ -2676,7 +2721,14 @@ export const transfer_paths = internalMutation({
 				args.kind === "copy"
 					? { file: args.onConflict, folder: "merge" }
 					: { file: args.onConflict, folder: args.onConflict === "skip" ? "skip" : "error" },
-			origin: { kind: "api", credentialId: args.credentialId, inputHash, unsharedOnly: args.unsharedOnly, refused },
+			origin: {
+				kind: "api",
+				credentialId: args.credentialId,
+				inputHash,
+				unsharedOnly: args.unsharedOnly,
+				moveIntentVerified: moveIntent ? true : undefined,
+				refused,
+			},
 		});
 		if (started._nay) {
 			const { name, message } = started._nay;
@@ -2732,6 +2784,15 @@ const move_body_validator = transfer_body_validator.extend({
 	 * Move only while no other person can open the workspace. The job checks it again until it is saved.
 	 */
 	unsharedOnly: z.boolean().optional(),
+	/** Required with unsharedOnly. Use "root" for the workspace root. */
+	moveIntent: z
+		.object({
+			sourceNodeIds: z.array(z.string().min(1)).min(1).max(TRANSFER_MAX_PATHS),
+			parentNodeId: z.string().min(1),
+			kind: z.union([z.literal("rename"), z.literal("into")]),
+		})
+		.strict()
+		.optional(),
 });
 
 export type public_api_files_organize_http_move_Body = z.infer<typeof move_body_validator>;
@@ -2848,6 +2909,7 @@ export async function public_api_files_organize_http_transfer(args: {
 			onConflict: body._yay.onConflict ?? (kind === "move" ? "error" : "replace"),
 			requestId: body._yay.requestId,
 			unsharedOnly: body._yay.unsharedOnly,
+			moveIntent: body._yay.moveIntent,
 		})) as transfer_paths_Result;
 	} catch (error) {
 		const failure =

@@ -291,6 +291,7 @@ describe("scan_folder", () => {
 		const time = new Date(2026, 0, 1);
 		fs.utimesSync(path.join(pc.root, "a.md"), time, time);
 		await pc.scan();
+		let observedEdit = false;
 		const read = fs.promises.readFile;
 		vi.spyOn(fs.promises, "readFile").mockImplementationOnce((async (file: string) => {
 			expect(file).toBe(path.join(pc.root, "a.md"));
@@ -302,9 +303,12 @@ describe("scan_folder", () => {
 				fs.utimesSync(file, time, time);
 				expect(fs.statSync(file, { bigint: true }).ctimeNs).not.toBe(before);
 			});
+			observedEdit = true;
 			return bytes;
 		}) as never);
-		expect((await pc.scan(files.QUIET_MS)).tree.local).toMatchObject([{ busy: true, hash: null }]);
+		const { tree } = await pc.scan(files.QUIET_MS);
+		expect(observedEdit, "the disk change time advanced").toBe(true);
+		expect(tree.local).toMatchObject([{ busy: true, hash: null }]);
 		await pc.scan();
 		expect((await pc.scan(files.QUIET_MS)).tree.local).toMatchObject([{ busy: false, hash: sha256("two") }]);
 	});

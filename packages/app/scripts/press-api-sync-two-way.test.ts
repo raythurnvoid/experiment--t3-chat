@@ -548,21 +548,25 @@ describe("two-way sync", () => {
 			expect(f.disk()).toContain("moved/new.md=user-new");
 		});
 
-		test("clearing an exclusion after the folder comes back keeps the missing child online", async () => {
-			const f = await synced_two_way();
-			fs.rmSync(f.file("d"), { recursive: true });
-			const before = f.cloud();
-			const first = await f.sync(["--exclude", "b.md"]);
-			expect(first.report.status).toBe("partial");
-			expect(f.disk()).toContain("d/a.md=cloud-a");
-			expect(f.disk()).not.toContain("d/b.md=cloud-b");
-			expect((await f.sync(["--exclude", ""])).code).toBe(0);
-			expect(f.find("/notes/d/b.md")).toBe(f.b);
-			expect(f.cloud()).toEqual(before);
-			expect(f.disk()).toEqual(before);
-			expect((await f.sync()).code).toBe(0);
-			expect(f.sends()).toEqual([]);
-		});
+		test.each(["d", "moved"])(
+			"clearing an exclusion after %s comes back keeps the missing child online",
+			async (name) => {
+				const f = await synced_two_way();
+				fs.rmSync(f.file("d"), { recursive: true });
+				if (name === "moved") f.change(f.d, { name });
+				const before = f.cloud();
+				const first = await f.sync(["--exclude", "b.md"]);
+				if (name === "d") expect(first.report.status).toBe("partial");
+				expect(f.disk()).toContain(`${name}/a.md=cloud-a`);
+				expect(f.disk()).not.toContain(`${name}/b.md=cloud-b`);
+				expect((await f.sync(["--exclude", ""])).code).toBe(0);
+				expect(f.find(`/notes/${name}/b.md`)).toBe(f.b);
+				expect(f.cloud()).toEqual(before);
+				expect(f.disk()).toEqual(before);
+				expect((await f.sync()).code).toBe(0);
+				expect(f.sends()).toEqual([]);
+			},
+		);
 
 		test.each(["late child", "old host"])("an empty folder delete keeps its condition (%s)", async (mode) => {
 			const f = await synced_two_way();

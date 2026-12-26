@@ -57,6 +57,7 @@ type Body = {
 	includeRevision?: boolean;
 	files?: SentFile[];
 	from?: string[];
+	moveIntent?: { sourceNodeIds: string[]; parentNodeId: string; kind: "rename" | "into" };
 	to?: string;
 	unsharedOnly?: boolean;
 	overwrite?: "fail" | "replace";
@@ -457,7 +458,17 @@ export async function fixture() {
 		if (body.to !== undefined && !find(path.posix.dirname(place_of("x")))) {
 			return refuse({ status: 409, errorCode: "conflict" }, body.to);
 		}
-		// When one new path is taken, the job of a move fails, and nothing moves.
+		if (body.from && body.unsharedOnly) {
+			const { moveIntent } = body;
+			if (!moveIntent) return refuse({ status: 409, errorCode: "update_required" });
+			if (
+				moveIntent.kind !== (isInto ? "into" : "rename") ||
+				moveIntent.parentNodeId !== find(path.posix.dirname(place_of("x"))) ||
+				body.from.some((name, i) => find(name) && find(name) !== moveIntent.sourceNodeIds[i])
+			) {
+				return refuse({ status: 409, errorCode: "conflict" });
+			}
+		}
 		if (route === "files/delete" && body.unsharedOnly) {
 			if (!body.targets) return refuse({ status: 409, errorCode: "update_required" });
 			for (const target of body.targets) {
@@ -468,6 +479,7 @@ export async function fixture() {
 			}
 		}
 		let keptFolder = false;
+		// When one new path is taken, the job of a move fails, and nothing moves.
 		const isTaken = Boolean(body.from?.some((itemPath) => find(itemPath) && find(place_of(itemPath))));
 		jobStatus = isTaken ? "failed" : "succeeded";
 		for (const itemPath of body.from ?? body.paths!) {

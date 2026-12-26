@@ -207,6 +207,12 @@ async function notes_fixture(args: { organizationName: "personal" | "acme" } = {
 
 type Fixture = Awaited<ReturnType<typeof notes_fixture>>;
 
+async function move_into(f: Fixture, from = ["/notes/one.md"], to = "/done") {
+	const sourceNodeIds = await Promise.all(from.map(async (path) => (await f.find_node(path))!._id));
+	const parentNodeId = to === "/" ? "root" : (await f.find_node(to))!._id;
+	return { from, to, moveIntent: { sourceNodeIds, parentNodeId, kind: "into" }, unsharedOnly: true };
+}
+
 async function delete_targets(f: Fixture, paths: string[]) {
 	const answer = await f.call("files/stat", { paths });
 	const items = answer.body.items as Array<{ item: { nodeId: string; revision: string | null } }>;
@@ -240,7 +246,7 @@ async function send_each_call(f: Fixture) {
 			unsharedOnly: true,
 		}),
 		mkdir: await f.call("files/mkdir", { paths: [`/notes/${name}`], unsharedOnly: true }),
-		move: await f.call("files/move", { from: ["/notes/one.md"], to: "/done", requestId, unsharedOnly: true }),
+		move: await f.call("files/move", { ...(await move_into(f)), requestId }),
 	};
 	if (answers.move.body.jobId) {
 		expect((await f.finish_job(answers.move.body.jobId)).status).toBe("succeeded");
@@ -353,10 +359,8 @@ describe("unsharedOnly", () => {
 		});
 		expect(elsewhere.body, elsewhere.text).toMatchObject({ written: [{ path: "/done/other.md" }], errors: [] });
 		const moved = await f.call("files/move", {
-			from: ["/done/other.md"],
-			to: "/notes",
+			...(await move_into(f, ["/done/other.md"], "/notes")),
 			requestId: "into-shared",
-			unsharedOnly: true,
 		});
 		expect(moved, "a move into the shared folder").toMatchObject({
 			status: 409,
@@ -462,15 +466,65 @@ describe("unsharedOnly", () => {
 		});
 	});
 
+	test("protected Move checks each original item, the parent and the destination kind even with force", async () => {
+		const f = await notes_fixture();
+		const before = await f.live_paths();
+		const body = await move_into(f, ["/notes/one.md", "/notes/two.md"]);
+		const { moveIntent } = body;
+		const call = (changes: Record<string, unknown>) =>
+			f.call("files/move", { ...body, requestId: "batch", force: true, ...changes });
+		expect((await call({ moveIntent: undefined })).body.errorCode).toBe("update_required");
+		expect((await call({ onConflict: "replace" })).body.errorCode).toBe("invalid_input");
+		expect((await call({ unsharedOnly: false })).body.errorCode).toBe("invalid_input");
+		expect((await call({ moveIntent: { ...moveIntent, sourceNodeIds: [] } })).body.errorCode).toBe("invalid_input");
+		const changed = [
+			{ ...moveIntent, sourceNodeIds: [...moveIntent.sourceNodeIds].reverse() },
+			{ ...moveIntent, parentNodeId: f.notesId },
+			{ ...moveIntent, kind: "rename" },
+		];
+		for (const intent of changed) expect((await call({ moveIntent: intent })).body.errorCode).toBe("conflict");
+		expect(await f.live_paths()).toEqual(before);
+		const first = await call({});
+		expect((await f.finish_job(first.body.jobId)).status).toBe("succeeded");
+		expect((await call({})).body.jobId).toBe(first.body.jobId);
+		for (const intent of changed) expect((await call({ moveIntent: intent })).body.errorCode).toBe("request_id_reused");
+		for (const [index, path] of body.from.entries()) {
+			expect((await f.find_node(path.replace("/notes/", "/done/")))!._id).toBe(moveIntent.sourceNodeIds[index]);
+		}
+	});
+
+	test("a protected Move into the root and a rename inside it keep the original file", async () => {
+		const f = await notes_fixture();
+		const body = await move_into(f, ["/notes/one.md"], "/");
+		const first = await f.call("files/move", { ...body, requestId: "root" });
+		expect((await f.finish_job(first.body.jobId)).status).toBe("succeeded");
+		const rename = {
+			from: ["/one.md"],
+			to: "/new.md",
+			moveIntent: { ...body.moveIntent, kind: "rename" },
+			unsharedOnly: true,
+			requestId: "rename",
+		};
+		const moved = await f.call("files/move", rename);
+		expect((await f.finish_job(moved.body.jobId)).status).toBe("succeeded");
+		expect((await f.find_node("/new.md"))!._id).toBe(body.moveIntent.sourceNodeIds[0]);
+	});
+
+	test("a protected Move stops if the selected item changes names while queued", async () => {
+		const f = await notes_fixture();
+		const body = await move_into(f);
+		const move = await f.call("files/move", { ...body, requestId: "queued" });
+		const id = body.moveIntent.sourceNodeIds[0]!;
+		await f.t.run((ctx) => ctx.db.patch("files_nodes", id, { name: "later.md", path: "/notes/later.md" }));
+		expect((await f.finish_job(move.body.jobId)).status).toBe("failed");
+		expect((await f.find_node("/notes/later.md"))!._id).toBe(id);
+		expect(await f.find_node("/done/later.md")).toBeNull();
+	});
+
 	test("a Move refuses a source shared while the job was queued", async () => {
 		const f = await notes_fixture();
 		const before = await f.live_paths();
-		const move = await f.call("files/move", {
-			from: ["/notes/one.md"],
-			to: "/done",
-			requestId: "source",
-			unsharedOnly: true,
-		});
+		const move = await f.call("files/move", { ...(await move_into(f)), requestId: "source" });
 		expect(move.body.jobId).toBeTruthy();
 		await f.share(f.notesId, await f.create_account());
 		await f.finish_scope_jobs();
@@ -482,17 +536,14 @@ describe("unsharedOnly", () => {
 		]);
 	});
 
-	test.each(["source", "replacement", "child"])("a share on the %s just before Move publishes", async (item) => {
+	test.each(["source", "destination", "child"])("a share on the %s just before Move publishes", async (item) => {
 		const f = await notes_fixture();
 		const account = await f.create_account();
 		const before = await f.live_paths();
-		const node = (await f.find_node(item === "replacement" ? "/notes/two.md" : "/notes/one.md"))!;
+		const node = (await f.find_node(item === "destination" ? "/done" : "/notes/one.md"))!;
 		const move = await f.call("files/move", {
-			from: [item === "child" ? "/notes" : "/notes/one.md"],
-			to: item === "child" ? "/done" : "/notes/two.md",
-			onConflict: "replace",
+			...(await move_into(f, [item === "child" ? "/notes" : "/notes/one.md"])),
 			requestId: item,
-			unsharedOnly: true,
 		});
 		expect(move.status, move.text).toBe(200);
 		let shared = false;
@@ -505,7 +556,7 @@ describe("unsharedOnly", () => {
 			shared = true;
 		});
 		expect(shared, "the Move reached publication").toBe(true);
-		expect(await f.live_paths(), "the original and the replacement stay put").toEqual(before);
+		expect(await f.live_paths(), "the original stays put").toEqual(before);
 		expect((await f.find_node(node.path))!._id).toBe(node._id);
 		expect(activity.status).toBe("failed");
 	});
@@ -513,10 +564,8 @@ describe("unsharedOnly", () => {
 	test("sharing one source still lets the other Move finish", async () => {
 		const f = await notes_fixture();
 		const move = await f.call("files/move", {
-			from: ["/notes/one.md", "/notes/two.md"],
-			to: "/done",
+			...(await move_into(f, ["/notes/one.md", "/notes/two.md"])),
 			requestId: "two",
-			unsharedOnly: true,
 		});
 		await f.share((await f.find_node("/notes/one.md"))!._id, await f.create_account());
 		expect((await f.finish_job(move.body.jobId)).status).toBe("partial");
@@ -528,7 +577,7 @@ describe("unsharedOnly", () => {
 		const serviceAccountId = await f.create_account();
 		const before = await f.live_paths();
 		const start = async (requestId: string) =>
-			(await f.call("files/move", { from: ["/notes/one.md"], to: "/done", requestId, unsharedOnly: true })).body.jobId;
+			(await f.call("files/move", { ...(await move_into(f)), requestId })).body.jobId;
 
 		const linked = await start("link");
 		await f.set_link(true);
@@ -894,7 +943,7 @@ describe("unsharedOnly", () => {
 	test("a retry of a finished move or delete gets its answer, and needs the same option", async () => {
 		const f = await notes_fixture();
 		for (const [route, request] of [
-			["files/move", { from: ["/notes/one.md"], to: "/done", requestId: "retry" }],
+			["files/move", { ...(await move_into(f)), requestId: "retry" }],
 			["files/delete", { paths: ["/done/one.md"], requestId: "retry" }],
 		] as const) {
 			const body =
@@ -905,7 +954,9 @@ describe("unsharedOnly", () => {
 			// The first answer was lost, and a link was made after the job. The change is already saved.
 			await f.set_link(true);
 			expect((await f.call(route, { ...body, unsharedOnly: true })).body).toMatchObject({ jobId: first.body.jobId });
-			expect((await f.call(route, body)).body).toMatchObject({ errorCode: "request_id_reused" });
+			expect((await f.call(route, { ...body, unsharedOnly: false })).body).toMatchObject({
+				errorCode: "request_id_reused",
+			});
 			await f.set_link(false);
 		}
 	});
