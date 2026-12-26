@@ -290,6 +290,17 @@ async function call(origin: string, key: string, route: string, body?: Record<st
 }
 
 describe("sync with the real routes", () => {
+	test("a verified sync after moving a file lets the user delete it", async () => {
+		const f = await personal_fixture({ "keep.md": "stay", "before.md": "unchanged" });
+		const { local } = f;
+		fs.renameSync(local.file("before.md"), local.file("after.md"));
+		expect((await f.sync()).code).toBe(0);
+		expect((await f.live()).some((node) => node.name === "after.md")).toBe(true);
+		fs.rmSync(local.file("after.md"));
+		const result = await f.sync();
+		expect(result.code, result.stderr).toBe(0);
+		expect((await f.live()).some((node) => node.name === "after.md")).toBe(false);
+	});
 	test("copies, follows changes and removes what the caller cannot open any more", async () => {
 		const f = await notes_fixture();
 		const local = await sync_fixture();

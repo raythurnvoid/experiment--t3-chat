@@ -34,7 +34,12 @@ describe("two-way sync", () => {
 			db.close();
 			f.remote.api = (route, body, response) => {
 				if (mode === "changed" && route === "files/stat" && body.paths?.includes("/notes/c.md")) {
-					const item = { nodeId: f.c, kind: "file", contentVersion: f.items.get(f.c)!.version, revision: "changed" };
+					const item = {
+						nodeId: f.c,
+						kind: "file",
+						contentVersion: `${f.c}-v${f.items.get(f.c)!.version}`,
+						revision: "changed",
+					};
 					json(response, { items: [{ status: "found", item }] });
 					return true;
 				}
@@ -56,6 +61,41 @@ describe("two-way sync", () => {
 			expect(f.disk()).not.toContain("c.md=cloud-c");
 		},
 	);
+
+	test("an earlier local save can still have the old download flag", async () => {
+		const f = await synced_two_way();
+		f.change(f.c, { content: "downloaded again" });
+		await f.sync();
+		f.write("c.md", "my saved edit");
+		expect((await f.sync()).code).toBe(0);
+		const db = new DatabaseSync(f.target + ".bonobo-sync/state.sqlite");
+		db.prepare(
+			"UPDATE base SET row = json_set(json_remove(row, '$.revision', '$.syncedPath'), '$.own', json('false')) WHERE id = ?",
+		).run(f.c);
+		db.close();
+		f.remote.root.locked = true;
+		await f.sync();
+		await f.sync([], { SYNC_LATER_MS: String(16 * 60_000) });
+		expect(f.disk()).toContain("c.md=my saved edit");
+	});
+
+	test.each(["rename", "download"])("access is lost after sync stops during a %s", async (mode) => {
+		const f = await synced_two_way();
+		f.write("photo.png", "local original");
+		await f.sync();
+		const id = f.find("/notes/photo.png")!;
+		f.change(id, mode === "rename" ? { name: "next.png" } : { content: "new private bytes" });
+		const stopped = await f.sync([], { SYNC_EXIT_AFTER_RENAME: f.file("photo.png") });
+		expect(stopped.report, stopped.stderr).toBeNull();
+		if (mode === "rename") expect(f.disk().some((name) => name.endsWith("local original"))).toBe(false);
+		if (mode === "download") expect(f.disk()).toContain("photo.png=new private bytes");
+		f.remote.root.locked = true;
+		await f.sync();
+		await f.sync([], { SYNC_LATER_MS: String(16 * 60_000) });
+		if (mode === "rename") expect(f.kept()).toContain("local original");
+		expect(f.kept()).not.toContain("new private bytes");
+		expect(f.disk()).toEqual([]);
+	});
 
 	test("a renamed local upload stays in safety when another file takes its place and the root locks", async () => {
 		const f = await synced_two_way();

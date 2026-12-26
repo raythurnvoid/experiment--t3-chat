@@ -98,6 +98,7 @@ export type Fault = { on: string[]; path: string; code: string };
  * - SYNC_FAULTS is a list of `Fault`. SYNC_CLOSE_FAILS lets the end of the state fail.
  * - SYNC_SILENT lets the time for a silent download pass 30 times faster.
  * - SYNC_LATER_MS lets the program run this much later.
+ * - SYNC_EXIT_AFTER_RENAME stops after moving the named file into or out of temporary storage.
  *
  * The last line of stderr also has how long the process waited.
  */
@@ -128,6 +129,13 @@ const HOOK = `
 				return real(...args);
 			};
 		}
+	}
+	if (process.env.SYNC_EXIT_AFTER_RENAME) {
+		const rename = fs.renameSync;
+		fs.renameSync = (from, to) => {
+			rename(from, to);
+			if (from === process.env.SYNC_EXIT_AFTER_RENAME || to === process.env.SYNC_EXIT_AFTER_RENAME) process.kill(process.pid, "SIGKILL");
+		};
 	}
 	if (process.env.SYNC_CLOSE_FAILS) {
 		DatabaseSync.prototype.close = () => { throw new Error("test"); };
