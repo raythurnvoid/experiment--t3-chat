@@ -445,11 +445,12 @@ describe("two-way sync", () => {
 			},
 		);
 
-		test.each([false, true])(
-			"an editor save keeps the file ID while sharing blocks its new folder, parent moved %s",
-			async (parentMoved) => {
+		test.each(["neither", "source", "destination"])(
+			"an editor save keeps the file ID while sharing blocks its new folder, renamed folder %s",
+			async (renamed) => {
 				const f = await synced_two_way();
 				fs.mkdirSync(f.file("new"));
+				const parentMoved = renamed === "source";
 				const id = parentMoved ? f.b : f.c;
 				fs.renameSync(f.file(parentMoved ? "d/b.md" : "c.md"), f.file("new/c.md"));
 				if (parentMoved) fs.renameSync(f.file("d"), f.file("dd"));
@@ -458,12 +459,14 @@ describe("two-way sync", () => {
 				});
 				expect((await f.sync()).report.status).toBe("partial");
 				expect(f.find(parentMoved ? "/notes/dd/b.md" : "/notes/c.md")).toBe(id);
+				const folder = renamed === "destination" ? "renamed" : "new";
+				if (renamed === "destination") fs.renameSync(f.file("new"), f.file(folder));
 				f.write("temp", "edited");
-				fs.renameSync(f.file("temp"), f.file("new/c.md"));
+				fs.renameSync(f.file("temp"), f.file(folder + "/c.md"));
 				f.remote.shared = null;
 				expect((await f.sync()).code).toBe(0);
 				expect(f.sends()).not.toContain("files/delete");
-				expect(f.find("/notes/new/c.md")).toBe(id);
+				expect(f.find("/notes/" + folder + "/c.md")).toBe(id);
 				expect(f.items.get(id)!.content).toBe("edited");
 				expect((await f.sync()).report.actions).toEqual({});
 			},
@@ -1209,8 +1212,9 @@ describe("two-way sync", () => {
 			fs.unlinkSync(f.file("1.md"));
 			expect((await f.sync()).report.actions.trash).toBe(2);
 			fs.unlinkSync(f.file("2.md"));
-			expect((await f.sync()).report.message).toContain("You deleted 6 files");
+			const next = await f.sync();
 			expect(f.sends()).toEqual(["files/delete"]);
+			expect(next.report.message).toContain("You deleted 6 files");
 		});
 
 		test("a refusal keeps the daily warning at ten files", async () => {
