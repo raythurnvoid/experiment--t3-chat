@@ -304,7 +304,7 @@ export async function fixture() {
 			[...items.values()].find((item) => item.parentId === parentId && item.name === name && !item.gone)?.id ?? null
 		);
 	}
-	const is_clean = (itemPath: string) => /^(?:\/(?:[a-z0-9._-]+|README\.md|AGENTS\.md))+$/u.test(itemPath);
+	const is_clean = (itemPath: string) => /^(?:\/(?:[a-z0-9._-]+|README\.(?:md|pdf)|AGENTS\.md))+$/u.test(itemPath);
 
 	/**
 	 * Why the server does not save this file, or `null`.

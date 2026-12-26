@@ -122,7 +122,11 @@ import {
 } from "./files_nodes_content.ts";
 import { files_nodes_db_insert_file_content_docs } from "./files_nodes_create.ts";
 import { files_nodes_reconstruct_latest_file_content_from_materialization_state } from "./files_nodes_reconstruct_content.ts";
-import type { get_asset_by_r2_event_key_Result, r2_get_data_for_public_download_url_Result } from "./r2.ts";
+import type {
+	r2_get_asset_by_r2_event_key_Result,
+	r2_get_data_for_public_download_url_Result,
+	r2_process_uploaded_asset_event_Result,
+} from "./r2.ts";
 import { r2, r2_get_object_metadata, r2_put_object } from "./r2_client.ts";
 import {
 	r2_create_asset_key,
@@ -4534,11 +4538,12 @@ export const create_file_upload_targets = internalMutation({
 			if (args.publish) {
 				// Finalize inside this transaction. A failed settlement must also undo any replacement.
 				await ctx.db.patch("files_r2_assets", assetId, { privateUpload: undefined });
-				await ctx.runMutation(internal.r2.process_uploaded_asset_event, {
+				const settled = (await ctx.runMutation(internal.r2.process_uploaded_asset_event, {
 					...args.publish,
 					r2Key: uploadR2Key,
 					eventId: assetId,
-				});
+				})) as r2_process_uploaded_asset_event_Result;
+				if (settled._nay) throw should_never_happen("Private upload was refused", { assetId });
 				const node = await ctx.db.get("files_nodes", nodeIdResult._yay);
 				if (!node || (await ctx.db.get("files_r2_assets", assetId))?.r2Key !== uploadR2Key) {
 					throw should_never_happen("Private upload did not settle", { assetId });
@@ -8651,7 +8656,7 @@ async function handle_upload_request(args: {
 		const asset = (await ctx.runQuery(internal.r2.get_asset_by_r2_event_key, {
 			bucket: r2.config.bucket,
 			key,
-		})) as get_asset_by_r2_event_key_Result;
+		})) as r2_get_asset_by_r2_event_key_Result;
 		if (
 			asset._nay ||
 			asset._yay.privateUpload?.credentialId !== principal.credentialId ||

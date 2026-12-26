@@ -19,6 +19,98 @@ function right_before(f: TwoWay, route: string, change: () => void, itemPath?: s
 }
 
 describe("two-way sync", () => {
+	test("a renamed local upload stays in safety when another file takes its place and the root locks", async () => {
+		const f = await synced_two_way();
+		f.write("photo.png", "original");
+		expect((await f.sync()).code).toBe(0);
+		fs.renameSync(f.file("photo.png"), f.file("old.png"));
+		f.write("photo.png", "second");
+		f.remote.root.locked = true;
+		await f.sync();
+		await f.sync([], { SYNC_LATER_MS: String(16 * 60_000) });
+		expect(f.kept()).toContain("original");
+	});
+
+	test.each(["upload", "download"])("a legacy row without ownership stops after an old %s", async (source) => {
+		const f = await synced_two_way();
+		if (source === "upload") f.write("photo.png", "original");
+		else f.add("root", "photo.png", "original");
+		expect((await f.sync()).code).toBe(0);
+		const db = new DatabaseSync(f.target + ".bonobo-sync/state.sqlite");
+		db.prepare("UPDATE base SET row = json_remove(row, '$.own', '$.revision') WHERE id = ?").run(
+			f.find("/notes/photo.png")!,
+		);
+		db.close();
+		fs.renameSync(f.file("photo.png"), f.file("old.png"));
+		f.write("photo.png", "second");
+		f.calls.length = 0;
+		f.remote.root.locked = true;
+		await f.sync();
+		const result = await f.sync([], { SYNC_LATER_MS: String(16 * 60_000) });
+		expect(f.disk()).toContain("old.png=original");
+		expect(result.report.message).toContain("older sync");
+		f.remote.root.locked = false;
+		f.change(f.find("/notes/photo.png")!, { content: "other" });
+		expect((await f.sync()).code).not.toBe(0);
+		expect(f.disk()).toEqual(expect.arrayContaining(["old.png=original", "photo.png=second"]));
+		expect(f.cloud()).toContain("photo.png=other");
+		expect(f.sends()).toEqual([]);
+	});
+
+	test("a later download over a local upload stays a download after a rename", async () => {
+		const f = await synced_two_way();
+		f.write("photo.png", "original");
+		await f.sync();
+		f.change(f.find("/notes/photo.png")!, { content: "downloaded" });
+		await f.sync();
+		expect(f.disk()).toContain("photo.png=downloaded");
+		fs.renameSync(f.file("photo.png"), f.file("old.png"));
+		f.write("photo.png", "second");
+		f.remote.root.locked = true;
+		await f.sync();
+		await f.sync([], { SYNC_LATER_MS: String(16 * 60_000) });
+		expect(f.kept()).toEqual(["second"]);
+		expect(f.disk()).toEqual([]);
+	});
+
+	test("a server can change the case of README during a private upload", async () => {
+		const f = await synced_two_way();
+		f.write("readme.pdf", "instructions");
+		f.write("next.pdf", "next");
+		f.remote.api = (route, body) => {
+			if (route === "files/upload-stages") {
+				for (const item of body.files ?? []) if (item.path === "/notes/readme.pdf") item.path = "/notes/README.pdf";
+			}
+			return false;
+		};
+		expect((await f.sync()).code).toBe(0);
+		expect(f.cloud()).toEqual(expect.arrayContaining(["README.pdf=instructions", "next.pdf=next"]));
+	});
+
+	test("a revoked key stops queued uploads and waits for active uploads", async () => {
+		const f = await synced_two_way();
+		for (let i = 0; i < 8; i++) f.write(i + ".png", "local");
+		let puts = 0;
+		let waiting = 0;
+		f.remote.storage = (id, response) => {
+			if (!id.startsWith("stage-") || ++puts === 1) return false;
+			waiting++;
+			setTimeout(() => {
+				waiting--;
+				response.statusCode = 403;
+				response.end();
+			}, 250);
+			return true;
+		};
+		f.remote.api = (route, body, response) => {
+			if (route !== "files/upload-stages" || !body.stageId) return false;
+			json(response, { errorCode: "unauthenticated" }, 401);
+			return true;
+		};
+		expect((await f.sync()).code).not.toBe(0);
+		expect(waiting).toBe(0);
+		expect(puts).toBeLessThanOrEqual(4);
+	});
 	test("a local upload stays in safety if access to the folder is lost", async () => {
 		const f = await synced_two_way();
 		f.write("photo.png", "local photo");

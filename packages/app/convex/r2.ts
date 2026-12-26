@@ -186,7 +186,7 @@ export const get_asset_by_r2_event_key = internalQuery({
 	},
 });
 
-export type get_asset_by_r2_event_key_Result =
+export type r2_get_asset_by_r2_event_key_Result =
 	typeof get_asset_by_r2_event_key extends RegisteredQuery<infer _Visibility, infer _Args, infer ReturnValue>
 		? Awaited<ReturnValue>
 		: never;
@@ -1654,7 +1654,7 @@ export const process_uploaded_asset_event = internalMutation({
 	},
 });
 
-type process_uploaded_asset_event_Result =
+export type r2_process_uploaded_asset_event_Result =
 	typeof process_uploaded_asset_event extends RegisteredMutation<infer _Visibility, infer _Args, infer ReturnValue>
 		? Awaited<ReturnValue>
 		: never;
@@ -1713,7 +1713,7 @@ export const recover_unfinalized_upload_publication = internalAction({
 			size: metadata.size,
 			etag: metadata.etag,
 			eventId: `upload_recovery_${asset._id}`,
-		})) as process_uploaded_asset_event_Result;
+		})) as r2_process_uploaded_asset_event_Result;
 		return null;
 	},
 });
@@ -2148,7 +2148,7 @@ export async function r2_http_event(ctx: ActionCtx, request: Request) {
 		const asset = (await ctx.runQuery(internal.r2.get_asset_by_r2_event_key, {
 			bucket: body._yay.event.bucket,
 			key: body._yay.event.object.key,
-		})) as get_asset_by_r2_event_key_Result;
+		})) as r2_get_asset_by_r2_event_key_Result;
 		if (asset._nay) {
 			// The asset doc is gone, but its R2 object arrived late. Create a job to delete it.
 			if (asset._nay.message === "Not found") {
