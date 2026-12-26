@@ -98,7 +98,7 @@ export type Fault = { on: string[]; path: string; code: string };
  * - SYNC_FAULTS is a list of `Fault`. SYNC_CLOSE_FAILS lets the end of the state fail.
  * - SYNC_SILENT lets the time for a silent download pass 30 times faster.
  * - SYNC_LATER_MS lets the program run this much later.
- * - SYNC_EXIT_AFTER_RENAME stops after moving the named file into or out of temporary storage.
+ * - SYNC_EXIT_BEFORE_RENAME and SYNC_EXIT_AFTER_RENAME stop around a move of the named file.
  *
  * The last line of stderr also has how long the process waited.
  */
@@ -130,9 +130,10 @@ const HOOK = `
 			};
 		}
 	}
-	if (process.env.SYNC_EXIT_AFTER_RENAME) {
+	if (process.env.SYNC_EXIT_BEFORE_RENAME || process.env.SYNC_EXIT_AFTER_RENAME) {
 		const rename = fs.renameSync;
 		fs.renameSync = (from, to) => {
+			if (to === process.env.SYNC_EXIT_BEFORE_RENAME) process.kill(process.pid, "SIGKILL");
 			rename(from, to);
 			if (from === process.env.SYNC_EXIT_AFTER_RENAME || to === process.env.SYNC_EXIT_AFTER_RENAME) process.kill(process.pid, "SIGKILL");
 		};
@@ -544,7 +545,12 @@ export async function fixture() {
 					url: `${storage}/${id}`,
 					expiresAt: Date.now() + 900_000,
 					contentVersion: `${id}-v${items.get(id)!.version}`,
-					...(body.includeRevision ? { revision: `${id}-r${items.get(id)!.version}` } : {}),
+					...(body.includeRevision
+						? {
+								revision: `${id}-r${items.get(id)!.version}`,
+								revisionPath: listed().find((node) => node.nodeId === id)!.path,
+							}
+						: {}),
 				})),
 				errors: ids
 					.filter((id) => !is_open(id))

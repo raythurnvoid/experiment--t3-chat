@@ -326,6 +326,36 @@ describe("sync with the real routes", () => {
 		expect((await f.live()).some((node) => node.path === "/notes/after/b.md")).toBe(true);
 	});
 
+	test("a move between listing and signing keeps the path of the signed revision", async () => {
+		const f = await personal_fixture({ "keep.md": "stay" });
+		const path = "/notes/before.md";
+		await call(f.origin, f.key, "files/write", { path, content: "original" });
+		const original = (await f.live()).find((node) => node.path === path)!;
+		const before = f.hooks.before_call;
+		let moved = false;
+		f.hooks.before_call = async (route) => {
+			await before(route);
+			if (moved || route !== "files/download-urls") return;
+			moved = true;
+			await call(f.origin, f.key, "files/move", {
+				from: [path],
+				to: "/notes/after.md",
+				onConflict: "error",
+				requestId: "move-before-signing",
+			});
+			await before(route);
+		};
+		await f.sync();
+		expect(moved).toBe(true);
+		expect((await f.sync()).code).toBe(0);
+		expect(f.local.disk()).toContain("after.md=original");
+		expect((await f.live()).find((node) => node._id === original._id)?.path).toBe("/notes/after.md");
+		fs.rmSync(f.local.file("after.md"));
+		const result = await f.sync();
+		expect(result.code, result.stderr).toBe(0);
+		expect((await f.live()).some((node) => node._id === original._id)).toBe(false);
+	});
+
 	test("copies, follows changes and removes what the caller cannot open any more", async () => {
 		const f = await notes_fixture();
 		const local = await sync_fixture();

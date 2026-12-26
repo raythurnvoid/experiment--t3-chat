@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
 import { seed_tree } from "./files_archive_runs.setup.test.ts";
+import { files_archive_runs_db_delete_target } from "./files_archive_runs.ts";
 import { delete_paths } from "./public_api_files_organize.ts";
 import { quotas_db_ensure } from "./quotas.ts";
 import {
@@ -649,21 +650,27 @@ describe("unsharedOnly", () => {
 		expect((await f.find_node(parent.path))?._id).toBe(parent._id);
 	});
 
-	test("a forced legacy Archive cannot stamp children of an unpinned folder", async () => {
-		const f = await notes_fixture();
-		await seed_tree(f, { name: "many", folderCount: 1, filesPerFolder: 100 });
-		// A previous version already queued children for this root.
-		const body = { paths: ["/many"], requestId: "old-force", force: true };
-		const removed = await f.call("files/delete", body);
-		expect(removed.body, removed.text).toMatchObject({ isDone: false });
-		const before = await f.live_paths();
-		await f.t.run(async (ctx) => {
-			const run = (await ctx.db.query("files_archive_runs").unique())!;
-			await ctx.db.patch("files_archive_runs", run._id, { unsharedOnly: true, deleteTargets: undefined });
-		});
-		await f.finish_job(removed.body.jobId);
-		expect(await f.live_paths(), "no child changes before the original folder is known").toEqual(before);
-	});
+	test.each(["pinned", "unpinned"])(
+		"a forced legacy Archive cannot stamp queued children of a %s folder",
+		async (mode) => {
+			const f = await notes_fixture();
+			await seed_tree(f, { name: "many", folderCount: 1, filesPerFolder: 100 });
+			const root = (await f.find_node("/many"))!;
+			// A previous version already queued children for this root.
+			const body = { paths: ["/many"], requestId: "old-force", force: true };
+			const removed = await f.call("files/delete", body);
+			expect(removed.body, removed.text).toMatchObject({ isDone: false });
+			const before = await f.live_paths();
+			await f.t.run(async (ctx) => {
+				const run = (await ctx.db.query("files_archive_runs").unique())!;
+				const target = await files_archive_runs_db_delete_target(ctx, root);
+				const deleteTargets = mode === "pinned" ? { [root._id]: target! } : undefined;
+				await ctx.db.patch("files_archive_runs", run._id, { unsharedOnly: true, deleteTargets });
+			});
+			await f.finish_job(removed.body.jobId);
+			expect(await f.live_paths(), "a protected job leaves all queued children alone").toEqual(before);
+		},
+	);
 
 	test("protected deletes require the synced target before archiving any path", async () => {
 		const f = await notes_fixture();
@@ -912,6 +919,29 @@ describe("unsharedOnly", () => {
 			unsharedOnly: true,
 		});
 		expect(copied).toMatchObject({ status: 400, body: { errorCode: "invalid_input" } });
+	});
+
+	test("only a two-way key gets the saved revision and its path together", async () => {
+		const f = await notes_fixture();
+		const path = "/notes/one.md";
+		const [target] = await delete_targets(f, [path]);
+		const body = { fileNodeIds: [target!.nodeId], savedOnly: true, includeRevision: true };
+		const signed = await f.call("files/download-urls", body);
+		expect(signed.body.items).toMatchObject([{ revision: target!.expectedRevision, revisionPath: path }]);
+		for (const scope of ["files:write", "files:list"] as const) {
+			const key = await f.asOwner.mutation(api.public_api.api_credential_create, {
+				serviceAccountId: null,
+				membershipId: f.db.membershipId,
+				name: "Partial access",
+				scopes: ["files:download", scope],
+			});
+			if (key._nay) throw new Error(key._nay.message);
+			const result = await f.call("files/download-urls", body, key._yay.credential);
+			expect(result.body.items).toMatchObject([{ fileNodeId: target!.nodeId }]);
+			const [item] = result.body.items as unknown[];
+			expect(item).not.toHaveProperty("revision");
+			expect(item).not.toHaveProperty("revisionPath");
+		}
 	});
 
 	// Use a real signed-download route and fetch the returned object from the in-memory bucket.

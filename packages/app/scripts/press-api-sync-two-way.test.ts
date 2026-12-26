@@ -79,6 +79,27 @@ describe("two-way sync", () => {
 		expect(f.disk()).toContain("c.md=my saved edit");
 	});
 
+	test.each(["before", "after"])("sync stops %s replacing a local original with the same bytes", async (when) => {
+		const f = await synced_two_way();
+		f.write("photo.png", "local original");
+		expect((await f.sync()).code).toBe(0);
+		const id = f.find("/notes/photo.png")!;
+		f.change(id, { content: "other edit" });
+		f.change(id, { content: "local original" });
+		const stop = when === "before" ? "SYNC_EXIT_BEFORE_RENAME" : "SYNC_EXIT_AFTER_RENAME";
+		const stopped = await f.sync([], { [stop]: f.file("photo.png") });
+		expect(stopped.report, stopped.stderr).toBeNull();
+		f.calls.length = 0;
+		expect((await f.sync()).code).toBe(0);
+		expect(f.disk()).toContain("photo.png=local original");
+		f.remote.root.locked = true;
+		await f.sync();
+		await f.sync([], { SYNC_LATER_MS: String(16 * 60_000) });
+		expect(f.kept()).toEqual(when === "before" ? ["local original"] : []);
+		expect(f.disk()).toEqual([]);
+		expect(f.sends()).toEqual([]);
+	});
+
 	test.each(["rename", "download"])("access is lost after sync stops during a %s", async (mode) => {
 		const f = await synced_two_way();
 		f.write("photo.png", "local original");
@@ -525,6 +546,53 @@ describe("two-way sync", () => {
 			await f.sync();
 			expect(f.items.get(f.find("/notes/moved/new.md")!)!.content).toBe("user-new");
 			expect(f.disk()).toContain("moved/new.md=user-new");
+		});
+
+		test("clearing an exclusion after the folder comes back keeps the missing child online", async () => {
+			const f = await synced_two_way();
+			fs.rmSync(f.file("d"), { recursive: true });
+			const before = f.cloud();
+			const first = await f.sync(["--exclude", "b.md"]);
+			expect(first.report.status).toBe("partial");
+			expect(f.disk()).toContain("d/a.md=cloud-a");
+			expect(f.disk()).not.toContain("d/b.md=cloud-b");
+			expect((await f.sync(["--exclude", ""])).code).toBe(0);
+			expect(f.find("/notes/d/b.md")).toBe(f.b);
+			expect(f.cloud()).toEqual(before);
+			expect(f.disk()).toEqual(before);
+			expect((await f.sync()).code).toBe(0);
+			expect(f.sends()).toEqual([]);
+		});
+
+		test.each(["late child", "old host"])("an empty folder delete keeps its condition (%s)", async (mode) => {
+			const f = await synced_two_way();
+			const folder = f.add("root", "empty");
+			expect((await f.sync()).code).toBe(0);
+			fs.rmdirSync(f.file("empty"));
+			f.remote.api = (route, _body, response) => {
+				if (route !== "files/delete") return false;
+				if (mode === "old host") {
+					json(response, { errorCode: "invalid_input" }, 400);
+					return true;
+				}
+				f.remote.api = undefined;
+				f.add(folder, "late.md", "other edit");
+				return false;
+			};
+			const first = await f.sync();
+			expect(first.report.status).not.toBe("complete");
+			const deletes = f.calls.filter(({ route }) => route === "files/delete");
+			expect(deletes).toHaveLength(1);
+			expect(deletes[0]!.body.unsharedOnly).toBe(true);
+			expect(deletes[0]!.body.targets).toEqual([{ path: "/notes/empty", nodeId: folder, emptyOnly: true }]);
+			expect(f.find("/notes/empty")).toBe(folder);
+			if (mode === "old host") return;
+			expect(first.report.message).toContain("still online");
+			expect(f.cloud()).toContain("empty/late.md=other edit");
+			await f.sync();
+			expect((await f.sync()).code).toBe(0);
+			expect(f.disk()).toEqual(f.cloud());
+			expect(f.sends()).toEqual(["files/delete"]);
 		});
 
 		test("a new file of another person in a folder that was deleted here stays", async () => {

@@ -1988,6 +1988,7 @@ export type BonoboHttpApi = {
 							expiresAt: number;
 							contentVersion: string;
 							revision?: string | undefined;
+							revisionPath?: string | undefined;
 						}[];
 						errors: ({
 							fileNodeId: string;

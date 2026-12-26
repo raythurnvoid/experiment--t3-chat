@@ -8302,16 +8302,21 @@ export async function public_api_http_download_urls(args: {
 		} as const;
 	}
 
+	const includeRevision =
+		body.data.savedOnly &&
+		body.data.includeRevision &&
+		principal.kind === "user_api_key" &&
+		principal.scopes.includes("files:list") &&
+		principal.scopes.includes("files:write");
+	const signingScopes: public_api_Scope[] = includeRevision
+		? ["files:download", "files:list", "files:write"]
+		: ["files:download"];
 	// Per-node queries keep each file in its own Convex cache entry, so one changed
 	// file invalidates only its own result.
 	const datas: r2_get_data_for_public_download_url_Result[] = await Promise.all(
 		fileNodeIds.map((fileNodeId) =>
 			ctx.runQuery(internal.r2.get_data_for_public_download_url, {
-				includeRevision:
-					body.data.savedOnly &&
-					body.data.includeRevision &&
-					principal.kind === "user_api_key" &&
-					principal.scopes.includes("files:write"),
+				includeRevision,
 				organizationId: principal.organizationId,
 				workspaceId: principal.workspaceId,
 				fileNodeId,
@@ -8398,7 +8403,7 @@ export async function public_api_http_download_urls(args: {
 		}
 		return { status: 401, body: await fail({ status: 401, message, errorCode: "unauthenticated" }) } as const;
 	}
-	if (!public_api_has_same_authority(principal, signingAuthority._yay, ["files:download"])) {
+	if (!public_api_has_same_authority(principal, signingAuthority._yay, signingScopes)) {
 		return {
 			status: 401,
 			body: await fail({ status: 401, message: "Unauthenticated", errorCode: "unauthenticated" }),
@@ -8469,6 +8474,7 @@ export async function public_api_http_download_urls(args: {
 				// Take the version from the signed asset. The file can get new bytes before this route answers.
 				contentVersion: await public_api_get_content_version({ nodeId: data.fileNode._id, assetId: signAsset._id }),
 				revision: data.revision,
+				revisionPath: data.fileNode.path,
 				locked: false,
 			};
 		}),
@@ -8480,6 +8486,7 @@ export async function public_api_http_download_urls(args: {
 		expiresAt: number;
 		contentVersion: string;
 		revision?: string;
+		revisionPath?: string;
 	}> = [];
 	const errors: Array<
 		| { fileNodeId: string; message: "Permission denied"; errorCode: "permission_denied" }
@@ -8492,7 +8499,7 @@ export async function public_api_http_download_urls(args: {
 				url: entry.url,
 				expiresAt,
 				contentVersion: entry.contentVersion,
-				...(entry.revision ? { revision: entry.revision } : {}),
+				...(entry.revision ? { revision: entry.revision, revisionPath: entry.revisionPath } : {}),
 			});
 		} else if (entry.locked) {
 			errors.push({ fileNodeId: entry.fileNodeId, message: "Permission denied", errorCode: "permission_denied" });
@@ -8515,7 +8522,7 @@ export async function public_api_http_download_urls(args: {
 		}
 		return { status: 401, body: await fail({ status: 401, message, errorCode: "unauthenticated" }) } as const;
 	}
-	if (!public_api_has_same_authority(principal, revalidated._yay, ["files:download"])) {
+	if (!public_api_has_same_authority(principal, revalidated._yay, signingScopes)) {
 		return {
 			status: 401,
 			body: await fail({ status: 401, message: "Unauthenticated", errorCode: "unauthenticated" }),
