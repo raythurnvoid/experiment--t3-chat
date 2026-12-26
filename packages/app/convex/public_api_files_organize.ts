@@ -2672,8 +2672,7 @@ export const transfer_paths = internalMutation({
 			}
 			targetParent = parent.node;
 
-			// The API never renames on its own, like the write routes. A name that is taken keeps its
-			// spelling, so only a new name must be clean.
+			// Only a requested new name needs validation. An existing name keeps its spelling.
 			if (destination.status === "missing") {
 				const source = (await ctx.db.get("files_nodes", sources[0]!.id))!;
 				const invalidNameMessage = public_api_get_invalid_name_message(source.kind, targetName);
@@ -2996,7 +2995,7 @@ export const get_job = internalQuery({
 				),
 			),
 			/**
-			 * Restore: the items that Keep both brought back under a new name. Move and copy never rename.
+			 * Restore lists the names chosen by Keep both. Move and copy use only the requested names.
 			 */
 			renamed: v.array(v.object({ path: v.string(), newPath: v.string() })),
 			/** Set when more refused or renamed items follow. Send it back as `cursor`. */
@@ -3067,7 +3066,7 @@ export const get_job = internalQuery({
 							: { path: item.sourcePath, message: "Permission denied", errorCode: "permission_denied" as const },
 					),
 				],
-				// Move and copy never rename. Type the empty list, or the SDK's generated types print `never[]`.
+				// Only Restore uses Keep both. Give the empty list a type so the SDK does not print `never[]`.
 				renamed: [] as Array<{ path: string; newPath: string }>,
 				refusedCursor,
 			};

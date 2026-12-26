@@ -457,6 +457,33 @@ describe("sync with the real routes", () => {
 		expect(f.local.disk()).toContain("dest/a.md=one");
 	}, 120_000);
 
+	test("two-way: an editor save keeps the child ID while the folder moves", async () => {
+		const f = await personal_fixture({ "d/a.md": "one", "dest/keep.md": "stay" });
+		const file = (await f.live()).find((node) => node.path === "/notes/d/a.md")!;
+		fs.renameSync(f.local.file("d"), f.local.file("dest/d"));
+		fs.renameSync(f.local.file("dest/d/a.md"), f.local.file("dest/a.md"));
+		const before = f.hooks.before_call;
+		let saved = false;
+		let deletes = 0;
+		f.hooks.before_call = async (route) => {
+			await before(route);
+			if (route === "files/delete") deletes++;
+			if (saved || route !== "files/move") return;
+			saved = true;
+			f.local.write("temp", "edited");
+			fs.renameSync(f.local.file("temp"), f.local.file("dest/a.md"));
+		};
+		const first = await f.sync();
+		expect(saved).toBe(true);
+		expect(first.code, first.stderr).toBe(0);
+		expect((await f.sync()).code).toBe(0);
+		expect(deletes).toBe(0);
+		expect((await f.live()).find((node) => node._id === file._id)?.path).toBe("/notes/dest/a.md");
+		expect((await f.sync2()).code).toBe(0);
+		expect(f.disk2()).toContain("dest/a.md=edited");
+		expect((await f.sync()).report.actions).toEqual({});
+	}, 120_000);
+
 	test("two-way: each kind of change goes to the cloud, and to the second PC", async () => {
 		const f = await personal_fixture({
 			"a.md": "a one\n",
@@ -661,7 +688,7 @@ describe("sync with the real routes", () => {
 				const { body: job } = await send("files/jobs/get", { jobId: answer.body.jobId });
 				const items = [...(answer.body.refused as { path: string; errorCode: string }[]), ...(job.refused as [])];
 				const refused = [...new Set(items.map((item) => `${item.path} ${item.errorCode}`))];
-				answers[name] = { status: answer.status, job: job.status, refused };
+				answers[name] = { status: answer.status, kind: job.kind, job: job.status, progress: job.progress, refused };
 			};
 			const root = (await find("")).nodeId;
 			const first = await find("/a.md");

@@ -903,7 +903,7 @@ describe("two-way sync", () => {
 		});
 	});
 
-	describe("the answer is lost", () => {
+	describe("lost answers and changes during Trash", () => {
 		const do_and_drop = (f: TwoWay, wanted: string) => {
 			let count = 0;
 			f.remote.api = (route, _body, response: ServerResponse) => {
@@ -930,6 +930,89 @@ describe("two-way sync", () => {
 			expect(count()).toBeGreaterThan(0);
 			expect([f.cloud(), f.disk()]).toEqual([right, right]);
 			expect(f.kept()).toEqual([]);
+		});
+
+		test("Trash keeps a file restored before the successful job reply", async () => {
+			const f = await synced_two_way();
+			fs.unlinkSync(f.file("c.md"));
+			right_before(f, "files/jobs/get", () => {
+				expect(f.items.get(f.c)!.gone).toBe(true);
+				f.change(f.c, { gone: false });
+			});
+			expect((await f.sync()).code).toBe(0);
+			expect((await f.sync()).code).toBe(0);
+			expect(f.sends()).toEqual(["files/delete"]);
+			expect([f.cloud(), f.disk()]).toEqual([ALL, ALL]);
+		});
+
+		test.each(["running", "renamed", "unreadable"])(
+			"Trash keeps the job result after exit or a change (%s)",
+			async (mode) => {
+				const f = await synced_two_way();
+				for (let i = 0; i < 21; i++) f.add("root", i + ".md", "text");
+				expect((await f.sync()).code).toBe(0);
+				for (let i = 0; i < 11; i++) fs.unlinkSync(f.file(i + ".md"));
+				const running = mode === "running";
+				let last = "";
+				f.remote.api = (route, body, response) => {
+					if (route === "files/delete") {
+						const targets = body.targets!;
+						expect(targets).toHaveLength(11);
+						for (const { nodeId } of targets.slice(0, 10)) f.change(nodeId, { gone: true });
+						last = targets[10]!.nodeId;
+						if (!running) f.change(last, { name: "kept.md", locked: mode === "unreadable" });
+						json(response, { jobId: "job", isDone: false, refused: [] });
+					} else if (route === "files/jobs/get") {
+						const path = mode === "unreadable" ? null : "/notes/kept.md";
+						json(response, {
+							kind: "delete",
+							status: running ? "running" : "partial",
+							progress: { completed: 10, total: 11 },
+							refused: running ? [] : [{ path, errorCode: "permission_denied", message: "Permission denied." }],
+						});
+					} else return false;
+					return true;
+				};
+				const { report, code } = await f.sync();
+				expect(last).toBeTruthy();
+				expect(code).toBe(1);
+				expect(report.status).toBe("partial");
+				expect(report.message).toContain(running ? "Trash is still running" : "Trash finished in part");
+				expect(report.message).toContain("10 of 11");
+				if (!running) expect(report.message).toContain("Permission denied.");
+				f.remote.api = undefined;
+				if (running) f.change(last, { gone: true });
+				else expect(f.items.get(last)!.gone).toBe(false);
+				for (let i = 11; i < 14; i++) fs.unlinkSync(f.file(i + ".md"));
+				const next = await f.sync();
+				expect(f.sends()).toEqual(["files/delete"]);
+				expect(next.report.message).toContain(running ? "You deleted 14 files" : "You deleted 13 files");
+				expect(report.actions.trash).toBe(10);
+			},
+		);
+
+		test("Trash keeps a folder restored after the client exits", async () => {
+			const f = await synced_two_way();
+			const ids = Array.from({ length: 11 }, (_, i) => f.add("root", "empty" + i));
+			expect((await f.sync()).code).toBe(0);
+			for (const id of ids) fs.rmdirSync(f.file(f.items.get(id)!.name));
+			f.remote.api = (route, body, response) => {
+				if (route === "files/delete") {
+					expect(body.targets).toHaveLength(11);
+					for (const id of ids.slice(0, 10)) f.change(id, { gone: true });
+					json(response, { jobId: "job", isDone: false, refused: [] });
+				} else if (route === "files/jobs/get") {
+					json(response, { kind: "delete", status: "running", progress: { completed: 10, total: 11 }, refused: [] });
+				} else return false;
+				return true;
+			};
+			expect((await f.sync()).report.status).toBe("partial");
+			f.remote.api = undefined;
+			f.change(ids[10]!, { gone: true });
+			f.change(ids[0]!, { gone: false });
+			expect((await f.sync()).code).toBe(0);
+			expect(f.sends()).toEqual(["files/delete"]);
+			expect(f.disk()).toContain("empty0/");
 		});
 
 		test("a file that somebody restores right after its delete does not go to the Trash again", async () => {

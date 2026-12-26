@@ -352,7 +352,7 @@ export async function fixture() {
 		Object.assign(item, facts);
 		return null;
 	}
-	let jobStatus = "succeeded";
+	let job: Record<string, unknown> = {};
 	const stages = new Map<string, { sent: SentFile; content?: string }>();
 	let nextStage = 0;
 	/**
@@ -485,7 +485,7 @@ export async function fixture() {
 		let keptFolder = false;
 		// When one new path is taken, the job of a move fails, and nothing moves.
 		const isTaken = Boolean(body.from?.some((itemPath) => find(itemPath) && find(place_of(itemPath))));
-		jobStatus = isTaken ? "failed" : "succeeded";
+		const kind = body.from ? "move" : "delete";
 		for (const itemPath of body.from ?? body.paths!) {
 			const id = find(itemPath);
 			if (isTaken && id) continue;
@@ -504,7 +504,24 @@ export async function fixture() {
 			if (refusal) refused.push({ path: itemPath, message: "Not done.", errorCode: refusal.errorCode });
 		}
 		const isJob = refused.length < (body.from ?? body.paths!).length;
-		if (keptFolder) jobStatus = isJob ? "partial" : "failed";
+		const blocked = keptFolder ? refused.length : 0;
+		const total = (body.from ?? body.paths!).length - refused.length + blocked;
+		const canceled = isTaken ? total : 0;
+		const status = isTaken ? "failed" : keptFolder ? (isJob ? "partial" : "failed") : "succeeded";
+		job = {
+			kind,
+			status,
+			progress: {
+				unit: body.from ? "files" : "items",
+				total,
+				discovered: total,
+				completed: total - canceled - blocked,
+				blocked,
+				canceled,
+				failed: 0,
+				skipped: 0,
+			},
+		};
 		json(response, { jobId: isJob || keptFolder ? "job1" : null, isDone: true, refused });
 	}
 
@@ -578,7 +595,7 @@ export async function fixture() {
 				truncated: ids.length < body.fileNodeIds!.length,
 			});
 		} else if (route === "files/jobs/get") {
-			json(response, { jobId: body.jobId, status: jobStatus, progress: null, errorMessage: null, refused: [] });
+			json(response, { jobId: body.jobId, ...job, errorMessage: null, refused: [] });
 		} else if (/^files\/(?:write-many|upload-stages|mkdir|move|delete)$/u.test(route)) write(route, body, response);
 		else json(response, { message: "Unknown route" }, 404);
 	});
