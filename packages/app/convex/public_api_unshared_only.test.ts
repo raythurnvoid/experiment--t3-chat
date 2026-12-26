@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
 import { seed_tree } from "./files_archive_runs.setup.test.ts";
+import { delete_paths } from "./public_api_files_organize.ts";
 import { quotas_db_ensure } from "./quotas.ts";
 import {
 	test_convex,
@@ -12,8 +13,10 @@ import {
 	test_finish_file_index,
 	test_finish_transfer_run,
 	test_mocks_fill_db_with,
+	test_spy_handler,
 } from "./setup.test.ts";
 import * as overlay from "../server/files-pending-overlay.ts";
+import { files_content_heads_db_wrap } from "../server/files-content-heads.ts";
 
 // Scheduled steps never run on their own under fake timers. Each test drives the jobs itself.
 beforeEach(() => {
@@ -203,6 +206,16 @@ async function notes_fixture(args: { organizationName: "personal" | "acme" } = {
 
 type Fixture = Awaited<ReturnType<typeof notes_fixture>>;
 
+async function delete_targets(f: Fixture, paths: string[]) {
+	const answer = await f.call("files/stat", { paths });
+	const items = answer.body.items as Array<{ item: { nodeId: string; revision: string | null } }>;
+	return items.map(({ item }, index) => ({
+		path: paths[index]!,
+		nodeId: item.nodeId,
+		...(item.revision ? { expectedRevision: item.revision } : {}),
+	}));
+}
+
 let requestCount = 0;
 
 /**
@@ -234,7 +247,8 @@ async function send_each_call(f: Fixture) {
 		const back = await f.call("files/move", { from: ["/done/one.md"], to: "/notes", requestId: `${requestId}-back` });
 		expect((await f.finish_job(back.body.jobId)).status).toBe("succeeded");
 	}
-	const deleted = await f.call("files/delete", { paths: ["/notes/one.md"], requestId, unsharedOnly: true });
+	const paths = await delete_targets(f, ["/notes/one.md"]);
+	const deleted = await f.call("files/delete", { paths, requestId, unsharedOnly: true });
 	if (deleted.body.jobId) {
 		expect((await f.finish_job(deleted.body.jobId)).status).toBe("succeeded");
 		const restored = await f.call("files/restore", { paths: ["/notes/one.md"], requestId: `${requestId}-restore` });
@@ -533,11 +547,115 @@ describe("unsharedOnly", () => {
 		expect(await f.live_paths()).toEqual(before);
 	});
 
+	test("protected deletes fit the largest batch of named files", async () => {
+		const f = await notes_fixture();
+		await seed_tree(f, { name: "many", folderCount: 1, filesPerFolder: 200 });
+		const names = (await f.live_paths()).filter((path) => path.startsWith("/many/d0/"));
+		const paths = [...(await delete_targets(f, names.slice(0, 100))), ...(await delete_targets(f, names.slice(100)))];
+		expect(paths).toHaveLength(200);
+		const queries: number[] = [];
+		test_spy_handler(delete_paths, async (handler, ctx, args) => {
+			const result = await handler(ctx, args);
+			queries.push((await ctx.meta.getTransactionMetrics()).databaseQueries.used);
+			return result;
+		});
+		const result = await f.call("files/delete", { paths, requestId: "bulk", unsharedOnly: true });
+		expect(result.status, result.text).toBe(200);
+		expect(queries).toHaveLength(1);
+		expect(queries[0]).toBeLessThan(4096);
+	});
+
+	test("a forced legacy Archive cannot stamp children of an unpinned folder", async () => {
+		const f = await notes_fixture();
+		await seed_tree(f, { name: "many", folderCount: 1, filesPerFolder: 100 });
+		const paths = await delete_targets(f, ["/many"]);
+		const body = { paths, requestId: "old-force", unsharedOnly: true, force: true };
+		const removed = await f.call("files/delete", body);
+		expect(removed.body, removed.text).toMatchObject({ isDone: false });
+		const before = await f.live_paths();
+		await f.t.run(async (ctx) => {
+			const run = (await ctx.db.query("files_archive_runs").unique())!;
+			await ctx.db.patch("files_archive_runs", run._id, { deleteTargets: undefined });
+		});
+		await f.finish_job(removed.body.jobId);
+		expect(await f.live_paths(), "no child changes before the original folder is known").toEqual(before);
+	});
+
+	test("protected deletes require the synced target before archiving any path", async () => {
+		const f = await notes_fixture();
+		const path = "/notes/one.md";
+		const paths = await delete_targets(f, ["/done", path]);
+		const [folder, file] = paths;
+		const remove = (targets: unknown[]) =>
+			f.call("files/delete", { paths: targets, unsharedOnly: true, requestId: "original" });
+		expect((await remove([path])).body).toMatchObject({ errorCode: "update_required" });
+		expect((await remove([folder, { path, nodeId: file!.nodeId }])).body.errorCode).toBe("update_required");
+		expect((await remove([{ ...folder, nodeId: file!.nodeId }])).body.errorCode).toBe("conflict");
+		expect((await remove([{ ...folder, expectedRevision: "wrong" }])).body.errorCode).toBe("conflict");
+		expect((await remove([folder, { ...file, nodeId: folder!.nodeId }])).body.errorCode).toBe("conflict");
+		const changed = await f.call("files/write", { path, content: "newer" });
+		expect(changed.status, changed.text).toBe(200);
+		expect((await remove(paths)).body.errorCode).toBe("conflict");
+		expect(await f.find_node(path)).not.toBeNull();
+		expect(await f.find_node("/done")).not.toBeNull();
+		expect(await f.t.run((ctx) => ctx.db.query("files_archive_runs").collect())).toHaveLength(0);
+		const fresh = await delete_targets(f, ["/done", path]);
+		const removed = await remove(fresh);
+		expect(removed.body.jobId, removed.text).toBeTruthy();
+		await f.finish_job(removed.body.jobId);
+		expect(await f.find_node(path)).toBeNull();
+		expect(await f.find_node("/done")).toBeNull();
+		expect((await remove(fresh)).body.jobId).toBe(removed.body.jobId);
+		expect((await remove(paths)).body.errorCode).toBe("request_id_reused");
+	});
+
+	test("a replacement under the old path cannot take its place in a delete", async () => {
+		const f = await notes_fixture();
+		const path = "/notes/one.md";
+		const paths = await delete_targets(f, [path]);
+		const removed = await f.call("files/delete", { paths: [path], requestId: "ordinary" });
+		await f.finish_job(removed.body.jobId);
+		expect((await f.call("files/write", { path, content: "other" })).status).toBe(200);
+		const other = (await f.find_node(path))!._id;
+		expect(other).not.toBe(paths[0]!.nodeId);
+		const result = await f.call("files/delete", { paths, requestId: "protected", unsharedOnly: true });
+		expect(result.body.errorCode).toBe("conflict");
+		expect((await f.find_node(path))?._id).toBe(other);
+	});
+
+	test.each(["new revision", "legacy job"])("a partial Archive keeps the last named file after a %s", async (mode) => {
+		const f = await notes_fixture();
+		await seed_tree(f, { name: "many", folderCount: 1, filesPerFolder: 11 });
+		const names = (await f.live_paths()).filter((path) => path.startsWith("/many/d0/"));
+		const paths = await delete_targets(f, names);
+		const body = { paths, requestId: "partial", unsharedOnly: true };
+		const removed = await f.call("files/delete", body);
+		expect(removed.body, removed.text).toMatchObject({ isDone: false });
+		const remaining = (await f.live_paths()).filter((path) => names.includes(path));
+		expect(remaining).toHaveLength(1);
+		const last = (await f.find_node(remaining[0]!))!;
+		await f.t.run(async (ctx) => {
+			if (mode === "legacy job") {
+				const run = (await ctx.db.query("files_archive_runs").unique())!;
+				await ctx.db.patch("files_archive_runs", run._id, { deleteTargets: undefined });
+			} else {
+				const { db } = files_content_heads_db_wrap(ctx);
+				await db.patch("files_nodes", last._id, {
+					contentType: last.contentType === "text/plain" ? "text/markdown" : "text/plain",
+				});
+			}
+		});
+		if (mode === "new revision") expect(await delete_targets(f, remaining)).not.toEqual(paths.slice(-1));
+		await f.finish_job(removed.body.jobId);
+		expect((await f.find_node(last.path))?._id, "do not stamp a changed or unpinned file").toBe(last._id);
+		expect((await f.call("files/delete", body)).body.jobId).toBe(removed.body.jobId);
+	});
+
 	test("a link between archive steps keeps the remaining named items out of Trash", async () => {
 		const f = await notes_fixture();
 		await seed_tree(f, { name: "many", folderCount: 1, filesPerFolder: 16 });
 		const paths = (await f.live_paths()).filter((path) => path.startsWith("/many/d0/"));
-		const body = { paths, requestId: "archive-batch", unsharedOnly: true };
+		const body = { paths: await delete_targets(f, paths), requestId: "archive-batch", unsharedOnly: true };
 		const deleted = await f.call("files/delete", body);
 		expect(deleted.body, deleted.text).toMatchObject({ isDone: false });
 		const remaining = (await f.live_paths()).filter((path) => paths.includes(path));
@@ -559,7 +677,11 @@ describe("unsharedOnly", () => {
 		const f = await notes_fixture();
 		await seed_tree(f, { name: "many", folderCount: 1, filesPerFolder: 11 });
 		const paths = (await f.live_paths()).filter((path) => path.startsWith("/many/d0/"));
-		const removed = await f.call("files/delete", { paths, requestId: "parent", unsharedOnly: true });
+		const removed = await f.call("files/delete", {
+			paths: await delete_targets(f, paths),
+			requestId: "parent",
+			unsharedOnly: true,
+		});
 		const locked = await f.asOwner.mutation(api.files_nodes.read_only_set, {
 			membershipId: f.db.membershipId,
 			nodeId: (await f.find_node("/many/d0"))!._id,
@@ -575,7 +697,8 @@ describe("unsharedOnly", () => {
 		const f = await notes_fixture();
 		const child = (await f.find_node("/notes/one.md"))!;
 		await f.share(child._id, await f.create_account());
-		const removed = await f.call("files/delete", { paths: ["/notes"], requestId: "folder", unsharedOnly: true, force });
+		const paths = await delete_targets(f, ["/notes"]);
+		const removed = await f.call("files/delete", { paths, requestId: "folder", unsharedOnly: true, force });
 		expect(removed.status, removed.text).toBe(200);
 		const activity = await f.finish_job(removed.body.jobId);
 		expect((await f.find_node(child.path))?._id, "the shared child stays active").toBe(child._id);
@@ -589,7 +712,11 @@ describe("unsharedOnly", () => {
 		const f = await notes_fixture();
 		await seed_tree(f, { name: "many", folderCount: 11, filesPerFolder: 1 });
 		const paths = Array.from({ length: 11 }, (_, i) => `/many/d${i}`);
-		const removed = await f.call("files/delete", { paths, requestId: "folders", unsharedOnly: true });
+		const removed = await f.call("files/delete", {
+			paths: await delete_targets(f, paths),
+			requestId: "folders",
+			unsharedOnly: true,
+		});
 		const remaining = (await f.live_paths()).filter((path) => paths.includes(path));
 		expect(remaining).toHaveLength(1);
 		await f.set_link(true);
@@ -606,7 +733,7 @@ describe("unsharedOnly", () => {
 		await seed_tree(f, { name: "big", folderCount: 1, filesPerFolder: 200 });
 		// A forced delete checks each item at the step that deletes it.
 		const deleted = await f.call("files/delete", {
-			paths: ["/big"],
+			paths: await delete_targets(f, ["/big"]),
 			requestId: "big",
 			force: true,
 			unsharedOnly: true,
@@ -621,10 +748,12 @@ describe("unsharedOnly", () => {
 
 	test("a retry of a finished move or delete gets its answer, and needs the same option", async () => {
 		const f = await notes_fixture();
-		for (const [route, body] of [
+		for (const [route, request] of [
 			["files/move", { from: ["/notes/one.md"], to: "/done", requestId: "retry" }],
 			["files/delete", { paths: ["/done/one.md"], requestId: "retry" }],
 		] as const) {
+			const body =
+				route === "files/delete" ? { ...request, paths: await delete_targets(f, [...request.paths]) } : request;
 			const first = await f.call(route, { ...body, unsharedOnly: true });
 			expect(first.status, first.text).toBe(200);
 			await f.finish_job(first.body.jobId);

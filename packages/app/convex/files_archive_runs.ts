@@ -59,6 +59,8 @@ import {
 	files_trash_requests_db_settle_child,
 } from "./files_trash_requests.ts";
 import { files_nodes_db_archive_node, files_nodes_db_restore_node } from "./files_nodes.ts";
+import { files_nodes_db_get_file_revision } from "./files_nodes_content.ts";
+import { crypto_sha256_hex } from "../server/crypto-utils.ts";
 import { files_nodes_db_find_live_under_path } from "./files_nodes_create_db.ts";
 import {
 	files_nodes_db_require_user_writable,
@@ -1042,6 +1044,7 @@ async function db_apply_forced_archive(ctx: MutationCtx, args: StepArgs): Promis
 			!root ||
 			root.archiveOperationId !== null ||
 			root.treePath !== frame.rootTreePath ||
+			(args.run.unsharedOnly && !(await db_matches_delete_target(ctx, args.run, root))) ||
 			node.organizationId !== args.run.organizationId ||
 			node.workspaceId !== args.run.workspaceId ||
 			node.parentId !== frame.parentId ||
@@ -1489,7 +1492,23 @@ async function db_apply_purge(ctx: MutationCtx, args: StepArgs): Promise<StepOut
 	return { kind: "continue" };
 }
 
+/** Only this node at this path, with the exact contents the caller saw. */
+export async function files_archive_runs_db_delete_target(ctx: MutationCtx, node: Doc<"files_nodes">) {
+	if (node.kind === "folder") return await crypto_sha256_hex(node.path);
+	if (node.assetId && !(await ctx.db.get("files_r2_assets", node.assetId))?.r2Key) return null;
+	const { latest, revision } = await files_nodes_db_get_file_revision(ctx.db, { node, path: node.path });
+	return latest ? revision : null;
+}
+
+async function db_matches_delete_target(ctx: MutationCtx, run: RunFields, node: Doc<"files_nodes">) {
+	const expected = run.deleteTargets?.[node._id];
+	return expected !== undefined && expected === (await files_archive_runs_db_delete_target(ctx, node));
+}
+
 async function db_check_protected_archive_root(ctx: MutationCtx, args: StepArgs, node: Doc<"files_nodes">) {
+	if (!(await db_matches_delete_target(ctx, args.run, node))) {
+		return { name: null, message: "The original delete target is missing or changed. Check it before deleting." };
+	}
 	const unshared = await args.checkUnshared(node, "subtree");
 	if (unshared._nay) return unshared._nay;
 	if (!args.membership) return { name: null, message: MEMBERSHIP_LOST.nay.message };
@@ -3177,6 +3196,7 @@ export async function files_archive_runs_db_start(
 		 * Archive from an API key: stop the check when another person could open the workspace.
 		 */
 		unsharedOnly?: boolean;
+		deleteTargets?: Doc<"files_archive_runs">["deleteTargets"];
 		/**
 		 * Missing for work that is not owned by an approved Trash request.
 		 */
@@ -3312,6 +3332,7 @@ export async function files_archive_runs_db_start(
 		userId: args.userAuth.id,
 		credentialId: args.credentialId ?? undefined,
 		unsharedOnly: args.unsharedOnly,
+		deleteTargets: args.deleteTargets,
 		trashRequestId: args.trashRequestId,
 		plugin: args.plugin,
 		force,

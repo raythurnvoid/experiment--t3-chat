@@ -641,8 +641,10 @@ describe("sync with the real routes", () => {
 			await ask("two moves, the last name is taken", "files/move", move("/notes/f", "/notes/d", "/notes/new.md"));
 			await ask("a move into no folder", "files/move", move("/notes/no/new.md", "/notes/new.md"));
 
-			await ask("a delete", "files/delete", { paths: ["/notes/e", "/notes/nope.md"] });
-			await ask("a delete of nothing", "files/delete", { paths: ["/notes/nope.md"] });
+			await ask("a delete", "files/delete", { paths: [{ path: "/notes/e", nodeId: (await find("/e")).nodeId }] });
+			await ask("a delete of nothing", "files/delete", {
+				paths: [{ path: "/notes/nope.md", nodeId: "gone", expectedRevision: "old" }],
+			});
 			await ask(
 				"a text into a deleted folder",
 				"files/write-many",
@@ -654,9 +656,11 @@ describe("sync with the real routes", () => {
 			await ask("shared: upload", "files/upload-stages", upload("/notes/s.png"));
 			await ask("shared: folder", "files/mkdir", { paths: ["/notes/s"], expectedParentNodeId: root });
 			await ask("shared: move", "files/move", move("/notes/d", "/notes/new.md"));
-			await ask("shared: delete", "files/delete", { paths: ["/notes/new.md"] });
+			const target = await find("/new.md");
+			const paths = [{ path: "/notes/new.md", nodeId: target.nodeId, expectedRevision: target.revision }];
+			await ask("shared: delete", "files/delete", { paths });
 			await set_shared(false);
-			await ask("not shared any more", "files/delete", { paths: ["/notes/new.md"] });
+			await ask("not shared any more", "files/delete", { paths });
 			const left: string[] = [];
 			for (let cursor: unknown = null, isDone = false; !isDone;) {
 				const { body } = await send("files/list", { path: "/notes", recursive: true, cursor });

@@ -25,6 +25,7 @@ import {
 } from "./access_control.ts";
 import { activities_is_active } from "./activities_db.ts";
 import {
+	files_archive_runs_db_delete_target,
 	files_archive_runs_db_find_saved_restore_left_node,
 	files_archive_runs_db_parent_refusal,
 	files_archive_runs_PLUGIN_RESTORE_MESSAGES,
@@ -616,7 +617,7 @@ const delete_failure_validator = z.discriminatedUnion("status", [
 	z.object({ status: z.literal(403), errorCode: z.literal("permission_denied") }),
 	z.object({
 		status: z.literal(409),
-		errorCode: z.enum(["request_id_reused", "not_ready", "move_busy", "shared"]),
+		errorCode: z.enum(["request_id_reused", "not_ready", "move_busy", "shared", "update_required", "conflict"]),
 		reason: unshared_refusal_reason_validator.optional(),
 	}),
 	z.object({ status: z.literal(429), errorCode: z.literal("rate_limited"), retryAfterMs: z.number() }),
@@ -639,6 +640,7 @@ export const delete_paths = internalMutation({
 		requestId: v.string(),
 		/** Absolute, normalized paths, not the root. */
 		paths: v.array(v.string()),
+		targets: v.optional(v.array(v.object({ nodeId: v.string(), expectedRevision: v.optional(v.string()) }))),
 		unsharedOnly: v.optional(v.boolean()),
 	},
 	returns: v.object({
@@ -691,13 +693,14 @@ export const delete_paths = internalMutation({
 		// in the request id keeps it apart from the request ids of other keys.
 		const requestId = `api:${args.credentialId}:${args.requestId}`;
 		// The "delete" tag keeps this hash apart from a restore's hash, which uses the same request ids.
-		// Only opting into force or unsharedOnly changes the request identity.
+		// Keep the old hash for a completed replay. A new request also binds each target to its path.
 		const inputHash = await crypto_sha256_hex(
 			JSON.stringify([
 				"delete",
 				args.paths,
 				...(args.force === true ? [true] : []),
 				...(args.unsharedOnly === true ? ["unsharedOnly"] : []),
+				...(args.targets ? [args.targets.map((target) => [target.nodeId, target.expectedRevision ?? null])] : []),
 			]),
 		);
 		const previous = await ctx.db
@@ -725,6 +728,18 @@ export const delete_paths = internalMutation({
 			};
 		}
 
+		const updateRequired = () =>
+			fail({
+				message:
+					"Update the sync client. Protected deletes need each original nodeId and each file's expectedRevision.",
+				status: 409,
+				errorCode: "update_required",
+			});
+		if (args.unsharedOnly && args.targets?.length !== args.paths.length) throw updateRequired();
+		if (args.targets && !args.unsharedOnly) {
+			throw fail({ message: "Delete targets require unsharedOnly.", status: 409, errorCode: "conflict" });
+		}
+
 		// The same bucket as Archive in the app, so a key cannot archive faster than its person.
 		const rateLimit = await rate_limiter_limit_by_key(ctx, { name: "files_tree_write", key: args.userId });
 		if (rateLimit) {
@@ -749,7 +764,8 @@ export const delete_paths = internalMutation({
 			errorCode: Infer<typeof files_refused_error_code_validator>;
 		}> = [];
 		const pathByNodeId = new Map<Id<"files_nodes">, string>();
-		for (const path of args.paths) {
+		const deleteTargets: Record<Id<"files_nodes">, string> = {};
+		for (const [index, path] of args.paths.entries()) {
 			const access = await files_db_get_path_access(ctx, { ...args, subject, path });
 			if (access.status !== "found") {
 				refused.push(
@@ -764,9 +780,25 @@ export const delete_paths = internalMutation({
 				refused.push({ path, message: unshared._nay.message, errorCode: "shared" });
 				continue;
 			}
+			const target = args.targets?.[index];
+			if (target) {
+				const node = access.node;
+				if (node.kind === "file" && !target.expectedRevision) throw updateRequired();
+				const current = await files_archive_runs_db_delete_target(ctx, node);
+				if (
+					!current ||
+					node._id !== target.nodeId ||
+					node.path !== path ||
+					(node.kind === "file" ? current !== target.expectedRevision : target.expectedRevision !== undefined) ||
+					(node.kind === "folder" && args.paths.some((other) => other.startsWith(path + "/")))
+				) {
+					throw fail({ message: "Delete targets changed or overlap.", status: 409, errorCode: "conflict" });
+				}
+				deleteTargets[node._id] = current;
+			}
 			pathByNodeId.set(access.node._id, path);
 		}
-		if (pathByNodeId.size === 0) {
+		if (pathByNodeId.size === 0 || (args.unsharedOnly && refused.length > 0)) {
 			return { jobId: null, isDone: true, refused };
 		}
 
@@ -777,6 +809,7 @@ export const delete_paths = internalMutation({
 			credentialId: args.credentialId,
 			force: args.force === true,
 			unsharedOnly: args.unsharedOnly,
+			deleteTargets: args.unsharedOnly ? deleteTargets : undefined,
 		});
 		const refusedData = archived._nay?.data && "refusedItems" in archived._nay.data ? archived._nay.data : null;
 		// Refused before any file write. Its one message is for every found path.
@@ -836,7 +869,15 @@ type delete_paths_Result =
 const delete_body_validator = z
 	.object({
 		force: z.boolean().optional(),
-		paths: z.array(z.string()).min(1),
+		// Old servers only accept strings. They cannot silently drop a condition on an object.
+		paths: z.union([
+			z.array(z.string()).min(1),
+			z
+				.array(
+					z.object({ path: z.string(), nodeId: z.string().min(1), expectedRevision: z.string().optional() }).strict(),
+				)
+				.min(1),
+		]),
 		/**
 		 * Delete only while no other person can open the workspace. The job checks it again at its steps.
 		 */
@@ -898,7 +939,10 @@ export async function public_api_files_organize_http_delete(args: {
 	}
 
 	const paths: string[] = [];
-	for (const rawPath of body._yay.paths) {
+	const targets: Array<{ nodeId: string; expectedRevision?: string }> = [];
+	for (const entry of body._yay.paths) {
+		const rawPath = typeof entry === "string" ? entry : entry.path;
+		if (typeof entry !== "string") targets.push({ nodeId: entry.nodeId, expectedRevision: entry.expectedRevision });
 		if (!rawPath.startsWith("/")) {
 			return {
 				status: 400,
@@ -943,6 +987,7 @@ export async function public_api_files_organize_http_delete(args: {
 			userId: principal.userId,
 			requestId: body._yay.requestId,
 			paths,
+			targets: targets.length ? targets : undefined,
 			unsharedOnly: body._yay.unsharedOnly,
 		})) as delete_paths_Result;
 	} catch (error) {

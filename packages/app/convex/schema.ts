@@ -7082,6 +7082,8 @@ const app_convex_schema = defineSchema({
 		 * checks each item. A folder already in Trash finishes marking its children.
 		 */
 		unsharedOnly: v.optional(v.boolean()),
+		/** A file revision or folder path digest for each named root. Old jobs have none. */
+		deleteTargets: v.optional(v.record(v.id("files_nodes"), v.string())),
 		/**
 		 * Set when a plugin run started this restore. Missing means the app or an API key started the job.
 		 * A plugin job has no `credentialId`. The job keeps the installation, version, account, and member

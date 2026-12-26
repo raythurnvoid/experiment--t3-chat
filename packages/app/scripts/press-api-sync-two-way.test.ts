@@ -19,6 +19,44 @@ function right_before(f: TwoWay, route: string, change: () => void, itemPath?: s
 }
 
 describe("two-way sync", () => {
+	test.each(["missing", "changed", "old host"])(
+		"a protected delete keeps its original condition (%s)",
+		async (mode) => {
+			const f = await synced_two_way();
+			fs.rmSync(f.file("c.md"));
+			const db = new DatabaseSync(f.target + ".bonobo-sync/state.sqlite");
+			const row = db.prepare("SELECT row FROM base WHERE id = ?").get(f.c)!;
+			const original = JSON.parse(String(row.row)) as { revision?: string };
+			expect(original.revision).toBeTruthy();
+			if (mode === "missing") {
+				db.prepare("UPDATE base SET row = json_remove(row, '$.revision') WHERE id = ?").run(f.c);
+			}
+			db.close();
+			f.remote.api = (route, body, response) => {
+				if (mode === "changed" && route === "files/stat" && body.paths?.includes("/notes/c.md")) {
+					const item = { nodeId: f.c, kind: "file", contentVersion: f.items.get(f.c)!.version, revision: "changed" };
+					json(response, { items: [{ status: "found", item }] });
+					return true;
+				}
+				if (route !== "files/delete") return false;
+				json(response, { errorCode: "invalid_input" }, 400);
+				return true;
+			};
+			const result = await f.sync();
+			expect(result.report.status).not.toBe("complete");
+			const deletes = f.calls.filter(({ route }) => route === "files/delete");
+			expect(deletes).toHaveLength(mode === "old host" ? 1 : 0);
+			if (mode === "old host") {
+				expect(deletes[0]!.body.unsharedOnly).toBe(true);
+				expect(deletes[0]!.body.targets).toEqual([
+					{ path: "/notes/c.md", nodeId: f.c, expectedRevision: original.revision },
+				]);
+			}
+			expect(f.find("/notes/c.md")).toBe(f.c);
+			expect(f.disk()).not.toContain("c.md=cloud-c");
+		},
+	);
+
 	test("a renamed local upload stays in safety when another file takes its place and the root locks", async () => {
 		const f = await synced_two_way();
 		f.write("photo.png", "original");

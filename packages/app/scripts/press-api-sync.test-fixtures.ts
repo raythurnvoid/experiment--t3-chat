@@ -52,7 +52,9 @@ type Body = {
 	cursor?: string | null;
 	path?: string;
 	paths?: string[];
+	targets?: Array<{ path: string; nodeId: string; expectedRevision?: string }>;
 	savedOnly?: boolean;
+	includeRevision?: boolean;
 	files?: SentFile[];
 	from?: string[];
 	to?: string;
@@ -275,7 +277,7 @@ export async function fixture() {
 		if (itemPath === "/notes") {
 			const { nodeId, locked, isMissing } = remote.root;
 			if (isMissing) return { path: itemPath, status: "missing" };
-			return { path: itemPath, status: "found", item: { nodeId, locked, kind: "folder" } };
+			return { path: itemPath, status: "found", item: { nodeId, locked, kind: "folder", revision: null } };
 		}
 		const rows = listed();
 		const item = rows.find((each) => each.path === itemPath);
@@ -447,6 +449,15 @@ export async function fixture() {
 			return refuse({ status: 409, errorCode: "conflict" }, body.to);
 		}
 		// When one new path is taken, the job of a move fails, and nothing moves.
+		if (route === "files/delete" && body.unsharedOnly) {
+			if (!body.targets) return refuse({ status: 409, errorCode: "update_required" });
+			for (const target of body.targets) {
+				const item = stat(target.path).item;
+				if (item && (target.nodeId !== item.nodeId || target.expectedRevision !== (item.revision ?? undefined))) {
+					return refuse({ status: 409, errorCode: "conflict" });
+				}
+			}
+		}
 		const isTaken = Boolean(body.from?.some((itemPath) => find(itemPath) && find(place_of(itemPath))));
 		jobStatus = isTaken ? "failed" : "succeeded";
 		for (const itemPath of body.from ?? body.paths!) {
@@ -485,6 +496,10 @@ export async function fixture() {
 		for await (const chunk of request) text += chunk;
 		const body: Body = text ? JSON.parse(text) : {};
 		const route = request.url!.slice("/api/v1/".length);
+		if (route === "files/delete" && typeof body.paths?.[0] === "object") {
+			body.targets = body.paths as unknown as NonNullable<Body["targets"]>;
+			body.paths = body.targets.map((target) => target.path);
+		}
 		calls.push({ route, body });
 		if (remote.api?.(route, body, response)) return;
 		if (route === "auth/verify") json(response, remote.key);
@@ -514,6 +529,7 @@ export async function fixture() {
 					url: `${storage}/${id}`,
 					expiresAt: Date.now() + 900_000,
 					contentVersion: `${id}-v${items.get(id)!.version}`,
+					...(body.includeRevision ? { revision: `${id}-r${items.get(id)!.version}` } : {}),
 				})),
 				errors: ids
 					.filter((id) => !is_open(id))

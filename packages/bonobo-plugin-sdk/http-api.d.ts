@@ -1972,6 +1972,7 @@ export type BonoboHttpApi = {
 				expiresInSeconds?: number | undefined;
 				download?: boolean | undefined;
 				savedOnly?: boolean | undefined;
+				includeRevision?: boolean | undefined;
 			};
 			response: {
 				200: {
@@ -1986,6 +1987,7 @@ export type BonoboHttpApi = {
 							url: string;
 							expiresAt: number;
 							contentVersion: string;
+							revision?: string | undefined;
 						}[];
 						errors: ({
 							fileNodeId: string;

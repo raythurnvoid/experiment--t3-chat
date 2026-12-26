@@ -8192,6 +8192,7 @@ const download_urls_body_validator = z
 		download: z.boolean().optional(),
 		// Sign the saved bytes as they are, and save nothing first.
 		savedOnly: z.boolean().optional(),
+		includeRevision: z.boolean().optional(),
 	})
 	.strict();
 
@@ -8306,6 +8307,11 @@ export async function public_api_http_download_urls(args: {
 	const datas: r2_get_data_for_public_download_url_Result[] = await Promise.all(
 		fileNodeIds.map((fileNodeId) =>
 			ctx.runQuery(internal.r2.get_data_for_public_download_url, {
+				includeRevision:
+					body.data.savedOnly &&
+					body.data.includeRevision &&
+					principal.kind === "user_api_key" &&
+					principal.scopes.includes("files:write"),
 				organizationId: principal.organizationId,
 				workspaceId: principal.workspaceId,
 				fileNodeId,
@@ -8462,12 +8468,19 @@ export async function public_api_http_download_urls(args: {
 				}),
 				// Take the version from the signed asset. The file can get new bytes before this route answers.
 				contentVersion: await public_api_get_content_version({ nodeId: data.fileNode._id, assetId: signAsset._id }),
+				revision: data.revision,
 				locked: false,
 			};
 		}),
 	);
 	const expiresAt = Math.min(preSignAt + expiresIn * 1000, principalAuthorityExpiresAt ?? Number.POSITIVE_INFINITY);
-	const items: Array<{ fileNodeId: string; url: string; expiresAt: number; contentVersion: string }> = [];
+	const items: Array<{
+		fileNodeId: string;
+		url: string;
+		expiresAt: number;
+		contentVersion: string;
+		revision?: string;
+	}> = [];
 	const errors: Array<
 		| { fileNodeId: string; message: "Permission denied"; errorCode: "permission_denied" }
 		| { fileNodeId: string; message: "Not found"; errorCode: "not_found" }
@@ -8479,6 +8492,7 @@ export async function public_api_http_download_urls(args: {
 				url: entry.url,
 				expiresAt,
 				contentVersion: entry.contentVersion,
+				...(entry.revision ? { revision: entry.revision } : {}),
 			});
 		} else if (entry.locked) {
 			errors.push({ fileNodeId: entry.fileNodeId, message: "Permission denied", errorCode: "permission_denied" });

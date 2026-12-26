@@ -59,6 +59,7 @@ import {
 } from "../server/files.ts";
 import app_convex_schema, { files_pending_target_validator } from "./schema.ts";
 import { files_nodes_db_hard_delete_node } from "./files_nodes.ts";
+import { files_nodes_db_get_file_revision } from "./files_nodes_content.ts";
 import { db_get_file_content_materialization_db_state } from "./files_nodes_db.ts";
 import { files_compute_wc_counts, files_nodes_db_upsert_file_stats } from "./files_nodes_create_db.ts";
 import { files_content_heads_db_insert_text_page } from "../server/files-content-heads.ts";
@@ -408,6 +409,7 @@ type get_data_for_create_signed_download_url_Result =
  */
 export const get_data_for_public_download_url = internalQuery({
 	args: {
+		includeRevision: v.optional(v.boolean()),
 		subject: access_control_subject_validator,
 		organizationId: v.id("organizations"),
 		workspaceId: v.id("organizations_workspaces"),
@@ -423,6 +425,7 @@ export const get_data_for_public_download_url = internalQuery({
 		v.object({
 			fileNode: doc(app_convex_schema, "files_nodes"),
 			asset: doc(app_convex_schema, "files_r2_assets"),
+			revision: v.optional(v.string()),
 			materializationState: v.union(
 				v.object({
 					fileNode: doc(app_convex_schema, "files_nodes"),
@@ -478,8 +481,13 @@ export const get_data_for_public_download_url = internalQuery({
 			throw should_never_happen(errorMessage, errorData);
 		}
 
+		// Read the revision in the same snapshot as the asset. A pending edit has no saved revision yet.
+		const head = args.includeRevision
+			? await files_nodes_db_get_file_revision(ctx.db, { node: fileNode, path: fileNode.path })
+			: null;
+		const revision = head?.latest ? head.revision : undefined;
 		if (!files_node_has_editable_yjs_state(fileNode)) {
-			return { fileNode, asset, materializationState: null };
+			return { fileNode, asset, revision, materializationState: null };
 		}
 
 		const materializeScope = r2_require_real_scope({
@@ -490,6 +498,7 @@ export const get_data_for_public_download_url = internalQuery({
 		return {
 			fileNode,
 			asset,
+			revision,
 			materializationState: await db_get_file_content_materialization_db_state(ctx, {
 				organizationId: materializeScope.organizationId,
 				workspaceId: materializeScope.workspaceId,
