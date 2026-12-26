@@ -47,6 +47,7 @@ type SentFile = {
 	expectedParentNodeId?: string;
 };
 type Body = {
+	stageId?: string;
 	fileNodeIds?: string[];
 	cursor?: string | null;
 	path?: string;
@@ -336,6 +337,8 @@ export async function fixture() {
 		return null;
 	}
 	let jobStatus = "succeeded";
+	const stages = new Map<string, { sent: SentFile; content?: string }>();
+	let nextStage = 0;
 	/**
 	 * Answer a call that changes something.
 	 */
@@ -359,7 +362,7 @@ export async function fixture() {
 				const errors = paths.map((itemPath) => ({ path: itemPath, message: "Not saved.", ...rest }));
 				return json(response, { written: [], errors });
 			}
-			return refuse(remote.shared, /upload-urls|mkdir/u.test(route) ? paths[0] : undefined);
+			return refuse(remote.shared, /upload-stages|mkdir/u.test(route) ? paths[0] : undefined);
 		}
 
 		if (route === "files/write-many") {
@@ -391,18 +394,30 @@ export async function fixture() {
 			}
 			return json(response, { written, errors });
 		}
-		if (route === "files/upload-urls") {
+		if (route === "files/upload-stages") {
+			if (body.stageId) {
+				const stage = stages.get(body.stageId);
+				if (!stage || stage.content === undefined) return refuse({ status: 409, errorCode: "not_ready" });
+				stages.delete(body.stageId);
+				const { sent, content } = stage;
+				const refusal = refuse_file(sent, "fail");
+				if (refusal) return refuse(refusal, sent.path);
+				const id = add(find(path.posix.dirname(sent.path))!, path.posix.basename(sent.path), content);
+				return json(response, {
+					published: { path: sent.path, nodeId: id, revision: `${id}-r${items.get(id)!.version}` },
+				});
+			}
 			for (const sent of body.files!) {
 				const refusal = refuse_file(sent, body.overwrite);
 				if (refusal) return refuse(refusal, sent.path);
 			}
-			const files = body.files!.map((sent) => {
-				const id = add(find(path.posix.dirname(sent.path))!, path.posix.basename(sent.path), "");
-				change(id, { pending: true });
+			const targets = body.files!.map((sent) => {
+				const stageId = `stage-${++nextStage}`;
+				stages.set(stageId, { sent });
 				const headers = { "Content-Type": sent.contentType, "If-None-Match": "*" };
-				return { path: sent.path, nodeId: id, uploadUrl: `${storage}/${id}`, headers };
+				return { path: sent.path, stageId, uploadUrl: `${storage}/${stageId}`, headers };
 			});
-			return json(response, { files });
+			return json(response, { stages: targets });
 		}
 		if (route === "files/mkdir") {
 			for (const itemPath of body.paths!) {
@@ -456,9 +471,9 @@ export async function fixture() {
 			const chunks: Buffer[] = [];
 			for await (const chunk of request) chunks.push(chunk as Buffer);
 			if (remote.storage?.(id, response)) return;
-			const item = items.get(id)!;
-			// The link works one time.
-			if (item.pending) Object.assign(item, { content: Buffer.concat(chunks).toString("utf8"), pending: false });
+			const stage = stages.get(id)!;
+			if (stage.content === undefined) stage.content = Buffer.concat(chunks).toString("utf8");
+			else response.statusCode = 412;
 			response.end();
 			return;
 		}
@@ -511,7 +526,7 @@ export async function fixture() {
 			});
 		} else if (route === "files/jobs/get") {
 			json(response, { jobId: body.jobId, status: jobStatus, progress: null, errorMessage: null, refused: [] });
-		} else if (/^files\/(?:write-many|upload-urls|mkdir|move|delete)$/u.test(route)) write(route, body, response);
+		} else if (/^files\/(?:write-many|upload-stages|mkdir|move|delete)$/u.test(route)) write(route, body, response);
 		else json(response, { message: "Unknown route" }, 404);
 	});
 
@@ -631,7 +646,7 @@ export async function synced_two_way() {
 	const disk2 = () => f.disk(target2);
 	const kept2 = () => f.kept(target2);
 	const sends = () =>
-		f.calls.map(({ route }) => route).filter((route) => /write-many|upload-urls|mkdir|move|delete/u.test(route));
+		f.calls.map(({ route }) => route).filter((route) => /write-many|upload-stages|mkdir|move|delete/u.test(route));
 	return { ...f, d, a, b, c, target2, sync2, file2, disk2, kept2, cloud, texts, sends };
 }
 export const ALL = ["c.md=cloud-c", "d/", "d/a.md=cloud-a", "d/b.md=cloud-b"];

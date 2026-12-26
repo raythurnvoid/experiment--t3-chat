@@ -14,6 +14,7 @@ import type {
 	public_api_http_append_file_Body,
 	public_api_http_touch_files_Body,
 	public_api_http_download_urls_Body,
+	public_api_http_upload_stages_Body,
 	public_api_http_upload_urls_Body,
 	public_api_http_start_activity_Body,
 } from "./public_api.ts";
@@ -396,6 +397,38 @@ export function public_api_http_routes(router: { route: HttpRouter["route"] }) {
 							body: Body;
 							response: public_api_http_action_ResponseSpec<
 								typeof import("./public_api.ts").public_api_http_upload_urls
+							>;
+						};
+					})(),
+				}))(),
+			},
+		}))(),
+		...((/* iife */ path = "/api/v1/files/upload-stages" as const satisfies api_schemas_Main_Path) => ({
+			[path]: {
+				...((/* iife */ method = "POST" as const satisfies RouteSpec["method"]) => ({
+					[method]: ((/* iife */) => {
+						type SearchParams = never;
+						type PathParams = never;
+						type Headers = Record<string, string>;
+						type Body = public_api_http_upload_stages_Body;
+
+						router.route({
+							path,
+							method,
+							handler: public_api_http_action(async (ctx, request) => {
+								const { public_api_http_upload_stages } = await import("./public_api.ts");
+								const result = await public_api_http_upload_stages({ ctx, request, path });
+								return Response.json(result.body, result);
+							}),
+						});
+
+						return {} as {
+							pathParams: PathParams;
+							searchParams: SearchParams;
+							headers: Headers;
+							body: Body;
+							response: public_api_http_action_ResponseSpec<
+								typeof import("./public_api.ts").public_api_http_upload_stages
 							>;
 						};
 					})(),

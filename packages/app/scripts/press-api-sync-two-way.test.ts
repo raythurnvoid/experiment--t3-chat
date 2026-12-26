@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import type { ServerResponse } from "node:http";
+import { DatabaseSync } from "node:sqlite";
 import { describe, expect, test } from "vitest";
 import { ALL, fixture, json, synced, synced_two_way } from "./press-api-sync.test-fixtures.ts";
 
@@ -18,6 +19,69 @@ function right_before(f: TwoWay, route: string, change: () => void, itemPath?: s
 }
 
 describe("two-way sync", () => {
+	test("a local upload stays in safety if access to the folder is lost", async () => {
+		const f = await synced_two_way();
+		f.write("photo.png", "local photo");
+		expect((await f.sync()).code).toBe(0);
+		f.remote.root.locked = true;
+		await f.sync();
+		await f.sync([], { SYNC_LATER_MS: String(16 * 60_000) });
+		expect(f.kept()).toContain("local photo");
+	});
+
+	test.each([null, "old-id"])("a legacy upload record (%s) cannot trash a different pending file", async (id) => {
+		const f = await synced_two_way();
+		const other = f.add("root", "scan.pdf", "");
+		f.change(other, { pending: true });
+		f.write("scan.pdf", "unsent");
+		const db = new DatabaseSync(f.target + ".bonobo-sync/state.sqlite");
+		db.prepare("INSERT OR REPLACE INTO about (id, row) VALUES ('uploads', ?)").run(
+			JSON.stringify([{ id, name: "scan.pdf", parentId: null, sentAt: null }]),
+		);
+		db.close();
+		await f.sync();
+		expect(f.sends()).not.toContain("files/delete");
+		expect(f.find("/notes/scan.pdf")).toBe(other);
+		expect(f.items.get(other)?.pending).toBe(true);
+		expect([...f.disk(), ...f.kept()].some((value) => value.endsWith("unsent"))).toBe(true);
+	});
+
+	test.each(["unsupported", "refused", "lost"])("a private upload is %s without a direct fallback", async (issue) => {
+		const f = await synced_two_way();
+		f.write("photo.png", "local photo");
+		let puts = 0;
+		f.remote.storage = (id) => {
+			if (id.startsWith("stage-")) puts++;
+			return false;
+		};
+		f.remote.api = (route, body, response) => {
+			if (route !== "files/upload-stages") return false;
+			if (issue === "unsupported") {
+				json(response, { errorCode: "not_found" }, 404);
+				return true;
+			}
+			if (!body.stageId) return false;
+			if (issue === "lost") {
+				response.end = (() => response.destroy()) as never;
+				return false;
+			}
+			json(response, { errorCode: "permission_denied" }, 403);
+			return true;
+		};
+		const { code, report } = await f.sync();
+		if (issue === "lost") {
+			expect((await f.sync()).code).toBe(0);
+			expect(f.cloud()).toEqual([...ALL, "photo.png=local photo"]);
+		} else {
+			expect(code).not.toBe(0);
+			expect(report.status).not.toBe("complete");
+			expect(f.cloud()).toEqual(ALL);
+		}
+		expect(f.calls.some(({ route }) => route === "files/upload-urls")).toBe(false);
+		expect(puts).toBe(issue === "unsupported" ? 0 : 1);
+		expect(f.disk()).toContain("photo.png=local photo");
+	});
+
 	test("each kind of change reaches the cloud and the other PC", async () => {
 		const f = await synced_two_way();
 		f.add(f.add("root", "old"), "o.md", "cloud-o");
@@ -333,7 +397,7 @@ describe("two-way sync", () => {
 		test("a picture that is saved again during its upload goes out as it is now", async () => {
 			const f = await synced_two_way();
 			f.write("photo.png", "user-photo");
-			right_before(f, "files/upload-urls", () => f.write("photo.png", "user-photo-2"));
+			right_before(f, "files/upload-stages", () => f.write("photo.png", "user-photo-2"));
 			const { report } = await f.sync();
 			expect(f.cloud()).toContain("photo.png=user-photo-2");
 			expect(report.notes).toEqual([]);
@@ -392,7 +456,7 @@ describe("two-way sync", () => {
 		test.each<[string, (f: TwoWay) => void, string[]]>([
 			["files/write-many", (f) => f.write("new.md", "user-new"), [...ALL, "new.md=user-new"]],
 			["files/write-many", (f) => f.write("c.md", "user-c"), ["c.md=user-c", ...ALL.slice(1)]],
-			["files/upload-urls", (f) => f.write("new.png", "user-new"), [...ALL, "new.png=user-new"]],
+			["files/upload-stages", (f) => f.write("new.png", "user-new"), [...ALL, "new.png=user-new"]],
 			["files/mkdir", (f) => fs.mkdirSync(f.file("new")), [...ALL, "new/"]],
 			["files/move", (f) => fs.renameSync(f.file("c.md"), f.file("moved.md")), [...ALL.slice(1), "moved.md=cloud-c"]],
 			["files/delete", (f) => fs.rmSync(f.file("c.md")), ALL.slice(1)],
@@ -487,7 +551,7 @@ describe("two-way sync", () => {
 			f.write("new.png", "user-photo");
 			f.write("new.md", "user-new");
 			f.remote.api = (route, _, response) => {
-				if (route !== "files/upload-urls") return false;
+				if (route !== "files/upload-stages") return false;
 				json(response, { message: "Full.", errorCode: "storage_full", path: "/notes/new.png" }, 403);
 				return true;
 			};

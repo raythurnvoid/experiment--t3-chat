@@ -6452,6 +6452,18 @@ const app_convex_schema = defineSchema({
 		 * hourly cleanup in r2.ts checks assets after this time.
 		 **/
 		unfinalizedExpiresAt: v.optional(v.number()),
+		/** A private PUT has no node. Only the original key can publish it after fresh checks. */
+		privateUpload: v.optional(
+			v.object({
+				credentialId: v.id("api_credentials"),
+				path: v.string(),
+				contentType: v.string(),
+				parentId: v.union(v.id("files_nodes"), v.null()),
+				parentDepth: v.number(),
+				revision: v.union(v.string(), v.null()),
+				force: v.boolean(),
+			}),
+		),
 		/**
 		 * When the signed upload URL stops working. Cleanup uses this time because the URL can
 		 * create the R2 object again after a delete until the URL expires.

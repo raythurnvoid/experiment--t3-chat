@@ -51,7 +51,7 @@ async function notes_fixture(args: { organizationName: "personal" | "acme" } = {
 		const body = objects.get(key);
 		if (body === undefined) return new Response(null, { status: 404 });
 		const range = /^bytes=(\d+)-(\d+)$/.exec(new Headers(init?.headers).get("Range") ?? "");
-		if (!range) return new Response(body, { status: 200 });
+		if (!range) return new Response(body, { status: 200, headers: { "Content-Length": String(body.byteLength) } });
 		const part = body.slice(Number(range[1]), Number(range[2]) + 1);
 		return new Response(part, {
 			status: 206,
@@ -221,7 +221,7 @@ async function send_each_call(f: Fixture) {
 			files: [{ path: "/notes/one.md", content: `a changed text ${requestId}\n` }],
 			unsharedOnly: true,
 		}),
-		uploadUrls: await f.call("files/upload-urls", {
+		uploadUrls: await f.call("files/upload-stages", {
 			files: [{ path: `/notes/${name}.pdf`, contentType: "application/pdf", size: 8 }],
 			unsharedOnly: true,
 		}),
@@ -647,19 +647,157 @@ describe("unsharedOnly", () => {
 		expect(copied).toMatchObject({ status: 400, body: { errorCode: "invalid_input" } });
 	});
 
-	// The upload goes from the client to the storage, so no server check runs after `upload-urls`.
-	test("known limit: a share during an upload shows the uploaded file", async () => {
+	// Use a real signed-download route and fetch the returned object from the in-memory bucket.
+	async function download(f: Fixture, nodeId: string, key?: string) {
+		const response = await f.call("files/download-urls", { fileNodeIds: [nodeId] }, key);
+		expect(response.status, response.text).toBe(200);
+		const [item] = response.body.items as { url: string }[];
+		return await (await fetch(item!.url)).text();
+	}
+
+	async function stage_upload(f: Fixture, path: string, text = "next pdf") {
+		const response = await f.call("files/upload-stages", {
+			files: [{ path, contentType: "application/pdf", size: text.length }],
+			unsharedOnly: true,
+			skipProcessing: true,
+		});
+		expect(response.status, response.text).toBe(200);
+		const [target] = response.body.stages as {
+			stageId: Id<"files_r2_assets">;
+			uploadUrl: string;
+			headers: Record<string, string>;
+		}[];
+		const { stageId, uploadUrl, headers } = target!;
+		expect(headers["If-None-Match"]).toBe("*");
+		const r2Key = new URL(uploadUrl).searchParams.get("key")!;
+		expect(r2Key).not.toContain(path.split("/").at(-1));
+		return {
+			stageId,
+			r2Key,
+			put: () => fetch(uploadUrl, { method: "PUT", headers, body: text }),
+			event: () =>
+				f.t.mutation(internal.r2.process_uploaded_asset_event, {
+					assetId: stageId,
+					r2Key,
+					size: text.length,
+					eventId: "private-event",
+				}),
+			finish: (key?: string) => f.call("files/upload-stages", { stageId, unsharedOnly: true }, key),
+		};
+	}
+
+	test("a shared folder never shows the staged name or grants a download", async () => {
 		const f = await notes_fixture();
 		const serviceAccountId = await f.create_account();
 		const accountKey = await f.create_key(serviceAccountId);
-		const targets = await f.call("files/upload-urls", {
-			files: [{ path: "/notes/scan.pdf", contentType: "application/pdf", size: 8 }],
-			unsharedOnly: true,
-		});
-		expect(targets.status, targets.text).toBe(200);
+		const path = "/notes/scan.pdf";
+		const stage = await stage_upload(f, path);
+		expect(await f.live_paths()).not.toContain(path);
 		await f.share(f.notesId, serviceAccountId);
 		await f.finish_scope_jobs();
-		const seen = await f.call("files/stat", { paths: ["/notes/scan.pdf"] }, accountKey);
-		expect(seen.body).toMatchObject({ items: [{ status: "found" }] });
+		await stage.put();
+		await stage.event();
+		for (const key of [accountKey, undefined]) {
+			const seen = await f.call("files/stat", { paths: [path] }, key);
+			expect(seen.body).toMatchObject({ items: [{ status: "missing" }] });
+			const denied = await f.call("files/download-urls", { fileNodeIds: [stage.stageId] }, key);
+			expect(denied.body).toMatchObject({ items: [], errors: [{ errorCode: "not_found" }] });
+			expect(denied.text).not.toContain("https://r2.test/");
+		}
+		expect(await stage.finish()).toMatchObject({ status: 409, body: { errorCode: "shared" } });
+		await stage.event();
+		expect(await stage.finish()).toMatchObject({ status: 409, body: { errorCode: "stale_write" } });
+		expect(await f.live_paths()).not.toContain(path);
+		const asset = await f.t.run((ctx) => ctx.db.get("files_r2_assets", stage.stageId));
+		expect(asset?.r2Key).toBeUndefined();
+		expect(asset?.storedFileBytes).toBeUndefined();
+	});
+
+	test("only the original key can publish once, even when events arrive first and last", async () => {
+		const f = await notes_fixture();
+		const path = "/notes/scan.pdf";
+		const stage = await stage_upload(f, path);
+		expect(await stage.finish()).toMatchObject({ status: 409, body: { errorCode: "not_ready" } });
+		await stage.put();
+		await stage.event();
+		await stage.event();
+		expect(await stage.finish(await f.create_key(null))).toMatchObject({ status: 409 });
+		expect(await f.live_paths()).not.toContain(path);
+		const published = await stage.finish();
+		expect(published.status, published.text).toBe(200);
+		const node = (await f.find_node(path))!;
+		expect(published.body).toMatchObject({ published: { path, nodeId: node._id, revision: expect.any(String) } });
+		expect(await download(f, node._id)).toBe("next pdf");
+		await stage.event();
+		expect(await stage.finish()).toMatchObject({ status: 409, body: { errorCode: "stale_write" } });
+		expect((await f.find_node(path))!._id).toBe(node._id);
+		expect(await f.t.run((ctx) => ctx.db.get("files_r2_assets", stage.stageId))).toMatchObject({ r2Key: stage.r2Key });
+	});
+
+	test("a refused replacement keeps the old file and its bytes for the new reader", async () => {
+		const f = await notes_fixture();
+		const path = "/notes/scan.pdf";
+		const first = await stage_upload(f, path, "old pdf");
+		await first.put();
+		expect((await first.finish()).status).toBe(200);
+		const old = (await f.find_node(path))!;
+		const stage = await stage_upload(f, path);
+		expect((await f.find_node(path))!._id).toBe(old._id);
+		await stage.put();
+		const account = await f.create_account();
+		const key = await f.create_key(account);
+		await f.share(f.notesId, account);
+		await f.finish_scope_jobs();
+		expect(await stage.finish()).toMatchObject({ status: 409, body: { errorCode: "shared" } });
+		await stage.event();
+		expect((await f.find_node(path))!._id).toBe(old._id);
+		expect(await download(f, old._id, key)).toBe("old pdf");
+	});
+
+	test("a second protected replace cannot overwrite the first one's new version", async () => {
+		const f = await notes_fixture();
+		const path = "/notes/one.md";
+		const stage = await stage_upload(f, path);
+		const winner = await stage_upload(f, path, "wins");
+		await stage.put();
+		await winner.put();
+		expect((await winner.finish()).status).toBe(200);
+		expect(await stage.finish()).toMatchObject({ status: 409, body: { errorCode: "stale_write" } });
+		expect(await download(f, (await f.find_node(path))!._id)).toBe("wins");
+	});
+
+	test("expired private bytes get a deletion job and no folder", async () => {
+		const f = await notes_fixture();
+		const stage = await stage_upload(f, "/notes/new/scan.pdf");
+		await stage.put();
+		vi.setSystemTime(Date.now() + 25 * 60 * 60_000);
+		expect(await stage.finish()).toMatchObject({ status: 409, body: { errorCode: "stale_write" } });
+		await f.t.mutation(internal.r2.cleanup_expired_unfinalized_assets, { _test_disableReschedule: true });
+		await f.t.run(async (ctx) => {
+			expect(await ctx.db.get("files_r2_assets", stage.stageId)).toBeNull();
+			const jobs = await ctx.db.query("files_r2_object_deletion_jobs").collect();
+			expect(jobs.map((job) => job.r2Key)).toContain(stage.r2Key);
+		});
+		await stage.event();
+		expect(await f.live_paths()).not.toContain("/notes/new");
+	});
+
+	test("old protected clients fail before minting while ordinary uploads still get a node", async () => {
+		const f = await notes_fixture();
+		const path = "/notes/scan.pdf";
+		const files = [{ path, contentType: "application/pdf", size: 8 }];
+		const before = await f.t.run((ctx) => ctx.db.query("files_r2_assets").collect());
+		expect(await f.call("files/upload-urls", { files, unsharedOnly: true })).toMatchObject({
+			status: 409,
+			body: { errorCode: "conflict" },
+		});
+		expect(await f.call("files/upload-stages", { files })).toMatchObject({ status: 400 });
+		expect(await f.t.run((ctx) => ctx.db.query("files_r2_assets").collect())).toEqual(before);
+		expect(await f.live_paths()).not.toContain(path);
+		const direct = await f.call("files/upload-urls", { files });
+		expect(direct.status, direct.text).toBe(200);
+		expect(direct.body).toMatchObject({
+			files: [{ nodeId: (await f.find_node(path))!._id, uploadUrl: expect.any(String) }],
+		});
 	});
 });

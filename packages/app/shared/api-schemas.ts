@@ -199,6 +199,7 @@ export interface api_schemas_Main {
 	"/api/v1/files/download-urls": ReturnType<typeof public_api_http_routes>["/api/v1/files/download-urls"];
 
 	"/api/v1/files/upload-urls": ReturnType<typeof public_api_http_routes>["/api/v1/files/upload-urls"];
+	"/api/v1/files/upload-stages": ReturnType<typeof public_api_http_routes>["/api/v1/files/upload-stages"];
 
 	"/api/v1/files/plugin-folders/ensure": ReturnType<
 		typeof public_api_plugin_files_http_routes

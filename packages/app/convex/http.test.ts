@@ -84,6 +84,8 @@ describe("http routes", () => {
 				"OPTIONS /api/v1/files/touch",
 				"POST /api/v1/files/upload-urls",
 				"OPTIONS /api/v1/files/upload-urls",
+				"POST /api/v1/files/upload-stages",
+				"OPTIONS /api/v1/files/upload-stages",
 				"POST /api/v1/files/write",
 				"OPTIONS /api/v1/files/write",
 				"POST /api/v1/files/write-many",

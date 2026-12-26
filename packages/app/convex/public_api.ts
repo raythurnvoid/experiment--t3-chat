@@ -122,8 +122,8 @@ import {
 } from "./files_nodes_content.ts";
 import { files_nodes_db_insert_file_content_docs } from "./files_nodes_create.ts";
 import { files_nodes_reconstruct_latest_file_content_from_materialization_state } from "./files_nodes_reconstruct_content.ts";
-import type { r2_get_data_for_public_download_url_Result } from "./r2.ts";
-import { r2, r2_put_object } from "./r2_client.ts";
+import type { get_asset_by_r2_event_key_Result, r2_get_data_for_public_download_url_Result } from "./r2.ts";
+import { r2, r2_get_object_metadata, r2_put_object } from "./r2_client.ts";
 import {
 	r2_create_asset_key,
 	r2_enqueue_object_deletion_job,
@@ -4069,6 +4069,8 @@ type start_run_activity_Result =
  */
 export const create_file_upload_targets = internalMutation({
 	args: {
+		stageOnly: v.optional(v.boolean()),
+		publish: v.optional(v.object({ assetId: v.id("files_r2_assets"), size: v.number(), etag: v.optional(v.string()) })),
 		organizationId: v.id("organizations"),
 		workspaceId: v.id("organizations_workspaces"),
 		/** The credential owner. */
@@ -4088,13 +4090,26 @@ export const create_file_upload_targets = internalMutation({
 		overwrite: v.union(v.literal("replace"), v.literal("fail")),
 	},
 	returns: v_result({
-		_yay: v.array(
+		_yay: v.union(
+			v.array(
+				v.object({
+					path: v.string(),
+					nodeId: v.id("files_nodes"),
+					uploadUrl: v.string(),
+					headers: v.record(v.string(), v.string()),
+				}),
+			),
 			v.object({
-				path: v.string(),
-				nodeId: v.id("files_nodes"),
-				uploadUrl: v.string(),
-				headers: v.record(v.string(), v.string()),
+				stages: v.array(
+					v.object({
+						path: v.string(),
+						stageId: v.id("files_r2_assets"),
+						uploadUrl: v.string(),
+						headers: v.record(v.string(), v.string()),
+					}),
+				),
 			}),
+			v.object({ published: v.object({ path: v.string(), nodeId: v.id("files_nodes"), revision: v.string() }) }),
 		),
 		_nay: {
 			data: v.object({ path: v.string() }),
@@ -4104,6 +4119,37 @@ export const create_file_upload_targets = internalMutation({
 		const now = Date.now();
 		if (args.principalRef.kind !== "user_api_key") {
 			return Result({ _nay: { message: "Permission denied" } });
+		}
+		// An older action must never get a direct URL for a protected request.
+		if ((args.unsharedOnly === true) !== (args.stageOnly === true || !!args.publish)) {
+			return Result({ _nay: { name: "stale_write", message: "Use files/upload-stages for private uploads" } });
+		}
+		const asset = args.publish ? await ctx.db.get("files_r2_assets", args.publish.assetId) : null;
+		const stage = asset?.privateUpload;
+		if (args.publish) {
+			if (
+				!asset ||
+				!stage ||
+				stage.credentialId !== args.principalRef.credentialId ||
+				asset.createdBy !== args.userId ||
+				asset.organizationId !== args.organizationId ||
+				asset.workspaceId !== args.workspaceId ||
+				asset.r2Bucket !== r2.config.bucket ||
+				asset.r2Key !== undefined ||
+				asset.uploadRetiredAt !== undefined ||
+				!asset.unfinalizedExpiresAt ||
+				asset.unfinalizedExpiresAt <= now
+			) {
+				return Result({ _nay: { name: "stale_write", message: "Upload stage changed or expired" } });
+			}
+			// A refused completion consumes the stage. Success clears this deadline in the same transaction.
+			await ctx.db.patch("files_r2_assets", asset._id, { unfinalizedExpiresAt: now });
+			if (asset.size !== args.publish.size) {
+				return Result({ _nay: { name: "stale_write", message: "Upload size changed" } });
+			}
+			args.items = [{ path: stage.path, contentType: stage.contentType, size: asset.size }];
+			args.force = stage.force;
+			args.overwrite = stage.revision === null ? "fail" : "replace";
 		}
 		// One transactional re-check of the key covers the whole batch. The loop below checks write on each
 		// item and its deepest existing folder, so a guest can upload into a folder shared with write.
@@ -4139,6 +4185,7 @@ export const create_file_upload_targets = internalMutation({
 			contentType: string;
 			size: number;
 			collidingNodeId: Id<"files_nodes"> | null;
+			revision: string | null;
 			readOnly: boolean;
 			readOnlyDecisionId: string | null;
 			parent: { node: Doc<"files_nodes"> | null; depth: number };
@@ -4229,7 +4276,7 @@ export const create_file_upload_targets = internalMutation({
 			if (folderCounts._nay) return Result({ _nay: { ...folderCounts._nay, data: { path: item.path } } });
 			const expectedParent = await lookups.check_expected_parent(item.path, item.expectedParentNodeId);
 			if (expectedParent._nay) return Result({ _nay: { ...expectedParent._nay, data: { path: item.path } } });
-			const unshared = await checkUnshared(existingNode ?? parentNode);
+			const unshared = await checkUnshared(existingNode ?? parentNode, "save");
 			if (unshared._nay) return Result({ _nay: { ...unshared._nay, data: { path: item.path } } });
 
 			// New conventional names are cased above. Other cleanup remains invalid.
@@ -4293,11 +4340,26 @@ export const create_file_upload_targets = internalMutation({
 				return Result({ _nay: { message: files_INVALID_CONTENT_TYPE_MESSAGE, data: { path: item.path } } });
 			}
 
+			const version =
+				args.unsharedOnly && existingNode
+					? await files_nodes_db_get_file_revision(ctx.db, { node: existingNode, path: item.path })
+					: null;
+			if (
+				version?.latest === false ||
+				(stage &&
+					(stage.path !== item.path ||
+						stage.parentId !== (parentNode?._id ?? null) ||
+						stage.parentDepth !== found.depth ||
+						stage.revision !== (version?.revision ?? null)))
+			) {
+				return Result({ _nay: { name: "stale_write", message: "Upload target changed", data: { path: item.path } } });
+			}
 			validated.push({
 				path: item.path,
 				contentType,
 				size: item.size,
 				collidingNodeId: existingNode?._id ?? null,
+				revision: version?.revision ?? null,
 				readOnly: existingNode?.readOnly ?? false,
 				readOnlyDecisionId: existingNode?.readOnlyDecisionId ?? null,
 				parent: { node: parentNode, depth: found.depth },
@@ -4367,6 +4429,12 @@ export const create_file_upload_targets = internalMutation({
 		if (admission._nay) return admission;
 
 		// Write pass. Items run in order so later items reuse folders created by earlier ones.
+		const stages: Array<{
+			path: string;
+			stageId: Id<"files_r2_assets">;
+			uploadUrl: string;
+			headers: Record<string, string>;
+		}> = [];
 		const targets: Array<{
 			path: string;
 			nodeId: Id<"files_nodes">;
@@ -4377,7 +4445,7 @@ export const create_file_upload_targets = internalMutation({
 		for (const item of validated) {
 			// Uploading over a name archives whatever holds it, like create_upload_node, so re-runs
 			// replace the previous upload instead of failing.
-			if (item.collidingNodeId) {
+			if (!args.stageOnly && item.collidingNodeId) {
 				await files_nodes_db_archive_nodes({
 					ctx,
 					nodeIds: [item.collidingNodeId],
@@ -4386,17 +4454,51 @@ export const create_file_upload_targets = internalMutation({
 				});
 			}
 
-			const assetId = await ctx.db.insert("files_r2_assets", {
+			const assetId =
+				asset?._id ??
+				(await ctx.db.insert("files_r2_assets", {
+					organizationId: args.organizationId,
+					workspaceId: args.workspaceId,
+					kind: "upload",
+					r2Bucket: r2.config.bucket,
+					size: item.size,
+					...(args.skipProcessing ? { processingWorkId: null } : {}),
+					createdBy: args.userId,
+					unfinalizedExpiresAt: now + r2_UNFINALIZED_ASSET_TTL_MS,
+					uploadUrlExpiresAt: now + FILES_UPLOAD_URL_TTL_MS,
+					updatedAt: now,
+				}));
+			const uploadR2Key = r2_create_asset_key({
 				organizationId: args.organizationId,
 				workspaceId: args.workspaceId,
-				kind: "upload",
-				r2Bucket: r2.config.bucket,
-				size: item.size,
-				...(args.skipProcessing ? { processingWorkId: null } : {}),
-				createdBy: args.userId,
-				unfinalizedExpiresAt: now + r2_UNFINALIZED_ASSET_TTL_MS,
-				updatedAt: now,
+				assetId,
 			});
+			const sign = async () => {
+				const signed = await r2.generateUploadUrl(uploadR2Key, {
+					createOnly: true,
+					expiresIn: FILES_UPLOAD_URL_TTL_MS / 1000,
+				});
+				return {
+					path: item.path,
+					uploadUrl: signed.url,
+					headers: { "Content-Type": item.contentType, "If-None-Match": "*" },
+				};
+			};
+			if (args.stageOnly) {
+				await ctx.db.patch("files_r2_assets", assetId, {
+					privateUpload: {
+						credentialId: args.principalRef.credentialId,
+						path: item.path,
+						contentType: item.contentType,
+						parentId: item.parent.node?._id ?? null,
+						parentDepth: item.parent.depth,
+						revision: item.revision,
+						force: args.force === true,
+					},
+				});
+				stages.push({ ...(await sign()), stageId: assetId });
+				continue;
+			}
 
 			// Start at the folder the ancestor pass found, so the create does not walk the folders above it.
 			const parent = item.parent;
@@ -4429,34 +4531,25 @@ export const create_file_upload_targets = internalMutation({
 				throw should_never_happen(errorMessage, errorData);
 			}
 
-			// Save the URL expiry before returning the URL. This accepts the upload, so
-			// a later read-only lock does not stop it from finishing.
-			const uploadR2Key = r2_create_asset_key({
-				organizationId: args.organizationId,
-				workspaceId: args.workspaceId,
-				assetId,
-			});
-			await ctx.db.patch("files_r2_assets", assetId, {
-				uploadUrlExpiresAt: now + FILES_UPLOAD_URL_TTL_MS,
-			});
-
-			const signedUpload = await r2.generateUploadUrl(uploadR2Key, {
-				createOnly: true,
-				expiresIn: FILES_UPLOAD_URL_TTL_MS / 1000,
-			});
-
-			// The header map is the exact set the client must send with the PUT. Content-Type is a
-			// convention, not signature-enforced: it keeps the stored object's metadata matching the
-			// node's contentType.
-			targets.push({
-				path: item.path,
-				nodeId: nodeIdResult._yay,
-				uploadUrl: signedUpload.url,
-				headers: { "Content-Type": item.contentType, "If-None-Match": "*" },
-			});
+			if (args.publish) {
+				// Finalize inside this transaction. A failed settlement must also undo any replacement.
+				await ctx.db.patch("files_r2_assets", assetId, { privateUpload: undefined });
+				await ctx.runMutation(internal.r2.process_uploaded_asset_event, {
+					...args.publish,
+					r2Key: uploadR2Key,
+					eventId: assetId,
+				});
+				const node = await ctx.db.get("files_nodes", nodeIdResult._yay);
+				if (!node || (await ctx.db.get("files_r2_assets", assetId))?.r2Key !== uploadR2Key) {
+					throw should_never_happen("Private upload did not settle", { assetId });
+				}
+				const { revision } = await files_nodes_db_get_file_revision(ctx.db, { node, path: item.path });
+				return Result({ _yay: { published: { path: item.path, nodeId: node._id, revision } } });
+			}
+			targets.push({ ...(await sign()), nodeId: nodeIdResult._yay });
 		}
 
-		return Result({ _yay: targets });
+		return Result({ _yay: args.stageOnly ? { stages } : targets });
 	},
 });
 
@@ -8484,10 +8577,38 @@ const upload_urls_body_validator = z
 
 export type public_api_http_upload_urls_Body = z.infer<typeof upload_urls_body_validator>;
 
+const upload_stages_body_validator = z.union([
+	upload_urls_body_validator.extend({ unsharedOnly: z.literal(true) }),
+	z.object({ unsharedOnly: z.literal(true), stageId: z.string().min(1) }).strict(),
+]);
+export type public_api_http_upload_stages_Body = z.infer<typeof upload_stages_body_validator>;
+
 export async function public_api_http_upload_urls(args: {
 	ctx: ActionCtx;
 	request: Request;
 	path: "/api/v1/files/upload-urls";
+}) {
+	const result = await handle_upload_request(args);
+	if (result.status !== 200) return result;
+	if (!Array.isArray(result.body)) throw should_never_happen("Expected direct upload URLs", {});
+	return { ...result, body: { files: result.body } };
+}
+
+export async function public_api_http_upload_stages(args: {
+	ctx: ActionCtx;
+	request: Request;
+	path: "/api/v1/files/upload-stages";
+}) {
+	const result = await handle_upload_request(args);
+	if (result.status !== 200) return result;
+	if (Array.isArray(result.body)) throw should_never_happen("Expected a private upload", {});
+	return { ...result, body: result.body };
+}
+
+async function handle_upload_request(args: {
+	ctx: ActionCtx;
+	request: Request;
+	path: "/api/v1/files/upload-urls" | "/api/v1/files/upload-stages";
 }) {
 	const { ctx, request, path } = args;
 
@@ -8505,12 +8626,49 @@ export async function public_api_http_upload_urls(args: {
 	}
 	const principal = auth._yay.principal;
 
-	const body = await server_request_json_parse_and_validate(request, upload_urls_body_validator);
+	const staged = path === "/api/v1/files/upload-stages";
+	const body = staged
+		? await server_request_json_parse_and_validate(request, upload_stages_body_validator)
+		: await server_request_json_parse_and_validate(request, upload_urls_body_validator);
 	if (body._nay) {
 		return { status: 400, body: { message: body._nay.message, errorCode: "invalid_input" } } as const;
 	}
+	if (!staged && body._yay.unsharedOnly) {
+		return {
+			status: 409,
+			body: { message: "Update the client to use files/upload-stages for private uploads", errorCode: "conflict" },
+		} as const;
+	}
+	const batch = "files" in body._yay ? body._yay : null;
+	let publish;
+	if ("stageId" in body._yay) {
+		// The event lookup normalizes the untrusted id and checks the exact tenant key before any storage read.
+		const key = r2_create_asset_key({
+			organizationId: principal.organizationId,
+			workspaceId: principal.workspaceId,
+			assetId: body._yay.stageId as Id<"files_r2_assets">,
+		});
+		const asset = (await ctx.runQuery(internal.r2.get_asset_by_r2_event_key, {
+			bucket: r2.config.bucket,
+			key,
+		})) as get_asset_by_r2_event_key_Result;
+		if (
+			asset._nay ||
+			asset._yay.privateUpload?.credentialId !== principal.credentialId ||
+			asset._yay.createdBy !== principal.userId ||
+			!asset._yay.unfinalizedExpiresAt ||
+			asset._yay.unfinalizedExpiresAt <= Date.now()
+		) {
+			return { status: 409, body: { message: "Upload stage changed or expired", errorCode: "stale_write" } } as const;
+		}
+		const metadata = await r2_get_object_metadata(ctx, key);
+		if (!metadata) {
+			return { status: 409, body: { message: "Upload not ready", errorCode: "not_ready" } } as const;
+		}
+		publish = { assetId: asset._yay._id, ...metadata };
+	}
 	// Refuse a path too long to look up before the batch takes more rate limit slots.
-	for (const file of body._yay.files) {
+	for (const file of batch?.files ?? []) {
 		const pathLength = files_check_request_path_length(file.path);
 		if (pathLength._nay) {
 			return {
@@ -8522,11 +8680,13 @@ export async function public_api_http_upload_urls(args: {
 
 	// Authorization charged one principal slot for the request. The URLs charge their own bulk
 	// bucket, so minting does not eat the write-many budget. Each principal charge must be 1.
-	const batchRateLimit = await rate_limiter_limit_by_key(ctx, {
-		name: "public_api_files_upload_bulk",
-		key: `${principal.kind}:${principal.principalKey}`,
-		count: body._yay.files.length,
-	});
+	const batchRateLimit =
+		batch &&
+		(await rate_limiter_limit_by_key(ctx, {
+			name: "public_api_files_upload_bulk",
+			key: `${principal.kind}:${principal.principalKey}`,
+			count: batch.files.length,
+		}));
 	if (batchRateLimit) {
 		return {
 			status: 429,
@@ -8539,11 +8699,13 @@ export async function public_api_http_upload_urls(args: {
 		workspaceId: principal.workspaceId,
 		userId: principal.userId,
 		principalRef: { kind: "user_api_key", credentialId: principal.credentialId },
-		force: body._yay.force === true,
-		items: body._yay.files,
+		force: batch?.force === true,
+		items: batch?.files ?? [],
 		unsharedOnly: body._yay.unsharedOnly,
-		skipProcessing: body._yay.skipProcessing ?? false,
-		overwrite: body._yay.overwrite ?? "replace",
+		stageOnly: staged && !!batch,
+		publish,
+		skipProcessing: batch?.skipProcessing ?? false,
+		overwrite: batch?.overwrite ?? "replace",
 	})) as create_file_upload_targets_Result;
 	if (created._nay) {
 		// Mint failures are all-or-nothing: the mutation validates the whole batch
@@ -8585,15 +8747,17 @@ export async function public_api_http_upload_urls(args: {
 		return { status: 400, body: { message, errorCode: "invalid_input", path: failedPath } } as const;
 	}
 
-	console.info("Public API upload urls minted", {
-		principalKind: principal.kind,
-		principalKey: principal.principalKey,
-		count: created._yay.length,
-	});
+	if (batch) {
+		console.info("Public API upload urls minted", {
+			principalKind: principal.kind,
+			principalKey: principal.principalKey,
+			count: batch.files.length,
+		});
+	}
 
 	return {
 		status: 200,
-		body: { files: created._yay },
+		body: created._yay,
 		headers: { "Cache-Control": "no-store" },
 	} as const;
 }

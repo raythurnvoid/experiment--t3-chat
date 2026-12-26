@@ -172,7 +172,7 @@ async function play(seed: number) {
 					work_on_web();
 				}
 			}
-			if (!/write-many|upload-urls|mkdir|move|delete/u.test(route) || ++sends !== dropAt) return false;
+			if (!/write-many|upload-stages|mkdir|move|delete/u.test(route) || ++sends !== dropAt) return false;
 			if (chance(0.3)) {
 				log.push(`${route} does not come`);
 				response.destroy();

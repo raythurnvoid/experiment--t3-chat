@@ -186,7 +186,7 @@ export const get_asset_by_r2_event_key = internalQuery({
 	},
 });
 
-type get_asset_by_r2_event_key_Result =
+export type get_asset_by_r2_event_key_Result =
 	typeof get_asset_by_r2_event_key extends RegisteredQuery<infer _Visibility, infer _Args, infer ReturnValue>
 		? Awaited<ReturnValue>
 		: never;
@@ -1468,6 +1468,8 @@ export const process_uploaded_asset_event = internalMutation({
 		) {
 			return Result({ _nay: { message: "Not found" } });
 		}
+		// A private PUT has no node until its caller completes it. Never publish or discard it here.
+		if (asset.privateUpload) return Result({ _yay: null });
 		// A converted text node now points at its snapshot, so check publication before its owner.
 		if (asset.r2Key !== undefined) {
 			return Result({ _yay: null });
@@ -2171,7 +2173,11 @@ export async function r2_http_event(ctx: ActionCtx, request: Request) {
 			} as const;
 		}
 
-		if ((asset._yay.kind !== "upload" && asset._yay.kind !== "channel_upload") || asset._yay.r2Key !== undefined) {
+		if (
+			asset._yay.privateUpload ||
+			(asset._yay.kind !== "upload" && asset._yay.kind !== "channel_upload") ||
+			asset._yay.r2Key !== undefined
+		) {
 			return { status: 204, body: {} } as const;
 		}
 		if (asset._yay.uploadRetiredAt !== undefined) {

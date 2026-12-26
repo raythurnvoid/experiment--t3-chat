@@ -86,7 +86,9 @@ async function serve_routes(t: ReturnType<typeof test_convex>) {
 			return new Response(null, { status: 200 });
 		}
 		const body = objects.get(key);
-		return body === undefined ? new Response(null, { status: 404 }) : new Response(body, { status: 200 });
+		return body === undefined
+			? new Response(null, { status: 404 })
+			: new Response(body, { status: 200, headers: { "Content-Length": String(body.byteLength) } });
 	});
 	return { origin, downloads, hooks };
 }
@@ -462,7 +464,33 @@ describe("sync with the real routes", () => {
 		for (const { report } of [await f.sync(), await f.sync2()]) expect(report.actions, "nothing changed").toEqual({});
 	}, 240_000);
 
-	test("two-way: an upload that got no bytes is sent again, and the empty file goes to the Trash", async () => {
+	test("two-way: sharing after the PUT keeps the PDF local and reports an unsent change", async () => {
+		const f = await personal_fixture({ "a.md": "a one\n" });
+		f.local.write("scan.pdf", "local pdf");
+		const before = f.hooks.before_call;
+		const routes: string[] = [];
+		f.hooks.before_call = async (route) => {
+			await before(route);
+			routes.push(route);
+			if (route !== "files/upload-stages" || routes.filter((name) => name === route).length !== 2) return;
+			const link = await f.asOwner.mutation(api.files_share_links.set_node_share_link, {
+				membershipId: f.db.membershipId,
+				nodeId: (await f.live()).find((node) => node.path === "/notes/a.md")!._id,
+				enabled: true,
+			});
+			expect(link._nay).toBeUndefined();
+		};
+		const result = await f.sync();
+		expect(result.code).toBe(1);
+		expect(result.report.notes).toContainEqual({ why: "not-sent", path: "scan.pdf" });
+		expect(routes.filter((route) => route === "files/upload-stages")).toHaveLength(2);
+		expect(routes).not.toContain("files/upload-urls");
+		expect(routes).not.toContain("files/delete");
+		expect((await f.live()).some((node) => node.path === "/notes/scan.pdf")).toBe(false);
+		expect(f.local.disk()).toContain("scan.pdf=local pdf");
+	}, 240_000);
+
+	test("two-way: a failed PUT leaves no file, and a retry publishes once", async () => {
 		const f = await personal_fixture({ "a.md": "a one\n" });
 		f.local.write("photo.png", "not really a photo");
 		f.hooks.take_upload = () => false;
@@ -472,7 +500,7 @@ describe("sync with the real routes", () => {
 			notes: [{ why: "failed", path: "photo.png", code: "upload_failed" }],
 		});
 		const [empty] = (await f.live()).filter((node) => node.path === "/notes/photo.png");
-		expect(empty, "the server made the file before its bytes").toBeDefined();
+		expect(empty, "no placeholder before publication").toBeUndefined();
 		await f.sync2();
 		expect(f.disk2(), "the other PC does not get an empty file").toEqual(["a.md=a one\n"]);
 
@@ -484,12 +512,8 @@ describe("sync with the real routes", () => {
 		const photos = await f.t.run(async (ctx) =>
 			(await ctx.db.query("files_nodes").collect()).filter((n) => n.name === "photo.png"),
 		);
-		expect(
-			photos.map((node) => ({ isEmpty: node._id === empty!._id, isLive: node.archiveOperationId === null })),
-		).toEqual([
-			{ isEmpty: true, isLive: false },
-			{ isEmpty: false, isLive: true },
-		]);
+		expect(photos).toHaveLength(1);
+		expect(photos[0]!.archiveOperationId).toBeNull();
 	}, 240_000);
 
 	test("the fake server of the other sync tests changes files like the real routes", async () => {
@@ -519,7 +543,9 @@ describe("sync with the real routes", () => {
 				status,
 				body: JSON.parse(JSON.stringify(body), (name, field: unknown) => {
 					if (name === "message") return undefined;
-					return ["nodeId", "revision", "uploadUrl", "jobId"].includes(name) && field !== null ? typeof field : field;
+					return ["nodeId", "revision", "uploadUrl", "stageId", "jobId"].includes(name) && field !== null
+						? typeof field
+						: field;
 				}) as unknown,
 			});
 			const answers: Record<string, unknown> = {};
@@ -586,11 +612,11 @@ describe("sync with the real routes", () => {
 				overwrite: "fail",
 				skipProcessing: true,
 			});
-			await ask("an upload", "files/upload-urls", upload("/notes/p.png"));
-			await ask("an upload on a file", "files/upload-urls", upload("/notes/a.md"));
-			await ask("an upload on a pending file", "files/upload-urls", upload("/notes/p.png"));
-			await ask("an upload into another folder", "files/upload-urls", upload("/notes/d/p.png"));
-			await ask("an upload with a wrong name", "files/upload-urls", upload("/notes/p?.png"));
+			await ask("an upload", "files/upload-stages", upload("/notes/p.png"));
+			await ask("an upload on a file", "files/upload-stages", upload("/notes/a.md"));
+			await ask("an upload before the first PUT", "files/upload-stages", upload("/notes/p.png"));
+			await ask("an upload into another folder", "files/upload-stages", upload("/notes/d/p.png"));
+			await ask("an upload with a wrong name", "files/upload-stages", upload("/notes/p?.png"));
 
 			await ask("two folders", "files/mkdir", { paths: ["/notes/f", "/notes/d"], expectedParentNodeId: root });
 			await ask("a folder on a file", "files/mkdir", {
@@ -625,7 +651,7 @@ describe("sync with the real routes", () => {
 
 			await set_shared(true);
 			await ask("shared: text", "files/write-many", write({ path: "/notes/s.md", content: "x", ...isNew }));
-			await ask("shared: upload", "files/upload-urls", upload("/notes/s.png"));
+			await ask("shared: upload", "files/upload-stages", upload("/notes/s.png"));
 			await ask("shared: folder", "files/mkdir", { paths: ["/notes/s"], expectedParentNodeId: root });
 			await ask("shared: move", "files/move", move("/notes/d", "/notes/new.md"));
 			await ask("shared: delete", "files/delete", { paths: ["/notes/new.md"] });
