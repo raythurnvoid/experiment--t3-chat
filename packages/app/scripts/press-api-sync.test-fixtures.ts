@@ -144,11 +144,11 @@ const HOOK = `
 	}
 	if (process.env.SYNC_SILENT) {
 		const real = globalThis.setTimeout;
-		globalThis.setTimeout = (work, ms) => {
-			if (ms < 10_000) return real(work, ms);
+		globalThis.setTimeout = (work, ms, ...args) => {
+			if (ms < 10_000) return real(work, ms, ...args);
 			// Timers that run at the same time move the clock only one time.
 			const end = Date.now() + ms;
-			return real(() => { shift = Math.max(shift, end - now()); work(); }, ms / 30);
+			return real(function () { shift = Math.max(shift, end - now()); work.apply(this, args); }, ms / 30);
 		};
 	}
 	const exec = DatabaseSync.prototype.exec;
@@ -590,12 +590,24 @@ export async function fixture() {
 		let stderr = "";
 		child.stdout.setEncoding("utf8").on("data", (part) => (stdout += part));
 		child.stderr.setEncoding("utf8").on("data", (part) => (stderr += part));
-		const timer = setTimeout(() => child.kill("SIGKILL"), 20_000);
+		let timedOut = false;
+		const timer = setTimeout(() => {
+			timedOut = true;
+			child.kill("SIGKILL");
+		}, 20_000);
 		const code = await new Promise<number | null>((resolve) => child.once("close", resolve));
 		clearTimeout(timer);
 		const steps = Number(/steps=(\d+)$/u.exec(stderr)?.[1]);
 		const waitedMs = Number(/waited=(\d+)$/mu.exec(stderr)?.[1]);
-		return { code, report: (stdout ? JSON.parse(stdout) : null) as Report, stderr, steps, waitedMs };
+		return {
+			code,
+			signal: child.signalCode,
+			timedOut,
+			report: (stdout ? JSON.parse(stdout) : null) as Report,
+			stderr,
+			steps,
+			waitedMs,
+		};
 	}
 
 	const file = (name: string) => path.join(target, name);

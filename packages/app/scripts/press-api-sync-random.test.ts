@@ -183,11 +183,12 @@ async function play(seed: number) {
 			return false;
 		};
 		const before = cloud_now();
-		const { code, report, stderr } = await sync(pc, chance(0.3) ? ["--yes"] : [], env);
+		const { code, signal, timedOut, report, stderr } = await sync(pc, chance(0.3) ? ["--yes"] : [], env);
 		f.remote.api = undefined;
 		log.push(
 			`sync pc${pc + 1} ${JSON.stringify(env)} ${report ? report.status + " " + JSON.stringify(report.actions) : code}`,
 		);
+		if (!report && (!env.SYNC_KILL_AT || timedOut)) return { log, code, signal, timedOut, stderr };
 		if (report?.runError && !["network_error", "folder_lost"].includes(report.runError.code)) return { log, stderr };
 		if (f.remote.shared && !isWebAtWork && before !== cloud_now()) return { log, wrong: "sent while shared" };
 		if (lost_texts().length > 0) return { log, wrong: "lost", texts: lost_texts() };
@@ -197,8 +198,8 @@ async function play(seed: number) {
 	f.remote.shared = null;
 	const last = [];
 	for (let turn = 0; turn < 8; turn++) {
-		const { report, stderr } = await sync(turn % 2, ["--yes"]);
-		if (!report) return { log, stderr };
+		const { code, signal, timedOut, report, stderr } = await sync(turn % 2, ["--yes"]);
+		if (!report) return { log, code, signal, timedOut, stderr };
 		last.push(report.runError?.code ?? report.status);
 		// The person deleted everything in the folder. Sync wants to be sure of that, so put a file there.
 		if (report.runError?.code === "folder_lost") fs.writeFileSync(path.join(roots[turn % 2]!, "back.md"), new_text());
