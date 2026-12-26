@@ -18,6 +18,7 @@ import {
 	files_pending_update_has_asset_content,
 	files_pending_update_has_yjs_content,
 	files_MAX_YJS_WIRE_BYTES,
+	files_ROOT_ID,
 } from "../shared/files.ts";
 import { path_extract_segments_from } from "../shared/paths.ts";
 import { organizations_is_global_organization_id } from "../shared/organizations.ts";
@@ -579,8 +580,8 @@ export function files_db_create_unshared_checker(
 	 * null at the root.
 	 */
 	return async function check(
-		node: Pick<Doc<"files_nodes">, "extendedScopeNodeId" | "kind" | "treePath"> | null,
-		includeContents = false,
+		node: Pick<Doc<"files_nodes">, "extendedScopeNodeId" | "kind" | "treePath" | "parentId"> | null,
+		change?: "subtree" | "save",
 	) {
 		if (!args.unsharedOnly) return Result({ _yay: null });
 
@@ -594,7 +595,7 @@ export function files_db_create_unshared_checker(
 		}
 		// Moving a folder or sending it to Trash also changes each item inside. The first share below
 		// an unshared folder has no parent share. Its physical path stays put until a Move publishes.
-		if (includeContents && node?.kind === "folder") {
+		if (change === "subtree" && node?.kind === "folder") {
 			const shared = await ctx.db
 				.query("files_nodes")
 				.withIndex("by_org_ws_parentExtendedScope_archive_treePath", (q) =>
@@ -608,6 +609,31 @@ export function files_db_create_unshared_checker(
 				)
 				.first();
 			if (shared) return refuse("shared_folder", "an item inside is shared. Stop sharing it, then send it again.");
+		}
+		// A folder enters Trash before its children. While an Archive runs, a live target can
+		// still be below a folder in Trash. A Move was ruled out above, so physical parents are current.
+		if (change === "save" && node && node.parentId !== files_ROOT_ID) {
+			const archive = await ctx.db
+				.query("files_subtree_ops")
+				.withIndex("by_organization_workspace_kind_status", (q) =>
+					q
+						.eq("organizationId", args.organizationId)
+						.eq("workspaceId", args.workspaceId)
+						.eq("kind", "archive")
+						.eq("status", "running"),
+				)
+				.first();
+			if (archive) {
+				let parentId = node.parentId;
+				while (true) {
+					const parent = await ctx.db.get("files_nodes", parentId);
+					if (!parent || parent.archiveOperationId !== null) {
+						return refuse("not_ready", "a folder is moving to Trash. Check the path before trying again.");
+					}
+					if (parent.parentId === files_ROOT_ID) break;
+					parentId = parent.parentId;
+				}
+			}
 		}
 		return Result({ _yay: null });
 	};

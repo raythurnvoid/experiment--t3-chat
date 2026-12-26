@@ -2974,7 +2974,7 @@ export const publish_file_write = internalMutation({
 		}
 		// Somebody can share the folder between the prepare and this publish. Check in the same transaction
 		// as the write.
-		const unshared = await files_db_create_unshared_checker(ctx, stage)(activeNode ?? parentNode);
+		const unshared = await files_db_create_unshared_checker(ctx, stage)(activeNode ?? parentNode, "save");
 		if (unshared._nay) {
 			return unshared;
 		}
@@ -3320,7 +3320,21 @@ export const publish_file_fill = internalMutation({
 			});
 			return writable;
 		}
-		const unshared = await files_db_create_unshared_checker(ctx, stage)(fileNode);
+		if (stage.expectedParentNodeId !== undefined) {
+			const lookups = await files_db_create_path_lookups(ctx, stage);
+			const expectedParent = await lookups.check_expected_parent(stage.path, stage.expectedParentNodeId);
+			if (expectedParent._nay) {
+				await db_abandon_file_write_stage_conflict(ctx, {
+					stage,
+					putAssetIds,
+					refusalMessage: expectedParent._nay.message,
+					refusalName: expectedParent._nay.name,
+					deletionReason: "failed_create",
+				});
+				return expectedParent;
+			}
+		}
+		const unshared = await files_db_create_unshared_checker(ctx, stage)(fileNode, "save");
 		if (unshared._nay) {
 			return unshared;
 		}

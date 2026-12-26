@@ -7066,8 +7066,8 @@ const app_convex_schema = defineSchema({
 		 */
 		credentialId: v.optional(v.id("api_credentials")),
 		/**
-		 * True when an API key started this delete with `unsharedOnly`. The job checks it again until its
-		 * own check has passed. Missing for every other job.
+		 * A protected delete checks again before each named item goes to Trash. A forced delete
+		 * checks each item. A folder already in Trash finishes marking its children.
 		 */
 		unsharedOnly: v.optional(v.boolean()),
 		/**
@@ -7328,7 +7328,7 @@ const app_convex_schema = defineSchema({
 				order: v.number(),
 				kind: v.literal("force_archive"),
 				nodeId: v.id("files_nodes"),
-				reason: v.union(v.literal("permission"), v.literal("changed"), v.literal("not_empty")),
+				reason: v.union(v.literal("permission"), v.literal("changed"), v.literal("not_empty"), v.literal("shared")),
 			}),
 			/**
 			 * One branch that a stopped restore by an API key or a plugin left in Trash on its own, with its

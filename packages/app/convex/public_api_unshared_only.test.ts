@@ -415,6 +415,38 @@ describe("unsharedOnly", () => {
 		expect((await f.find_node("/notes/one.md"))!.updatedAt).toBe(revision);
 	});
 
+	test.each(["/notes", "/notes/deep"])("a fill under %s cannot publish after /notes enters Trash", async (folder) => {
+		const f = await notes_fixture();
+		const path = `${folder}/one.md`;
+		if (folder !== "/notes") {
+			const created = await f.call("files/write", { path, content: "nested\n" });
+			expect(created.status, created.text).toBe(200);
+		}
+		const parent = (await f.find_node(folder))!;
+		const before = (await f.find_node(path))!;
+		const keys = new Set(f.objects.keys());
+		let betweenSteps = false;
+		f.hooks.on_upload = async () => {
+			const archived = await f.call("files/delete", { paths: ["/notes"], requestId: "parent" });
+			betweenSteps = archived.body.isDone === false && !(await f.find_node("/notes")) && !!(await f.find_node(path));
+		};
+		const saved = await f.call("files/write-many", {
+			files: [{ path, content: "late edit\n", expectedParentNodeId: parent._id }],
+			unsharedOnly: true,
+		});
+		expect(betweenSteps).toBe(true);
+		expect(saved.body.written, "a file below a trashed folder gets no edit").toEqual([]);
+		expect((await f.find_node(path))!.updatedAt).toBe(before.updatedAt);
+		const uploaded = [...f.objects.keys()].filter((key) => !keys.has(key));
+		expect(uploaded.length).toBeGreaterThan(0);
+		await f.t.run(async (ctx) => {
+			expect(await ctx.db.query("public_api_file_write_stages").first()).toBeNull();
+			expect(await ctx.db.query("files_yjs_trusted_update_stages").first()).toBeNull();
+			const jobs = await ctx.db.query("files_r2_object_deletion_jobs").collect();
+			expect(jobs.map((job) => job.r2Key)).toEqual(expect.arrayContaining(uploaded));
+		});
+	});
+
 	test("a Move refuses a source shared while the job was queued", async () => {
 		const f = await notes_fixture();
 		const before = await f.live_paths();
@@ -430,6 +462,9 @@ describe("unsharedOnly", () => {
 		const activity = await f.finish_job(move.body.jobId);
 		expect(await f.live_paths(), "the shared source stays in place").toEqual(before);
 		expect(activity.status).toBe("failed");
+		expect((await f.call("files/jobs/get", { jobId: move.body.jobId })).body.refused).toMatchObject([
+			{ path: "/notes/one.md", errorCode: "shared" },
+		]);
 	});
 
 	test.each(["source", "replacement", "child"])("a share on the %s just before Move publishes", async (item) => {
@@ -515,7 +550,25 @@ describe("unsharedOnly", () => {
 			"no further named item enters Trash after sharing",
 		).toEqual(remaining);
 		expect(activity.status).toBe("partial");
+		const job = await f.call("files/jobs/get", { jobId: deleted.body.jobId });
+		expect(job.body.refused).toMatchObject(remaining.map((path) => ({ path, errorCode: "shared" })));
 		expect((await f.call("files/delete", body)).body.jobId).toBe(deleted.body.jobId);
+	});
+
+	test("Archive explains a new lock on the parent of a remaining file", async () => {
+		const f = await notes_fixture();
+		await seed_tree(f, { name: "many", folderCount: 1, filesPerFolder: 11 });
+		const paths = (await f.live_paths()).filter((path) => path.startsWith("/many/d0/"));
+		const removed = await f.call("files/delete", { paths, requestId: "parent", unsharedOnly: true });
+		const locked = await f.asOwner.mutation(api.files_nodes.read_only_set, {
+			membershipId: f.db.membershipId,
+			nodeId: (await f.find_node("/many/d0"))!._id,
+			readOnly: true,
+		});
+		expect(locked._nay).toBeUndefined();
+		await f.finish_job(removed.body.jobId);
+		const job = await f.call("files/jobs/get", { jobId: removed.body.jobId });
+		expect(job.body.refused).toMatchObject([{ message: expect.stringContaining("folder"), errorCode: "read_only" }]);
 	});
 
 	test.each([false, true])("Archive keeps a separately shared child in place (force %s)", async (force) => {
@@ -528,6 +581,8 @@ describe("unsharedOnly", () => {
 		expect((await f.find_node(child.path))?._id, "the shared child stays active").toBe(child._id);
 		expect((await f.find_node("/notes"))?._id).toBe(f.notesId);
 		expect(activity.status).toBe(force ? "partial" : "failed");
+		const job = await f.call("files/jobs/get", { jobId: removed.body.jobId });
+		expect(job.body.refused).toContainEqual(expect.objectContaining({ errorCode: "shared" }));
 	});
 
 	test("Archive finishes the children of committed roots and leaves the next folder alone", async () => {

@@ -2889,9 +2889,9 @@ async function db_advance_step(
 					await db_abort(ctx, cohort, { name: "source_changed", message: "An item changed." });
 					return null;
 				}
-				const item = await membershipReads.checkUnshared(node, true);
+				const item = await membershipReads.checkUnshared(node, "subtree");
 				if (item._nay) {
-					await db_abort(ctx, cohort, { name: "permission_denied", message: item._nay.message });
+					await db_abort(ctx, cohort, { name: "shared", message: item._nay.message });
 					return null;
 				}
 			}

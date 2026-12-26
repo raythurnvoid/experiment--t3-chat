@@ -3908,11 +3908,11 @@ export const settle_cohort = internalMutation({
 			}
 			// An API move refuses each item alone, like `files/delete`. The item keeps the refusal and its
 			// code, and `files/jobs/get` lists it. The other items go on.
-			if (run.origin.kind === "api" && cohort.errorCode === "permission_denied") {
+			if (run.origin.kind === "api" && (cohort.errorCode === "permission_denied" || cohort.errorCode === "shared")) {
 				await ctx.db.patch("files_transfer_items", item._id, {
 					state: "failed",
 					errorMessage: cohort.errorMessage ?? "Permission denied",
-					errorCode: "permission_denied",
+					errorCode: cohort.errorCode,
 				});
 				await ctx.db.patch("activities", activity._id, {
 					progress: { ...activity.progress, failed: activity.progress.failed + 1 },

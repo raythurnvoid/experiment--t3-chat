@@ -58,6 +58,7 @@ import {
 	files_db_create_path_lookups,
 	files_db_create_unshared_checker,
 	files_db_get_path_access,
+	files_unshared_refusal_reason,
 } from "../server/files.ts";
 import { files_saved_placement_db_get_node } from "../server/files-saved-placement.ts";
 import { files_trash_entries_db_range } from "../server/files-trash-entries.ts";
@@ -593,6 +594,7 @@ export async function public_api_files_organize_http_mkdir(args: {
  * that name items, so they are read by name. A refusal without a known name gets "conflict".
  */
 function get_refusal_error_code(refusal: { name?: string | null; message: string }) {
+	if (files_unshared_refusal_reason(refusal.name ?? undefined)) return "shared" as const;
 	if (refusal.message === "Permission denied") return "permission_denied" as const;
 	// A plugin gets "Not in the Trash" for a missing item too, so both mean the Trash item is not there.
 	if (refusal.message === "Not found" || refusal.message === files_archive_runs_PLUGIN_RESTORE_MESSAGES.not_in_trash) {
@@ -2906,9 +2908,11 @@ export const get_job = internalQuery({
 							? {
 									path: item.sourcePath,
 									message: item.errorMessage ?? "Failed",
-									// A source that became unreadable keeps its permission error.
+									// Keep the refusal that tells the caller to stop sending this item.
 									errorCode:
-										item.errorCode === "permission_denied" ? ("permission_denied" as const) : ("conflict" as const),
+										item.errorCode === "permission_denied" || item.errorCode === "shared"
+											? item.errorCode
+											: ("conflict" as const),
 								}
 							: { path: item.sourcePath, message: "Permission denied", errorCode: "permission_denied" as const },
 					),
@@ -2992,6 +2996,10 @@ export const get_job = internalQuery({
 			if (item.kind !== "force_archive") continue;
 			const node = await files_saved_placement_db_get_node(ctx.db, item.nodeId);
 			const readable = node && (await checker.can(node, "content.read"));
+			if (readable && item.reason === "shared") {
+				forcedRefused.push({ path: node.path, message: "This item is shared.", errorCode: "shared" as const });
+				continue;
+			}
 			forcedRefused.push(
 				!readable || item.reason === "permission"
 					? { path: readable ? node.path : null, message: "Permission denied", errorCode: "permission_denied" as const }

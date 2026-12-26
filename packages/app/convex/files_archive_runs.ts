@@ -933,7 +933,7 @@ async function db_finish_forced_item(
 	ctx: MutationCtx,
 	args: StepArgs & {
 		row: Doc<"files_subtree_op_nodes">;
-		reason?: "permission" | "changed" | "not_empty";
+		reason?: "permission" | "changed" | "not_empty" | "shared";
 		/**
 		 * The job leaves this node out of Trash, or someone else moved it to Trash. When it is a folder,
 		 * keep the row and give Trash entries to the items the job moved to Trash inside it first.
@@ -1052,12 +1052,14 @@ async function db_apply_forced_archive(ctx: MutationCtx, args: StepArgs): Promis
 		}
 		// The top of this function returned when the membership is missing. A job that ended early never gets here.
 		const parentCheck = await db_check_archive_parent(ctx, { ...args, membership: args.membership!, node });
-		const refusal =
-			parentCheck._nay ||
-			(await args.checkUnshared(node))._nay ||
-			(await db_check_writable_nodes({ ctx, ...args, nodes: [node] }));
-		if (refusal) {
-			await db_finish_forced_item(ctx, { ...args, row, reason: "permission", keptNode: node });
+		const unshared = await args.checkUnshared(node);
+		if (parentCheck._nay || unshared._nay || (await db_check_writable_nodes({ ctx, ...args, nodes: [node] }))) {
+			await db_finish_forced_item(ctx, {
+				...args,
+				row,
+				reason: unshared._nay && !parentCheck._nay ? "shared" : "permission",
+				keptNode: node,
+			});
 			continue;
 		}
 		if (node.kind === "folder") {
@@ -1488,11 +1490,11 @@ async function db_apply_purge(ctx: MutationCtx, args: StepArgs): Promise<StepOut
 }
 
 async function db_check_protected_archive_root(ctx: MutationCtx, args: StepArgs, node: Doc<"files_nodes">) {
-	const unshared = await args.checkUnshared(node, true);
+	const unshared = await args.checkUnshared(node, "subtree");
 	if (unshared._nay) return unshared._nay;
 	if (!args.membership) return { name: null, message: MEMBERSHIP_LOST.nay.message };
 	const parent = await db_check_archive_parent(ctx, { ...args, membership: args.membership, node });
-	if (parent._nay) return get_named_item_refusal(parent._nay, null);
+	if (parent._nay) return { name: parent._nay.name ?? null, message: parent._nay.message };
 	const refusal = await db_check_writable_nodes({ ctx, ...args, nodes: [node] });
 	return refusal ? get_named_item_refusal(refusal.nay, null) : null;
 }
@@ -4135,11 +4137,13 @@ export const list_outcomes = query({
 						? "Permission denied"
 						: item.kind === "purge"
 							? PURGE_KEPT_MESSAGES[item.reason]
-							: item.reason === "permission"
-								? "Permission denied"
-								: item.reason === "changed"
-									? "This item moved or changed. Try again from its current folder."
-									: "This folder still contains items. Review the skipped items, then try again.",
+							: item.reason === "shared"
+								? "This item is shared."
+								: item.reason === "permission"
+									? "Permission denied"
+									: item.reason === "changed"
+										? "This item moved or changed. Try again from its current folder."
+										: "This folder still contains items. Review the skipped items, then try again.",
 				};
 			}),
 		);
