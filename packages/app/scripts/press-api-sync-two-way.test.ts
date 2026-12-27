@@ -19,6 +19,64 @@ function right_before(f: TwoWay, route: string, change: () => void, itemPath?: s
 }
 
 describe("two-way sync", () => {
+	test("a second removal inside a nested folder defers Trash", async () => {
+		const f = await synced_two_way();
+		fs.unlinkSync(f.file("d/a.md"));
+		right_before(f, "files/stat", () => fs.unlinkSync(f.file("d/b.md")), "/notes/d/a.md");
+		const first = await f.sync();
+		expect(f.sends()).toEqual([]);
+		expect(first.report.runError?.code).toBe("changed");
+		fs.rmSync(f.target, { recursive: true });
+		expect((await f.sync()).report.runError?.code).toBe("folder_lost");
+		expect(f.cloud()).toEqual(ALL);
+	});
+
+	test("a job status retry counts toward the last check", async () => {
+		const f = await synced_two_way();
+		fs.unlinkSync(f.file("c.md"));
+		let checks = 0;
+		f.remote.api = (route, _body, response) => {
+			if (route === "files/delete") json(response, { jobId: "job", isDone: false, refused: [] });
+			else if (route !== "files/jobs/get") return false;
+			else if (++checks === 1) json(response, { errorCode: "rate_limited", retryAfterMs: 60_000 }, 429);
+			else json(response, { kind: "delete", status: "running", progress: { completed: 0, total: 1 }, refused: [] });
+			return true;
+		};
+		const result = await f.sync();
+		expect(checks).toBe(2);
+		expect(result.report.message).toContain("Trash is still running");
+	});
+
+	test("an editor save during the selected file scan can finish", async () => {
+		const f = await fixture();
+		f.remote.key.scopes.push("files:write");
+		const id = f.add("root", "note.md", "one");
+		const file = f.target + ".md";
+		const sync = (args: string[] = [], env = {}) => f.sync(args, env, file, "/notes/note.md");
+		expect((await sync(["--two-way"])).code).toBe(0);
+		const result = await sync([], { SYNC_EDITOR_SAVE: file });
+		expect(result.code, result.stderr).toBe(0);
+		expect(fs.readFileSync(file, "utf8")).toBe("saved in editor");
+		expect((await sync()).code).toBe(0);
+		expect(f.items.get(id)!.content).toBe("saved in editor");
+		expect((await sync()).report.actions).toEqual({});
+	});
+
+	test("typing during a selected file download keeps the last edit in safety", async () => {
+		const f = await fixture();
+		const id = f.add("root", "note.md", "one");
+		const file = f.target + ".md";
+		const sync = (env = {}) => f.sync([], env, file, "/notes/note.md");
+		expect((await sync()).code).toBe(0);
+		f.change(id, { content: "updated" });
+		const result = await sync({ SYNC_EDIT: file });
+		expect(result.code, result.stderr).toBe(0);
+		expect(f.kept(file)).toEqual(["typed just now"]);
+		expect(fs.readFileSync(result.report.safety[0]!, "utf8")).toBe("typed just now");
+		expect(fs.readFileSync(file, "utf8")).toBe("updated");
+		expect((await sync()).report.actions).toEqual({});
+	});
+
 	test("a removal still in progress at the last stat defers Trash", async () => {
 		const f = await synced_two_way();
 		fs.unlinkSync(f.file("c.md"));
@@ -118,8 +176,8 @@ describe("two-way sync", () => {
 		fs.writeFileSync(file, "local conflict");
 		f.change(id, { content: "online conflict" });
 		const conflict = await sync();
-		expect(conflict.code, conflict.stderr).toBe(0);
 		expect(f.kept(file)).toEqual(["local conflict"]);
+		expect(conflict.code, conflict.stderr).toBe(0);
 		expect(fs.readFileSync(conflict.report.safety[0]!, "utf8")).toBe("local conflict");
 		expect(fs.readFileSync(file, "utf8")).toBe("online conflict");
 		expect((await sync()).report.actions).toEqual({});

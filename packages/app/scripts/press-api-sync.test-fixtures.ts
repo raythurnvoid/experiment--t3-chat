@@ -95,6 +95,7 @@ export type Fault = { on: string[]; path: string; code: string };
  * - SYNC_DISK_FULL lets each new download fail, as on a full disk. SYNC_FREE_BYTES is the free space on the disk
  *   while `tmp/` is empty.
  * - SYNC_EDIT is a file. A program types in it right before new bytes replace it.
+ * - SYNC_EDITOR_SAVE removes a file during the scan and puts the new text there on the next wait.
  * - SYNC_SAVE_AGAIN is a file that gets a new name in this round. A program saves it again right before it has the name.
  * - SYNC_FAULTS is a list of `Fault`. SYNC_CLOSE_FAILS lets the end of the state fail.
  * - SYNC_SILENT lets the time for a silent download pass 30 times faster.
@@ -159,6 +160,25 @@ const HOOK = `
 	DatabaseSync.prototype.exec = function (sql) { exec.call(this, sql); if (sql === "COMMIT") step(); };
 	if (process.env.SYNC_DISK_FULL) {
 		fs.promises.open = async () => { throw Object.assign(new Error("no space left"), { code: "ENOSPC" }); };
+	}
+	if (process.env.SYNC_EDITOR_SAVE) {
+		const file = process.env.SYNC_EDITOR_SAVE;
+		const stat = fs.promises.lstat;
+		fs.promises.lstat = async (...args) => {
+			const entry = await stat(...args);
+			if (args[0] === file) {
+				fs.promises.lstat = stat;
+				fs.unlinkSync(file);
+				const wait = timers.setTimeout;
+				timers.setTimeout = async (ms) => {
+					timers.setTimeout = wait;
+					fs.writeFileSync(file, "saved in editor");
+					await wait(ms);
+				};
+				syncBuiltinESMExports();
+			}
+			return entry;
+		};
 	}
 	if (process.env.SYNC_EDIT) {
 		const rename = fs.renameSync;
