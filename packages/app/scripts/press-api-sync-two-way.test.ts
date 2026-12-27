@@ -361,7 +361,7 @@ describe("two-way sync", () => {
 		expect((await f.sync()).report.actions).toEqual({});
 	});
 
-	test.each(["move", "read", "skip"])("a download returns on a free link (%s)", async (mode) => {
+	test.each(["move", "read", "skip", "both", "update"])("a download returns on a free link (%s)", async (mode) => {
 		const f = await fixture();
 		f.remote.key.scopes.push("files:write");
 		const a = f.add("root", "a.md", "original");
@@ -373,30 +373,38 @@ describe("two-way sync", () => {
 			expect((await f.sync()).code).toBe(0);
 		}
 		fs.linkSync(f.file("a.md"), f.file("extra.md"));
+		if (mode === "both") fs.linkSync(f.file("a.md"), f.file("extra2.md"));
 		f.remote.root.locked = true;
 		await f.sync([], { SYNC_LATER_MS: String(-16 * 60_000) });
-		await f.sync([], {
-			SYNC_FAULTS: JSON.stringify([{ on: ["renameSync"], path: "/(b|extra)[.]md$", code: "EBUSY" }]),
-		});
-		expect(f.disk()).toEqual(b ? ["b.md=original", "extra.md=original"] : ["extra.md=original"]);
+		const path = mode === "both" ? "/extra2?[.]md$" : "/(b|extra)[.]md$";
+		await f.sync([], { SYNC_FAULTS: JSON.stringify([{ on: ["renameSync"], path, code: "EBUSY" }]) });
+		if (mode === "both") expect(f.disk()).toEqual(["extra.md=original", "extra2.md=original"]);
+		else expect(f.disk()).toEqual(b ? ["b.md=original", "extra.md=original"] : ["extra.md=original"]);
 		f.remote.root.locked = false;
 		if (b) fs.renameSync(f.file("extra.md"), f.file("a.md"));
+		if (mode === "both") fs.renameSync(f.file("extra2.md"), f.file("b.md"));
 		if (mode === "move") {
 			fs.mkdirSync(f.file("more"));
 			fs.renameSync(f.file("b.md"), f.file("more/b.md"));
 		}
-		if (mode === "read") {
+		if (mode === "read" || mode === "update") {
 			fs.utimesSync(f.file("a.md"), 100, 100);
 			const { report } = await f.sync([], {
 				SYNC_FAULTS: JSON.stringify([{ on: ["promises.readFile"], path: "/a[.]md$", code: "EACCES" }]),
 			});
 			expect(report.status).toBe("partial");
+			if (mode === "update") f.change(a, { content: "cloud edit" });
 		}
 		if (mode === "skip") await f.sync(["--exclude", "extra.md"]);
 		expect((await f.sync(mode === "skip" ? ["--exclude", ""] : [])).code).toBe(0);
 		expect((await f.sync()).report.actions).toEqual({});
 		expect(f.find("/notes/a.md")).toBe(a);
-		if (b) expect(f.find(mode === "move" ? "/notes/more/b.md" : "/notes/b.md")).toBe(b);
+		expect(f.disk()).toContain(mode === "update" ? "a.md=cloud edit" : "a.md=original");
+		if (b) {
+			const name = mode === "move" ? "more/b.md" : "b.md";
+			expect(f.find("/notes/" + name)).toBe(b);
+			expect(f.disk()).toContain(name + "=original");
+		}
 		expect(f.find("/notes/extra.md")).toBeNull();
 		expect(f.calls.map(({ route }) => route)).not.toContain("files/delete");
 		f.remote.root.locked = true;
