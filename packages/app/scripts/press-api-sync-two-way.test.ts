@@ -207,26 +207,46 @@ describe("two-way sync", () => {
 		},
 	);
 
-	test.each([false, true])("a busy link to a download is edited before retry (%s)", async (edited) => {
-		const f = await synced_two_way();
-		fs.linkSync(f.file("c.md"), f.file("extra.md"));
-		f.remote.root.locked = true;
-		expect((await f.sync()).report.message).toContain("Nothing was changed.");
-		await f.sync([], {
-			SYNC_LATER_MS: String(16 * 60_000),
-			SYNC_FAULTS: JSON.stringify([{ on: ["renameSync"], path: "/extra[.]md$", code: "EBUSY" }]),
-		});
-		expect(f.disk()).toEqual(["extra.md=cloud-c"]);
-		expect(f.kept()).toEqual([]);
-		if (edited) f.write("extra.md", "written after refusal");
-		for (const minutes of [17, 18]) {
-			const { report } = await f.sync([], { SYNC_LATER_MS: String(minutes * 60_000) });
-			expect(f.disk()).toEqual([]);
-			expect(f.kept()).toEqual(edited ? ["written after refusal"] : []);
-			if (minutes === 18) expect(report.actions).toEqual({});
-		}
-		expect(f.sends()).toEqual([]);
-	});
+	test.each(["locked", "edited", "restored", "restored edit", "reused name"])(
+		"a busy link to a download (%s)",
+		async (mode) => {
+			const f = await synced_two_way();
+			const expected = f.cloud();
+			fs.linkSync(f.file("c.md"), f.file("extra.md"));
+			f.remote.root.locked = true;
+			const warning = await f.sync([], { SYNC_LATER_MS: String(-16 * 60_000) });
+			expect(warning.report.message).toContain("Nothing was changed.");
+			await f.sync([], {
+				SYNC_FAULTS: JSON.stringify([{ on: ["renameSync"], path: "/extra[.]md$", code: "EBUSY" }]),
+			});
+			expect(f.disk()).toEqual(["extra.md=cloud-c"]);
+			expect(f.kept()).toEqual([]);
+			if (mode === "reused name") {
+				fs.unlinkSync(f.file("extra.md"));
+				f.write("c.md", "written after refusal");
+				expected.push("c.conflict-pc.md=written after refusal");
+			} else if (mode === "edited" || mode === "restored edit") {
+				f.write("extra.md", "written after refusal");
+				expected.push("extra.md=written after refusal");
+			}
+			f.remote.root.locked = mode === "locked" || mode === "edited";
+			for (const minutes of [1, 2]) {
+				const { report } = await f.sync([], { SYNC_LATER_MS: String(minutes * 60_000) });
+				if (f.remote.root.locked) {
+					expect(f.disk()).toEqual([]);
+					expect(f.kept()).toEqual(mode === "edited" ? ["written after refusal"] : []);
+					expect(f.sends()).toEqual([]);
+				} else {
+					expect(report.status).toBe("complete");
+					expect(f.find("/notes/c.md")).toBe(f.c);
+					expect(f.items.get(f.c)?.content).toBe("cloud-c");
+					expect(f.disk()).toEqual(expected.sort());
+					expect(f.cloud()).toEqual(f.disk());
+				}
+				if (minutes === 2) expect(report.actions).toEqual({});
+			}
+		},
+	);
 
 	test("a renamed local upload stays in safety when another file takes its place and the root locks", async () => {
 		const f = await synced_two_way();
