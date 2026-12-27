@@ -19,6 +19,55 @@ function right_before(f: TwoWay, route: string, change: () => void, itemPath?: s
 }
 
 describe("two-way sync", () => {
+	test("a removal above a missing parent defers Trash", async () => {
+		const f = await synced_two_way();
+		const deep = f.add(f.d, "deep");
+		const id = f.add(deep, "inside.md", "stay");
+		expect((await f.sync()).code).toBe(0);
+		fs.rmSync(f.file("d/deep"), { recursive: true });
+		right_before(f, "files/stat", () => fs.unlinkSync(f.file("d/b.md")), "/notes/d/deep/inside.md");
+		const first = await f.sync();
+		expect(f.sends()).toEqual([]);
+		expect(first.report.runError?.code).toBe("changed");
+		fs.rmSync(f.target, { recursive: true });
+		expect((await f.sync()).report.runError?.code).toBe("folder_lost");
+		expect(f.find("/notes/d/deep/inside.md")).toBe(id);
+		expect(f.find("/notes/d/b.md")).toBe(f.b);
+	});
+
+	test.each(["during a quiet wait", "after an interrupted replacement"])(
+		"removing the selected file %s stops sync",
+		async (when) => {
+			const f = await fixture();
+			f.remote.key.scopes.push("files:write");
+			const id = f.add("root", "note.md", "one");
+			const file = f.target + ".md";
+			const sync = (args: string[] = [], env = {}) => f.sync(args, env, file, "/notes/note.md");
+			expect((await sync(["--two-way"])).code).toBe(0);
+			if (when === "during a quiet wait") {
+				fs.writeFileSync(file, "in progress");
+				const stopped = await sync([], { SYNC_REMOVE: file });
+				expect(fs.existsSync(file)).toBe(false);
+				expect(stopped.report.runError?.code, stopped.stderr).toBe("file_lost");
+			} else {
+				f.change(id, { content: "updated" });
+				const stopped = await sync([], { SYNC_EXIT_AFTER_RENAME: file });
+				expect(stopped.timedOut).toBe(false);
+				expect(stopped.report).toBeNull();
+				expect(fs.readFileSync(file, "utf8")).toBe("updated");
+				fs.unlinkSync(file);
+				const next = await sync();
+				expect(next.report.runError?.code, next.stderr).toBe("file_lost");
+			}
+			expect(fs.existsSync(file)).toBe(false);
+			fs.writeFileSync(file, "unrelated");
+			f.calls.length = 0;
+			expect((await sync()).report.runError?.code).toBe("file_lost");
+			expect(f.calls).toEqual([]);
+			expect(f.items.get(id)!.content).toBe(when === "during a quiet wait" ? "one" : "updated");
+		},
+	);
+
 	test("a second removal inside a nested folder defers Trash", async () => {
 		const f = await synced_two_way();
 		fs.unlinkSync(f.file("d/a.md"));
@@ -1775,6 +1824,25 @@ describe("two-way sync", () => {
 			await f.sync();
 			return f;
 		}
+		test("one approval cannot cover extra deletes during a rescan", async () => {
+			const f = await synced_two_way();
+			for (let i = 0; i < 27; i++) f.add("root", i + ".md", "old");
+			expect((await f.sync()).code).toBe(0);
+			for (let i = 0; i < 16; i++) fs.unlinkSync(f.file(i + ".md"));
+			expect((await f.sync()).report.message).toContain("You deleted 16 files");
+			f.write("16.md", "edit");
+			right_before(f, "files/delete", () => {
+				for (let i = 16; i < 24; i++) fs.unlinkSync(f.file(i + ".md"));
+			});
+			const next = await f.sync(["--yes"]);
+			expect(f.sends().filter((route) => route === "files/delete")).toHaveLength(1);
+			expect(next.report.waiting).toBe(8);
+			expect(f.find("/notes/16.md")).toBeTruthy();
+			expect((await f.sync(["--yes"])).code).toBe(0);
+			expect(f.cloud()).toHaveLength(7);
+			expect((await f.sync()).report.actions).toEqual({});
+		});
+
 		test("accepting uploads does not approve more deletes", async () => {
 			const f = await twelve();
 			for (let i = 10; i < 17; i++) fs.unlinkSync(f.file(`many/${i}.md`));

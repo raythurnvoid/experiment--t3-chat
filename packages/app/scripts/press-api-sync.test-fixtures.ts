@@ -96,6 +96,7 @@ export type Fault = { on: string[]; path: string; code: string };
  *   while `tmp/` is empty.
  * - SYNC_EDIT is a file. A program types in it right before new bytes replace it.
  * - SYNC_EDITOR_SAVE removes a file during the scan and puts the new text there on the next wait.
+ * - SYNC_REMOVE removes a file during the first quiet wait.
  * - SYNC_SAVE_AGAIN is a file that gets a new name in this round. A program saves it again right before it has the name.
  * - SYNC_FAULTS is a list of `Fault`. SYNC_CLOSE_FAILS lets the end of the state fail.
  * - SYNC_SILENT lets the time for a silent download pass 30 times faster.
@@ -161,6 +162,15 @@ const HOOK = `
 	if (process.env.SYNC_DISK_FULL) {
 		fs.promises.open = async () => { throw Object.assign(new Error("no space left"), { code: "ENOSPC" }); };
 	}
+	if (process.env.SYNC_REMOVE) {
+		const wait = timers.setTimeout;
+		timers.setTimeout = async (ms) => {
+			timers.setTimeout = wait;
+			syncBuiltinESMExports();
+			fs.unlinkSync(process.env.SYNC_REMOVE);
+			await wait(ms);
+		};
+	}
 	if (process.env.SYNC_EDITOR_SAVE) {
 		const file = process.env.SYNC_EDITOR_SAVE;
 		const stat = fs.promises.lstat;
@@ -172,6 +182,7 @@ const HOOK = `
 				const wait = timers.setTimeout;
 				timers.setTimeout = async (ms) => {
 					timers.setTimeout = wait;
+					syncBuiltinESMExports();
 					fs.writeFileSync(file, "saved in editor");
 					await wait(ms);
 				};
