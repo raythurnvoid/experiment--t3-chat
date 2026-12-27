@@ -189,7 +189,7 @@ async function play(seed: number) {
 			`sync pc${pc + 1} ${JSON.stringify(env)} ${report ? report.status + " " + JSON.stringify(report.actions) : code}`,
 		);
 		if (!report && (!killed || timedOut)) return { log, code, signal, timedOut, stderr };
-		if (report?.runError && !["network_error", "folder_lost"].includes(report.runError.code)) return { log, stderr };
+		if (report?.runError && report.runError.code !== "network_error") return { log, stderr };
 		if (f.remote.shared && !isWebAtWork && before !== cloud_now()) return { log, wrong: "sent while shared" };
 		if (lost_texts().length > 0) return { log, wrong: "lost", texts: lost_texts() };
 	}
@@ -201,8 +201,6 @@ async function play(seed: number) {
 		const { code, signal, timedOut, report, stderr } = await sync(turn % 2, ["--yes"]);
 		if (!report) return { log, code, signal, timedOut, stderr };
 		last.push(report.runError?.code ?? report.status);
-		// The person deleted everything in the folder. Sync wants to be sure of that, so put a file there.
-		if (report.runError?.code === "folder_lost") fs.writeFileSync(path.join(roots[turn % 2]!, "back.md"), new_text());
 	}
 	log.push("at rest: " + last.join());
 	if (process.env.SYNC_TRACE) fs.appendFileSync(process.env.SYNC_TRACE, `seed ${seed}\n${log.join("\n")}\n`);

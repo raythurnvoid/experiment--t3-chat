@@ -619,7 +619,7 @@ describe("sync stops and changes nothing", () => {
 		expect(f.disk()).toEqual(ALL);
 	});
 
-	test("when the local folder is missing, empty, or another folder", async () => {
+	test("a removed selection stays stopped until the user starts a new sync", async () => {
 		const f = await synced();
 		const away = path.join(f.folder, "away");
 		fs.renameSync(f.target, away);
@@ -632,10 +632,16 @@ describe("sync stops and changes nothing", () => {
 
 		fs.rmSync(f.target, { recursive: true });
 		fs.renameSync(away, f.target);
+		expect((await f.sync()).report.runError?.code).toBe("folder_lost");
+		fs.renameSync(f.target + ".bonobo-sync", away + ".bonobo-sync");
+		fs.renameSync(f.target, away);
+		expect((await f.sync()).code).toBe(0);
+		expect(f.disk()).toEqual(f.disk(away));
 		const { report } = await f.sync();
 		expect([report.status, report.actions]).toEqual(["complete", {}]);
 		for (const name of fs.readdirSync(f.target)) fs.rmSync(f.file(name), { recursive: true });
-		expect((await f.sync()).report.runError?.code).toBe("folder_lost");
+		expect((await f.sync()).code).toBe(0);
+		expect(f.disk()).toEqual(f.disk(away));
 	});
 
 	test("when the folder shares files with another sync", async () => {

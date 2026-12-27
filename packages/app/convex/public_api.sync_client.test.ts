@@ -457,6 +457,73 @@ describe("sync with the real routes", () => {
 		expect(f.local.disk()).toContain("dest/a.md=one");
 	}, 120_000);
 
+	test("one selected file keeps its ID through saves and stops independently", async () => {
+		const f = await personal_fixture({ "a.md": "one", "other.md": "other" });
+		const file = f.local.target + ".md";
+		const env = { T3_API_ORIGIN: f.origin, T3_API_KEY: f.key };
+		const sync = (args: string[] = []) => f.local.sync(args, env, file, "/notes/a.md");
+		const ids = async () => (await f.live()).map(({ path, _id }) => [path, _id]).sort();
+		const before = await ids();
+		const seen: string[] = [];
+		const work = f.hooks.before_call;
+		f.hooks.before_call = async (route) => {
+			seen.push(route);
+			await work(route);
+		};
+		const first = await sync(["--two-way"]);
+		expect(first.code, first.stderr).toBe(0);
+		expect(fs.readFileSync(file, "utf8")).toBe("one");
+		fs.writeFileSync(file + ".tmp", "local edit");
+		fs.renameSync(file + ".tmp", file);
+		expect((await sync()).code).toBe(0);
+		expect(seen.filter((route) => /mkdir|list|move|delete/u.test(route))).toEqual([]);
+		expect((await f.sync2()).code).toBe(0);
+		expect(f.disk2()).toEqual(["a.md=local edit", "other.md=other"]);
+		expect((await f.sync()).code).toBe(0);
+		f.local.write("a.md", "peer edit");
+		expect((await f.sync()).code).toBe(0);
+		fs.writeFileSync(file, "unsent here");
+		expect((await sync()).code).toBe(0);
+		expect(fs.readFileSync(file, "utf8")).toBe("peer edit");
+		expect(f.local.kept(file)).toEqual(["unsent here"]);
+		expect((await sync()).report.actions).toEqual({});
+		fs.unlinkSync(file);
+		seen.length = 0;
+		expect((await sync()).report.runError?.code).toBe("file_lost");
+		expect((await sync()).report.runError?.code).toBe("file_lost");
+		expect(seen).toEqual([]);
+		expect(fs.existsSync(file)).toBe(false);
+		expect(await ids()).toEqual(before);
+		fs.renameSync(file + ".bonobo-sync", file + ".saved");
+		expect((await sync(["--two-way"])).code).toBe(0);
+		expect(fs.readFileSync(file, "utf8")).toBe("peer edit");
+		expect((await sync()).report.actions).toEqual({});
+		expect((await f.sync()).code).toBe(0);
+		expect(f.local.disk()).toEqual(["a.md=peer edit", "other.md=other"]);
+	}, 120_000);
+
+	test("a child added during removal keeps its folder online", async () => {
+		const f = await personal_fixture({ "d/a.md": "old" });
+		const work = f.hooks.before_call;
+		let deletes = 0;
+		f.hooks.before_call = async (route) => {
+			await work(route);
+			if (route === "files/delete" && ++deletes === 2) {
+				await call(f.origin, f.key, "files/write", { path: "/notes/d/new.md", content: "late" });
+			}
+		};
+		fs.rmSync(f.local.file("d"), { recursive: true });
+		const result = await f.sync();
+		expect(deletes).toBe(2);
+		expect(result.report.status).toBe("partial");
+		expect((await f.sync()).code).toBe(0);
+		expect(f.local.disk()).toEqual(["d/", "d/new.md=late"]);
+		expect((await f.sync()).report.actions).toEqual({});
+		expect((await f.sync2()).code).toBe(0);
+		expect(f.disk2()).toEqual(f.local.disk());
+		expect(deletes).toBe(2);
+	}, 120_000);
+
 	test("two-way: an editor save keeps the child ID while the folder moves", async () => {
 		const f = await personal_fixture({ "d/a.md": "one", "dest/keep.md": "stay" });
 		const file = (await f.live()).find((node) => node.path === "/notes/d/a.md")!;
@@ -513,16 +580,12 @@ describe("sync with the real routes", () => {
 		fs.renameSync(local.file("swap/x"), local.file("swap/2.md"));
 
 		const { code, report, stderr } = await f.sync();
-		expect(code, stderr).toBe(1);
-		expect(report.status).toBe("partial");
-		expect(report.notes).toEqual(
-			expect.arrayContaining([
-				{ why: "empty", path: "empty.md" },
-				{ why: "folder-not-empty", path: "old" },
-			]),
-		);
-		expect(report.message).toContain("old is still online");
-		expect(local.disk()).toContain("old/o.md=o one\n");
+		expect(code, stderr).toBe(0);
+		expect(report.status).toBe("complete");
+		expect(report.notes).toContainEqual({ why: "empty", path: "empty.md" });
+		expect(await id_of("old/o.md")).toBeUndefined();
+		expect(await id_of("old")).toBeUndefined();
+		expect(local.disk()).not.toContain("old/");
 		const second = await f.sync2();
 		expect(second.code, second.stderr).toBe(0);
 		expect(f.disk2()).toEqual([
@@ -535,8 +598,6 @@ describe("sync with the real routes", () => {
 			"new/deep/",
 			"new/deep/n.md=n one\n",
 			"new/photo.png=not really a photo",
-			"old/",
-			"old/o.md=o one\n",
 			"swap/",
 			"swap/1.md=two\n",
 			"swap/2.md=one\n",

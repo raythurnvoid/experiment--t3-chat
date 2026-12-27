@@ -26,6 +26,7 @@ type Item = Place & {
 	state: State;
 	version: string | null;
 	readOnly: boolean;
+	restricted?: boolean;
 	hidden: string | null;
 };
 type Entry = {
@@ -400,7 +401,7 @@ class Pc {
 			} else if (item.state === "locked") {
 				this.view.set(id, { ...facts, state: "locked", version: null, readOnly: false });
 			} else {
-				this.view.set(id, { ...facts, state: item.state, version, readOnly });
+				this.view.set(id, { ...facts, state: item.state, version, readOnly, restricted: item.restricted });
 			}
 		}
 		this.stale = false;
@@ -1424,23 +1425,18 @@ describe("plan_sync with the case table", () => {
 
 	test.each(["d/a.md", "d"])("a delete of %s that the user takes back before its turn is not sent", (path) => {
 		const { cloud, pc, d } = start(true);
-		// Removing the folder must never count as deleting each file inside it.
+		// The new child was never on this PC.
 		cloud.add("file", d, "new.md", "cloud-new");
 		const node = pc.find(path)!;
 		pc.drop(node);
 		pc.read_cloud();
 		const trash = pc.plan().actions.find((action) => action.do === "trash");
-		if (path === "d") {
-			expect(trash).toBeUndefined();
-			pc.put_back(node);
-			sync(pc);
-			expect(in_cloud(cloud)).toContain("d/a.md=cloud-a");
-			return;
-		}
 		expect(trash).toMatchObject({ path: "d/a.md", there: null });
 		pc.put_back(node);
 
 		expect(pc.run(trash!)).toBeNull();
+		sync(pc);
+		expect(in_cloud(cloud)).toEqual([...BOTH, "d/new.md=cloud-new"]);
 	});
 
 	test("15: a folder goes back when the folder that it went into cannot leave it", () => {
@@ -1691,16 +1687,17 @@ describe("plan_sync after a stop", () => {
 	});
 
 	test.each(["before", "unsaved", "saved"] as const)(
-		"a nonempty folder comes back without sending any delete (stop: %s)",
+		"a missing folder goes to Trash only after its children (stop: %s)",
 		(moment) => {
 			const { cloud, pc } = start(true);
 			remove(pc, "d");
-			expect(stop_at_first_action(pc, moment)).toBe("settle");
-			expect(in_cloud(cloud)).toEqual(BOTH);
+			expect(stop_at_first_action(pc, moment)).toBe("trash");
+			expect(in_cloud(cloud)).toEqual(moment === "before" ? BOTH : ONLY_B);
 			sync(pc);
 
-			expect(on_disk(pc)).toEqual(BOTH);
-			expect(in_cloud(cloud)).toEqual(BOTH);
+			const kept = moment === "before" ? ["d/", "d/a.md=cloud-a"] : [];
+			expect(on_disk(pc)).toEqual(kept);
+			expect(in_cloud(cloud)).toEqual(kept);
 		},
 	);
 
@@ -2570,7 +2567,7 @@ describe("plan_sync waits for what is on hold", () => {
 		remove(pc, "d");
 		pc.read_cloud();
 		expect(pc.plan({ unsure: ["d/b.md"] }).actions.filter(is_send)).toEqual([]);
-		expect(pc.plan().actions.filter(is_send)).toEqual([]);
+		sync(pc, undefined, ["d/b.md"]);
 		sync(pc);
 		expect(on_disk(pc)).toEqual(BOTH);
 		expect(in_cloud(cloud)).toEqual(BOTH);

@@ -19,6 +19,217 @@ function right_before(f: TwoWay, route: string, change: () => void, itemPath?: s
 }
 
 describe("two-way sync", () => {
+	test("a removal still in progress at the last stat defers Trash", async () => {
+		const f = await synced_two_way();
+		fs.unlinkSync(f.file("c.md"));
+		right_before(f, "files/stat", () => fs.rmSync(f.file("d"), { recursive: true }), "/notes/c.md");
+		const first = await f.sync();
+		expect(f.sends()).toEqual([]);
+		expect(first.report.runError?.code).toBe("changed");
+		fs.rmdirSync(f.target);
+		expect((await f.sync()).report.runError?.code).toBe("folder_lost");
+		expect(fs.existsSync(f.target)).toBe(false);
+		expect(f.cloud()).toEqual(ALL);
+	});
+
+	test("unavailable local storage does not end sync or send anything", async () => {
+		const f = await synced_two_way();
+		const faults = [{ on: ["lstatSync"], path: "/copy$", code: "EIO" }];
+		const result = await f.sync([], { SYNC_FAULTS: JSON.stringify(faults) });
+		expect(result.report.runError?.code).toBe("EIO");
+		expect(f.sends()).toEqual([]);
+		expect((await f.sync()).report.actions).toEqual({});
+		expect(f.disk()).toEqual(ALL);
+		expect(f.cloud()).toEqual(ALL);
+	});
+
+	test("starting a sync never writes to test permission", async () => {
+		const f = await fixture();
+		f.remote.key.scopes.push("files:write");
+		f.add("root", "note.md", "one");
+		expect((await f.sync(["--two-way"])).code).toBe(0);
+		expect(f.calls.filter(({ route }) => /mkdir|write|move|delete/u.test(route))).toEqual([]);
+		expect(f.disk()).toEqual(["note.md=one"]);
+	});
+
+	test("a selected file never writes in one-way mode or follows a replacement online", async () => {
+		const f = await fixture();
+		const id = f.add("root", "note.md", "one");
+		const file = f.target + ".md";
+		const sync = (args: string[] = []) => f.sync(args, {}, file, "/notes/note.md");
+		fs.writeFileSync(file, "mine");
+		expect((await sync()).report.runError?.code).toBe("not_empty");
+		expect(fs.readFileSync(file, "utf8")).toBe("mine");
+		fs.unlinkSync(file);
+		expect((await sync()).code).toBe(0);
+		fs.writeFileSync(file, "my edit");
+		expect((await sync(["--two-way"])).report.runError?.code).toBe("one_way");
+		expect((await sync()).code).toBe(0);
+		expect(f.items.get(id)!.content).toBe("one");
+		f.change(id, { name: "original.md" });
+		const other = f.add("root", "note.md", "other");
+		expect((await sync()).report.runError?.code).toBe("other_source");
+		expect(fs.readFileSync(file, "utf8")).toBe("my edit");
+		expect(f.items.get(other)!.content).toBe("other");
+		expect(f.calls.filter(({ route }) => /mkdir|list|move|delete|write/u.test(route))).toEqual([]);
+	});
+
+	test("a file removed while checking a save stops before sending", async () => {
+		const f = await fixture();
+		f.remote.key.scopes.push("files:write");
+		const id = f.add("root", "note.md", "one");
+		const file = f.target + ".md";
+		const sync = (args: string[] = []) => f.sync(args, {}, file, "/notes/note.md");
+		expect((await sync(["--two-way"])).code).toBe(0);
+		fs.writeFileSync(file, "new bytes");
+		let stats = 0;
+		f.remote.api = (route) => {
+			if (route === "files/stat" && ++stats === 2) fs.unlinkSync(file);
+			return false;
+		};
+		const result = await sync();
+		expect(stats).toBe(2);
+		expect(result.report.runError?.code).toBe("file_lost");
+		expect((await sync()).report.runError?.code).toBe("file_lost");
+		expect(fs.existsSync(file)).toBe(false);
+		expect(f.items.get(id)!.content).toBe("one");
+		expect(f.calls.filter(({ route }) => /write|delete/u.test(route))).toEqual([]);
+	});
+
+	test("a selected file follows saves, saves conflicts and stops when removed", async () => {
+		const f = await fixture();
+		f.remote.key.scopes.push("files:write");
+		const id = f.add("root", "note.md", "first");
+		const other = f.add("root", "other.md", "unrelated");
+		const file = f.target + ".md";
+		const sibling = f.target + "-other.md";
+		fs.writeFileSync(sibling, "private");
+		const sync = (args: string[] = [], env = {}) => f.sync(args, env, file, "/notes/note.md");
+		const start = await sync(["--two-way"]);
+		expect(start.code, start.stderr).toBe(0);
+		expect(fs.readFileSync(file, "utf8")).toBe("first");
+		fs.writeFileSync(f.target, "editor save");
+		fs.renameSync(f.target, file);
+		expect((await sync()).code).toBe(0);
+		expect(f.items.get(id)!.content).toBe("editor save");
+		f.change(id, { content: "cloud save" });
+		expect((await sync()).code).toBe(0);
+		expect(fs.readFileSync(file, "utf8")).toBe("cloud save");
+		fs.writeFileSync(file, "local conflict");
+		f.change(id, { content: "online conflict" });
+		const conflict = await sync();
+		expect(conflict.code, conflict.stderr).toBe(0);
+		expect(f.kept(file)).toEqual(["local conflict"]);
+		expect(fs.readFileSync(conflict.report.safety[0]!, "utf8")).toBe("local conflict");
+		expect(fs.readFileSync(file, "utf8")).toBe("online conflict");
+		expect((await sync()).report.actions).toEqual({});
+		expect(f.calls.filter(({ route }) => /mkdir|list|move|delete|upload-stages/u.test(route))).toEqual([]);
+		expect(f.gets.every((item) => item === id)).toBe(true);
+		f.calls.length = 0;
+		fs.unlinkSync(file);
+		expect((await sync([], { T3_API_ORIGIN: "" })).report.runError?.code).toBe("file_lost");
+		expect(fs.existsSync(file)).toBe(false);
+		fs.writeFileSync(file, "another file");
+		expect((await sync(["--yes"])).report.runError?.code).toBe("file_lost");
+		expect(f.calls).toEqual([]);
+		expect(fs.readFileSync(file, "utf8")).toBe("another file");
+		expect(fs.readFileSync(sibling, "utf8")).toBe("private");
+		expect(f.kept(file)).toEqual(["local conflict"]);
+		expect(f.items.get(id)!.content).toBe("online conflict");
+		expect(f.items.get(other)!.content).toBe("unrelated");
+		expect(f.listed()).toHaveLength(2);
+	});
+
+	test("a late edit and a new file survive removal of their local folder", async () => {
+		const f = await synced_two_way();
+		fs.rmSync(f.file("d"), { recursive: true });
+		right_before(
+			f,
+			"files/stat",
+			() => {
+				f.change(f.a, { content: "new online" });
+				f.add(f.d, "new.md", "unseen");
+			},
+			"/notes/d/a.md",
+		);
+		const first = await f.sync();
+		expect(first.report.status).toBe("partial");
+		expect(f.find("/notes/d/a.md")).toBe(f.a);
+		expect(f.calls.flatMap(({ body }) => body.targets?.map(({ nodeId }) => nodeId) ?? [])).toEqual([f.b]);
+		expect((await f.sync()).code).toBe(0);
+		expect(f.disk()).toEqual(["c.md=cloud-c", "d/", "d/a.md=new online", "d/new.md=unseen"]);
+		expect(f.cloud()).toEqual(f.disk());
+		expect((await f.sync()).report.actions).toEqual({});
+	});
+
+	test("a file restored during a rate limit is not sent to Trash on retry", async () => {
+		const f = await synced_two_way();
+		fs.rmSync(f.file("c.md"));
+		f.remote.api = (route, _body, response) => {
+			if (route !== "files/delete") return false;
+			f.remote.api = undefined;
+			f.write("c.md", "restored during wait");
+			json(response, { errorCode: "rate_limited", retryAfterMs: 1 }, 429);
+			return true;
+		};
+		await f.sync();
+		expect(f.sends().filter((route) => route === "files/delete")).toHaveLength(1);
+		expect((await f.sync()).code).toBe(0);
+		expect(f.find("/notes/c.md")).toBe(f.c);
+		expect(f.items.get(f.c)!.content).toBe("restored during wait");
+	});
+
+	test.each(["list", "stat"])("replacing the selected folder during %s never sends Trash", async (step) => {
+		const f = await synced_two_way();
+		if (step === "stat") fs.rmSync(f.file("c.md"));
+		const away = f.target + "-saved";
+		right_before(
+			f,
+			"files/" + step,
+			() => {
+				fs.renameSync(f.target, away);
+				fs.mkdirSync(f.target);
+			},
+			step === "stat" ? "/notes/c.md" : undefined,
+		);
+		const first = await f.sync();
+		expect(f.sends()).toEqual([]);
+		expect(first.report.runError?.code).toBe("folder_lost");
+		expect(f.disk()).toEqual([]);
+		fs.rmdirSync(f.target);
+		fs.renameSync(away, f.target);
+		f.calls.length = 0;
+		expect((await f.sync(["--yes"])).report.runError?.code).toBe("folder_lost");
+		expect(f.calls).toEqual([]);
+		expect(f.cloud()).toEqual(ALL);
+	});
+
+	test("deleting the last child sends known files before their empty folders", async () => {
+		const f = await synced_two_way();
+		const deep = f.add(f.d, "deep");
+		const last = f.add(deep, "last.md", "last");
+		expect((await f.sync()).code).toBe(0);
+		fs.rmSync(f.file("d"), { recursive: true });
+		fs.rmSync(f.file("c.md"));
+		const result = await f.sync();
+		expect(f.cloud()).toEqual([]);
+		expect(result.code, result.stderr).toBe(0);
+		const targets = f.calls.flatMap(({ body }) => body.targets ?? []);
+		expect(
+			targets
+				.slice(0, 4)
+				.map((item) => item.nodeId)
+				.sort(),
+		).toEqual([f.a, f.b, f.c, last].sort());
+		expect(targets.slice(0, 4).every((item) => item.expectedRevision)).toBe(true);
+		expect(targets.slice(4)).toEqual([
+			{ nodeId: deep, path: "/notes/d/deep", emptyOnly: true },
+			{ nodeId: f.d, path: "/notes/d", emptyOnly: true },
+		]);
+		expect((await f.sync()).report.actions).toEqual({});
+		expect(f.disk()).toEqual([]);
+	});
+
 	test.each(["missing", "changed", "old host"])(
 		"a protected delete keeps its original condition (%s)",
 		async (mode) => {
@@ -591,16 +802,14 @@ describe("two-way sync", () => {
 		fs.renameSync(f.file("swap/2.md"), f.file("swap/1.md"));
 		fs.renameSync(f.file("swap/tmp"), f.file("swap/2.md"));
 		const { code, report, stderr } = await f.sync();
-		expect(report.notes).toEqual([{ why: "folder-not-empty", path: "old" }]);
-		expect(code, stderr).toBe(1);
-		expect(report.message).toContain("old is still online");
+		expect(report.notes).toEqual([]);
+		expect(code, stderr).toBe(0);
+		expect(report.actions.trash).toBe(3);
 
 		const right = [
 			"e/",
 			"e/a.md=user-a\nmore",
 			"new.md=user-new",
-			"old/",
-			"old/o.md=cloud-o",
 			"sub/",
 			"sub/b2.md=cloud-b",
 			"sub/deep/",
@@ -670,31 +879,6 @@ describe("two-way sync", () => {
 			],
 			["the key of a service account", "wrong_key", (f) => (f.remote.key.serviceAccountId = "s1")],
 			["a key that cannot write", "missing_scope", (f) => f.remote.key.scopes.pop()],
-			[
-				"a workspace of a team",
-				"not_personal",
-				(f) => {
-					f.remote.shared = { status: 409, errorCode: "shared", reason: "not_personal" };
-				},
-			],
-			[
-				"a server without the check",
-				"old_server",
-				(f) => {
-					f.remote.api = (route, _, response) => {
-						if (route !== "files/mkdir") return false;
-						json(response, { message: "Unknown request field.", errorCode: "invalid_input" }, 400);
-						return true;
-					};
-				},
-			],
-			[
-				"no answer of the check",
-				"network_error",
-				(f) => {
-					f.remote.api = (route, _, response) => route === "files/mkdir" && Boolean(response.destroy());
-				},
-			],
 		])("%s stops it", async (_, code, change) => {
 			const f = await fixture();
 			f.remote.key.scopes.push("files:write");
@@ -703,6 +887,32 @@ describe("two-way sync", () => {
 			const { report } = await f.sync(["--two-way"]);
 			expect(report).toMatchObject({ status: "stopped", runError: { code } });
 			expect(fs.existsSync(f.target) ? f.disk() : []).toEqual(code === "not_empty" ? ["mine.md=user-mine"] : []);
+		});
+
+		test.each(["not_personal", "old server", "offline"])("a refused first save stays here (%s)", async (reason) => {
+			const f = await fixture();
+			f.remote.key.scopes.push("files:write");
+			const id = f.add("root", "note.md", "one");
+			f.remote.api = (route, body, response) => {
+				if (route !== "files/write-many") return false;
+				expect(body.unsharedOnly).toBe(true);
+				if (reason === "offline") response.destroy();
+				else if (reason === "old server") json(response, { errorCode: "invalid_input" }, 400);
+				else json(response, { errorCode: "shared", reason }, 409);
+				return true;
+			};
+			expect((await f.sync(["--two-way"])).code).toBe(0);
+			f.write("note.md", "mine");
+			const result = await f.sync();
+			expect(result.report.notes.length + (result.report.waiting ?? 0)).toBeGreaterThan(0);
+			// A lost answer allows one more guarded save after reading the cloud again.
+			const saves = f.calls.filter(({ route }) => route === "files/write-many");
+			expect(saves).toHaveLength(reason === "offline" ? 2 : 1);
+			for (const { body } of saves) {
+				expect(body.files).toEqual([{ path: "/notes/note.md", expectedRevision: id + "-r1", content: "mine" }]);
+			}
+			expect(f.items.get(id)!.content).toBe("one");
+			expect(f.disk()).toEqual(["note.md=mine"]);
 		});
 
 		test("a one-way folder never becomes two-way", async () => {
@@ -1072,15 +1282,15 @@ describe("two-way sync", () => {
 		test("a new file of another person in a folder that was deleted here stays", async () => {
 			const f = await synced_two_way();
 			fs.rmSync(f.file("d"), { recursive: true });
-			f.add(f.d, "theirs.md", "cloud-theirs");
-			const before = f.cloud();
+			const theirs = f.add(f.d, "theirs.md", "cloud-theirs");
 			const first = await f.sync();
-			expect(first.report.status).toBe("partial");
-			expect(first.report.message).toContain("Review it in Bonobo Senate");
-			expect(f.cloud()).toEqual(before);
-			expect(f.disk()).toEqual(before);
-			expect((await f.sync()).code).toBe(0);
-			expect(f.sends()).not.toContain("files/delete");
+			expect(first.report.status).toBe("complete");
+			expect(f.find("/notes/d/theirs.md")).toBe(theirs);
+			expect(f.cloud()).toEqual(["c.md=cloud-c", "d/", "d/theirs.md=cloud-theirs"]);
+			expect(f.disk()).toEqual(f.cloud());
+			expect((await f.sync()).report.actions).toEqual({});
+			const ids = f.calls.flatMap(({ body }) => body.targets?.map(({ nodeId }) => nodeId) ?? []);
+			expect(ids.sort()).toEqual([f.a, f.b].sort());
 		});
 	});
 
@@ -1284,6 +1494,7 @@ describe("two-way sync", () => {
 			};
 			const { report } = await f.sync();
 			expect(submitted).toBe(true);
+			expect(f.calls.filter(({ route }) => route === "files/jobs/get")).toHaveLength(10);
 			expect(report.status).toBe("partial");
 			expect(report.message).toContain("still running");
 			expect(report.actions.move).toBeUndefined();
@@ -1432,6 +1643,7 @@ describe("two-way sync", () => {
 				expect(report.status).toBe("partial");
 				expect(report.message).toContain(running ? "Trash is still running" : "Trash finished in part");
 				expect(report.message).toContain("10 of 11");
+				expect(f.calls.filter(({ route }) => route === "files/jobs/get")).toHaveLength(running ? 10 : 1);
 				if (!running) expect(report.message).toContain("Permission denied.");
 				f.remote.api = undefined;
 				if (running) f.change(last, { gone: true });
@@ -1484,17 +1696,18 @@ describe("two-way sync", () => {
 	});
 
 	describe("many changes", () => {
-		test("a folder that is empty but for skipped files does not empty the cloud", async () => {
+		test("removing all included children leaves skipped files alone", async () => {
 			const f = await synced_two_way();
 			fs.mkdirSync(f.file("private"));
 			f.write("private/p.md", "user-p");
 			f.write("desktop.ini", "user-ini");
 			await f.sync(["--exclude", "private"]);
-			const before = f.cloud();
 			fs.rmSync(f.file("d"), { recursive: true });
 			fs.rmSync(f.file("c.md"));
-			expect((await f.sync()).report).toMatchObject({ status: "stopped", runError: { code: "folder_lost" } });
-			expect(f.cloud()).toEqual(before);
+			expect((await f.sync()).code).toBe(0);
+			expect(f.cloud()).toEqual([]);
+			expect(f.disk()).toEqual(["desktop.ini=user-ini", "private/", "private/p.md=user-p"]);
+			expect((await f.sync()).report.actions).toEqual({});
 		});
 
 		async function twelve() {
@@ -1504,6 +1717,19 @@ describe("two-way sync", () => {
 			await f.sync();
 			return f;
 		}
+		test("accepting uploads does not approve more deletes", async () => {
+			const f = await twelve();
+			for (let i = 10; i < 17; i++) fs.unlinkSync(f.file(`many/${i}.md`));
+			for (let i = 0; i < 101; i++) f.write("new-" + i + ".md", "new");
+			const first = await f.sync();
+			expect(first.report.actions.trash).toBe(7);
+			expect(first.report.message).toContain("101 files");
+			fs.unlinkSync(f.file("many/17.md"));
+			const next = await f.sync(["--yes"]);
+			expect(f.sends().filter((route) => route === "files/delete")).toHaveLength(1);
+			expect(next.report.message).toContain("You deleted 8 files");
+		});
+
 		test("many deletes wait for a yes, and more of them ask again", async () => {
 			const f = await twelve();
 			for (let index = 10; index < 18; index++) fs.rmSync(f.file(`many/${index}.md`));
@@ -1698,6 +1924,18 @@ describe("two-way sync", () => {
 			expect(f.cloud()).toHaveLength(ALL.length + names.length - bad.length);
 			expect(report.notes).toEqual(bad.map((name) => ({ why: "not-sent", path: name, code })));
 			expect(f.calls.filter(({ route, body }) => route === "files/list" && !body.cursor)).toHaveLength(looks);
+		});
+
+		test("a Move without a reply waits for a new sync before another attempt", async () => {
+			const f = await synced_two_way();
+			fs.renameSync(f.file("c.md"), f.file("mine.md"));
+			f.remote.api = (route, _body, response) => route === "files/move" && Boolean(response.destroy());
+			expect((await f.sync()).report.status).toBe("partial");
+			expect(f.sends()).toEqual(["files/move"]);
+			f.remote.api = undefined;
+			expect((await f.sync()).code).toBe(0);
+			expect(f.find("/notes/mine.md")).toBe(f.c);
+			expect((await f.sync()).report.actions).toEqual({});
 		});
 
 		test("when no answer comes, sync looks at the cloud before it sends the next change", async () => {

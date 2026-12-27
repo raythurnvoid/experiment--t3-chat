@@ -605,9 +605,9 @@ export async function fixture() {
 		else json(response, { message: "Unknown route" }, 404);
 	});
 
-	async function sync(args: string[] = [], env: Record<string, string> = {}, destination = target) {
+	async function sync(args: string[] = [], env: Record<string, string> = {}, destination = target, source = "/notes") {
 		const hook = `data:text/javascript,${encodeURIComponent(HOOK)}`;
-		const command = ["--import", hook, cliPath, "sync", "/notes", "--to", destination, ...args];
+		const command = ["--import", hook, cliPath, "sync", source, "--to", destination, ...args];
 		const child = spawn(process.execPath, ["--no-warnings", ...command], {
 			env: { ...process.env, T3_API_ORIGIN: api, T3_API_KEY: "pk_sync_test_secret", ...env },
 			stdio: ["ignore", "pipe", "pipe"],

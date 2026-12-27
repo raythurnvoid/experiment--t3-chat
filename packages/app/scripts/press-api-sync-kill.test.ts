@@ -223,10 +223,10 @@ describe("sync after a kill", () => {
 		}
 		const expected = await prepare();
 		const { steps, report } = await expected.sync();
-		expect(report.notes).toEqual([{ why: "folder-not-empty", path: "old" }]);
+		expect(report.notes).toEqual([]);
+		expect(report.actions.trash).toBe(3);
 		expect(Object.keys(report.actions).sort()).toEqual([
 			"fetch",
-			"make-folder",
 			"move",
 			"save",
 			"send-folder",
@@ -246,8 +246,6 @@ describe("sync after a kill", () => {
 			"new/moved.md=cloud-b",
 			"new/new.md=user-new",
 			"new/photo.png=user-photo",
-			"old/",
-			"old/old.md=cloud-old",
 		];
 		expect(expected.cloud()).toEqual(right);
 
@@ -262,16 +260,13 @@ describe("sync after a kill", () => {
 			// Nobody knows if a delete ran when its answer is lost. When it did not, the files come back here.
 			if (cloud.includes("c.md=cloud-c")) {
 				undone++;
-				files.push("c.md=cloud-c");
-				files.sort();
+				files.push("c.md=cloud-c", "old/old.md=cloud-old");
 			}
+			// The empty folder has its own request. A stop before that call can leave just the folder.
+			if (cloud.includes("old/")) files.push("old/");
+			files.sort();
 			const isSame = JSON.stringify([cloud, disk, kept]) === JSON.stringify([files, files, edits]);
-			const keptFolder =
-				code === 1 &&
-				report.notes.length === 1 &&
-				report.notes[0]?.why === "folder-not-empty" &&
-				report.notes[0].path === "old";
-			return (code === 0 || keptFolder) && isSame ? null : { code, notes: report.notes, cloud, disk, kept };
+			return code === 0 && isSame ? null : { code, notes: report.notes, cloud, disk, kept };
 		});
 		expect(wrong).toEqual([]);
 		// Right before the call, and while it is on its way.
