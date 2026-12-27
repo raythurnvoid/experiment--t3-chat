@@ -7249,10 +7249,9 @@ const app_convex_schema = defineSchema({
 			}),
 		),
 		/**
-		 * Set only on the last job of a restore that the public API `files/restore` started. The jobs run one
-		 * after another, so the last one ends last and history cleanup deletes it last. A retry with the same
-		 * request id finds it, and answers with the same jobs instead of restoring again.
-		 * `requestId` holds the key's id, so it never matches a request id of another key.
+		 * Only the last job of a public API restore holds the request. Cleanup can remove it while an
+		 * earlier job still has details. Only a matching saved request returns the original job IDs.
+		 * `requestId` includes the API key ID or the plugin's installation and personal pair IDs.
 		 *
 		 * Also set on the one job of a delete that the public API `files/delete` started, for the same
 		 * retry. There `refused` is the whole first answer: only paths, never node ids.
