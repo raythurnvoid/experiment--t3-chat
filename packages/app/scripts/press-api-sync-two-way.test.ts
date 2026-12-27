@@ -320,6 +320,47 @@ describe("two-way sync", () => {
 		expect(f.cloud()).toEqual(f.disk());
 	});
 
+	test.each(["edited links", "active", "active edit"])("a removed download waits for links (%s)", async (mode) => {
+		const f = await synced_two_way();
+		const active = mode !== "edited links";
+		if (active) {
+			f.change(f.b, { content: "cloud-a" });
+			expect((await f.sync()).code).toBe(0);
+			fs.unlinkSync(f.file("d/b.md"));
+			fs.linkSync(f.file("d/a.md"), f.file("d/b.md"));
+			expect((await f.sync()).code).toBe(0);
+		}
+		fs.linkSync(f.file("d/a.md"), f.file("d/extra.md"));
+		f.remote.root.locked = true;
+		await f.sync([], { SYNC_LATER_MS: String(-16 * 60_000) });
+		const path = active ? "/(b|extra)[.]md$" : "/extra[.]md$";
+		await f.sync([], { SYNC_FAULTS: JSON.stringify([{ on: ["renameSync"], path, code: "EBUSY" }]) });
+		expect(f.disk()).not.toContain("d/a.md=cloud-a");
+		f.remote.root.locked = false;
+		if (active) {
+			fs.unlinkSync(f.file("d/extra.md"));
+			fs.renameSync(f.file("d/b.md"), f.file("d/a.md"));
+			if (mode === "active edit") f.write("d/a.md", "local edit");
+		} else {
+			f.write("d/extra.md", "local edit");
+			fs.linkSync(f.file("d/extra.md"), f.file("d/z.md"));
+		}
+		const result = await f.sync();
+		expect(f.sends()).not.toContain("files/delete");
+		expect(result.report.status).toBe("complete");
+		expect(f.find("/notes/d/a.md")).toBe(f.a);
+		expect(f.find("/notes/d/b.md")).toBe(f.b);
+		expect(f.disk()).toContain("d/a.md=cloud-a");
+		if (active) expect(f.disk()).toContain(mode === "active" ? "d/b.md=cloud-a" : "d/b.md=local edit");
+		else {
+			expect(f.disk()).toContain("d/extra.md=local edit");
+			expect(f.disk()).toContain("d/z.md=local edit");
+			expect(f.find("/notes/d/extra.md")).not.toBe(f.find("/notes/d/z.md"));
+		}
+		expect(f.cloud()).toEqual(f.disk());
+		expect((await f.sync()).report.actions).toEqual({});
+	});
+
 	test("a renamed local upload stays in safety when another file takes its place and the root locks", async () => {
 		const f = await synced_two_way();
 		f.write("photo.png", "original");
