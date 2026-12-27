@@ -248,6 +248,38 @@ describe("two-way sync", () => {
 		},
 	);
 
+	test.each(["old name", "missing folder", "busy read"])("a returned download stays a download (%s)", async (mode) => {
+		const f = await synced_two_way();
+		const before = f.cloud();
+		const name = mode === "missing folder" ? "d/a.md" : "c.md";
+		fs.linkSync(f.file(name), f.file("extra.md"));
+		f.remote.root.locked = true;
+		await f.sync([], { SYNC_LATER_MS: String(-16 * 60_000) });
+		await f.sync([], {
+			SYNC_FAULTS: JSON.stringify([{ on: ["renameSync"], path: "/extra[.]md$", code: "EBUSY" }]),
+		});
+		expect(f.disk()).toEqual([mode === "missing folder" ? "extra.md=cloud-a" : "extra.md=cloud-c"]);
+		f.remote.root.locked = false;
+		if (mode === "old name") fs.renameSync(f.file("extra.md"), f.file(name));
+		if (mode === "busy read") {
+			fs.utimesSync(f.file("extra.md"), 100, 100);
+			const { report } = await f.sync([], {
+				SYNC_FAULTS: JSON.stringify([{ on: ["promises.readFile"], path: "/extra[.]md$", code: "EACCES" }]),
+			});
+			expect(report.status).toBe("partial");
+		}
+		expect((await f.sync()).code).toBe(0);
+		expect(f.cloud()).toEqual(before);
+		expect(f.disk()).toEqual(before);
+		expect(f.sends()).toEqual([]);
+		expect((await f.sync()).report.actions).toEqual({});
+		f.remote.root.locked = true;
+		await f.sync();
+		await f.sync([], { SYNC_LATER_MS: String(16 * 60_000) });
+		expect(f.disk()).toEqual([]);
+		expect(f.kept()).toEqual([]);
+	});
+
 	test("a renamed local upload stays in safety when another file takes its place and the root locks", async () => {
 		const f = await synced_two_way();
 		f.write("photo.png", "original");
