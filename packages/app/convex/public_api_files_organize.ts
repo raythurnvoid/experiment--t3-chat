@@ -631,7 +631,7 @@ const delete_failure_validator = z.discriminatedUnion("status", [
  * Archive the named paths with the app's archive job, like `rm` with several files. A path that is
  * missing or locked is refused alone, and the other paths are still archived.
  *
- * A retry with the same `requestId` and paths answers like the first call and archives nothing again.
+ * Only a saved request protects a retry with the same key, `requestId` and body.
  * A request that started no job saves nothing, so its retry runs again.
  */
 export const delete_paths = internalMutation({
@@ -734,7 +734,8 @@ export const delete_paths = internalMutation({
 		if (previous?.apiRequest) {
 			if (previous.apiRequest.inputHash !== inputHash) {
 				throw fail({
-					message: "This requestId was already used for another request. Send a new requestId.",
+					message:
+						"This requestId belongs to another request. Check the original job, files and Trash before starting a new one.",
 					status: 409,
 					errorCode: "request_id_reused",
 				});
@@ -921,7 +922,7 @@ const delete_body_validator = z
 		 */
 		unsharedOnly: z.boolean().optional(),
 		/**
-		 * Send the same `requestId` and body again to retry safely. The answer then names the same job.
+		 * The same key, `requestId` and body find the original job only while its record exists.
 		 */
 		requestId: z.string().min(1).max(64),
 	})
@@ -960,7 +961,8 @@ export async function public_api_files_organize_http_delete(args: {
 		return {
 			status: 400,
 			body: {
-				message: "requestId is required. Send a unique ID and reuse it when retrying the same delete.",
+				message:
+					"requestId is required. Use a unique ID for each new delete. If unsure, check the files and Trash first.",
 				errorCode: "invalid_input",
 			},
 		} as const;
@@ -1821,7 +1823,8 @@ export const restore_items = internalMutation({
 		if (previous?.apiRequest) {
 			if (previous.apiRequest.inputHash !== inputHash) {
 				throw fail({
-					message: "This requestId was already used for another request. Send a new requestId.",
+					message:
+						"This requestId belongs to another request. Check the original job, files and Trash before starting a new one.",
 					status: 409,
 					errorCode: "request_id_reused",
 				});
@@ -2182,7 +2185,7 @@ const restore_body_validator = z
 		 */
 		dryRun: z.boolean().optional(),
 		/**
-		 * Send the same `requestId` and body again to retry safely. The answer then names the same jobs.
+		 * The last restore job holds the request record. Only while it exists can a retry find the original job IDs.
 		 * Required unless `dryRun` is true.
 		 */
 		requestId: z.string().min(1).max(64).optional(),
@@ -2531,7 +2534,8 @@ export const transfer_paths = internalMutation({
 		if (previous) {
 			if (previous.origin.kind !== "api" || previous.origin.inputHash !== inputHash) {
 				throw fail({
-					message: "This requestId was already used for another request. Send a new requestId.",
+					message:
+						"This requestId belongs to another request. Check the original job, files and Trash before starting a new one.",
 					status: 409,
 					errorCode: "request_id_reused",
 				});
@@ -2768,7 +2772,7 @@ const transfer_body_validator = z
 		to: z.string(),
 		onConflict: z.union([z.literal("error"), z.literal("replace"), z.literal("skip")]).optional(),
 		/**
-		 * Send the same `requestId` and body again to retry safely. The answer then names the same job.
+		 * The same key, `requestId` and body find the original job only while its record exists.
 		 */
 		requestId: z.string().min(1).max(64),
 	})

@@ -364,6 +364,17 @@ describe("stat", () => {
 	});
 });
 
+describe("help", () => {
+	test("warns before repeating a file command after a lost reply", async () => {
+		const result = await run_cli("http://127.0.0.1", ["help"]);
+		expect(result.code).toBe(0);
+		const help = result.stdout.toString();
+		expect(help).toContain("Retry only while the server still has the request record.");
+		expect(help).toContain("Check the current files and Trash first.");
+		expect(help).not.toContain("Rerun with the printed request id after a lost answer.");
+	});
+});
+
 describe("rm", () => {
 	test.each([
 		[true, "succeeded", [], 0],

@@ -6677,7 +6677,8 @@ describe("locked and missing paths", () => {
 		expect(await post(t, "/api/v1/files/delete", f.memberCredential, { paths: ["/b.md"] })).toEqual({
 			status: 400,
 			body: {
-				message: "requestId is required. Send a unique ID and reuse it when retrying the same delete.",
+				message:
+					"requestId is required. Use a unique ID for each new delete. If unsure, check the files and Trash first.",
 				errorCode: "invalid_input",
 			},
 		});
@@ -6824,7 +6825,8 @@ describe("locked and missing paths", () => {
 		expect(await post(t, "/api/v1/files/delete", f.memberCredential, { ...body, paths: ["/b.md"] })).toEqual({
 			status: 409,
 			body: {
-				message: "This requestId was already used for another request. Send a new requestId.",
+				message:
+					"This requestId belongs to another request. Check the original job, files and Trash before starting a new one.",
 				errorCode: "request_id_reused",
 			},
 		});
@@ -7020,14 +7022,16 @@ describe("locked and missing paths", () => {
 			expect(await post(t, "/api/v1/files/move", f.memberCredential, { ...body, force: true })).toEqual({
 				status: 409,
 				body: {
-					message: "This requestId was already used for another request. Send a new requestId.",
+					message:
+						"This requestId belongs to another request. Check the original job, files and Trash before starting a new one.",
 					errorCode: "request_id_reused",
 				},
 			});
 			expect(await post(t, "/api/v1/files/move", f.memberCredential, { ...body, to: "/notes" })).toEqual({
 				status: 409,
 				body: {
-					message: "This requestId was already used for another request. Send a new requestId.",
+					message:
+						"This requestId belongs to another request. Check the original job, files and Trash before starting a new one.",
 					errorCode: "request_id_reused",
 				},
 			});
