@@ -156,9 +156,16 @@ describe("two-way sync", () => {
 		expect(f.sends()).toEqual([]);
 	});
 
-	test.each(["download first", "local first", "all downloaded", "extra links"])(
-		"access loss respects the origin of each renamed hard link (%s)",
-		async (mode) => {
+	test.each([
+		["download first", false],
+		["local first", false],
+		["download first", true],
+		["local first", true],
+		["all downloaded", false],
+		["extra links", false],
+	] as const)(
+		"access loss respects the origin of each renamed hard link (%s, old name reused %s)",
+		async (mode, reused) => {
 			const f = await fixture();
 			f.remote.key.scopes.push("files:write");
 			const all = mode === "all downloaded" || mode === "extra links";
@@ -184,6 +191,7 @@ describe("two-way sync", () => {
 			expect((await f.sync()).code).toBe(0);
 			fs.renameSync(f.file("a.md"), f.file("one.md"));
 			fs.renameSync(f.file("b.md"), f.file("two.md"));
+			if (reused) f.write("b.md", "second text");
 			if (all) fs.renameSync(f.file("c.md"), f.file("three.md"));
 			if (mode === "extra links") {
 				fs.linkSync(f.file("two.md"), f.file("four.md"));
@@ -194,10 +202,31 @@ describe("two-way sync", () => {
 			for (const minutes of [16, 17]) {
 				await f.sync([], { SYNC_LATER_MS: String(minutes * 60_000) });
 				expect(f.disk()).toEqual([]);
-				expect(f.kept()).toEqual(all ? [] : ["same"]);
+				expect(f.kept().sort()).toEqual(all ? [] : reused ? ["same", "second text"] : ["same"]);
 			}
 		},
 	);
+
+	test.each([false, true])("a busy link to a download is edited before retry (%s)", async (edited) => {
+		const f = await synced_two_way();
+		fs.linkSync(f.file("c.md"), f.file("extra.md"));
+		f.remote.root.locked = true;
+		expect((await f.sync()).report.message).toContain("Nothing was changed.");
+		await f.sync([], {
+			SYNC_LATER_MS: String(16 * 60_000),
+			SYNC_FAULTS: JSON.stringify([{ on: ["renameSync"], path: "/extra[.]md$", code: "EBUSY" }]),
+		});
+		expect(f.disk()).toEqual(["extra.md=cloud-c"]);
+		expect(f.kept()).toEqual([]);
+		if (edited) f.write("extra.md", "written after refusal");
+		for (const minutes of [17, 18]) {
+			const { report } = await f.sync([], { SYNC_LATER_MS: String(minutes * 60_000) });
+			expect(f.disk()).toEqual([]);
+			expect(f.kept()).toEqual(edited ? ["written after refusal"] : []);
+			if (minutes === 18) expect(report.actions).toEqual({});
+		}
+		expect(f.sends()).toEqual([]);
+	});
 
 	test("a renamed local upload stays in safety when another file takes its place and the root locks", async () => {
 		const f = await synced_two_way();
