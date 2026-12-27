@@ -997,7 +997,12 @@ describe("unsharedOnly", () => {
 		expect(job.body.refused).toMatchObject([{ path: "/notes", errorCode: "shared" }]);
 	});
 
-	test.each([false, true])("Archive checks current access to a refused folder (force %s)", async (force) => {
+	test.each([
+		[false, false],
+		[true, false],
+		[false, true],
+		[true, true],
+	])("Archive checks current access during Move (force %s, restricted %s)", async (force, restricted) => {
 		const f = await notes_fixture();
 		const grant = {
 			membershipId: f.db.membershipId,
@@ -1017,16 +1022,49 @@ describe("unsharedOnly", () => {
 		const jobId = deleted.body.jobId;
 		await f.finish_job(jobId);
 
-		const moved = await f.call("files/move", { from: ["/notes"], to: "/renamed", requestId: "rename" });
-		expect((await f.finish_job(moved.body.jobId)).status).toBe("succeeded");
-		expect((await f.find_node("/renamed"))!._id).toBe(f.notesId);
+		if (restricted) {
+			const folder = { membershipId: f.db.membershipId, nodeId: (await f.find_node("/done"))!._id };
+			expect((await f.asOwner.mutation(api.files_sharing.restrict_node, folder))._nay).toBeUndefined();
+			await f.finish_scope_jobs();
+		}
+		const mover = await f.asOwner.mutation(api.public_api.api_credential_create, {
+			serviceAccountId: null,
+			membershipId: f.db.membershipId,
+			name: "Mover",
+			scopes: ["files:list", "files:read", "files:write", "files:permissions"],
+		});
+		if (mover._nay) throw new Error(mover._nay.message);
+		const to = restricted ? "/done" : "/renamed";
+		const path = restricted ? "/done/notes" : to;
+		const moved = await f.call("files/move", { from: ["/notes"], to, requestId: "rename" }, mover._yay.credential);
+		const denied = [{ path: null, errorCode: "permission_denied", message: "Permission denied" }];
+		let published = false;
+		const result = await f.finish_job(moved.body.jobId, async () => {
+			if (published) return;
+			const cohort = await f.t.run((ctx) => ctx.db.query("files_move_cohorts").first());
+			if (!cohort || cohort.publishedAt === null) return;
+			expect((await f.find_node("/notes"))!._id).toBe(f.notesId);
+			const visible = await f.asOwner.query(api.files_tree.get_file_node_for_membership, {
+				membershipId: f.db.membershipId,
+				fileNodeId: f.notesId,
+			});
+			expect(visible?.path).toBe(path);
+			const job = await f.call("files/jobs/get", { jobId }, key);
+			expect(job.body.refused, "published path and access before repair").toMatchObject(
+				restricted ? denied : [{ path, errorCode: "shared" }],
+			);
+			published = true;
+		});
+		expect(published).toBe(true);
+		expect(result.status).toBe("succeeded");
+		expect((await f.find_node(path))!._id).toBe(f.notesId);
 		const renamed = await f.call("files/jobs/get", { jobId }, key);
-		expect(renamed.body.refused).toMatchObject([{ path: "/renamed", errorCode: "shared" }]);
+		expect(renamed.body.refused).toMatchObject(restricted ? denied : [{ path, errorCode: "shared" }]);
 
 		const removed = await f.asOwner.mutation(api.access_control.remove_service_account_grant, grant);
 		expect(removed._nay).toBeUndefined();
 		const hidden = await f.call("files/jobs/get", { jobId }, key);
-		expect(hidden.body.refused).toEqual([{ path: null, errorCode: "permission_denied", message: "Permission denied" }]);
+		expect(hidden.body.refused).toEqual(denied);
 	});
 
 	test("Archive finishes the children of committed roots and leaves the next folder alone", async () => {

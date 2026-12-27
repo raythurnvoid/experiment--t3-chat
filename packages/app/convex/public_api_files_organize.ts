@@ -61,7 +61,10 @@ import {
 	files_db_get_path_access,
 	files_unshared_refusal_reason,
 } from "../server/files.ts";
-import { files_saved_placement_db_get_node } from "../server/files-saved-placement.ts";
+import {
+	files_saved_placement_db_get_node,
+	files_saved_placement_db_get_node_place,
+} from "../server/files-saved-placement.ts";
 import { files_trash_entries_db_range } from "../server/files-trash-entries.ts";
 import type { files_nodes_WriteContext } from "../server/files-write-policy.ts";
 import { plugins_file_grants_db_validate_pair } from "../server/plugins-file-grants.ts";
@@ -3091,7 +3094,7 @@ export const get_job = internalQuery({
 				? run.refusedItems.filter((item) => !run.rootNodeIds.includes(item.nodeId))
 				: run.refusedItems;
 		const nodes = (
-			await Promise.all(refusedItems.map((refusedItem) => ctx.db.get("files_nodes", refusedItem.nodeId)))
+			await Promise.all(refusedItems.map((item) => files_saved_placement_db_get_node_place(ctx.db, item.nodeId)))
 		).flatMap((node) => (node && node.workspaceId === run.workspaceId ? [node] : []));
 		// Only a stopped job needs a recovery item. Read each selected id at its current saved path. A
 		// restore keeps at most 100 selected items. The branches the repair detached come as `restore_left`
