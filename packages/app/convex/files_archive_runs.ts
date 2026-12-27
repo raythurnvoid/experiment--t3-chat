@@ -954,6 +954,7 @@ async function db_finish_forced_item(
 	args: StepArgs & {
 		row: Doc<"files_subtree_op_nodes">;
 		reason?: "permission" | "changed" | "not_empty" | "shared";
+		rootRefusal?: RunFields["refusedItems"][number]["refusal"];
 		/**
 		 * The job leaves this node out of Trash, or someone else moved it to Trash. When it is a folder,
 		 * keep the row and give Trash entries to the items the job moved to Trash inside it first.
@@ -975,10 +976,10 @@ async function db_finish_forced_item(
 		if (args.row.forceArchive?.rootNodeId === args.row.nodeId) {
 			args.run.refusedItems.push({
 				nodeId: args.row.nodeId,
-				refusal:
-					args.run.unsharedOnly && args.reason === "not_empty"
-						? NOT_EMPTY
-						: { name: null, message: "Some items could not be moved to Trash. See the job results." },
+				refusal: args.rootRefusal ?? {
+					name: null,
+					message: "Some items could not be moved to Trash. See the job results.",
+				},
 			});
 		}
 	}
@@ -1078,10 +1079,12 @@ async function db_apply_forced_archive(ctx: MutationCtx, args: StepArgs): Promis
 		const parentCheck = await db_check_archive_parent(ctx, { ...args, membership: args.membership!, node });
 		const unshared = await args.checkUnshared(node, args.run.unsharedOnly ? "subtree" : undefined);
 		if (parentCheck._nay || unshared._nay || (await db_check_writable_nodes({ ctx, ...args, nodes: [node] }))) {
+			const shared = parentCheck._nay ? undefined : unshared._nay;
 			await db_finish_forced_item(ctx, {
 				...args,
 				row,
-				reason: unshared._nay && !parentCheck._nay ? "shared" : "permission",
+				reason: shared ? "shared" : "permission",
+				rootRefusal: shared,
 				keptNode: node,
 			});
 			continue;
@@ -1118,7 +1121,13 @@ async function db_apply_forced_archive(ctx: MutationCtx, args: StepArgs): Promis
 		}
 		// Protected sync never enters the folder. For ordinary force also catch a new child behind the cursor.
 		if (node.kind === "folder" && (await db_has_active_child(ctx, node))) {
-			await db_finish_forced_item(ctx, { ...args, row, reason: "not_empty", keptNode: node });
+			await db_finish_forced_item(ctx, {
+				...args,
+				row,
+				reason: "not_empty",
+				rootRefusal: args.run.unsharedOnly ? NOT_EMPTY : undefined,
+				keptNode: node,
+			});
 			continue;
 		}
 		await db_archive_node({ ctx, ...args, node, trashEntry: node._id === frame.rootNodeId });

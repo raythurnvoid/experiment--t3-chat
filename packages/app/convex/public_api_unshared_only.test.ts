@@ -434,6 +434,28 @@ describe("unsharedOnly", () => {
 		expect((await f.find_node("/notes/one.md"))!.updatedAt).toBe(revision);
 	});
 
+	test("protected mkdir refuses an active folder below a folder in Trash", async () => {
+		const f = await notes_fixture();
+		const folder = "/notes/deep";
+		const made = await f.call("files/mkdir", { paths: [folder], unsharedOnly: true });
+		expect(made.status, made.text).toBe(200);
+		const parent = (await f.find_node(folder))!;
+		const archived = await f.call("files/delete", { paths: ["/notes"], requestId: "parent" });
+		expect(archived.body.isDone).toBe(false);
+		expect(await f.find_node("/notes")).toBeNull();
+		expect((await f.find_node(folder))!._id).toBe(parent._id);
+
+		const path = "/notes/deep/new";
+		const saved = await f.call("files/mkdir", {
+			paths: [path],
+			expectedParentNodeId: parent._id,
+			unsharedOnly: true,
+		});
+		expect(saved.status, saved.text).toBe(409);
+		expect(saved.body).toMatchObject({ errorCode: "not_ready" });
+		expect(await f.find_node(path)).toBeNull();
+	});
+
 	test.each(["/notes", "/notes/deep"])("a fill under %s cannot publish after /notes enters Trash", async (folder) => {
 		const f = await notes_fixture();
 		const path = `${folder}/one.md`;
@@ -972,7 +994,7 @@ describe("unsharedOnly", () => {
 		expect((await f.find_node("/notes"))?._id).toBe(f.notesId);
 		expect(activity.status).toBe("failed");
 		const job = await f.call("files/jobs/get", { jobId: removed.body.jobId });
-		expect(job.body.refused).toContainEqual(expect.objectContaining({ errorCode: "shared" }));
+		expect(job.body.refused).toMatchObject([{ path: "/notes", errorCode: "shared" }]);
 	});
 
 	test("Archive finishes the children of committed roots and leaves the next folder alone", async () => {

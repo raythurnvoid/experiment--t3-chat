@@ -387,6 +387,7 @@ export const create_folders = internalMutation({
 			}
 			const unshared = await checkUnshared(
 				access.status === "missing" ? (await lookups.find_existing_parent(path)).node : access.node,
+				"save",
 			);
 			if (unshared._nay) {
 				throw fail({ path, message: unshared._nay.message, ...get_unshared_failure(unshared._nay.name) });
@@ -3146,7 +3147,11 @@ export const get_job = internalQuery({
 			// A protected root already has its actionable refusal in the job.
 			if (
 				run.unsharedOnly &&
-				run.refusedItems.some((root) => root.nodeId === item.nodeId && root.refusal.name === "not_empty")
+				run.refusedItems.some(
+					(root) =>
+						root.nodeId === item.nodeId &&
+						(root.refusal.name === "not_empty" || files_unshared_refusal_reason(root.refusal.name ?? undefined)),
+				)
 			)
 				continue;
 			const node = await files_saved_placement_db_get_node(ctx.db, item.nodeId);
