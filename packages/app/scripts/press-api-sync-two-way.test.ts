@@ -361,6 +361,51 @@ describe("two-way sync", () => {
 		expect((await f.sync()).report.actions).toEqual({});
 	});
 
+	test.each(["move", "read", "skip"])("a download returns on a free link (%s)", async (mode) => {
+		const f = await fixture();
+		f.remote.key.scopes.push("files:write");
+		const a = f.add("root", "a.md", "original");
+		const b = mode === "skip" ? null : f.add("root", "b.md", "original");
+		expect((await f.sync(["--two-way"])).code).toBe(0);
+		if (b) {
+			fs.unlinkSync(f.file("b.md"));
+			fs.linkSync(f.file("a.md"), f.file("b.md"));
+			expect((await f.sync()).code).toBe(0);
+		}
+		fs.linkSync(f.file("a.md"), f.file("extra.md"));
+		f.remote.root.locked = true;
+		await f.sync([], { SYNC_LATER_MS: String(-16 * 60_000) });
+		await f.sync([], {
+			SYNC_FAULTS: JSON.stringify([{ on: ["renameSync"], path: "/(b|extra)[.]md$", code: "EBUSY" }]),
+		});
+		expect(f.disk()).toEqual(b ? ["b.md=original", "extra.md=original"] : ["extra.md=original"]);
+		f.remote.root.locked = false;
+		if (b) fs.renameSync(f.file("extra.md"), f.file("a.md"));
+		if (mode === "move") {
+			fs.mkdirSync(f.file("more"));
+			fs.renameSync(f.file("b.md"), f.file("more/b.md"));
+		}
+		if (mode === "read") {
+			fs.utimesSync(f.file("a.md"), 100, 100);
+			const { report } = await f.sync([], {
+				SYNC_FAULTS: JSON.stringify([{ on: ["promises.readFile"], path: "/a[.]md$", code: "EACCES" }]),
+			});
+			expect(report.status).toBe("partial");
+		}
+		if (mode === "skip") await f.sync(["--exclude", "extra.md"]);
+		expect((await f.sync(mode === "skip" ? ["--exclude", ""] : [])).code).toBe(0);
+		expect((await f.sync()).report.actions).toEqual({});
+		expect(f.find("/notes/a.md")).toBe(a);
+		if (b) expect(f.find(mode === "move" ? "/notes/more/b.md" : "/notes/b.md")).toBe(b);
+		expect(f.find("/notes/extra.md")).toBeNull();
+		expect(f.calls.map(({ route }) => route)).not.toContain("files/delete");
+		f.remote.root.locked = true;
+		await f.sync();
+		await f.sync([], { SYNC_LATER_MS: String(16 * 60_000) });
+		expect(f.disk()).toEqual([]);
+		expect(f.kept()).toEqual([]);
+	});
+
 	test("a renamed local upload stays in safety when another file takes its place and the root locks", async () => {
 		const f = await synced_two_way();
 		f.write("photo.png", "original");
