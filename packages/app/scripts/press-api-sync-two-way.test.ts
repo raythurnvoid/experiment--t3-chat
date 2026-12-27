@@ -280,6 +280,46 @@ describe("two-way sync", () => {
 		expect(f.kept()).toEqual([]);
 	});
 
+	test.each(["read", "folder"])("another failure while a download returns (%s)", async (mode) => {
+		const f = await synced_two_way();
+		fs.linkSync(f.file("d/a.md"), f.file("extra.md"));
+		f.remote.root.locked = true;
+		await f.sync([], { SYNC_LATER_MS: String(-16 * 60_000) });
+		await f.sync([], {
+			SYNC_FAULTS: JSON.stringify([{ on: ["renameSync"], path: "/extra[.]md$", code: "EBUSY" }]),
+		});
+		expect(f.disk()).toEqual(["extra.md=cloud-a"]);
+		f.remote.root.locked = false;
+		if (mode === "read") {
+			f.write("extra.md", "local edit");
+			fs.renameSync(f.file("extra.md"), f.file("a.md"));
+			fs.mkdirSync(f.file("more"));
+			fs.linkSync(f.file("a.md"), f.file("more/z.md"));
+			await f.sync([], {
+				SYNC_FAULTS: JSON.stringify([{ on: ["promises.readFile"], path: "/more/z[.]md$", code: "EACCES" }]),
+			});
+		} else {
+			await f.sync([], {
+				SYNC_FAULTS: JSON.stringify([{ on: ["mkdirSync"], path: "/d$", code: "EBUSY" }]),
+			});
+			fs.mkdirSync(f.file("d"));
+			fs.renameSync(f.file("extra.md"), f.file("d/a.md"));
+			f.write("extra.md", "local edit");
+		}
+		const names = mode === "read" ? ["a.md", "more/z.md"] : ["extra.md"];
+		expect((await f.sync()).code).toBe(0);
+		const paths = f.listed();
+		expect(f.items.get(f.a)?.content).toBe("cloud-a");
+		expect(f.find("/notes/d/a.md")).toBe(f.a);
+		const ids = names.map((name) => f.find("/notes/" + name));
+		expect(new Set([f.a, ...ids]).size).toBe(1 + names.length);
+		for (const name of names) expect(f.disk()).toContain(name + "=local edit");
+		expect(f.cloud()).toEqual(f.disk());
+		expect((await f.sync()).report.actions).toEqual({});
+		expect(f.listed()).toEqual(paths);
+		expect(f.cloud()).toEqual(f.disk());
+	});
+
 	test("a renamed local upload stays in safety when another file takes its place and the root locks", async () => {
 		const f = await synced_two_way();
 		f.write("photo.png", "original");
