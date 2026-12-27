@@ -156,6 +156,49 @@ describe("two-way sync", () => {
 		expect(f.sends()).toEqual([]);
 	});
 
+	test.each(["download first", "local first", "all downloaded", "extra links"])(
+		"access loss respects the origin of each renamed hard link (%s)",
+		async (mode) => {
+			const f = await fixture();
+			f.remote.key.scopes.push("files:write");
+			const all = mode === "all downloaded" || mode === "extra links";
+			if (mode !== "local first") f.add("root", "a.md", "same");
+			if (all) {
+				f.add("root", "b.md", "same");
+				f.add("root", "c.md", "same");
+			}
+			expect((await f.sync(["--two-way"])).code).toBe(0);
+			if (!all) {
+				f.write("b.md", "same");
+				expect((await f.sync()).code).toBe(0);
+				if (mode === "local first") {
+					f.add("root", "a.md", "same");
+					expect((await f.sync()).code).toBe(0);
+				}
+			}
+
+			for (const name of all ? ["a.md", "c.md"] : ["a.md"]) {
+				fs.unlinkSync(f.file(name));
+				fs.linkSync(f.file("b.md"), f.file(name));
+			}
+			expect((await f.sync()).code).toBe(0);
+			fs.renameSync(f.file("a.md"), f.file("one.md"));
+			fs.renameSync(f.file("b.md"), f.file("two.md"));
+			if (all) fs.renameSync(f.file("c.md"), f.file("three.md"));
+			if (mode === "extra links") {
+				fs.linkSync(f.file("two.md"), f.file("four.md"));
+				fs.linkSync(f.file("two.md"), f.file("five.md"));
+			}
+			f.remote.root.locked = true;
+			expect((await f.sync()).report.message).toContain("Nothing was changed.");
+			for (const minutes of [16, 17]) {
+				await f.sync([], { SYNC_LATER_MS: String(minutes * 60_000) });
+				expect(f.disk()).toEqual([]);
+				expect(f.kept()).toEqual(all ? [] : ["same"]);
+			}
+		},
+	);
+
 	test("a renamed local upload stays in safety when another file takes its place and the root locks", async () => {
 		const f = await synced_two_way();
 		f.write("photo.png", "original");
