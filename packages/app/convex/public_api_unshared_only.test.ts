@@ -726,6 +726,21 @@ describe("unsharedOnly", () => {
 		expect((await f.call("files/delete", body)).body.jobId).toBe(result.body.jobId);
 	});
 
+	test("an older protected forced job keeps the reason saved on its folder detail", async () => {
+		const f = await notes_fixture();
+		const paths = await delete_targets(f, ["/notes"]);
+		const result = await f.call("files/delete", { paths, requestId: "older", unsharedOnly: true, force: true });
+		await f.finish_job(result.body.jobId);
+		// Earlier jobs saved a generic refusal on the root and the reason on its detail row.
+		await f.t.run(async (ctx) => {
+			const run = (await ctx.db.query("files_archive_runs").unique())!;
+			const refusal = { name: null, message: "Some items could not be moved to Trash. See the job results." };
+			await ctx.db.patch("files_archive_runs", run._id, { refusedItems: [{ nodeId: f.notesId, refusal }] });
+		});
+		const job = await f.call("files/jobs/get", { jobId: result.body.jobId });
+		expect(job.body.refused).toMatchObject([{ path: "/notes", errorCode: "not_empty" }]);
+	});
+
 	test("a first child before the queued stamp keeps the folder online", async () => {
 		const f = await notes_fixture();
 		await seed_tree(f, { name: "many", folderCount: 11, filesPerFolder: 0 });

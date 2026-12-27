@@ -592,8 +592,7 @@ export async function public_api_files_organize_http_mkdir(args: {
 }
 
 /**
- * The code of one refusal of a delete or restore job. Read it when the item is refused and save it with
- * the item, so a retry and `jobs/get` answer the same code.
+ * Save the refusal code for a retry. A job can later hide a protected refusal if the caller loses access.
  *
  * The fixed messages carry no refusal name, so they are read by their text. Other refusals have messages
  * that name items, so they are read by name. A refusal without a known name gets "conflict".
@@ -744,7 +743,7 @@ export const delete_paths = internalMutation({
 			const activity = await ctx.db.get("activities", jobId);
 			return {
 				jobId,
-				// History cleanup deletes a job 7 days after it ends.
+				// History cleanup can start seven days after the job ends.
 				isDone: !activity || !activities_is_active(activity.status),
 				// A delete saves only path refusals. The other shape is a restore's node refusal.
 				refused: previous.apiRequest.refused.flatMap((item) => ("nodeId" in item ? [] : [item])),
@@ -1833,7 +1832,7 @@ export const restore_items = internalMutation({
 			);
 			return {
 				jobIds: previous.apiRequest.activityIds,
-				// History cleanup deletes a job 7 days after it ends.
+				// Each job becomes eligible for cleanup seven days after it ends.
 				isDone: activities.every((activity) => !activity || !activities_is_active(activity.status)),
 				// A retry starts no work, so it needs no check of force, targets or landing. A plugin sees again
 				// only the paths it may read now.
@@ -2055,8 +2054,7 @@ export const restore_items = internalMutation({
 
 		// The jobs include a job that stopped partway, because it keeps what it restored.
 		const jobIds = restored.jobs.map((job) => job.activityId);
-		// An API restore always keeps its jobs, so one of them can hold the request for a retry. Use the
-		// last one: the jobs run one after another, so it ends last, and history cleanup deletes it last.
+		// The last job holds the request for retries. Cleanup can remove it while an earlier job still has details.
 		const lastJob = restored.jobs.at(-1);
 		if (lastJob && requestId !== null) {
 			await ctx.db.patch("files_archive_runs", lastJob.runId, {
@@ -3178,7 +3176,7 @@ export const get_job = internalQuery({
 								item.reason === "not_empty"
 									? "This folder still holds items that could not be moved to Trash."
 									: "This item changed. Try again.",
-							errorCode: "conflict" as const,
+							errorCode: root && item.reason === "not_empty" ? ("not_empty" as const) : ("conflict" as const),
 						},
 			);
 		}
@@ -3686,7 +3684,7 @@ export async function public_api_files_organize_http_jobs_get(args: {
 			if (result.status === "permission_denied") {
 				return { status: 403, body: { message: "Permission denied", errorCode: "permission_denied" } } as const;
 			}
-			// Finished jobs are deleted 7 days after they end, so an old id is not found either.
+			// A job removed by history cleanup also gives 404.
 			if (result.status !== "found") {
 				return { status: 404, body: { message: "Job not found", errorCode: "not_found" } } as const;
 			}
@@ -3749,7 +3747,7 @@ export async function public_api_files_organize_http_jobs_get(args: {
 		jobId: body._yay.jobId,
 		cursor,
 	})) as get_job_Result;
-	// Finished jobs are deleted 7 days after they end, so an old id is not found either.
+	// A job removed by history cleanup also gives 404.
 	if (!job) {
 		return { status: 404, body: { message: "Job not found", errorCode: "not_found" } } as const;
 	}
