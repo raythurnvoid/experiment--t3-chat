@@ -997,6 +997,38 @@ describe("unsharedOnly", () => {
 		expect(job.body.refused).toMatchObject([{ path: "/notes", errorCode: "shared" }]);
 	});
 
+	test.each([false, true])("Archive checks current access to a refused folder (force %s)", async (force) => {
+		const f = await notes_fixture();
+		const grant = {
+			membershipId: f.db.membershipId,
+			serviceAccountId: await f.create_account(),
+			resource: { kind: "workspace" as const },
+		};
+		const granted = await f.asOwner.mutation(api.access_control.set_service_account_grant, {
+			...grant,
+			level: "manage",
+		});
+		expect(granted._nay).toBeUndefined();
+		const key = await f.create_key(grant.serviceAccountId);
+		await f.share((await f.find_node("/notes/one.md"))!._id, await f.create_account());
+		const paths = await delete_targets(f, ["/notes"]);
+		const deleted = await f.call("files/delete", { paths, requestId: "folder", unsharedOnly: true, force }, key);
+		expect(deleted.body.refused).toMatchObject([{ path: "/notes", errorCode: "shared" }]);
+		const jobId = deleted.body.jobId;
+		await f.finish_job(jobId);
+
+		const moved = await f.call("files/move", { from: ["/notes"], to: "/renamed", requestId: "rename" });
+		expect((await f.finish_job(moved.body.jobId)).status).toBe("succeeded");
+		expect((await f.find_node("/renamed"))!._id).toBe(f.notesId);
+		const renamed = await f.call("files/jobs/get", { jobId }, key);
+		expect(renamed.body.refused).toMatchObject([{ path: "/renamed", errorCode: "shared" }]);
+
+		const removed = await f.asOwner.mutation(api.access_control.remove_service_account_grant, grant);
+		expect(removed._nay).toBeUndefined();
+		const hidden = await f.call("files/jobs/get", { jobId }, key);
+		expect(hidden.body.refused).toEqual([{ path: null, errorCode: "permission_denied", message: "Permission denied" }]);
+	});
+
 	test("Archive finishes the children of committed roots and leaves the next folder alone", async () => {
 		const f = await notes_fixture();
 		await seed_tree(f, { name: "many", folderCount: 11, filesPerFolder: 1 });

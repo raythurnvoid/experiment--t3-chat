@@ -3082,9 +3082,16 @@ export const get_job = internalQuery({
 		)
 			return null;
 
-		// At most 200 refused items, because a delete names at most 200 paths. A restore has none.
+		// A protected delete with pinned targets starts no job if a path fails. Its saved reply
+		// repeats the job's refusals under the old paths. Read those by ID, even after a rename.
+		const pathRefusals = run.deleteTargets ? [] : (run.apiRequest?.refused ?? []);
+		// A forced root has a detail on its own page. Keep only the refusals from before the walk here.
+		const refusedItems =
+			run.deleteTargets && run.force
+				? run.refusedItems.filter((item) => !run.rootNodeIds.includes(item.nodeId))
+				: run.refusedItems;
 		const nodes = (
-			await Promise.all(run.refusedItems.map((refusedItem) => ctx.db.get("files_nodes", refusedItem.nodeId)))
+			await Promise.all(refusedItems.map((refusedItem) => ctx.db.get("files_nodes", refusedItem.nodeId)))
 		).flatMap((node) => (node && node.workspaceId === run.workspaceId ? [node] : []));
 		// Only a stopped job needs a recovery item. Read each selected id at its current saved path. A
 		// restore keeps at most 100 selected items. The branches the repair detached come as `restore_left`
@@ -3144,18 +3151,17 @@ export const get_job = internalQuery({
 				continue;
 			}
 			if (item.kind !== "force_archive") continue;
-			// A protected root already has its actionable refusal in the job.
-			if (
-				run.unsharedOnly &&
-				run.refusedItems.some(
-					(root) =>
-						root.nodeId === item.nodeId &&
-						(root.refusal.name === "not_empty" || files_unshared_refusal_reason(root.refusal.name ?? undefined)),
-				)
-			)
-				continue;
 			const node = await files_saved_placement_db_get_node(ctx.db, item.nodeId);
 			const readable = node && (await checker.can(node, "content.read"));
+			const root = run.deleteTargets && run.refusedItems.find((root) => root.nodeId === item.nodeId);
+			if (readable && root?.refusal.name) {
+				forcedRefused.push({
+					path: node.path,
+					message: root.refusal.message,
+					errorCode: get_refusal_error_code(root.refusal),
+				});
+				continue;
+			}
 			if (readable && item.reason === "shared") {
 				forcedRefused.push({ path: node.path, message: "This item is shared.", errorCode: "shared" as const });
 				continue;
@@ -3186,24 +3192,28 @@ export const get_job = internalQuery({
 				...(args.cursor
 					? []
 					: [
-							...(
-								await db_render_restore_refusals(ctx, { ...run, refused: run.apiRequest?.refused ?? [], checker })
-							).filter(
+							...(await db_render_restore_refusals(ctx, { ...run, refused: pathRefusals, checker })).filter(
 								(item) =>
-									!run.refusedItems.some(
+									!refusedItems.some(
 										(refusedItem) =>
 											pathByNodeId.get(refusedItem.nodeId) === item.path &&
 											refusedItem.refusal.message === item.message,
 									),
 							),
 							...(await Promise.all(
-								run.refusedItems.map(async (item) => ({
-									path: pathByNodeId.get(item.nodeId) ?? null,
-									message: item.parentId
-										? (await files_archive_runs_db_parent_refusal(ctx, checker, item.parentId)).message
-										: item.refusal.message,
-									errorCode: get_refusal_error_code(item.refusal),
-								})),
+								refusedItems.map(async (item) => {
+									const path = pathByNodeId.get(item.nodeId) ?? null;
+									if (run.deleteTargets && path === null) {
+										return { path, message: "Permission denied", errorCode: "permission_denied" as const };
+									}
+									return {
+										path,
+										message: item.parentId
+											? (await files_archive_runs_db_parent_refusal(ctx, checker, item.parentId)).message
+											: item.refusal.message,
+										errorCode: get_refusal_error_code(item.refusal),
+									};
+								}),
 							)),
 						]),
 				...leftNodes.flatMap((leftNode) =>
