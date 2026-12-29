@@ -1232,6 +1232,9 @@ the viewings panel and `agent.view-context`. It is installed in the user's `pers
 radar writes. The radar writes with a key bound to the service account `flat-radar`, which has Can
 edit on `/flats` only.
 
+SDK 0.28.1 is unmirrored. Its Files HTTP types include saved file revisions and the
+`shared` and `not_empty` reasons for refusing a change.
+
 The wildcard origin release shipped on 2026-11-21. Host commits `d72467b5` and `421cac81` add
 wildcard origins and review policy 20. The runner was deployed as
 `d0dd47bd-0c9d-49eb-a95f-0023b5b5ba0d`. The SDK folder changed only in comments and its README, so
