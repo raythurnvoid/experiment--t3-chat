@@ -92,7 +92,7 @@ import {
 	files_subtree_op_paths_db_replace,
 } from "./files_subtree_op_paths_db.ts";
 import { files_subtree_op_paths_tree_find_blocked } from "./files_subtree_op_paths_tree.ts";
-import { files_nodes_db_rebuild_node, files_subtree_ops_db_start_rebuild } from "./files_subtree_ops_rebuild.ts";
+import { files_nodes_db_rebuild_node } from "./files_subtree_ops_rebuild.ts";
 import { files_purge_db_drain_node_batch } from "./files_purge_db.ts";
 import { files_pending_nodes_db_drain_private_index } from "./files_pending_nodes.ts";
 import { organizations_db_get_membership } from "./organizations_memberships_db.ts";
@@ -2048,28 +2048,8 @@ async function db_restore_top(
 	if (refusal) return refusal;
 
 	const op = await db_require_op(ctx, args.runId);
-	const outcome = await db_land_node({ ctx, ...previousArgs, node, landing, op });
-	if (outcome || node.kind !== "folder") return outcome;
-
-	// Older Trash items also follow a scope change.
-	const landedNode = (await ctx.db.get("files_nodes", node._id))!;
-	if (
-		landedNode.archiveOperationId === null &&
-		(landedNode.restrictedScopeNodeId !== node.restrictedScopeNodeId ||
-			landedNode.extendedScopeNodeId !== node.extendedScopeNodeId)
-	) {
-		await files_subtree_ops_db_start_rebuild(ctx, {
-			organizationId: run.organizationId,
-			workspaceId: run.workspaceId,
-			userId: args.userAuth.id,
-			membership: args.membership,
-			roots: [landedNode],
-			budget: { nodes: 0, hasPaginated: false },
-			deferWalk: true,
-			now: args.now,
-		});
-	}
-	return null;
+	// Restore waits for the Move's Trash walk and uses the item's current parent.
+	return await db_land_node({ ctx, ...previousArgs, node, landing, op });
 }
 
 /**

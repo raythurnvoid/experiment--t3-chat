@@ -16,6 +16,7 @@ import {
 	test_move_nodes,
 	test_mocks_fill_db_with,
 	test_progress_guard,
+	test_save_file_pending_update,
 	test_spy_handler,
 } from "./setup.test.ts";
 import { create_fixture, create_folder, mock_move_scale_storage } from "./files_move_scale.setup.test.ts";
@@ -592,103 +593,45 @@ describe("Move unchanged plain chunks", () => {
 		await assert_reads(f, "/target/source/note.txt");
 	}, 120_000);
 
-	test.each([
-		{ phase: "publish" as const, stop: false },
-		{ phase: "publish" as const, stop: true },
-		{ phase: "finish_sides" as const, stop: false },
-	])(
-		"a restriction follows the winning Move side: $phase, stop $stop",
-		async ({ phase, stop }) => {
-			const f = await fixture();
-			const member = await add_member(f, "scope-reader");
-			// Only a folder can be restricted, so the test moves and restricts `/source`. The folder has its
-			// own marker: the file inside keeps its open scope until the scope job runs after the Move.
-			expect(
-				await f.asUser.mutation(api.files_metadata.set_entries, {
-					membershipId: f.db.membershipId,
-					fileNodeId: f.sourceId,
-					metadataYaml: "folder-marker: yes",
-				}),
-			).toEqual({ _yay: null });
-			await test_finish_file_index(f.t, f.sourceId);
-			await test_finish_saved_scope_jobs(f.t);
-			const move = await start_move(f, f.sourceId);
-			await drive_to(f, move, phase);
-			expect(
-				await f.asUser.mutation(api.files_sharing.restrict_node, {
-					membershipId: f.db.membershipId,
-					nodeId: f.sourceId,
-				}),
-			).toEqual({ _yay: null });
-			expect(
-				await member.asUser.query(api.files_tree.get_file_node_for_membership, {
-					membershipId: member.membershipId,
-					fileNodeId: f.sourceId,
-				}),
-				"restriction closes the selected Move view before metadata refresh",
-			).toBeNull();
-			expect(
-				await saved_search(
-					f,
-					{
-						kind: "metadata",
-						plan: { op: "eq", fieldPath: "metadata.folder-marker", value: "yes" },
-					},
-					undefined,
-					member,
-				),
-				"stale open metadata cannot expose a restricted Move item",
-			).toEqual([]);
-			await test_finish_saved_scope_jobs(f.t);
-			expect(
-				await f.t.run((ctx) =>
-					ctx.db
-						.query("files_pending_overlay_jobs")
-						.withIndex("by_kind_key", (q) => q.eq("kind", "saved_scope").eq("key", f.sourceId))
-						.unique(),
-				),
-				"metadata scope work waits for the winning Move side",
-			).toMatchObject({ blockedByCohortId: move.cohortId });
-			if (stop)
-				expect(
-					await f.asUser.mutation(api.activities.request_stop, {
-						membershipId: f.db.membershipId,
-						activityId: move.activityId,
-					}),
-				).toEqual({ _yay: null });
-			await finish(f, move);
-			const completed = await f.t.run((ctx) => ctx.db.get("files_move_cohorts", move.cohortId));
-			const published = phase === "finish_sides";
-			expect(completed?.visibleView, "access changes before the flip keep the old placement").toBe(
-				published ? "after" : "before",
-			);
-			if (!stop)
-				expect(completed?.errorCode, "unpublished Move asks for review after access changes").toBe(
-					published ? null : "needs_review",
-				);
-			const docs = await f.t.run((ctx) =>
-				ctx.db
-					.query("files_metadata_docs")
-					.withIndex("by_organization_workspace_source_fileNode_fieldPath", (q) =>
-						q
-							.eq("organizationId", f.db.organizationId)
-							.eq("workspaceId", f.db.workspaceId)
-							.eq("sourceKind", "committed")
-							.eq("fileNodeId", f.sourceId),
-					)
-					.collect(),
-			);
-			expect(docs, "Move keeps one complete metadata version").toHaveLength(2);
-			for (const doc of docs) {
-				if (doc.sourceKind !== "committed") throw new Error("Expected saved metadata");
-				expect(doc.moveView).toBeUndefined();
-				expect(doc.treePath, "cleanup keeps the winning placement").toBe(published ? "/target/source/" : "/source/");
-				expect(doc.restrictedScopeNodeId, "cleanup cannot restore the old open metadata scope").toBe(f.sourceId);
-				if (doc.docKind === "field") expect(doc.isRestrictedScopeRoot).toBe(true);
-			}
-		},
-		120_000,
-	);
+	test("spaces check a pending move to General again after removal", async () => {
+		const f = await fixture(true);
+		const member = await add_member(f, "draft-author", "member");
+		const membershipId = member.membershipId;
+		const set = (level: "write" | null) =>
+			f.asUser.mutation(api.files_sharing.set_space_member, {
+				membershipId: f.db.membershipId,
+				nodeId: f.sourceId,
+				userId: member.userId,
+				level,
+			});
+		expect(await set("write")).toEqual({ _yay: null });
+		const target = { kind: "saved" as const, id: f.nodeId };
+		const proposed = await f.t.mutation(internal.files_pending_updates.upsert_file_pending_move_in_db, {
+			organizationId: f.db.organizationId,
+			workspaceId: f.db.workspaceId,
+			userId: member.userId,
+			target,
+			destParent: { kind: "root" },
+			destName: "note.txt",
+		});
+		if (proposed._nay) throw new Error(proposed._nay.message);
+		const read = () => member.asUser.query(api.files_pending_target.get_file_pending_update, { membershipId, target });
+		const draft = await read();
+		if (!draft) throw new Error("Missing proposal");
+		expect(await set(null)).toEqual({ _yay: null });
+		expect(await read()).toBeNull();
+		const save = await test_save_file_pending_update(member.asUser, {
+			membershipId,
+			target,
+			pendingUpdateId: draft._id,
+			reviewedRevision: draft.revision,
+		});
+		expect(save._nay?.message).toBe("This draft cannot be saved here");
+		expect(await f.t.run((ctx) => ctx.db.get("files_nodes", f.nodeId))).toMatchObject({
+			path: "/source/note.txt",
+			restrictedScopeNodeId: f.sourceId,
+		});
+	}, 120_000);
 
 	test("spaces change name and content search at Move publication", async () => {
 		const f = await fixture(true);

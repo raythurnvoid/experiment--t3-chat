@@ -180,7 +180,7 @@ const FOLDER_NEEDS_GLOB_PROBLEM =
 	"Add /* to search this folder or /** to search all its subfolders, like file.path:/tasks/**";
 const FOLDER_ALONE_PROBLEM = "Add words or a filter to search inside the folder";
 const FOLDER_CHILDREN_FILTER_PROBLEM = "/* works with words only. Use /** with a filter";
-export const files_search_query_CONTENT_FOLDER_PROBLEM = "Search contents in General or a private space.";
+export const files_search_query_CONTENT_FOLDER_PROBLEM = "Search contents in General or a private space." as const;
 // The index cuts longer metadata strings, so a longer value could match the wrong files.
 export const files_search_query_VALUE_TOO_LONG_PROBLEM = "Search values can have at most 1,024 characters" as const;
 // A guest is a member whose role cannot read the workspace's open files. The server refuses their

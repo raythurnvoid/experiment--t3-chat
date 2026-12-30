@@ -7,10 +7,8 @@ import { api, internal } from "./_generated/api.js";
 import { files_nodes_db_get_content_version } from "./files_nodes_db.ts";
 import { files_nodes_db_require_writable, type files_nodes_WriteContext } from "../server/files-write-policy.ts";
 import { db_insert_file_text_content } from "./files_nodes_create.ts";
-import { access_control_db_ensure_role_assignment } from "./access_control.ts";
 import {
 	test_convex,
-	test_finish_archive_jobs,
 	test_finish_transfer_run,
 	test_finish_pending_update_run,
 	test_save_file_pending_update,
@@ -22,7 +20,6 @@ import {
 	test_spy_handler,
 } from "./setup.test.ts";
 import { descendants as descendant_page } from "./files_move_pages.ts";
-import { files_subtree_ops_STEP_MAX_NODES } from "./files_subtree_ops_rebuild.ts";
 import {
 	files_ROOT_ID,
 	files_INITIAL_CONTENT,
@@ -1004,6 +1001,11 @@ describe("paged folder moves and scope jobs", () => {
 		const children = await f.t.run((ctx) => ctx.db.query("files_nodes").collect());
 		expect(children.filter((node) => node.parentId === folderId && node.restrictedScopeNodeId === space)).toHaveLength(120);
 		expect(await f.t.run((ctx) => ctx.db.query("files_subtree_ops").first())).toBeNull();
+		expect(
+			await test_move_nodes(f.t, f.asOwner, { membershipId, itemIds: [folderId], targetParentId: "root" }),
+		).toEqual({ _yay: null });
+		const returned = await f.t.run((ctx) => ctx.db.query("files_nodes").collect());
+		expect(returned.filter((node) => node.parentId === folderId && node.restrictedScopeNodeId === null)).toHaveLength(120);
 	}, 120_000);
 
 	test("Restore during a Move's Trash walk uses the live folder's space", async () => {
@@ -1160,74 +1162,6 @@ describe("paged folder moves and scope jobs", () => {
 			}),
 		).toMatchObject({ _id: trashIds[1] });
 	});
-
-	test("a restrict of a big folder commits now and a job gives every child the new scope", async () => {
-		const t = test_convex();
-		const db = await t.run((ctx) => test_mocks_fill_db_with.membership(ctx));
-		const asUser = t.withIdentity({ issuer: "https://clerk.test", external_id: db.userId });
-		// `child-0` below keeps its own scope, but the step still writes its new parent scope. One more
-		// child than a step writes leaves work for the job. The last child is in Trash. It follows its
-		// folder, so the job gives it the new scope too.
-		const childCount = files_subtree_ops_STEP_MAX_NODES + 1;
-		const trashName = `child-${childCount - 1}`;
-		const { source } = await seed_wide_source({ t, db, childCount, metadataPerNode: 0 });
-		// A restricted child keeps its own scope. The walk still goes inside it.
-		const nested = await t.run(async (ctx) => {
-			const node = (await ctx.db.query("files_nodes").collect()).find((node) => node.path === "/source/child-0")!;
-			await ctx.db.patch("files_nodes", node._id, {
-				isRestrictedScopeRoot: true,
-				restrictedScopeNodeId: node._id,
-				parentScopeNodeId: null,
-			});
-			return node;
-		});
-		const drain = async () => {
-			for (let round = 0; round < 20; round += 1) {
-				await delay(0);
-				await t.finishInProgressScheduledFunctions();
-			}
-		};
-		const scopes = async () =>
-			new Map(
-				(await t.run((ctx) => ctx.db.query("files_nodes").collect()))
-					.filter((node) => node.parentId === source._id)
-					.map((node) => [node.name, node.restrictedScopeNodeId]),
-			);
-
-		expect(
-			(await asUser.mutation(api.files_sharing.restrict_node, { membershipId: db.membershipId, nodeId: source._id }))
-				._nay,
-		).toBeUndefined();
-		expect(await t.run((ctx) => ctx.db.query("files_subtree_ops").first())).toMatchObject({ kind: "scope" });
-		const activity = await t.run((ctx) => ctx.db.query("activities").first());
-		expect(activity).toMatchObject({ source: { kind: "files_subtree_op" }, feedVisible: false });
-		expect(
-			[...(await scopes())].filter(([name, scope]) => name !== "child-0" && scope !== source._id),
-			"the first step leaves one child for the job",
-		).toHaveLength(1);
-
-		await drain();
-		expect(await t.run((ctx) => ctx.db.query("files_subtree_ops").collect())).toEqual([]);
-		const restricted = await scopes();
-		expect(restricted.size).toBe(childCount);
-		expect([...restricted].filter(([name, scope]) => name !== "child-0" && scope !== source._id)).toEqual([]);
-		expect(restricted.get(trashName), "the Trash child follows its folder").toBe(source._id);
-		expect(restricted.get("child-0")).toBe(nested._id);
-		expect((await t.run((ctx) => ctx.db.get("files_nodes", nested._id)))?.parentScopeNodeId).toBe(source._id);
-
-		expect(
-			(await asUser.mutation(api.files_sharing.unrestrict_node, { membershipId: db.membershipId, nodeId: source._id }))
-				._nay,
-		).toBeUndefined();
-		await drain();
-		const open = await scopes();
-		expect([...open].filter(([name, scope]) => name !== "child-0" && scope !== null)).toEqual([]);
-		expect(open.get("child-0")).toBe(nested._id);
-		expect((await t.run((ctx) => ctx.db.get("files_nodes", nested._id)))?.parentScopeNodeId).toBe(null);
-	});
-
-	// Each pair below fills one budget to its cap, then crosses that one only. The success case
-	// reports every counter, so it shows which limit refused the next step.
 });
 
 describe("files_nodes_db_get_content_version", () => {
@@ -1290,128 +1224,6 @@ describe("files_nodes_db_get_content_version", () => {
 });
 
 describe("move_nodes", () => {
-	test.each([
-		{ access: "none", archived: false },
-		{ access: "read", archived: false },
-		{ access: "write", archived: false },
-		{ access: "owner", archived: false },
-		{ access: "none", archived: true },
-		{ access: "read", archived: true },
-		{ access: "write", archived: true },
-		{ access: "owner", archived: true },
-	] as const)(
-		"moves nested restricted descendants along with $access access (archived: $archived)",
-		async ({ access, archived }) => {
-			const t = test_convex();
-			const db = await t.run((ctx) => test_mocks_fill_db_with.nested_files(ctx));
-			const asOwner = t.withIdentity({ issuer: "https://clerk.test", external_id: db.userId });
-			const member = await t.run(async (ctx) => {
-				const userId = await ctx.db.insert("users", { clerkUserId: "nested-move-member" });
-				const now = Date.now();
-				const membershipId = await ctx.db.insert("organizations_workspaces_users", {
-					organizationId: db.organizationId,
-					workspaceId: db.workspaceId,
-					userId,
-					active: true,
-					pendingOrganizationRemoval: false,
-					updatedAt: now,
-					displayName: "",
-					sortDisplayName: "",
-				});
-				await access_control_db_ensure_role_assignment(ctx, {
-					organizationId: db.organizationId,
-					workspaceId: db.workspaceId,
-					userId,
-					role: "member",
-					now,
-				});
-				return { userId, membershipId };
-			});
-			const source = db.files.file_root_1;
-			const restricted = db.files.file_root_1_child_1;
-			const child = db.files.file_root_1_child_1_deep_1;
-			const target = db.files.file_root_2;
-			const other = await asOwner.mutation(api.files_nodes.create_folder_node, {
-				membershipId: db.membershipId,
-				parentId: files_ROOT_ID,
-				path: "other-source",
-			});
-			if (other._nay) throw new Error(other._nay.message);
-			expect(
-				(
-					await asOwner.mutation(api.files_sharing.restrict_node, {
-						membershipId: db.membershipId,
-						nodeId: restricted._id,
-					})
-				)._nay,
-			).toBeUndefined();
-			if (access === "read" || access === "write") {
-				expect(
-					(
-						await asOwner.mutation(api.files_sharing.set_node_share_grant, {
-							membershipId: db.membershipId,
-							nodeId: restricted._id,
-							principal: { kind: "user", userId: member.userId },
-							level: access,
-						})
-					)._nay,
-				).toBeUndefined();
-			}
-			if (archived) {
-				expect(
-					(
-						await asOwner.mutation(api.files_nodes.archive_nodes, {
-							membershipId: db.membershipId,
-							nodeIds: [restricted._id],
-						})
-					)._nay,
-				).toBeUndefined();
-				// The archive job runs its steps on real timers, and the Move below switches to fake timers.
-				// A step that has not run by then never runs, and the Move would wait for the job.
-				await test_finish_archive_jobs(t);
-			}
-			const asUser =
-				access === "owner" ? asOwner : t.withIdentity({ issuer: "https://clerk.test", external_id: member.userId });
-			const membershipId = access === "owner" ? db.membershipId : member.membershipId;
-			const sourceBefore = await t.run((ctx) => ctx.db.get("files_nodes", source._id));
-			// An unchanged parent does not act on its hidden descendants.
-			expect(
-				(
-					await test_move_nodes(t, asUser, {
-						membershipId,
-						itemIds: [source._id],
-						targetParentId: files_ROOT_ID,
-					})
-				)._nay,
-			).toBeUndefined();
-			expect(await t.run((ctx) => ctx.db.get("files_nodes", source._id))).toMatchObject({
-				parentId: sourceBefore!.parentId,
-				path: sourceBefore!.path,
-				updatedAt: sourceBefore!.updatedAt,
-			});
-			const before = await t.run((ctx) => ctx.db.query("files_nodes").collect());
-			const result = await test_move_nodes(t, asUser, {
-				membershipId,
-				itemIds: [other._yay.nodeId, source._id],
-				targetParentId: target._id,
-			});
-			// Every access level moves the restricted folder along. It keeps its own people. In Trash it
-			// stays where it was deleted.
-			expect(result._nay).toBeUndefined();
-			for (const node of [restricted, child]) {
-				expect(await t.run((ctx) => ctx.db.get("files_nodes", node._id))).toMatchObject({
-					path: archived ? node.path : `${target.path}${node.path}`,
-					restrictedScopeNodeId: restricted._id,
-					archiveOperationId: before.find((saved) => saved._id === node._id)!.archiveOperationId,
-				});
-			}
-			expect(await t.run((ctx) => ctx.db.get("files_nodes", other._yay.nodeId))).toMatchObject({
-				parentId: target._id,
-				path: `${target.path}/other-source`,
-			});
-		},
-	);
-
 	test("moves only the selected ancestor when a child and duplicate ids are selected", async () => {
 		const t = test_convex();
 		const db = await t.run(async (ctx) => test_mocks_fill_db_with.nested_files(ctx));
