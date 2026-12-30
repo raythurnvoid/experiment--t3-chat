@@ -181,6 +181,25 @@ const storage_local_schema = {
 		equals: (left, right) => left === right || (left != null && right != null && objects_equal_deep(left, right)),
 	}),
 
+	"app_state::files_spaces::scope::${membershipId}": define_field<
+		`app_state::files_spaces::scope::${string}`,
+		{ pinned: string[]; recent: string[] }
+	>({
+		defaultValue: { pinned: [], recent: [] },
+		parse: (raw) => {
+			try {
+				const value = JSON.parse(raw ?? "null");
+				const ids = (list: unknown) => Array.isArray(list) && list.every((id) => typeof id === "string");
+				if (ids(value?.pinned) && ids(value?.recent)) return value;
+			} catch {
+				// Ignore damaged preferences.
+			}
+			return { pinned: [], recent: [] };
+		},
+		serialize: (value) => JSON.stringify(value),
+		equals: objects_equal_deep,
+	}),
+
 	"app_state::files_last_open_target::scope::${membershipId}": define_field<
 		`app_state::files_last_open_target::scope::${string}`,
 		{ kind: "root" } | { kind: "saved"; id: string } | { kind: "private"; id: string } | null

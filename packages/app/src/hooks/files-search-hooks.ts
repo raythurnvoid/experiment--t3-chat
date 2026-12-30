@@ -56,7 +56,7 @@ export type FilesSearchSavedList = {
  * contents list, which the search index caps.
  */
 export function files_merge_search_lists(
-	results: Array<UsePaginatedQueryResult<FilesSearchSavedResult>>,
+	results: Array<UsePaginatedQueryResult<FilesSearchSavedResult> & { rawHits?: number }>,
 	isTextSearch: boolean,
 	loading = false,
 ) {
@@ -86,9 +86,9 @@ export function files_merge_search_lists(
 		status,
 		isLoadingMore: results.some((result) => result.status === "LoadingMore"),
 		problem,
-		// This can miss the cap: the server drops rows the reader cannot see, and the contents list
-		// keeps one row per file for many matching chunks.
-		isTopMatches: isTextSearch && status === "done" && rows.length >= files_TEXT_SEARCH_MAX_RESULTS,
+		isTopMatches:
+			isTextSearch &&
+			results.some((result) => (result.rawHits ?? result.results.length) >= files_TEXT_SEARCH_MAX_RESULTS),
 		loadMore: () => {
 			for (const result of results) {
 				if (result.status === "CanLoadMore") result.loadMore(FILES_SEARCH_SAVED_PAGE_SIZE);
@@ -217,6 +217,7 @@ export function useFilesSearchSaved(args: {
 	membershipId: app_convex_Id<"organizations_workspaces_users">;
 	searchQuery: string;
 	withContents: boolean;
+	spacePath?: string;
 }) {
 	const { membershipId, searchQuery, withContents } = args;
 
@@ -228,9 +229,10 @@ export function useFilesSearchSaved(args: {
 	// A glob scopes the clause, and `/**` at the root scopes nothing. An exact path is its own clause:
 	// the parser refuses it next to another clause.
 	const folderPath =
-		pathFilter === null || pathFilter.depth === "exact" || (pathFilter.depth === "all" && pathFilter.path === "/")
+		args.spacePath ??
+		(pathFilter === null || pathFilter.depth === "exact" || (pathFilter.depth === "all" && pathFilter.path === "/")
 			? undefined
-			: pathFilter.path;
+			: pathFilter.path);
 	const childrenOnly = pathFilter?.depth === "children";
 	const hasFolder = folderPath !== undefined;
 	const canSearchContents = !hasFolder || (!childrenOnly && /^\/[^/]+$/.test(folderPath));
@@ -284,14 +286,39 @@ export function useFilesSearchSaved(args: {
 	const firstView = first?.clause.kind === "content" ? indexView : savedView;
 	const secondView = second?.clause.kind === "content" ? indexView : savedView;
 	const source_args = (query: SearchArgs | null, savedStream: files_IndexStream | null) =>
-		query === null || savedStream === null || (query.clause.kind === "path" && savedStream.kind === "cohort")
+		query === null ||
+		savedStream === null ||
+		(query.clause.kind === "path" && savedStream.kind === "cohort") ||
+		(acrossSpaces && directory.firstPage?.general === false)
 			? ("skip" as const)
 			: {
 					...query,
 					savedStream,
 					searchGeneration: (query.clause.kind === "content" ? indexView : savedView).searchGeneration!,
 				};
-	const options = { initialNumItems: FILES_SEARCH_SAVED_PAGE_SIZE };
+	const acrossSpaces = !hasFolder && (first?.clause.kind === "name" || first?.clause.kind === "content");
+	const directory = useFilesPaginatedQuery(
+		app_convex_api.files_tree.list_my_spaces,
+		acrossSpaces ? { membershipId } : "skip",
+		{ initialNumItems: 20 },
+	);
+	const grouped = acrossSpaces && !(directory.firstPage?.general && directory.firstPage.total === 1);
+	const preview = grouped || args.spacePath !== undefined;
+	const options = { initialNumItems: preview ? 10 : FILES_SEARCH_SAVED_PAGE_SIZE };
+	const exact: SearchArgs | null =
+		isText && (acrossSpaces || args.spacePath !== undefined)
+			? { membershipId, folderPath, clause: { kind: "exact_name", text } }
+			: null;
+	const exactNormal = useFilesPaginatedQuery(
+		app_convex_api.files_nodes.search_saved,
+		source_args(exact, savedView.normal),
+		options,
+	);
+	const exactCohort = useFilesPaginatedQuery(
+		app_convex_api.files_nodes.search_saved,
+		source_args(exact, savedView.cohort),
+		options,
+	);
 	const firstResult = useFilesPaginatedQuery(
 		app_convex_api.files_nodes.search_saved,
 		source_args(first, firstView.normal),
@@ -315,11 +342,23 @@ export function useFilesSearchSaved(args: {
 	const firstResults =
 		first === null || firstView.normal === null
 			? []
-			: [firstResult, ...(firstView.cohort === null || first.clause.kind === "path" ? [] : [firstCohort])];
+			: [
+					...(exact ? [exactNormal, ...(savedView.cohort ? [exactCohort] : [])] : []),
+					firstResult,
+					...(firstView.cohort === null || first.clause.kind === "path" ? [] : [firstCohort]),
+				];
 	const secondResults =
 		second === null || secondView.normal === null
 			? []
 			: [secondResult, ...(secondView.cohort === null ? [] : [secondCohort])];
+	// Ten text hits can all belong to one file. Read the next ten once before showing More.
+	useEffect(() => {
+		if (!preview) return;
+		const pages = first?.clause.kind === "content" ? firstResults : secondResults;
+		for (const result of pages) {
+			if (result.status === "CanLoadMore" && result.rawHits === 10 && result.results.length < 3) result.loadMore(10);
+		}
+	}, [preview, first, firstResults, secondResults]);
 	const metadataList = useFilesSearchSavedMetadata({
 		membershipId,
 		plans: metadataPlans,
@@ -328,6 +367,8 @@ export function useFilesSearchSaved(args: {
 	});
 
 	return {
+		acrossSpaces: grouped,
+		directory,
 		mode:
 			searchQuery.trim().length === 0
 				? ("idle" as const)

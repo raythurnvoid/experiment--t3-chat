@@ -3289,6 +3289,7 @@ const app_convex_schema = defineSchema({
 			"nodeCreationTime",
 			"nodeId",
 		])
+		.index("by_view_space_name", ["cohortId", "view", "archiveOperationId", "nameSpaceId", "name"])
 		// The Move view of `files_nodes.by_org_ws_parentScope_archive_treePath`.
 		.index("by_view_parentScope_archive_tree", [
 			"cohortId",
@@ -5140,6 +5141,8 @@ const app_convex_schema = defineSchema({
 		level: v.union(v.literal("read"), v.literal("write"), v.literal("manage")),
 	})
 		.index("by_space_principal", ["spaceId", "principal.id"])
+		.index("by_workspace_principal_lifetime_level", ["workspaceId", "principal.id", "principal.lifetime", "level"])
+		.index("by_space_level", ["spaceId", "level"])
 		.index("by_principal", ["principal.id"])
 		.index("by_organization_workspace_node", ["organizationId", "workspaceId", "spaceId"]),
 
@@ -5636,6 +5639,8 @@ const app_convex_schema = defineSchema({
 			"contentTypeEssence",
 			"treePath",
 		])
+		.index("by_workspace_space", ["workspaceId", "isRestrictedScopeRoot"])
+		.index("by_workspace_space_name", ["workspaceId", "moveCohortId", "archiveOperationId", "nameSpaceId", "name"])
 		// MIME reads stop before the next restricted root, including while scope jobs run.
 		.index("by_org_ws_archive_restricted_tree", [
 			"organizationId",
@@ -7466,12 +7471,13 @@ const app_convex_schema = defineSchema({
 	 *
 	 * The step that decides it inserts the doc (`files_trash_entries_db_insert` in
 	 * `server/files-trash-entries.ts`). The overlay flush and Move cleanup delete it when its node
-	 * leaves Trash or is deleted, and keep the delete id in step with the node.
+	 * leaves Trash or is deleted, and keep its delete id and space in step with the node.
 	 */
 	files_trash_entries: defineTable({
 		organizationId: files_committed_index_fields.organizationId,
 		workspaceId: files_committed_index_fields.workspaceId,
 		nodeId: v.id("files_nodes"),
+		spaceId: v.union(v.id("files_nodes"), v.null()),
 		archiveOperationId: v.string(),
 		/**
 		 * The item's parent folder ("root" at the workspace root). It never changes while the item is in
@@ -7489,6 +7495,7 @@ const app_convex_schema = defineSchema({
 	})
 		.index("by_node", ["nodeId"])
 		.index("by_org_ws_parent_order_path", ["organizationId", "workspaceId", "parentId", "order", "archivedPath"])
+		.index("by_org_ws_space_order_path", ["organizationId", "workspaceId", "spaceId", "order", "archivedPath"])
 		.index("by_org_ws_order_path", ["organizationId", "workspaceId", "order", "archivedPath"]),
 
 	/**
@@ -10289,6 +10296,7 @@ const app_convex_schema = defineSchema({
 	files_access_versions: defineTable({
 		organizationId: v.id("organizations"),
 		workspaceId: v.union(v.id("organizations_workspaces"), v.null()),
+		spaceCount: v.optional(v.number()),
 		revision: v.number(),
 	}).index("by_organization_workspace", ["organizationId", "workspaceId"]),
 
@@ -10655,6 +10663,7 @@ const app_convex_schema = defineSchema({
 		organizationId: v.id("organizations"),
 		workspaceId: v.id("organizations_workspaces"),
 		userId: v.id("users"),
+		spaceCount: v.optional(v.number()),
 		membershipId: v.union(v.id("organizations_workspaces_users"), v.null()),
 		lifetime: v.number(),
 		active: v.boolean(),

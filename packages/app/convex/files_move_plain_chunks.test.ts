@@ -710,6 +710,53 @@ describe("Move unchanged plain chunks", () => {
 		expect(await saved_search(f, content, "/target", readers[1]!)).toHaveLength(1);
 	}, 120_000);
 
+	test("spaces count only the reader's current grants and the owner's roots", async () => {
+		const f = await fixture(true);
+		const viewer = await add_member(f, "spaces-directory");
+		const paginationOpts = { cursor: null, numItems: 1 };
+		const exact = (folderPath?: string) =>
+			f.asUser.query(api.files_nodes.search_saved, {
+				membershipId: f.db.membershipId,
+				clause: { kind: "exact_name", text: "note.txt" },
+				folderPath,
+				paginationOpts,
+			});
+		expect((await exact()).page).toEqual([]);
+		expect((await exact("/source")).page).toMatchObject([{ nodeId: f.nodeId }]);
+		const repeated = await f.asUser.query(api.files_nodes.search_saved, {
+			membershipId: f.db.membershipId,
+			clause: { kind: "content", text: "movechunkneedle" },
+			folderPath: "/source",
+			paginationOpts: { cursor: null, numItems: 10 },
+		});
+		expect(repeated.page).toHaveLength(1);
+		expect(repeated.rawHits).toBe(10);
+		const ownerPage = await f.asUser.query(api.files_tree.list_my_spaces, {
+			membershipId: f.db.membershipId,
+			paginationOpts,
+		});
+		expect(ownerPage).toMatchObject({ general: true, total: 3, isDone: false });
+		const list = () =>
+			viewer.asUser.query(api.files_tree.list_my_spaces, {
+				membershipId: viewer.membershipId,
+				paginationOpts,
+			});
+		const set = (level: "write" | "read" | null) =>
+			f.asUser.mutation(api.files_sharing.set_space_member, {
+				membershipId: f.db.membershipId,
+				nodeId: f.sourceId,
+				userId: viewer.userId,
+				level,
+			});
+		expect(await list()).toMatchObject({ general: true, total: 1, page: [] });
+		for (const level of ["read", "write"] as const) {
+			expect(await set(level)).toEqual({ _yay: null });
+			expect(await list()).toMatchObject({ total: 2, page: [{ _id: f.sourceId }], isDone: true });
+		}
+		expect(await set(null)).toEqual({ _yay: null });
+		expect(await list()).toMatchObject({ total: 1, page: [] });
+	});
+
 	test("spaces refuse edits by viewers and revoke reads, searches and saves", async () => {
 		const f = await fixture(true);
 		const viewer = await add_member(f, "viewer", "member");
@@ -763,6 +810,14 @@ describe("Move unchanged plain chunks", () => {
 				await organizations_membership_lifetimes_db_record(ctx, [{ membership, active }]);
 			});
 			expect(await read(), "a prior lifetime cannot reopen a space").toBeNull();
+			if (active) {
+				expect(
+					await viewer.asUser.query(api.files_tree.list_my_spaces, {
+						membershipId,
+						paginationOpts: { cursor: null, numItems: 20 },
+					}),
+				).toMatchObject({ total: 1, page: [] });
+			}
 		}
 	}, 120_000);
 

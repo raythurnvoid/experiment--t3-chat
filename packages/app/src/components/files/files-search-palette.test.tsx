@@ -18,6 +18,8 @@ const { savedArgsSeen, savedPages, queryPushListeners, navigateMock } = vi.hoist
 	navigateMock: vi.fn().mockResolvedValue(undefined),
 }));
 
+const spaces = vi.hoisted(() => ({ general: true, names: [] as string[], rawHits: 0 }));
+
 const saved_key = (
 	clause:
 		| SavedArgs["clause"]
@@ -93,6 +95,15 @@ vi.mock("convex/react", async (importOriginal) => {
 			const pageCount = loaded.key === key ? loaded.pageCount : 1;
 			// The input's key and value suggestions page the metadata catalog. They stay empty.
 			const name = getFunctionName(query);
+			if (name === "files_tree:list_my_spaces") {
+				const rows = spaces.names.map((name) => ({ name, _id: name, path: "/" + name, archiveOperationId: null }));
+				return {
+					firstPage: { general: spaces.general, total: rows.length + Number(spaces.general) },
+					results: rows.slice(0, pageCount * 20),
+					status: rows.length > pageCount * 20 ? "CanLoadMore" : "Exhausted",
+					loadMore: () => setLoaded({ key, pageCount: pageCount + 1 }),
+				};
+			}
 			if (name === "files_metadata:list_search_fields" || name === "files_metadata:list_search_values") {
 				return {
 					results: [],
@@ -111,6 +122,7 @@ vi.mock("convex/react", async (importOriginal) => {
 				return { results: [], status: "LoadingFirstPage", isLoading: true, loadMore: () => {} };
 			}
 			return {
+				rawHits: args.clause.kind === "content" && spaces.rawHits ? spaces.rawHits : undefined,
 				results: pages.slice(0, pageCount).flat(),
 				status: pageCount >= pages.length ? "Exhausted" : "CanLoadMore",
 				isLoading: false,
@@ -134,6 +146,9 @@ async function open_search(query: string) {
 }
 
 beforeEach(() => {
+	spaces.general = true;
+	spaces.names = [];
+	spaces.rawHits = 0;
 	savedArgsSeen.length = 0;
 	savedPages.clear();
 	queryPushListeners.clear();
@@ -143,6 +158,45 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("FilesSearchPalette", () => {
+	test("searches 57 spaces in rounds and loads more only in the selected space", async () => {
+		spaces.names = Array.from({ length: 56 }, (_, i) => "Space" + (i + 1));
+		const clause = { kind: "name", text: "project" } as const;
+		savedPages.set(saved_key(clause, "/Space19"), [
+			[saved_row("/Space19/project.md")],
+			[saved_row("/Space19/project2.md")],
+		]);
+		savedPages.set(saved_key(clause, "/Space56"), [[saved_row("/Space56/project.md")]]);
+		await open_search("project");
+		await screen.findByText("20 of 57 spaces searched");
+		expect(savedArgsSeen.some((args) => args.folderPath === "/Space20")).toBe(false);
+		fireEvent.click(screen.getByRole("button", { name: "More in Space19" }));
+		await screen.findByText("/Space19/project2.md");
+		fireEvent.click(screen.getByRole("button", { name: "Search next 20 spaces" }));
+		await screen.findByText("40 of 57 spaces searched");
+		expect(savedArgsSeen.some((args) => args.folderPath === "/Space56")).toBe(false);
+		fireEvent.click(screen.getByRole("button", { name: "Search next 17 spaces" }));
+		await screen.findByText("57 of 57 spaces searched");
+		expect(screen.getByText("/Space56/project.md")).toBeTruthy();
+	});
+
+	test("a guest sees only their spaces and loses a search group with its grant", async () => {
+		spaces.general = false;
+		spaces.names = ["Launch"];
+		spaces.rawHits = 1024;
+		savedPages.set(saved_key({ kind: "content", text: "project" }, "/Launch"), [[saved_row("/Launch/records.txt")]]);
+		await open_search("project");
+		await screen.findByText("1 of 1 spaces searched");
+		expect(savedArgsSeen.every((args) => args.folderPath === "/Launch")).toBe(true);
+		expect(screen.getByText("/Launch/records.txt")).toBeTruthy();
+		expect(screen.getByText("Showing the best matches. Add another word to find more.")).toBeTruthy();
+		act(() => {
+			spaces.names = [];
+			queryPushListeners.forEach((listener) => listener());
+		});
+		await screen.findByText("0 of 0 spaces searched");
+		expect(screen.queryByText("/Launch/records.txt")).toBeNull();
+	});
+
 	test("plain text shows a Names list and a Contents list, each with its count", async () => {
 		savedPages.set(saved_key({ kind: "name", text: "budget" }), [
 			[saved_row("/a/budget.md"), saved_row("/b/budget-2026.md")],
@@ -318,7 +372,7 @@ describe("FilesSearchPalette", () => {
 
 		const names = await screen.findByRole("group", { name: "Names" });
 		expect(within(names).getByText("1024 matches")).toBeTruthy();
-		expect(within(names).getByText("Showing the top 1,024 matches. Add more words to narrow the search.")).toBeTruthy();
+		expect(within(names).getByText("Showing the best matches. Add another word to find more.")).toBeTruthy();
 	});
 
 	test("waits for the names before Enter opens a row", async () => {

@@ -204,6 +204,7 @@ export function useFilesPaginatedQuery<Query extends PaginatedQueryReference>(
 	},
 ): UsePaginatedQueryResult<PaginatedQueryItem<Query>> & {
 	firstPage: FunctionReturnType<Query> | undefined;
+	rawHits: number;
 	directoryView: QueryDirectoryView<Query> | undefined;
 	splitting: boolean;
 	/**
@@ -482,6 +483,10 @@ export function useFilesPaginatedQuery<Query extends PaginatedQueryReference>(
 	const loadMore = useFn(status.loadMore);
 	const firstPage = resultsObject[current.pageKeys[0]!];
 	return {
+		rawHits: current.pageKeys.reduce((count, key) => {
+			const page = resultsObject[key];
+			return count + (page && "rawHits" in page && typeof page.rawHits === "number" ? page.rawHits : 0);
+		}, 0),
 		firstPage:
 			firstPage instanceof Error || (current.args.reportViewChange === true && firstPage?.viewChanged)
 				? undefined

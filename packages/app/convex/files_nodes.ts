@@ -172,6 +172,7 @@ import {
 	files_parse_content_type_prefix,
 	files_pending_update_index_revision,
 	files_TEXT_SEARCH_MAX_RESULTS,
+	files_NAME_MAX_LENGTH,
 	type files_VisibleEntry,
 	files_check_name_and_path_length,
 	files_PATH_MAX_LENGTH,
@@ -187,6 +188,7 @@ import {
 	files_search_query_FOLDER_PATH_MAX_LENGTH,
 	files_search_query_GUEST_FIELD_PROBLEM,
 	files_search_query_CONTENT_FOLDER_PROBLEM,
+	FOLDER_TOO_DEEP_PROBLEM,
 	files_search_query_GUEST_NAME_PROBLEM,
 	files_search_query_VALUE_TOO_LONG_PROBLEM,
 } from "../shared/files-search-query.ts";
@@ -6930,6 +6932,8 @@ export const search_saved = query({
 		savedStream: v.optional(files_index_stream_validator),
 		searchGeneration: v.optional(v.number()),
 		clause: v.union(
+			// An equality range keeps every exact filename available past the ranked text limit.
+			v.object({ kind: v.literal("exact_name"), text: v.string() }),
 			// Whole words and word starts of the name. `nodeKind` lists only files or only folders.
 			// `childrenOnly` keeps only the direct children of the folder (`file.path:/a/*`).
 			v.object({
@@ -6969,13 +6973,13 @@ export const search_saved = query({
 				kind: v.literal("problem"),
 				message: v.union(
 					v.literal("Folder not found"),
-					v.literal("This folder is too deep to search inside. Search a folder higher up"),
+					v.literal(FOLDER_TOO_DEEP_PROBLEM),
 					v.literal(files_search_query_CONTENT_FOLDER_PROBLEM),
 					v.literal(files_search_query_GUEST_NAME_PROBLEM),
 				),
 			}),
 		),
-	),
+	).extend({ rawHits: v.optional(v.number()) }),
 	handler: async (ctx, args) => {
 		// Saved rows only: UI lists never show drafts. Drafts show in the Pending tab, in the draft
 		// folder view and to the agent (files-explorer-tree skill, "Saved-only lists").
@@ -7126,7 +7130,7 @@ export const search_saved = query({
 					page: [
 						{
 							kind: "problem" as const,
-							message: "This folder is too deep to search inside. Search a folder higher up" as const,
+							message: FOLDER_TOO_DEEP_PROBLEM,
 						},
 					],
 				};
@@ -7135,6 +7139,41 @@ export const search_saved = query({
 		const folderId = folder?._id ?? null;
 		const folderTreePath = folder?.treePath ?? null;
 
+		if (clause.kind === "exact_name") {
+			if (
+				!clause.text ||
+				clause.text.length > files_NAME_MAX_LENGTH ||
+				(folder ? !folder.isRestrictedScopeRoot : !reader.hasWorkspaceRead)
+			)
+				return refused;
+			const result = saved.tag
+				? await ctx.db
+						.query("files_saved_places")
+						.withIndex("by_view_space_name", (q) =>
+							q
+								.eq("cohortId", saved.tag!.cohortId)
+								.eq("view", saved.tag!.view)
+								.eq("archiveOperationId", null)
+								.eq("nameSpaceId", folder?._id)
+								.eq("name", clause.text),
+						)
+						.paginate(paginationOpts)
+				: await ctx.db
+						.query("files_nodes")
+						.withIndex("by_workspace_space_name", (q) =>
+							q
+								.eq("workspaceId", membership.workspaceId)
+								.eq("moveCohortId", undefined)
+								.eq("archiveOperationId", null)
+								.eq("nameSpaceId", folder?._id)
+								.eq("name", clause.text),
+						)
+						.paginate(paginationOpts);
+			if (files_tree_db_page_needs_split(result, SEARCH_SAVED_SPLIT_GUARD))
+				return files_tree_db_page_split_required(result);
+			return { ...result, page: await readable_rows(await saved.read_nodes(result.page), true) };
+		}
+
 		if (clause.kind === "name" || clause.kind === "content") {
 			const text = clause.text.trim();
 			if (text.length === 0 || text.length > SEARCH_SAVED_TEXT_MAX_LENGTH) return refused;
@@ -7142,18 +7181,10 @@ export const search_saved = query({
 				return { ...refused, page: [{ kind: "problem" as const, message: files_search_query_CONTENT_FOLDER_PROBLEM }] };
 			}
 
+			if (!folder && !reader.hasWorkspaceRead) {
+				return { ...refused, page: [{ kind: "problem" as const, message: files_search_query_GUEST_NAME_PROBLEM }] };
+			}
 			if (clause.kind === "name") {
-				// Refuse a guest's name search of the whole workspace. A guest cannot open the workspace root.
-				// The read below takes a page of names from the whole workspace, then drops the rows the
-				// caller cannot open. A guest would get an empty page that still says there are more rows,
-				// and so learn that names they cannot see match the words.
-				//
-				// To lift this limit, read only what is shared with the guest: an index of the items shared
-				// with each guest, or a search engine that filters by access inside the engine.
-				if (!folder && !reader.hasWorkspaceRead) {
-					return { ...refused, page: [{ kind: "problem" as const, message: files_search_query_GUEST_NAME_PROBLEM }] };
-				}
-
 				const nodeKind = clause.nodeKind;
 				type AncestorField = Extract<keyof Doc<"files_nodes">, `ancestor${number}`>;
 				// A node is under the folder exactly when its ancestor at the folder's depth is the folder.
@@ -7192,7 +7223,11 @@ export const search_saved = query({
 				if (result.page.length > SEARCH_SAVED_MAX_ITEMS) {
 					throw convex_invalid_cursor_error("The search page grew past its cap");
 				}
-				return { ...result, page: await readable_rows(await saved.read_nodes(result.page), true) };
+				return {
+					...result,
+					rawHits: result.page.length,
+					page: await readable_rows(await saved.read_nodes(result.page), true),
+				};
 			}
 
 			// Committed chunks only: drafts never count toward the top matches.
@@ -7222,6 +7257,7 @@ export const search_saved = query({
 			);
 			return {
 				...result,
+				rawHits: chunks.length,
 				page: await Promise.all(
 					rows.map(async (row) => {
 						// Chunks come in relevance order, so the first chunk of a file is its best one.

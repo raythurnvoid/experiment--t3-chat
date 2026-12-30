@@ -4,11 +4,9 @@ import type { FunctionReturnType } from "convex/server";
 import { compareValues } from "convex/values";
 import { app_convex_api, type app_convex_Doc, type app_convex_Id } from "@/lib/app-convex-client.ts";
 import { files_ROOT_ID } from "@/lib/files.ts";
-import { files_INVITATIONS_ENABLED } from "@/lib/files-invitations.ts";
 import { files_merge_sorted_streams } from "@/hooks/files-search-hooks.ts";
 import { files_sort_text_key } from "../../shared/files-sort.ts";
-import type { files_DirectoryView, files_SavedStream } from "../../shared/files.ts";
-import { useFilesSavedView } from "@/hooks/files-saved-view-hooks.ts";
+import type { files_DirectoryView } from "../../shared/files.ts";
 import { useFilesPaginatedQuery } from "@/hooks/files-paginated-query-hooks.ts";
 import { useFn } from "@/hooks/utils-hooks.ts";
 
@@ -295,32 +293,16 @@ const FilesTreeFolderPager = memo(function FilesTreeFolderPager(props: FilesTree
 	return null;
 });
 
-/**
- * The streams of the "Shared with you" group, one per principal. With `enabled` false, no stream is read.
- */
 function useFilesTreeSharedRootStreams(args: {
 	membershipId: app_convex_Id<"organizations_workspaces_users">;
 	enabled: boolean;
 }) {
-	const { membershipId, enabled } = args;
-	const view = useFilesSavedView(membershipId, enabled);
-	const options = { initialNumItems: FILES_TREE_SHARED_ROOTS_PAGE_SIZE };
-	const sharedArgs = (principalIndex: 0 | 1 | 2, savedStream: files_SavedStream | null) =>
-		enabled && savedStream
-			? { membershipId, principalIndex, savedStream, reportViewChange: true as const }
-			: ("skip" as const);
-	const normal = [
-		useFilesPaginatedQuery(app_convex_api.files_tree.list_tree_shared_roots, sharedArgs(0, view.normal), options),
-		useFilesPaginatedQuery(app_convex_api.files_tree.list_tree_shared_roots, sharedArgs(1, view.normal), options),
-		useFilesPaginatedQuery(app_convex_api.files_tree.list_tree_shared_roots, sharedArgs(2, view.normal), options),
-	];
-	const cohort = [
-		useFilesPaginatedQuery(app_convex_api.files_tree.list_tree_shared_roots, sharedArgs(0, view.cohort), options),
-		useFilesPaginatedQuery(app_convex_api.files_tree.list_tree_shared_roots, sharedArgs(1, view.cohort), options),
-		useFilesPaginatedQuery(app_convex_api.files_tree.list_tree_shared_roots, sharedArgs(2, view.cohort), options),
-	];
-	if (!view.loading && !view.normal) return [];
-	return [...normal, ...(view.cohort ? cohort : [])];
+	const spaces = useFilesPaginatedQuery(
+		app_convex_api.files_tree.list_my_spaces,
+		args.enabled ? { membershipId: args.membershipId } : "skip",
+		{ initialNumItems: FILES_TREE_SHARED_ROOTS_PAGE_SIZE },
+	);
+	return [{ ...spaces, results: spaces.results.filter((row) => row.archiveOperationId === null) }];
 }
 
 type FilesTreeSharedRootsPager_Props = {
@@ -329,7 +311,7 @@ type FilesTreeSharedRootsPager_Props = {
 };
 
 /**
- * Page every share of a member, for the "Shared with you" group. It reports like a folder pager.
+ * Page every share of a member, for the "My spaces" group. It reports like a folder pager.
  */
 const FilesTreeSharedRootsPager = memo(function FilesTreeSharedRootsPager(props: FilesTreeSharedRootsPager_Props) {
 	const { membershipId, onResult } = props;
@@ -402,7 +384,7 @@ const FilesTreeProvider = Object.assign(
 		}, []);
 
 		// Only the organization owner has every permission ("all"). The owner has no shares, so the
-		// "Shared with you" streams are not read for the owner. Null while it loads, so they are read
+		// "My spaces" streams are not read for the owner. Null while it loads, so they are read
 		// until then. Read it only while a folder is shown, like the folders.
 		const organizationList = useQuery(
 			app_convex_api.organizations_directory.list,
@@ -415,7 +397,7 @@ const FilesTreeProvider = Object.assign(
 		const handleFolderResult = useCallback<FilesTreeFolderPager_Props["onResult"]>((folderKey, result) => {
 			setFolderResults((current) => next_results(current, folderKey, result));
 		}, []);
-		// The "Shared with you" group keeps its results apart from `folderResults`, so a group update does
+		// The "My spaces" group keeps its results apart from `folderResults`, so a group update does
 		// not rebuild the tree rows.
 		const [sharedRootResult, setSharedRootResult] = useState<FilesTreeFolderResult | null>(null);
 		const handleSharedRootsResult = useCallback<FilesTreeSharedRootsPager_Props["onResult"]>((result) => {
@@ -461,10 +443,10 @@ const FilesTreeProvider = Object.assign(
 		}, []);
 		const liveFolderIds = new Set([...pagerFolders].filter((folderId) => folderId !== files_ROOT_ID));
 
-		// Every share of a member, for the "Shared with you" group. Its pagers report like a folder pager,
+		// Every share of a member, for the "My spaces" group. Its pagers report like a folder pager,
 		// so the group keeps its rows through a page split like a folder. The owner has no shares to read.
 		const sharedRoots: FilesTreeFolderResult =
-			files_INVITATIONS_ENABLED || isOwner === true
+			isOwner === true
 				? { rows: [], status: "done", loadMore: () => {} }
 				: (sharedRootResult ?? { rows: [], status: "loading", loadMore: () => {} });
 
@@ -489,7 +471,7 @@ const FilesTreeProvider = Object.assign(
 						onExpire={handleFolderExpire}
 					/>
 				))}
-				{!files_INVITATIONS_ENABLED && isOwner !== true && folderRequests.size > 0 && (
+				{isOwner !== true && folderRequests.size > 0 && (
 					<FilesTreeSharedRootsPager membershipId={membershipId} onResult={handleSharedRootsResult} />
 				)}
 				{[...pinnedNodeIds].map((nodeId) => (
@@ -504,7 +486,7 @@ const FilesTreeProvider = Object.assign(
 		 * The rows of the root and of the given open folders, plus the pinned nodes with their ancestors.
 		 * `rows` is `undefined` until the root's first page arrives.
 		 *
-		 * `sharedRoots` is every share of a member, for the "Shared with you" group. A share inside a
+		 * `sharedRoots` is every share of a member, for the "My spaces" group. A share inside a
 		 * folder the member can open also shows in that folder.
 		 */
 		useFolders: function useFolders(request: FilesTreeFoldersRequest) {
@@ -657,7 +639,7 @@ const FilesTreeProvider = Object.assign(
 		 * do not grow the sidebar's folders. `withFiles: false` reads the folder streams only, and
 		 * `folderId: null` reads nothing.
 		 *
-		 * `shared` is every share of a member at the root, like the "Shared with you" group, and null
+		 * `shared` is every share of a member at the root, like the "My spaces" group, and null
 		 * elsewhere. A member without workspace read gets no root rows, so they see only that group.
 		 */
 		usePickerFolder: function usePickerFolder(args: {

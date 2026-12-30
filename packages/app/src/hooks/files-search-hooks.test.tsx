@@ -183,8 +183,10 @@ vi.mock("convex/react", async (importOriginal) => {
 			const key = args === "skip" ? "skip" : sorted_key(args, directoryView);
 			const reportedView = sorted.directoryViews.has(key) ? sorted.directoryViews.get(key)! : directoryView;
 			const firstPage = { directoryView: reportedView };
-			if (args !== "skip" && !isSaved) paginatedArgsSeen.push(args);
 			const [loaded, setLoaded] = useState({ key, numItems: options.initialNumItems, pageCount: 1 });
+			if (getFunctionName(query) === "files_tree:list_my_spaces")
+				return { firstPage: { general: true, total: 1 }, results: [], status: "Exhausted", loadMore: () => {} };
+			if (args !== "skip" && !isSaved) paginatedArgsSeen.push(args);
 			if (args !== "skip" && isSaved) {
 				const savedArgs = args as unknown as SavedArgs;
 				saved.argsSeen.push(savedArgs);
@@ -1120,6 +1122,7 @@ describe("useFilesSearchSaved", () => {
 		const { result } = render_search("README.md");
 
 		expect(saved.argsSeen.map((args) => args.clause)).toEqual([
+			{ kind: "exact_name", text: "README.md" },
 			{ kind: "name", text: "readme" },
 			{ kind: "content", text: "README.md" },
 		]);

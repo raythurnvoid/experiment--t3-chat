@@ -68,6 +68,7 @@ export async function organizations_membership_lifetimes_db_ensure(
 				membershipId: membership._id,
 				active: true,
 				lifetime,
+				...(lifetime !== existing.lifetime && { spaceCount: 0 }),
 			});
 			await files_media_validation_db_advance_version(ctx, {
 				organizationId: membership.organizationId,
@@ -119,7 +120,11 @@ export async function organizations_membership_lifetimes_db_record(
 			lifetime = existing ? existing.lifetime + (existing.active ? 1 : 0) : 1;
 			if (existing) {
 				if (existing.active) {
-					await ctx.db.patch("organizations_membership_lifetimes", existing._id, { lifetime, active: false });
+					await ctx.db.patch("organizations_membership_lifetimes", existing._id, {
+						lifetime,
+						active: false,
+						spaceCount: 0,
+					});
 					await files_media_validation_db_advance_version(ctx, {
 						organizationId: membership.organizationId,
 						workspaceId: membership.workspaceId,

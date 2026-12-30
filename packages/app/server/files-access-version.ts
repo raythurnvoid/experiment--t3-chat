@@ -12,7 +12,7 @@
 // Shares with a role or with "Everyone in this workspace", roles themselves and tenant changes still
 // reset the workspace or organization totals.
 
-import type { Id, TableNames } from "../convex/_generated/dataModel.js";
+import type { Doc, Id, TableNames } from "../convex/_generated/dataModel.js";
 import type { MutationCtx, QueryCtx } from "../convex/_generated/server.js";
 import { should_never_happen } from "../shared/shared-utils.ts";
 import {
@@ -178,6 +178,22 @@ export function files_access_version_db_wrap(ctx: MutationCtx) {
 	let grantNodeReads = 0;
 	const pluginScopes = new Map<string, Scope>();
 	const raw = ctx.db;
+	// Search needs the total before it reads the first 20 spaces. Count roots for the owner and
+	// member rows for each workspace lifetime. A space in Trash still has its own Trash list.
+	const roots = new Map<Id<"organizations_workspaces">, number>();
+	const members = new Map<string, { member: Doc<"files_space_members">; delta: number }>();
+	function countSpace(table: TableNames, fields: Fields | null, delta: number) {
+		if (!fields) return;
+		if (table === "files_nodes" && fields.isRestrictedScopeRoot) {
+			const workspace = fields.workspaceId as Id<"organizations_workspaces">;
+			roots.set(workspace, (roots.get(workspace) ?? 0) + delta);
+		} else if (table === "files_space_members") {
+			const member = fields as Doc<"files_space_members">;
+			if (member.principal.kind !== "user") return;
+			const key = JSON.stringify([member.workspaceId, member.principal.id, member.principal.lifetime]);
+			members.set(key, { member, delta: (members.get(key)?.delta ?? 0) + delta });
+		}
+	}
 	function mark(kind: "files" | "messages" | "plugins", table: TableNames, value: Fields | null, id: string) {
 		if (!value) return;
 		if (
@@ -301,6 +317,8 @@ export function files_access_version_db_wrap(ctx: MutationCtx) {
 			if (property === "insert")
 				return async (table: TableNames, value: Fields) => {
 					const id = await target.insert(table, value as never);
+					countSpace(table, value, 1);
+					if (table === "files_nodes" && value.isRestrictedScopeRoot) mark("files", table, value, id);
 					// A new file has a new identity. No previous answer can name its scope pointer.
 					if (FIELDS[table] && table !== "files_nodes" && table !== "files_saved_places") {
 						mark("files", table, value, id);
@@ -341,6 +359,8 @@ export function files_access_version_db_wrap(ctx: MutationCtx) {
 					const old = (await raw.get(table, id)) as Fields | null;
 					await Reflect.apply(write, target, args);
 					const next = property === "delete" ? null : property === "replace" ? value : { ...old, ...value };
+					countSpace(table, old, -1);
+					countSpace(table, next, 1);
 					if (captureFiles && fields.some((field) => JSON.stringify(old?.[field]) !== JSON.stringify(next?.[field]))) {
 						mark("files", table, old, id);
 						mark("files", table, next, id);
@@ -397,6 +417,19 @@ export function files_access_version_db_wrap(ctx: MutationCtx) {
 	return {
 		db,
 		async flush() {
+			for (const { member, delta } of members.values()) {
+				if (!delta || member.principal.kind !== "user") continue;
+				const userId = member.principal.id;
+				const current = await raw
+					.query("organizations_membership_lifetimes")
+					.withIndex("by_workspace_user", (q) => q.eq("workspaceId", member.workspaceId).eq("userId", userId))
+					.unique();
+				if (current?.lifetime === member.principal.lifetime)
+					await raw.patch("organizations_membership_lifetimes", current._id, {
+						spaceCount: (current.spaceCount ?? 0) + delta,
+					});
+			}
+			members.clear();
 			for (const scope of scopes.values()) {
 				const doc = await raw
 					.query("files_access_versions")
@@ -412,9 +445,12 @@ export function files_access_version_db_wrap(ctx: MutationCtx) {
 					if (doc) await raw.delete("files_access_versions", doc._id);
 					continue;
 				}
-				if (doc) await raw.patch("files_access_versions", doc._id, { revision: doc.revision + 1 });
-				else await raw.insert("files_access_versions", { ...scope, revision: 1 });
+				const delta = scope.workspaceId && roots.get(scope.workspaceId);
+				const counts = delta ? { spaceCount: (doc?.spaceCount ?? 0) + delta } : {};
+				if (doc) await raw.patch("files_access_versions", doc._id, { revision: doc.revision + 1, ...counts });
+				else await raw.insert("files_access_versions", { ...scope, revision: 1, ...counts });
 			}
+			roots.clear();
 			scopes.clear();
 			for (const scope of messageScopes.values())
 				await channels_notifications_db_advance_authority({ db: raw, scheduler: ctx.scheduler }, scope);

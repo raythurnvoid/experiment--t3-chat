@@ -174,7 +174,7 @@ const NOT_PROBLEM =
 	"Search has no NOT. The folder table can find a missing file.extension or file.size, like !file.extension:*";
 const FOLDER_RANGE_PROBLEM =
 	"A folder works with words, exact values and any value. Remove the folder to compare numbers or dates";
-const FOLDER_TOO_DEEP_PROBLEM = "This folder is too deep to search inside. Search a folder higher up";
+export const FOLDER_TOO_DEEP_PROBLEM = "Search up to 11 folder levels deep, or 10 for direct children." as const;
 const FOLDER_GLOB_PROBLEM = "Use /* or /** after a folder name, like file.path:/tasks/**";
 const FOLDER_NEEDS_GLOB_PROBLEM =
 	"Add /* to search this folder or /** to search all its subfolders, like file.path:/tasks/**";

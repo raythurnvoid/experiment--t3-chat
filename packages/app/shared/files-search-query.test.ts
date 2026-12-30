@@ -135,7 +135,7 @@ describe("files_search_query_parse", () => {
 		const problems = (query: string) => files_search_query_parse(query).filters.map((filter) => filter.problem);
 		const folderRangeProblem =
 			"A folder works with words, exact values and any value. Remove the folder to compare numbers or dates";
-		const tooDeepProblem = "This folder is too deep to search inside. Search a folder higher up";
+		const tooDeepProblem = "Search up to 11 folder levels deep, or 10 for direct children.";
 		const elevenLevels = `/${Array.from({ length: 11 }, (_, index) => `f${index}`).join("/")}`;
 
 		expect(problems("file.path:/tasks/** metadata.priority:>2")).toEqual([null, folderRangeProblem]);

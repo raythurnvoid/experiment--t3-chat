@@ -7,14 +7,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { app_convex_api, type app_convex_Id } from "@/lib/app-convex-client.ts";
 import { AppTenantProvider } from "./app-tenant-context.tsx";
 import { FilesTreeProvider, files_tree_stream_args } from "./files-tree-context.tsx";
-import type { files_DirectoryView, files_SavedStream } from "../../shared/files.ts";
-
-const invitations = vi.hoisted(() => ({ enabled: false }));
-vi.mock("./files-invitations.ts", () => ({
-	get files_INVITATIONS_ENABLED() {
-		return invitations.enabled;
-	},
-}));
+import type { files_DirectoryView } from "../../shared/files.ts";
 
 vi.mock("@/components/files/files-clipboard.tsx", () => ({
 	FilesClipboardProvider: (props: { children: ReactNode }) => props.children,
@@ -92,18 +85,9 @@ function receive_empty_twins(parentId: string) {
 	receive(children_key({ parentId, kind: "folder", cursor: null, restricted: true }), EMPTY_PAGE);
 }
 
-function shared_roots_key(args: {
-	principalIndex: 0 | 1 | 2;
-	cursor?: string | null;
-	savedStream?: files_SavedStream;
-}) {
-	const { cursor = null, principalIndex } = args;
-
-	return watch_key(getFunctionName(app_convex_api.files_tree.list_tree_shared_roots), {
+function shared_roots_key(cursor: string | null = null) {
+	return watch_key(getFunctionName(app_convex_api.files_tree.list_my_spaces), {
 		membershipId: "membership_1",
-		principalIndex,
-		reportViewChange: true,
-		savedStream: args.savedStream ?? { kind: "normal", generation: 0 },
 		paginationOpts: { cursor },
 	});
 }
@@ -217,7 +201,6 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-	invitations.enabled = false;
 	vi.useRealTimers();
 	cleanup();
 	await client.close();
@@ -247,6 +230,7 @@ describe("FilesTreeProvider.useFolders", () => {
 	});
 
 	test("finishes empty when directory access is refused", () => {
+		results.set(shared_roots_key(), { ...EMPTY_PAGE, general: false, total: 0 });
 		results.set(
 			watch_key(getFunctionName(app_convex_api.files_tree.get_workspace_move_view), { membershipId: "membership_1" }),
 			null,
@@ -685,7 +669,7 @@ describe("FilesTreeProvider.useFolders", () => {
 		expect(screen.getByLabelText("Rows").textContent).toBe("a9,a10,b,C");
 	});
 
-	test("lists every share in the Shared with you group once, and hoists pinned ancestors", () => {
+	test("lists every share in the My spaces group once, and hoists pinned ancestors", () => {
 		render(
 			<TestWorkspace membershipId="membership_1">
 				<FoldersConsumer folderIds={[]} pinnedNodeIds={["deep.md"]} />
@@ -696,28 +680,17 @@ describe("FilesTreeProvider.useFolders", () => {
 		receive(children_key({ parentId: "root", kind: "file", cursor: null }), EMPTY_PAGE);
 		expect(screen.getByLabelText("Shared").textContent).toBe(":loading");
 
-		receive(shared_roots_key({ principalIndex: 0 }), {
-			page: [row("alpha", "hidden"), row("gamma", "other")],
-			isDone: true,
-			continueCursor: "",
-		});
-		receive(shared_roots_key({ principalIndex: 1 }), {
-			page: [row("beta", "hidden")],
+		receive(shared_roots_key(), {
+			page: [row("alpha", "root"), row("beta", "root")],
 			isDone: false,
 			continueCursor: "b",
 		});
-		receive(shared_roots_key({ principalIndex: 2 }), {
-			page: [row("gamma", "other")],
-			isDone: true,
-			continueCursor: "",
-		});
-		// `gamma` waits: the next page of the role stream could still hold a row before it.
 		expect(screen.getByLabelText("Shared").textContent).toBe("alpha,beta:more");
 		// The shares are not tree rows: the group shows them.
 		expect(screen.getByLabelText("Rows").textContent).toBe("");
 
 		fireEvent.click(screen.getByRole("button", { name: "More shared" }));
-		receive(shared_roots_key({ principalIndex: 1, cursor: "b" }), EMPTY_PAGE);
+		receive(shared_roots_key("b"), { ...EMPTY_PAGE, page: [row("gamma", "root")] });
 		expect(screen.getByLabelText("Shared").textContent).toBe("alpha,beta,gamma:done");
 
 		receive(ancestors_key("deep.md"), {
@@ -778,30 +751,29 @@ describe("FilesTreeProvider.useFolders", () => {
 		});
 		expect(screen.getByLabelText("Rows").textContent, "the preview keeps its selected Trash node").toBe("gone.md");
 		const listQueries = subscriptions.filter(
-			({ name }) => name === "files_tree:list_tree_children" || name === "files_tree:list_tree_shared_roots",
+			({ name }) => name === "files_tree:list_tree_children" || name === "files_tree:list_my_spaces",
 		);
-		expect(listQueries, "an idle preview uses three tree and three shared streams").toHaveLength(6);
+		expect(listQueries, "an idle preview uses three tree streams and one space list").toHaveLength(4);
 		expect(
 			listQueries.some(({ args }) => "archived" in args),
 			"list requests have no mixed Trash mode",
 		).toBe(false);
 	});
 
-	test("keeps the Shared with you rows while Convex splits one of their pages", () => {
+	test("keeps the My spaces rows while Convex splits one of their pages", () => {
 		render(
 			<TestWorkspace membershipId="membership_1">
 				<FoldersConsumer folderIds={[]} />
 			</TestWorkspace>,
 		);
-		for (const principalIndex of [1, 2] as const) receive(shared_roots_key({ principalIndex }), EMPTY_PAGE);
-		receive(shared_roots_key({ principalIndex: 0 }), {
+		receive(shared_roots_key(), {
 			page: [row("alpha", "hidden"), row("beta", "hidden")],
 			isDone: true,
 			continueCursor: "",
 		});
 		expect(screen.getByLabelText("Shared").textContent).toBe("alpha,beta:done");
 
-		receive(shared_roots_key({ principalIndex: 0 }), {
+		receive(shared_roots_key(), {
 			page: [row("alpha", "hidden")],
 			isDone: true,
 			continueCursor: "",
@@ -811,7 +783,7 @@ describe("FilesTreeProvider.useFolders", () => {
 		expect(screen.getByLabelText("Shared").textContent).toBe("alpha,beta:done");
 	});
 
-	test("a Shared with you update keeps the tree rows, so the tree does not rebuild", () => {
+	test("a My spaces update keeps the tree rows, so the tree does not rebuild", () => {
 		const rowsByRender: unknown[] = [];
 		function RowsConsumer() {
 			const folders = FilesTreeProvider.useFolders({ folderIds: [], pinnedNodeIds: [] });
@@ -833,8 +805,7 @@ describe("FilesTreeProvider.useFolders", () => {
 		const rows = rowsByRender.at(-1);
 		expect(rows).toEqual([row("a.md")]);
 
-		for (const principalIndex of [1, 2] as const) receive(shared_roots_key({ principalIndex }), EMPTY_PAGE);
-		receive(shared_roots_key({ principalIndex: 0 }), {
+		receive(shared_roots_key(), {
 			page: [row("alpha", "hidden")],
 			isDone: true,
 			continueCursor: "",
@@ -843,8 +814,7 @@ describe("FilesTreeProvider.useFolders", () => {
 		expect(rowsByRender.at(-1)).toBe(rows);
 	});
 
-	test("invitations stop the old sidebar streams but keep the picker and tree", () => {
-		invitations.enabled = true;
+	test("the sidebar and picker both read the space list", () => {
 		const membershipId = "membership_1" as app_convex_Id<"organizations_workspaces_users">;
 		const { result } = renderHook(
 			() => ({
@@ -853,14 +823,12 @@ describe("FilesTreeProvider.useFolders", () => {
 			}),
 			{ wrapper: ({ children }) => <TestWorkspace membershipId={membershipId}>{children}</TestWorkspace> },
 		);
-		expect(result.current.tree.sharedRoots.status).toBe("done");
+		expect(result.current.tree.sharedRoots.status).toBe("loading");
 		expect(listeners.get(children_key({ parentId: "root", kind: "file", cursor: null }))?.size).toBe(2);
-		for (const principalIndex of [0, 1, 2] as const) {
-			expect(listeners.get(shared_roots_key({ principalIndex }))?.size, "only the picker reads shares").toBe(1);
-		}
+		expect(listeners.get(shared_roots_key())?.size).toBe(2);
 	});
 
-	test("reads only normal streams while idle, and Shared with you for a member only", () => {
+	test("reads only normal streams while idle, and My spaces for a member only", () => {
 		const organizations_key = watch_key(getFunctionName(app_convex_api.organizations_directory.list), {});
 		const tree_children_name = getFunctionName(app_convex_api.files_tree.list_tree_children);
 		const watched_tree_streams = () =>
@@ -879,7 +847,7 @@ describe("FilesTreeProvider.useFolders", () => {
 
 		receive(organizations_key, { workspaceIdsPermissionsDict: { workspace_1: "all" } });
 		expect(watched_tree_streams()).toBe(3);
-		expect(listeners.get(shared_roots_key({ principalIndex: 0 }))?.size).toBe(0);
+		expect(listeners.get(shared_roots_key())?.size).toBe(0);
 		receive(children_key({ parentId: "root", kind: "folder", cursor: null }), EMPTY_PAGE);
 		receive(children_key({ parentId: "root", kind: "folder", cursor: null, restricted: true }), {
 			page: [locked_row("a")],
@@ -907,6 +875,6 @@ describe("FilesTreeProvider.useFolders", () => {
 		expect(
 			listeners.get(children_key({ parentId: "root", kind: "folder", cursor: null, restricted: true }))?.size,
 		).toBe(1);
-		expect(listeners.get(shared_roots_key({ principalIndex: 0 }))?.size).toBe(1);
+		expect(listeners.get(shared_roots_key())?.size).toBe(1);
 	});
 });

@@ -1,4 +1,5 @@
 import "./files-search-palette.css";
+import { FilesSearchSpaces } from "./files-search-spaces.tsx";
 
 import * as Ariakit from "@ariakit/react";
 import { useNavigate } from "@tanstack/react-router";
@@ -44,6 +45,7 @@ type FilesSearchPaletteGroup_CustomAttributes = {
 
 type FilesSearchPaletteGroup_Props = {
 	label: string;
+	space?: string;
 	/**
 	 * The search list, or a static text shown in place of its rows.
 	 */
@@ -181,7 +183,7 @@ const FilesSearchPaletteGroup = memo(function FilesSearchPaletteGroup(props: Fil
 			)}
 			{hasRows && list.isTopMatches ? (
 				<p className={"FilesSearchPaletteGroup-state" satisfies FilesSearchPaletteGroup_ClassNames}>
-					Showing the top 1,024 matches. Add more words to narrow the search.
+					Showing the best matches. Add another word to find more.
 				</p>
 			) : null}
 			{hasRows && note !== null ? (
@@ -197,7 +199,7 @@ const FilesSearchPaletteGroup = memo(function FilesSearchPaletteGroup(props: Fil
 					accessibleWhenDisabled
 					onClick={handleLoadMoreClick}
 				>
-					Show more
+					{props.space ? `More in ${props.space}` : "Show more"}
 				</Ariakit.CompositeItem>
 			) : null}
 		</div>
@@ -290,7 +292,9 @@ const FilesSearchPaletteContent = memo(function FilesSearchPaletteContent(props:
 					isSearchLoading={isLoading}
 					// A file can match by name and by contents, so count it once.
 					searchMatchCount={
-						isActive && isSearching ? new Set(lists.flatMap((list) => list.rows.map((row) => row.nodeId))).size : null
+						isActive && isSearching && !search.acrossSpaces
+							? new Set(lists.flatMap((list) => list.rows.map((row) => row.nodeId))).size
+							: null
 					}
 					hasMoreMatches={hasMoreMatches}
 					onSearchQueryChange={setSearchQuery}
@@ -313,6 +317,12 @@ const FilesSearchPaletteContent = memo(function FilesSearchPaletteContent(props:
 						}
 						if (query !== debouncedQuery) return false;
 						// Enter opens the first name match, or the one node an exact path or id names.
+						if (search.acrossSpaces) {
+							const first = resultsRef.current?.querySelector<HTMLElement>("[data-node-id]");
+							if (!first) return false;
+							first.click();
+							return true;
+						}
 						if (search.names.status === "loading") return false;
 						const firstRow = search.names.rows[0];
 						if (firstRow) handleSelectResult(firstRow.nodeId);
@@ -341,7 +351,7 @@ const FilesSearchPaletteContent = memo(function FilesSearchPaletteContent(props:
 					{!isActive || isDebouncing || !isSearching ? (
 						<div className={cn("FilesSearchPalette-state" satisfies FilesSearchPalette_ClassNames)} role="status">
 							{!isActive ? (
-								"Search names and contents in General. Add a space with file.path:/Launch/**."
+								"Search names and contents across your spaces."
 							) : isDebouncing ? (
 								<MySpinner />
 							) : hasInvalidFilter ? (
@@ -350,6 +360,33 @@ const FilesSearchPaletteContent = memo(function FilesSearchPaletteContent(props:
 								"This is a link to a draft. Press Enter to open it."
 							)}
 						</div>
+					) : search.acrossSpaces ? (
+						<FilesSearchSpaces
+							key={JSON.stringify([membershipId, debouncedQuery])}
+							membershipId={membershipId}
+							searchQuery={debouncedQuery}
+							withContents
+							general={search}
+							render={(group, space) => (
+								<>
+									{[group.names, group.contents].map((list, i) =>
+										list &&
+										list !== "folder" &&
+										(list.rows.length || list.problem || list.status === "more" || list.isTopMatches) ? (
+											<FilesSearchPaletteGroup
+												key={i}
+												label={space + (group.contents ? (i ? " · Contents" : " · Names") : "")}
+												space={space}
+												list={list}
+												snippetText={group.contentText ?? text}
+												note={null}
+												onSelect={handleSelectResult}
+											/>
+										) : null,
+									)}
+								</>
+							)}
+						/>
 					) : (
 						<>
 							<FilesSearchPaletteGroup
