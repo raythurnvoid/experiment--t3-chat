@@ -1280,11 +1280,15 @@ their old readers until updated. Restore checks the current parent.
 always manage. Check the person's active workspace lifetime on every use. The Share window
 applies to the entire space, even when opened from a file. Managers use `list_space_members`
 and `set_space_member`. Leave removes the caller's row. Keep a live manager on the list unless
-the owner is leaving. The owner keeps access even after leaving the list.
+the owner is leaving. The owner keeps access even after leaving the list. When a manager
+leaves, check the owner's own row or the other manager named by the caller in the same write.
+Use the loaded member list to find that person. Never scan past members in the write.
 
 The person page shows the spaces the viewer can manage and the person's level in each.
 New space from this creates a private root and moves the item into it. Access and public links
-change when the Move publishes. A public link gives View on one file. List links only for
+change when the Move publishes. Wait for the run to confirm that it moved the item before
+offering the new member list. An access change during staging can pause the Move.
+A public link gives View on one file. List links only for
 readable scopes the caller manages. Never send tokens in this list.
 
 `list_my_spaces` reads the current lifetime's member index. The owner reads the workspace's
