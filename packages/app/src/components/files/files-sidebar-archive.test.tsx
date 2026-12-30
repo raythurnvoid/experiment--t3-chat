@@ -14,6 +14,7 @@ vi.mock("convex/react", async (importOriginal) => ({
 }));
 
 // Keep the real pager. Trash returns the access decision on the first page.
+let folderStatus: "ok" | "not_found";
 vi.mock("@/hooks/convex-hooks.ts", () => ({
 	useCachedQueries: (queries: Record<number, { query: FunctionReference<"query">; args: { spaceId?: string } }>) => {
 		const first = queries[0];
@@ -21,7 +22,7 @@ vi.mock("@/hooks/convex-hooks.ts", () => ({
 		const empty = { page: [], isDone: true, continueCursor: "" };
 		switch (getFunctionName(first.query)) {
 			case "files_tree:list_trash_entries":
-				return { 0: { ...empty, status: "ok" } };
+				return { 0: { ...empty, status: folderStatus } };
 			case "files_tree:list_my_spaces":
 				return { 0: { ...empty, total: 1, page: [{ _id: "launch", name: "Launch" }] } };
 			case "files_tree:list_all_trash_entries":
@@ -32,7 +33,8 @@ vi.mock("@/hooks/convex-hooks.ts", () => ({
 
 afterEach(cleanup);
 
-test("Trash shows Permission denied when access is lost after listing the space", () => {
+test.each(["ok", "not_found"] as const)("Trash opens a space and handles lost access with root %s", (status) => {
+	folderStatus = status;
 	const view = render(
 		<FilesSidebarArchive
 			folderId={null}
@@ -44,8 +46,12 @@ test("Trash shows Permission denied when access is lost after listing the space"
 			onExit={vi.fn()}
 		/>,
 	);
-	expect(view.getByRole("status").textContent).toBe("Trash is empty.");
-	fireEvent.click(view.getByRole("button", { name: "Trash by space" }));
+	if (status === "ok") {
+		expect(view.getByRole("status").textContent).toBe("Trash is empty.");
+		fireEvent.click(view.getByRole("button", { name: "Trash by space" }));
+	} else {
+		expect(view.queryByRole("button", { name: "General" })).toBeNull();
+	}
 	fireEvent.click(view.getByRole("button", { name: "Launch" }));
 	expect(view.getByRole("status").textContent).toBe("Permission denied");
 });
