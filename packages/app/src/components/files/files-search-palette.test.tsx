@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { getFunctionName, type FunctionArgs, type FunctionReference, type FunctionReturnType } from "convex/server";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { app_local_storage_set_value } from "@/lib/storage.ts";
 import { AppHotkeysProvider } from "@/components/app-hotkeys.tsx";
 import type { app_convex_api } from "@/lib/app-convex-client.ts";
 import { FilesSearchPalette } from "./files-search-palette.tsx";
@@ -76,8 +77,15 @@ vi.mock("convex/react", async (importOriginal) => {
 			if (name === "files_metadata:get_search_field") return null;
 			throw new Error(`Unexpected query: ${name}`);
 		},
-		// Only the input's suggestions use `useQueries` here. They stay empty.
-		useQueries: (queries: Record<string, unknown>) => Object.fromEntries(Object.keys(queries).map((key) => [key, []])),
+		useQueries: (queries: Record<string, unknown>) =>
+			Object.fromEntries(
+				Object.keys(queries).map((id) => [
+					id,
+					spaces.names.includes(id)
+						? { _id: id, name: id, path: "/" + id, archiveOperationId: null, restrictedScopeNodeId: id }
+						: [],
+				]),
+			),
 		usePaginatedQuery: (query: FunctionReference<"query">, args: SavedArgs | "skip") => {
 			const [, forceRender] = useState(0);
 			useEffect(() => {
@@ -146,6 +154,7 @@ async function open_search(query: string) {
 }
 
 beforeEach(() => {
+	app_local_storage_set_value("app_state::files_spaces::scope::membership_1", { pinned: [], recent: [] });
 	spaces.general = true;
 	spaces.names = [];
 	spaces.rawHits = 0;
@@ -179,6 +188,67 @@ describe("FilesSearchPalette", () => {
 		expect(screen.getByText("/Space56/project.md")).toBeTruthy();
 	});
 
+	test("searches pinned spaces before recent ones and drops stale pins", async () => {
+		spaces.names = Array.from({ length: 25 }, (_, i) => "Space" + (i + 1));
+		app_local_storage_set_value("app_state::files_spaces::scope::membership_1", {
+			pinned: ["Gone", "Space25"],
+			recent: ["Space24", "Space25"],
+		});
+		await open_search("project");
+		await screen.findByText("20 of 26 spaces searched");
+		const paths = [
+			...new Set(savedArgsSeen.filter((args) => args.clause.kind === "name").map((args) => args.folderPath)),
+		];
+		expect(paths.slice(0, 4)).toEqual([undefined, "/Space25", "/Space24", "/Space1"]);
+		expect(paths).toHaveLength(20);
+		expect(paths).not.toContain("/Gone");
+	});
+
+	test("ten pieces from one file prompt one more lookup", async () => {
+		spaces.names = ["Launch"];
+		spaces.rawHits = 10;
+		savedPages.set(saved_key({ kind: "content", text: "project" }, "/Launch"), [
+			[saved_row("/Launch/records.txt")],
+			[saved_row("/Launch/brief.txt"), saved_row("/Launch/minutes.txt")],
+		]);
+		await open_search("project");
+		await screen.findByText("/Launch/minutes.txt");
+		expect(screen.getByText("/Launch/brief.txt")).toBeTruthy();
+	});
+
+	test("Enter waits for General even when a private result arrives first", async () => {
+		spaces.names = ["Launch"];
+		savedPages.set(saved_key({ kind: "name", text: "budget" }), undefined);
+		savedPages.set(saved_key({ kind: "name", text: "budget" }, "/Launch"), [[saved_row("/Launch/budget.md")]]);
+		await open_search("budget");
+		await screen.findByText("/Launch/budget.md");
+		fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
+		expect(navigateMock).not.toHaveBeenCalled();
+	});
+
+	test("a guest can find a space by its own name", async () => {
+		spaces.general = false;
+		spaces.names = ["Launch"];
+		await open_search("launch");
+		expect(await screen.findByText("/Launch")).toBeTruthy();
+	});
+
+	test("a change to recent spaces keeps loaded results in place", async () => {
+		spaces.names = ["Alpha", "Launch"];
+		const clause = { kind: "name", text: "budget" } as const;
+		for (const name of spaces.names)
+			savedPages.set(saved_key(clause, "/" + name), [[saved_row("/" + name + "/budget.md")]]);
+		await open_search("budget");
+		await screen.findByText("3 of 3 spaces searched");
+		act(() =>
+			app_local_storage_set_value("app_state::files_spaces::scope::membership_1", { pinned: [], recent: ["Launch"] }),
+		);
+		expect(screen.getAllByText(/\/budget.md$/).map((el) => el.textContent)).toEqual([
+			"/Alpha/budget.md",
+			"/Launch/budget.md",
+		]);
+	});
+
 	test("a guest sees only their spaces and loses a search group with its grant", async () => {
 		spaces.general = false;
 		spaces.names = ["Launch"];
@@ -186,6 +256,9 @@ describe("FilesSearchPalette", () => {
 		savedPages.set(saved_key({ kind: "content", text: "project" }, "/Launch"), [[saved_row("/Launch/records.txt")]]);
 		await open_search("project");
 		await screen.findByText("1 of 1 spaces searched");
+		await waitFor(() =>
+			expect(screen.getByRole("group", { name: "Search results" }).getAttribute("aria-busy")).toBe("false"),
+		);
 		expect(savedArgsSeen.every((args) => args.folderPath === "/Launch")).toBe(true);
 		expect(screen.getByText("/Launch/records.txt")).toBeTruthy();
 		expect(screen.getByText("Showing the best matches. Add another word to find more.")).toBeTruthy();

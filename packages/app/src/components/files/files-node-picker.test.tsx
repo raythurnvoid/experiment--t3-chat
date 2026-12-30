@@ -593,6 +593,8 @@ describe("FilesNodePicker", () => {
 		);
 		render(<PickerHarness initialQuery="notes" />);
 		await screen.findByRole("option", { name: /notes.md/ });
+		fireEvent.change(screen.getByRole("textbox", { name: "Find a file" }), { target: { value: "notes " } });
+		expect(option_names()).toEqual(["notes.md/team/"]);
 		act(() => {
 			set_shared_roots([], false);
 			for (const [key, callbacks] of listeners)

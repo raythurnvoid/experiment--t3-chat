@@ -174,7 +174,8 @@ const NOT_PROBLEM =
 	"Search has no NOT. The folder table can find a missing file.extension or file.size, like !file.extension:*";
 const FOLDER_RANGE_PROBLEM =
 	"A folder works with words, exact values and any value. Remove the folder to compare numbers or dates";
-export const FOLDER_TOO_DEEP_PROBLEM = "Search up to 11 folder levels deep, or 10 for direct children." as const;
+export const files_search_query_FOLDER_TOO_DEEP_PROBLEM =
+	"Search up to 11 folder levels deep, or 10 for direct children. Choose a folder higher up." as const;
 const FOLDER_GLOB_PROBLEM = "Use /* or /** after a folder name, like file.path:/tasks/**";
 const FOLDER_NEEDS_GLOB_PROBLEM =
 	"Add /* to search this folder or /** to search all its subfolders, like file.path:/tasks/**";
@@ -598,7 +599,7 @@ export function files_search_query_parse(query: string): ParsedQuery {
 		if (glob.depth === "children" && clause !== "text") {
 			folder.problem = FOLDER_CHILDREN_FILTER_PROBLEM;
 		} else if (depth > FOLDER_SEARCH_MAX_DEPTH - (glob.depth === "children" ? 1 : 0)) {
-			folder.problem = FOLDER_TOO_DEEP_PROBLEM;
+			folder.problem = files_search_query_FOLDER_TOO_DEEP_PROBLEM;
 		} else if (depth > 1 && clause !== "text" && clause.key.namespace === "file" && clause.key.name === "content") {
 			clause.problem = files_search_query_CONTENT_FOLDER_PROBLEM;
 		} else if (

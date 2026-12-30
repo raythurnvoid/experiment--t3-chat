@@ -1,0 +1,9 @@
+@layer components {
+	.FilesSearchSpaces-status {
+		margin: 0;
+		padding: 12px;
+		font-size: 0.9375rem;
+		text-align: center;
+		color: var(--color-fg-08);
+	}
+}

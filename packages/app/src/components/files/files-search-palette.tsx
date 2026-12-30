@@ -230,7 +230,10 @@ const FilesSearchPaletteContent = memo(function FilesSearchPaletteContent(props:
 	const isDebouncing = searchQuery !== debouncedQuery;
 	const lists = [search.names, ...(search.contents === null || search.contents === "folder" ? [] : [search.contents])];
 	const isSearching = search.mode === "search";
-	const isLoading = isActive && (isDebouncing || (isSearching && lists.some((list) => list.status === "loading")));
+	const isLoading =
+		isActive &&
+		(isDebouncing ||
+			(isSearching && (search.acrossSpaces ? search.roundLoading : lists.some((list) => list.status === "loading"))));
 	const hasMoreMatches = isSearching && lists.some((list) => list.status === "more");
 
 	// The first row or Show more, in list order.
@@ -318,9 +321,11 @@ const FilesSearchPaletteContent = memo(function FilesSearchPaletteContent(props:
 						if (query !== debouncedQuery) return false;
 						// Enter opens the first name match, or the one node an exact path or id names.
 						if (search.acrossSpaces) {
-							const first = resultsRef.current?.querySelector<HTMLElement>("[data-node-id]");
-							if (!first) return false;
-							first.click();
+							const first = resultsRef.current?.querySelector<HTMLElement>(
+								`[${"data-node-id" satisfies keyof FilesSearchPaletteGroup_CustomAttributes}]`,
+							);
+							if (search.roundLoading) return false;
+							first?.click();
 							return true;
 						}
 						if (search.names.status === "loading") return false;

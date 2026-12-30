@@ -249,13 +249,15 @@ export type FilesNodePicker_Props = {
 	);
 
 // The listbox owns the keyboard selection. Each space sends it the rows from its own pagers.
-const PickerSpace = memo(function PickerSpace(props: {
+type FilesNodePickerSpace_Props = {
 	membershipId: app_convex_Id<"organizations_workspaces_users">;
 	path: string;
+	guestSpaceId?: app_convex_Id<"files_nodes">;
 	text: string;
 	picker: "folder" | "file";
 	onRows: (path: string, rows: FilesSearchSavedList | null) => void;
-}) {
+};
+const FilesNodePickerSpace = memo(function FilesNodePickerSpace(props: FilesNodePickerSpace_Props) {
 	const { membershipId, path, text, picker, onRows } = props;
 	const { names } = useFilesSearchSaved({
 		membershipId,
@@ -263,6 +265,7 @@ const PickerSpace = memo(function PickerSpace(props: {
 		withContents: false,
 		picker,
 		spacePath: path,
+		guestSpaceId: props.guestSpaceId,
 	});
 	useEffect(() => onRows(path, names), [path, names, onRows]);
 	useEffect(() => () => onRows(path, null), [path, onRows]);
@@ -290,7 +293,7 @@ export const FilesNodePicker = memo(function FilesNodePicker(props: FilesNodePic
 	const nameText = query.slice(slashIndex + 1).trim();
 	const isSearch = nameText.length > 0;
 	// The highlight and the announced reason belong to one list.
-	const scope = JSON.stringify([folderPath, query]);
+	const scope = JSON.stringify([folderPath, nameText]);
 
 	const folder = useQuery(
 		app_convex_api.files_nodes.get_authorized_by_path,
@@ -323,7 +326,7 @@ export const FilesNodePicker = memo(function FilesNodePicker(props: FilesNodePic
 		picker,
 		spacePath: slashIndex === -1 && folderPath === "/" ? undefined : folderPath,
 	});
-	const round = useFilesSearchRound(membershipId, request.directory, scope);
+	const round = useFilesSearchRound({ membershipId, directory: request.directory, scope });
 	const [reported, setReported] = useState<{ scope: string; rows: Map<string, FilesSearchSavedList> }>({
 		scope,
 		rows: new Map(),
@@ -448,6 +451,7 @@ export const FilesNodePicker = memo(function FilesNodePicker(props: FilesNodePic
 	}
 	if (isSearch) {
 		for (const { key, label, rows, list } of searchGroups) {
+			if (request.acrossSpaces && (!list || list.status === "loading")) break;
 			if (!rows.length && list?.status !== "more") continue;
 			sections.push({
 				key,
@@ -747,7 +751,8 @@ export const FilesNodePicker = memo(function FilesNodePicker(props: FilesNodePic
 	return (
 		<>
 			{spaces.map(([id, row]) => (
-				<PickerSpace
+				<FilesNodePickerSpace
+					guestSpaceId={round.hasGeneral ? undefined : row._id}
 					key={id}
 					membershipId={membershipId}
 					path={row.path}

@@ -188,7 +188,7 @@ import {
 	files_search_query_FOLDER_PATH_MAX_LENGTH,
 	files_search_query_GUEST_FIELD_PROBLEM,
 	files_search_query_CONTENT_FOLDER_PROBLEM,
-	FOLDER_TOO_DEEP_PROBLEM,
+	files_search_query_FOLDER_TOO_DEEP_PROBLEM,
 	files_search_query_GUEST_NAME_PROBLEM,
 	files_search_query_VALUE_TOO_LONG_PROBLEM,
 } from "../shared/files-search-query.ts";
@@ -6923,8 +6923,8 @@ export type files_nodes_text_search_files_Result =
  * A problem comes back as the only row of a done page, because `usePaginatedQuery` shows rows only.
  * Input the app never sends gets an empty, done page.
  *
- * A guest (a member who cannot open the workspace root) searches names only inside a folder shared
- * with them. Their name search of the whole workspace gets a problem row.
+ * A guest searches their spaces. A name or content request without a folder would search General
+ * and is refused.
  */
 export const search_saved = query({
 	args: {
@@ -6973,7 +6973,7 @@ export const search_saved = query({
 				kind: v.literal("problem"),
 				message: v.union(
 					v.literal("Folder not found"),
-					v.literal(FOLDER_TOO_DEEP_PROBLEM),
+					v.literal(files_search_query_FOLDER_TOO_DEEP_PROBLEM),
 					v.literal(files_search_query_CONTENT_FOLDER_PROBLEM),
 					v.literal(files_search_query_GUEST_NAME_PROBLEM),
 				),
@@ -7130,7 +7130,7 @@ export const search_saved = query({
 					page: [
 						{
 							kind: "problem" as const,
-							message: FOLDER_TOO_DEEP_PROBLEM,
+							message: files_search_query_FOLDER_TOO_DEEP_PROBLEM,
 						},
 					],
 				};

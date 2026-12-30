@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { useAppLocalStorageValue } from "@/lib/storage.ts";
+import { app_local_storage_get_value } from "@/lib/storage.ts";
 import { useConvex, useQueries, type UsePaginatedQueryResult } from "convex/react";
 import type { FunctionArgs, FunctionReturnType } from "convex/server";
 import { useFn } from "./utils-hooks.ts";
@@ -21,19 +21,33 @@ import { files_sort_compare, type files_sort_RowKey, type files_sort_Sort } from
 import { files_table_metadata_field, type files_table_Filter } from "../../shared/files-table.ts";
 
 const FILES_SEARCH_SAVED_PAGE_SIZE = 50;
-const ROUND = 20;
+const FILES_SEARCH_ROUND_SIZE = 20;
 
-export function useFilesSearchRound(
-	membershipId: app_convex_Id<"organizations_workspaces_users">,
-	directory: ReturnType<typeof useFilesSearchSaved>["directory"],
-	scope: string,
-) {
-	const [round, setRound] = useState({ scope, wanted: ROUND });
-	const wanted = round.scope === scope ? round.wanted : ROUND;
-	const preferences = useAppLocalStorageValue(`app_state::files_spaces::scope::${membershipId}`);
+export function useFilesSearchRound(args: {
+	membershipId: app_convex_Id<"organizations_workspaces_users">;
+	directory: ReturnType<typeof useFilesSearchSaved>["directory"];
+	scope: string;
+}) {
+	const { membershipId, directory, scope } = args;
+	const [round, setRound] = useState({ scope, wanted: FILES_SEARCH_ROUND_SIZE });
+	const wanted = round.scope === scope ? round.wanted : FILES_SEARCH_ROUND_SIZE;
+	// Keep the order while a person opens hits. Recheck access separately, even for pinned spaces.
+	const [selection, setSelection] = useState(() => ({
+		scope,
+		membershipId,
+		preferences: app_local_storage_get_value(`app_state::files_spaces::scope::${membershipId}`),
+	}));
+	if (selection.scope !== scope || selection.membershipId !== membershipId)
+		setSelection({
+			scope,
+			membershipId,
+			preferences: app_local_storage_get_value(`app_state::files_spaces::scope::${membershipId}`),
+		});
+	const preferences = selection.preferences;
+	const enabled = !!directory.firstPage;
 	const preferred = useMemo(
-		() => (directory.firstPage ? [...new Set([...preferences.pinned, ...preferences.recent])].slice(0, wanted) : []),
-		[preferences, wanted, directory.firstPage],
+		() => (enabled ? [...new Set([...preferences.pinned, ...preferences.recent])].slice(0, wanted) : []),
+		[preferences, wanted, enabled],
 	);
 	// Stored IDs are only hints. Resolve each through the current membership before showing a name.
 	const priority = useQueries(
@@ -54,7 +68,10 @@ export function useFilesSearchRound(
 	const first = directory.firstPage;
 	const hasGeneral = first?.general === true;
 	const total = first?.total ?? 0;
-	const byId = new Map<string, { name: string; path: string; archiveOperationId: string | null }>();
+	const byId = new Map<
+		string,
+		{ _id: app_convex_Id<"files_nodes">; name: string; path: string; archiveOperationId: string | null }
+	>();
 	for (const id of preferred) {
 		const node = priority[id];
 		if (node && !(node instanceof Error) && node.restrictedScopeNodeId === id && node._id === id) byId.set(id, node);
@@ -64,12 +81,20 @@ export function useFilesSearchRound(
 	const loading = !first || preferred.some((id) => priority[id] === undefined);
 	const count = Math.min(wanted, total);
 	useEffect(() => {
-		if (spaces.length + Number(hasGeneral) < count && directory.status === "CanLoadMore") directory.loadMore(ROUND);
+		if (spaces.length + Number(hasGeneral) < count && directory.status === "CanLoadMore")
+			directory.loadMore(FILES_SEARCH_ROUND_SIZE);
 	}, [spaces.length, hasGeneral, count, directory]);
-	const next = () => setRound({ scope, wanted: wanted + ROUND });
-	return { spaces, loading, count, total, hasGeneral, next, nextCount: Math.min(ROUND, total - count) };
+	const next = () => setRound({ scope, wanted: wanted + FILES_SEARCH_ROUND_SIZE });
+	return {
+		spaces,
+		loading,
+		count,
+		total,
+		hasGeneral,
+		next,
+		nextCount: Math.min(FILES_SEARCH_ROUND_SIZE, total - count),
+	};
 }
-
 
 type FilesSearchSavedResult = FunctionReturnType<typeof app_convex_api.files_nodes.search_saved>["page"][number];
 
@@ -269,6 +294,7 @@ export function useFilesSearchSaved(args: {
 	withContents: boolean;
 	spacePath?: string;
 	picker?: "file" | "folder";
+	guestSpaceId?: app_convex_Id<"files_nodes">;
 }) {
 	const { membershipId, searchQuery, withContents } = args;
 
@@ -357,7 +383,7 @@ export function useFilesSearchSaved(args: {
 	const directory = useFilesPaginatedQuery(
 		app_convex_api.files_tree.list_my_spaces,
 		acrossSpaces ? { membershipId } : "skip",
-		{ initialNumItems: ROUND },
+		{ initialNumItems: FILES_SEARCH_ROUND_SIZE },
 	);
 	const grouped = acrossSpaces && !(directory.firstPage?.general && directory.firstPage.total === 1);
 	const preview = grouped || (args.spacePath !== undefined && !args.picker);
@@ -425,8 +451,30 @@ export function useFilesSearchSaved(args: {
 		searchGeneration: indexView.searchGeneration,
 	});
 
+	const [finished, setFinished] = useState<string | null>(null);
+	const onRoundReady = useFn((ready: boolean) => setFinished(ready ? searchQuery : null));
+	const names =
+		metadataPlans.length > 0
+			? metadataList
+			: files_merge_search_lists(
+					[...firstResults, ...(isText ? [] : secondResults)],
+					isText || contentText !== null,
+					firstView.loading || (second !== null && secondView.loading),
+				);
+	// A guest cannot search General, where the space folder's own name is indexed.
+	if (args.guestSpaceId && isText && folderPath && folderPath.slice(1).toLowerCase().startsWith(text.toLowerCase())) {
+		names.rows.unshift({
+			nodeId: args.guestSpaceId,
+			path: folderPath,
+			kind: "folder",
+			contentType: null,
+			locked: false,
+		});
+	}
 	return {
 		acrossSpaces: grouped,
+		roundLoading: finished !== searchQuery,
+		onRoundReady,
 		directory,
 		mode:
 			searchQuery.trim().length === 0
@@ -449,14 +497,7 @@ export function useFilesSearchSaved(args: {
 		 * each with a text chunk.
 		 */
 		contentText,
-		names:
-			metadataPlans.length > 0
-				? metadataList
-				: files_merge_search_lists(
-						[...firstResults, ...(isText ? [] : secondResults)],
-						isText || contentText !== null,
-						firstView.loading || (second !== null && secondView.loading),
-					),
+		names,
 		contents:
 			isText && withContents
 				? !canSearchContents

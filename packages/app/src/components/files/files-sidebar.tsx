@@ -45,6 +45,8 @@ import {
 	Info,
 	Link,
 	Link2,
+	Pin,
+	PinOff,
 	Lock,
 	LockKeyhole,
 	Upload,
@@ -1355,7 +1357,9 @@ type FilesSidebarTreeItemMenuPopover_Props = {
 	onArchive: () => void;
 };
 
-function FilesSpacePin({ nodeId }: { nodeId: string }) {
+type FilesSpacePin_Props = { nodeId: string };
+const FilesSpacePin = memo(function FilesSpacePin(props: FilesSpacePin_Props) {
+	const { nodeId } = props;
 	const { membershipId } = AppTenantProvider.useContext();
 	const [order, setOrder] = useAppLocalStorageStateValue(`app_state::files_spaces::scope::${membershipId}`);
 	const pinned = order.pinned.includes(nodeId);
@@ -1370,11 +1374,12 @@ function FilesSpacePin({ nodeId }: { nodeId: string }) {
 			}
 		>
 			<MyMenuItemContent>
+				<MyMenuItemContentIcon>{pinned ? <PinOff /> : <Pin />}</MyMenuItemContentIcon>
 				<MyMenuItemContentPrimary>{pinned ? "Unpin space" : "Pin space"}</MyMenuItemContentPrimary>
 			</MyMenuItemContent>
 		</MyMenuItem>
 	);
-}
+});
 
 const FilesSidebarTreeItemMenuPopover = memo(function FilesSidebarTreeItemMenuPopover(
 	props: FilesSidebarTreeItemMenuPopover_Props,
@@ -5397,8 +5402,8 @@ export const FilesSidebar = memo(function FilesSidebar(props: FilesSidebar_Props
 	const [renamingItem, setRenamingItem] = useState<string | null | undefined>(undefined);
 	const [renameErrorByNodeId, setRenameErrorByNodeId] = useState<Map<string, string>>(new Map());
 	const [renamingNameByNodeId, setRenamingNameByNodeId] = useState<Map<string, string>>(new Map());
-	/** The node whose share dialog is open, or `null` when it is closed. */
 	const [startWithNewSpace, setStartWithNewSpace] = useState(false);
+	/** The node whose share dialog is open, or `null` when it is closed. */
 	const [shareNodeId, setShareNodeId] = useState<app_convex_Id<"files_nodes"> | null>(null);
 	/** Whether the share dialog was opened from the "My spaces" group or the search list. */
 	const isShareFromGroupRef = useRef(false);
@@ -7031,7 +7036,8 @@ export const FilesSidebar = memo(function FilesSidebar(props: FilesSidebar_Props
 	const propertiesTreeNode = propertiesNodeId && treeNodeById.get(propertiesNodeId);
 	const propertiesSearchRow = search.names.rows.find((row) => row.nodeId === propertiesNodeId);
 	const propertiesRow =
-		propertiesTreeNode ?? (propertiesSearchRow && { name: path_name_of(propertiesSearchRow.path), kind: propertiesSearchRow.kind }) ??
+		propertiesTreeNode ??
+		(propertiesSearchRow && { name: path_name_of(propertiesSearchRow.path), kind: propertiesSearchRow.kind }) ??
 		treeFolders.sharedRoots.rows.find((node) => node._id === propertiesNodeId);
 	const propertiesMatch = useQuery(
 		app_convex_api.files_tree.get_file_node_for_membership,
@@ -7088,12 +7094,19 @@ export const FilesSidebar = memo(function FilesSidebar(props: FilesSidebar_Props
 
 		// The results belong to the deferred query, which lags behind the input by the debounce plus the
 		// deferred render. Say so instead of opening a node of the previous query.
-		if (searchQuery !== searchQueryDeferred || search.names.status === "loading") {
+		if (
+			searchQuery !== searchQueryDeferred ||
+			(search.acrossSpaces ? search.roundLoading : search.names.status === "loading")
+		) {
 			return false;
 		}
 		// Enter opens the node an exact path or id names, or the only match of a finished search.
 		if (search.acrossSpaces) {
-			treeScrollElementRef.current?.querySelector<HTMLElement>("[data-search-row-id]")?.focus();
+			treeScrollElementRef.current
+				?.querySelector<HTMLElement>(
+					`[${"data-search-row-id" satisfies keyof FilesSidebarSearchResults_CustomAttributes}]`,
+				)
+				?.focus();
 			return true;
 		}
 		const rows = search.names.rows;
@@ -7690,7 +7703,9 @@ export const FilesSidebar = memo(function FilesSidebar(props: FilesSidebar_Props
 				canWriteUploadTarget={canWriteUploadTarget}
 				canArchiveSelection={canArchiveSelection}
 				initialSearchQuery={searchQuery}
-				isSearchLoading={search.mode === "search" && search.names.status === "loading"}
+				isSearchLoading={
+					search.mode === "search" && (search.acrossSpaces ? search.roundLoading : search.names.status === "loading")
+				}
 				searchMatchCount={search.mode === "search" && !search.acrossSpaces ? search.names.rows.length : null}
 				hasMoreMatches={search.mode === "search" && search.names.status === "more"}
 				onClose={onClose}

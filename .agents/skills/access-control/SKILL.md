@@ -1268,7 +1268,7 @@ them resolve the reader with `files_nodes_db_get_tree_reader`. A node the caller
 
 ## File sharing
 
-### Spaces branch, first slice
+### Spaces
 
 The Files app uses one tree. General has a null `restrictedScopeNodeId`. Each private space is a
 top-level folder that names itself in this field. Create it with `create_folder_node` and
@@ -1277,16 +1277,23 @@ changes its live contents at publication. Older Trash items follow in the Move r
 their old readers until updated. Restore checks the current parent.
 
 `files_space_members` grants read, write or manage on a whole space. The organization owner can
-always manage. Check the person's active workspace lifetime on every use. Only another manager
-may change a manager's own access. The Share dialog calls `list_space_members` and
-`set_space_member` on the space. The schema also accepts service accounts. Their management UI
-has not moved to Spaces yet.
+always manage. Check the person's active workspace lifetime on every use. The Share window
+applies to the entire space, even when opened from a file. Managers use `list_space_members`
+and `set_space_member`. Leave removes the caller's row. Keep a live manager on the list unless
+the owner is leaving. The owner keeps access even after leaving the list.
 
-Saved name and content search default to General. Use `file.path:/Launch/**` with words to search
-a private space. Both indexes filter by space before reading hits. The name index uses the
-parent's space (`nameSpaceId`), so the root stays visible in General even when locked. The
-content index uses the file's own space. A name search now reaches 11
-folder levels or 10 for direct children. Always recheck access before returning a hit.
+The person page shows the spaces the viewer can manage and the person's level in each.
+New space from this creates a private root and moves the item into it. Access and public links
+change when the Move publishes. A public link gives View on one file. List links only for
+readable scopes the caller manages. Never send tokens in this list.
+
+`list_my_spaces` reads the current lifetime's member index. The owner reads the workspace's
+private roots directly. Update the totals alongside membership and root changes. Start a new
+lifetime at zero. Include archived roots for Trash. General counts only with workspace Read.
+Names and text use one query per space and stream. The name index uses the parent's space
+(`nameSpaceId`), so the root stays visible in General even when locked. Content uses the
+file's own space. Check access again on every page. See the Files Explorer skill for search
+rounds, text limits and the exact filename index.
 
 ### Earlier sharing model
 

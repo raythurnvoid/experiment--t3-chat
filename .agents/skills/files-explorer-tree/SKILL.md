@@ -46,7 +46,7 @@ The Files sidebar is implemented in `files-sidebar.tsx` on top of `@headless-tre
 - Backend data: saved lists and file/folder headers in `files_tree`; writes and content operations in `files_nodes`.
 - Primary data source: `files_tree.list_tree_children`, one open folder at a time (see Server-Driven Data)
 - Tree, table and picker directory pages choose their Move view on the server. Normal pages start together,
-  without waiting for `get_workspace_move_view`. Search and Shared with you still use that workspace
+  without waiting for `get_workspace_move_view`. Search still uses that workspace
   view. Tree and table queries use `files_tree_db` for current access and public fields.
 - `files_transfer_status` owns the four public Transfer read queries. Move and Copy writers stay in `files_transfer`. `files_visible_db` owns the shared draft reader. Read queries load its actual body, without loading the Visible list or file writers.
 - Local state is UI-only (`expandedItems`, search/selection, busy/pending flags) plus derived indexes from query data
@@ -142,11 +142,11 @@ Tree-item components:
     sidebar passes only the expanded folders its rendered rows have needed (see "Virtual Rows"); the
     folder view passes the open folder. It returns `rows`
     (`undefined` until the root's pages answer), `statusByFolderId` (`loading`, `more`, `done`),
-    `hoistedIds`, `loadMore(folderId)`, and `sharedRoots` (the "Shared with you" group below).
+    `hoistedIds`, `loadMore(folderId)`, and `sharedRoots` (the "My spaces" group below).
     The loaded rows are built apart from the pins, so a pin that adds no row keeps the same `rows`.
   - `usePickerFolder({ membershipId, folderId, withFiles, pageSize })` loads one folder for
     `FilesNodePicker` (`components/files/files-node-picker.tsx`) with the same streams, folders
-    first, then files. At the root, a reader who is not the owner also gets the "Shared with you"
+    first, then files. At the root, a reader who is not the owner also gets the "My spaces"
     streams as `shared`. Each list returns `rows`, `status` (`loading`, `more`, `done`), and `loadMore`.
     Every file picker uses `FilesNodePicker`: the AI chat `@` mention, the rich text media picker,
     the Channels `@` mention, Attach from workspace, Save to Files, and the web file chooser.
@@ -181,31 +181,13 @@ Tree-item components:
   show before their folder's page reaches them. When the top readable folder is not at the root,
   its row is hoisted to the root level. Trash pins still serve preview breadcrumbs, but the sidebar
   leaves them out of the normal tree.
-- `files_INVITATIONS_ENABLED` is on. Build a site with it only after the Read grants of its deployment
-  have been reissued and checked. With it on, `FilesInvitations` replaces only the sidebar group and
-  stops its old streams. The picker still uses the old reader. The tree, pins, Archive and global
-  search keep their own results.
-  - Personal starts selected. Roles lists the member's current roles by ID. Arrow keys, Home and End
-    select a tab. Search invitations matches a prefix of the saved label within the selected subject.
-  - Use the Files pager with a fresh session per membership, role set, tab, role or prefix. Drop old
-    ranges, splits, menus and pending opens on a change. Hide the section for owners. Show more asks
-    for 50 and focuses the first added row. Only `isDone` means the end. Keep the last complete rows
-    during a required split in the same scope. On removal focus a neighbor or the search field.
-    Retry returns focus to the row. A role reset inside the group returns focus to Personal.
-  - Buttons carry the Read grant ID in `data-shared-row-id`. Show the stored label and date. Enter,
-    Space and clicks use `open_invitation`. A menu checks that ID and subscribes to the current node
-    only while open. Mount actions after both checks so Shift+F10 selects the first enabled action.
-    Use the authorized node for actions. Never infer a path from the invitation. A newer open or
-    tree selection cancels an older reply.
-- Before cutover, the "Shared with you" group (`FilesSidebarSharedGroup`) sits above the tree and lists every share
-  of a member: `list_tree_shared_roots`, 3 paginated streams by `principalIndex`, pages of 50, with a
-  Show more button. A share inside a folder the member can open shows there too. The group is outside
-  the tree (headless-tree needs one row per node id), so its rows carry `data-shared-row-id="shared:<id>"`
-  and a click opens the node. The owner and a member with no shares see no group. It hides during a
-  search, which lists every match itself. It lists live shares only.
+- My spaces sits above the tree. `list_my_spaces` pages the person's current workspace lifetime.
+  The owner can browse every root directly. Other people see their live private spaces in this group,
+  including guests who cannot open General. The picker uses the same list. Each group row has
+  `data-shared-row-id`. Opening it selects the real node. The group hides during search.
   - Its own pager: `FilesTreeSharedRootsPager` reports into its own result state in the provider, not
     into the folder results, so a group update does not rebuild the tree rows. Once the role is known,
-    the owner reads no group stream (the owner has no shares).
+    the owner reads no group stream (the owner can open every space).
   - Row menu: the tree row menu, opened by right click, the ContextMenu key or Shift+F10. It acts on
     that row only, with the real node id: Copy path, Copy link, Copy node id, Share, Properties,
     Move to Trash, Copy, and Paste into a shared folder. Rename, create, Cut, and expand or
@@ -234,7 +216,7 @@ Tree-item components:
   access screen. It has no drag, no drop, no rename and no create. Its menu has only Copy path and
   Properties, and Properties shows only the facts the row carries (`lockedNode`) and reads nothing.
   The sidebar reads no share state or write permission for it. The client name checks skip locked
-  siblings; the server checks every name. The "Shared with you" group never has locked rows.
+  siblings; the server checks every name. The "My spaces" group never has locked rows.
 - Children sort folders first, then by `(sortName, name)` (`sort_children`), the folder table's
   file.name A to Z order and the tree index
   `by_org_ws_parent_archive_restricted_kind_sortName_name`. So `file2` sorts before `file10`, case
@@ -289,20 +271,29 @@ filter to search inside the folder". `/*` takes words only. Both input footers s
 - The search box is `FilesSearchInput`: a combobox (`MyCombobox`, from `native-popovers/combobox`) inside a `MyInput`, with the committed filters shown as chips (`FilesSearchInputFilterChip`, a `MyChip` inside a `MyChipRow`) above the input. The chips wrap within a scroll area capped at 96px. A query is whitespace-separated tokens: a `metadata.key:value`, `frontmatter.path:value`, or `file.field:value` token is a filter, everything else is free text (a bare `status:open` is free text). The language (parser, serializer, plans) lives in `packages/app/shared/files-search-query.ts`; the `file-metadata` skill describes it and the Convex doors under "Search Box".
 - The input sets `autoCapitalize="none"`, `autoCorrect="off"` and `spellCheck={false}`: keys and metadata values are exact-case, so a phone keyboard must not capitalize `status` into `Status` or correct a value.
 - Search input is debounced and consumed through a deferred query value.
-- While a search is active, the sidebar shows a flat list of matches (`FilesSidebarSearchResults`, a `section` named "Search results") in place of the tree and the "Shared with you" group. The tree keeps its expanded folders for when the search closes.
-  - Each row shows the name and the folder that holds it; its `aria-label` is "<name> in <folder>". A `file.content` match also shows a snippet of the text around the words (`FilesSidebarSearchResults-row-snippet`). A click opens the node. The row has the tree row menu, which acts on that row only, like a "Shared with you" row: no rename, create, drag, or multi-select. Its rows carry `data-search-row-id`, and a move to Trash keeps focus in the list the same way.
+- While a search is active, the sidebar shows matches grouped by space (`FilesSidebarSearchResults`, a `section` named "Search results") in place of the tree and the "My spaces" group. The tree keeps its expanded folders for when the search closes.
+  - Each row shows the name and the folder that holds it; its `aria-label` is "<name> in <folder>". A `file.content` match also shows a snippet of the text around the words (`FilesSidebarSearchResults-row-snippet`). A click opens the node. The row has the tree row menu, which acts on that row only, like a "My spaces" row: no rename, create, drag, or multi-select. Its rows carry `data-search-row-id`, and a move to Trash keeps focus in the list the same way.
   - A hit with `locked: true` (a name or path match the user cannot open) shows the `Lock` icon, a muted name, the title "You don't have access", and ", you don't have access" in its name (class `FilesSidebarSearchResults-row-locked`). A click opens its node route. Its menu has only Copy path and Properties.
-  - Show more loads the next 50 and moves focus like Show more in the "Shared with you" group.
+  - Show more loads the next 50 and moves focus like Show more in the "My spaces" group.
   - Search reads live items only, like the normal tree.
   - Opening a match selects it. The selected node is pinned (`get_tree_ancestors`), so the tree shows it with its folders once the search closes. A `files::reveal_node` during a search waits until the search closes.
 - The free text keeps its shape rules, so users paste what they copied without learning a prefix syntax. `detect_search_query_mode` decides: a pasted app link is unwrapped into the `nodeId` search param or the `/files/<path>` splat it carries; a long lowercase alphanumeric string is a node id; anything containing `/` matches `path`; everything else matches `name`. There is no `>`/`#` prefix syntax.
-- Both surfaces read the server doors `files_nodes.search_saved` and `files_nodes.search_saved_metadata` through `useFilesSearchSaved`. The parser keeps one clause plus an optional `file.path` folder. The hook turns the query into at most 2 paginated queries (`usePaginatedQuery`, 50 rows a page) or at most 2 custom-field searches:
-  - Plain text: a `name` query with the folder (`file.path:/a/**`, or `/a/*` with `childrenOnly`). The palette adds a `content` query with no folder as a preview (the sidebar does not search contents for plain text). With a folder, the palette shows a static text instead of contents.
+- The sidebar, palette and file picker use `useFilesSearchSaved`. A name or content search with no
+  folder starts in General when readable, then pinned spaces, recent spaces and the rest. Pins and
+  recent IDs in local storage are hints. Check access again. `useFilesSearchRound` loads 20 spaces
+  at a time with the total from `list_my_spaces`. More in a space advances only its own lists.
+  - Plain text searches names. The palette also searches file contents. A private space root can
+    scope both. An ordinary folder only scopes names. The exact filename index keeps case-sensitive
+    matches available past the text limit. A pasted path resolves directly.
+  - Grouped previews start with ten text hits. If fewer than three files appear because a file
+    matched several times, request the next ten once. Show three distinct files per preview.
+    Search shows the best matches. One long file may use all 1,024 text hits in its space.
   - A `file.content:"words"` chip: one `content` query, the only list (`contentText` holds the words). Its rows show a snippet in the sidebar and the palette, cut by `search_content_snippet` in `lib/files-search.ts`.
   - A path or a node id: one `path` query with no folder (`isExact`). An exact `file.path:/a/b.md` alone is a `path` query too. `file.path:/**` scopes nothing.
   - A metadata chip: one `search_saved_metadata` action call per plan (at most 2), merged into one list (`useFilesSearchSavedMetadata`). The action runs the walk of Bash `meta search`, so its rows are a snapshot, not reactive: it runs again when the query, folder or search view changes, and a late answer of an old search is dropped. Show more sends the action's cursor (a `value_store` id bound to the search view). An answer with `_nay` shows as the list's text. `file.link:public`: one `link` query.
   - A pasted draft link sends no query: `draftNodeId` holds its id, and Enter opens it.
-  - Rows are kept once per node id. A problem row (`{ kind: "problem", message }`) is shown as the list's text. A finished list at 1,024 rows shows "Showing the top 1,024 matches. Add more words to narrow the search.", the most matches one search index read returns.
+  - Deduplicate by node ID. At 1,024 raw hits in a ranked stream, show “Showing the best matches.
+    Add another word to find more.” even for one visible file. Keep errors in the affected list.
   - Other query errors throw in render. There is no "Search failed" state.
   - Every `search_saved` caller sends a `savedStream` from `useFilesSavedView`: the normal stream and, while a Move runs, the visible Move view too, merged once per node id. A call with no stream throws during a Move. The node picker search (`files_merge_search_lists`) and the `file.path` folder suggestions follow the same rule.
   - Saved pagers use `useFilesPaginatedQuery`. The `saved_move_view_changed` and
@@ -326,8 +317,9 @@ filter to search inside the folder". `/*` takes words only. Both input footers s
     write permission, selected node) through `useCachedQuery` too. Per-row queries stay on the
     plain `useQuery`: the cache keeps at most 250 idle queries, and the rows of a big folder would push
     out the folder's own queries.
-- How the server answers: one clause plus an optional folder, one `.paginate()` per call, saved and active rows only, each row `{ kind, nodeId, path }`. `name` reads the `files_nodes.search_name` text index; a folder adds one `ancestor<folder depth>` equality from the folder's saved row, so it must be 12 levels deep or less. `childrenOnly` adds `ancestor<folder depth + 1>` equal to `undefined` (`ancestor1` at the root), so it keeps the direct children and needs a folder 11 levels deep or less. `content` reads committed chunks only and takes no folder. A custom-field plan goes to `search_saved_metadata` instead: `eq` and `exists` walk the folder area by area and never read under a locked folder; `prefix` and `range` take no folder and read the open area only for a member (the access-control skill, "The walk"). `path` is an exact, case-sensitive path or a node id. `link` pages `files_share_links` (at most 500 per workspace). The folder is resolved from its exact path on the server and checked with `files_tree_db_get_readable_node` in `files_tree_db.ts`; a missing or unreadable folder, or one deeper than 12 levels, comes back as the only row of a done page: `{ kind: "problem", message }`. A text search page that grew past 100 rows throws `convex_invalid_cursor_error`, and the hook starts again from page 1.
-- Guests (members who cannot open the workspace root) search only inside a folder shared with them. A name search or a custom-field search with no folder comes back as a problem row, and the list shows its text: "Guests can search names only inside a folder shared with them. Open that folder, or add it to the search, like file.path:/tasks/**" or "Guests can search custom fields only inside a folder shared with them. Add the folder to the search, like file.path:/tasks/**". The node pickers show the same name text for a whole-workspace search, and a guest's `file.path` folder suggestions are empty, so they type the folder path. The rule and its reason are in "Guest search limits" in the `access-control` skill.
+- How the server answers: one clause plus an optional folder, one `.paginate()` per call, saved and active rows only, each row `{ kind, nodeId, path }`. `name` reads the `files_nodes.search_name` text index; a folder adds one `ancestor<folder depth>` equality from the folder's saved row, so it must be 11 levels deep or less. `childrenOnly` adds `ancestor<folder depth + 1>` equal to `undefined` (`ancestor1` at the root), so it keeps the direct children and needs a folder 10 levels deep or less. `content` reads committed chunks only and filters by space. A custom-field plan goes to `search_saved_metadata` instead: `eq` and `exists` walk the folder area by area and never read under a locked folder; `prefix` and `range` take no folder and read the open area only for a member (the access-control skill, "The walk"). `path` is an exact, case-sensitive path or a node id. `link` pages `files_share_links` (at most 500 per workspace). The folder is resolved from its exact path on the server and checked with `files_tree_db_get_readable_node` in `files_tree_db.ts`; a missing or unreadable folder, or one deeper than 11 levels, comes back as the only row of a done page: `{ kind: "problem", message }`. A text search page that grew past 100 rows throws `convex_invalid_cursor_error`, and the hook starts again from page 1.
+- Guests search only the spaces they can open. They do not need to type a folder for names or
+  contents. A guest's custom field search still needs a readable folder.
 - While the first page loads, the list shows "Searching…". A finished empty list shows "No files match your search." in the sidebar and "No matching files" in the palette. A trashed node never matches.
 - The free text loses its quotes before `detect_search_query_mode`, and a text of quotes alone matches nothing.
 - The suggestion `useQueries` argument objects are wrapped in `useMemo` on purpose: `useQueries` resubscribes on object identity and calls setState during render, so a fresh object every render is "Too many re-renders".
@@ -350,7 +342,7 @@ filter to search inside the folder". `/*` takes words only. Both input footers s
 - It reads `useFilesSearchSaved` with contents on (see "Search"). Saved and active rows only. An invalid chip blocks results.
 - Plain text shows two lists, "Names" and "Contents". Each is a `role="group"` named by its label, with its own count ("N+ matches" until the list is done), problem text, and Show more (`FilesSearchPaletteGroup`). Show more keeps focus on itself while more pages remain, then moves it to the first new row. A content row shows a snippet around the first word.
 - A locked hit (`locked: true`, class `FilesSearchPaletteGroup-item-locked`) shows the `Lock` icon, a muted name and the title "You don't have access". It has no snippet, and Enter or a click opens its node route.
-- With a folder, "Contents" shows "Contents search does not work inside a folder. Remove the folder to search contents."
+- A private space root supports Contents. In an ordinary folder the palette explains how to search contents.
 - A path, a node id, a `file.content` chip, a metadata chip, or `file.link:public` shows one list, "Matches". The rows of a `file.content` chip show a snippet. A pasted draft link shows "This is a link to a draft. Press Enter to open it."
 - Enter opens the first "Names" row (or the one exact match), or the draft of a pasted draft link. It waits while the debounce runs or the names list loads.
 - Suggestions open on entry, with the same Escape, Ctrl+Space, and filter-button behavior as the sidebar. After dismissing suggestions, ArrowDown from the input focuses results. ArrowUp from the first result returns to the input. Enter opens a result. Escape closes suggestions first, then the modal.
@@ -1289,6 +1281,10 @@ Trash or Recycle Bin model. Do not promise automatic deletion after a time limit
   by saved parent id (`"root"` at the workspace root). A move of the folder keeps its Trash with it.
   A new folder at the old path has its own Trash. Entries list newest delete first, then by old path.
   An item has its own entry when its parent was not deleted with it in the same delete.
+- Trash by space is available to guests too. Read `files_trash_entries.by_org_ws_space_order_path`
+  with the selected space ID or null for General. Check current Read on each page. An archived space
+  still appears in this chooser. Up stops at the guest's space. Older Trash follows its folder during
+  Move cleanup. The old path stays on the entry.
 - Only the organization owner as a person can open All deleted items. It uses
   `list_all_trash_entries` and `by_org_ws_order_path` and shows the old path on each row.
 - A list shows an item once the step that puts it in Trash on its own writes the entry.
@@ -1433,7 +1429,7 @@ the tree. The link rules live in the "Public file links" section of `../access-c
 - `create_upload_nodes` charges `files_tree_write` once per call and the `files_bulk_import` bucket once per item; the client waits `_nay.data.retryAfterMs` and retries the chunk on "Rate limit exceeded".
 - Server-side per-item skip reasons are only `conflict` (an existing file was kept, or a permission check refused — deliberately indistinguishable so the payload does not reveal restricted paths), `path_blocked` (a folder holds the target path, a file holds an ancestor segment, or another batch item collided), and `storage_full` (the file does not fit the `stored_file_bytes` left after the earlier files; a replaced file keeps its old version). `path_blocked` names the blocking node's kind, so it is only used when the caller can `content.read` that node; a locked blocker answers `conflict` instead.
 - Storage works like Google Drive: the files that fit import, and each other file is listed as skipped with "Not enough storage". After each call the client keeps the answer's `freeBytes` and skips every later file over it without a call, in the same list and with the same words as the server's skips. The smaller files are still sent. When `freeBytes` is 0, every later file is skipped, so the import stops. The API doors stay all-or-nothing; see `../quotas/SKILL.md`.
-- Before any write, the client asks `files_nodes.get_upload_conflicts` which target paths already exist and confirms replace/skip once in `FilesSidebarImportConflictModal`. The query filters by per-node `content.read`, so it reveals nothing the tree pages (`list_tree_children` and "Shared with you") would not show.
+- Before any write, the client asks `files_nodes.get_upload_conflicts` which target paths already exist and confirms replace/skip once in `FilesSidebarImportConflictModal`. The query filters by per-node `content.read`, so it reveals nothing the tree pages (`list_tree_children` and "My spaces") would not show.
 - Replace mode moves an existing file to Trash only after every existing folder on the item's path passed `content.write` (the pre-walk), so a refused item can never move a file to Trash without importing its replacement.
 - A failed or cancelled PUT calls `files_nodes.discard_failed_upload_node`, which removes the placeholder node and deletes the R2 object. `removed: false` means the R2 event recorded the object first, and the client counts the file as imported.
 - A PUT 412 never calls discard. The import summary counts it as awaiting confirmation, and the
