@@ -10296,6 +10296,7 @@ const app_convex_schema = defineSchema({
 	files_access_versions: defineTable({
 		organizationId: v.id("organizations"),
 		workspaceId: v.union(v.id("organizations_workspaces"), v.null()),
+		// Number of private roots, including Trash. Missing means zero. Only workspace rows count roots.
 		spaceCount: v.optional(v.number()),
 		revision: v.number(),
 	}).index("by_organization_workspace", ["organizationId", "workspaceId"]),
@@ -10663,6 +10664,7 @@ const app_convex_schema = defineSchema({
 		organizationId: v.id("organizations"),
 		workspaceId: v.id("organizations_workspaces"),
 		userId: v.id("users"),
+		// Private spaces granted in this lifetime, including Trash. Missing means zero.
 		spaceCount: v.optional(v.number()),
 		membershipId: v.union(v.id("organizations_workspaces_users"), v.null()),
 		lifetime: v.number(),
