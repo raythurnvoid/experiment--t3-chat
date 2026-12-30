@@ -756,12 +756,15 @@ Do not print the whole environment: it holds the instance secret.
 
 Keep the backend and dashboard images on the same revision. Change the revision in `backend/Dockerfile`,
 in the dashboard tag and in the backend image tag in `docker-compose.yml`. Then run `build backend` and
-`up -d`. Read the Convex self-hosting upgrade notes first; some upgrades need an export and import.
+`up -d --no-deps backend`. If the dashboard is running, update it too with `up -d --no-deps dashboard`.
+Read the [Convex upgrade notes](https://github.com/get-convex/convex-backend/blob/main/self-hosted/advanced/upgrading.md) first.
 
-The images run revision `a65a9f59bff47b91d0c7e14a9c5c84cf93d7e980` since 2026-12-17. On its first start it
-moved the data volume from database version 135 to 136. That step is one-way: the older image only warns
-about a newer database and is not tested with it. Only an export made before an upgrade can undo it, so
-make one first when the data must be kept.
+Both images use the stable release of 2026-12-21, revision `26984c6a3edad03fda0d181642f0eb25b1107ed2`.
+Check for a recent completed backup before starting the new backend. If needed, make an export first.
+This upgrade moves the database from version 136 to 137. Wait for `Migrated 137` in the logs.
+If `/version` returns `unknown`, check the running container's `org.opencontainers.image.revision` label.
+A migration can be one-way.
+To recover, restore the earlier export on a fresh volume with the matching version.
 
 ## Known gaps
 

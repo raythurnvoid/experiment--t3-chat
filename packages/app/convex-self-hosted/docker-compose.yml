@@ -20,7 +20,7 @@ services:
     # The upstream image plus jemalloc (backend/Dockerfile). Keep its revision the same as the
     # dashboard's. Upgrade both together (see the runbook).
     build: ./backend
-    image: bonobo-senate-convex-backend:a65a9f59-jemalloc
+    image: bonobo-senate-convex-backend:26984c6a-jemalloc
     cpus: 4
     mem_limit: 12g
     stop_grace_period: 10s
@@ -88,7 +88,7 @@ services:
     profiles: ["dashboard"]
     cpus: 1
     mem_limit: 128m
-    image: ghcr.io/convex/convex-dashboard:a65a9f59bff47b91d0c7e14a9c5c84cf93d7e980
+    image: ghcr.io/convex/convex-dashboard:26984c6a3edad03fda0d181642f0eb25b1107ed2
     stop_grace_period: 10s
     stop_signal: SIGINT
     ports:
