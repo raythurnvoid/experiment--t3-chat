@@ -12143,6 +12143,42 @@ describe("saved browser profiles", () => {
 		expect(after.wipes.every((wipe) => wipe.ownerId === user.userId && wipe.attempts === 0)).toBe(true);
 	});
 
+	test("spaces drain memberships for a deleted user and then for the workspace", async () => {
+		const t = test_convex();
+		const db = await t.run((ctx) => test_mocks_fill_db_with.membership(ctx));
+		const owner = t.withIdentity({ issuer: "https://clerk.test", external_id: db.userId });
+		const created = await owner.mutation(api.files_nodes.create_folder_node, {
+			membershipId: db.membershipId,
+			parentId: "root",
+			path: "Launch",
+			privateSpace: true,
+		});
+		if (created._nay) throw new Error(created._nay.message);
+		const { organizationId, workspaceId } = db;
+		const userId = await t.run(async (ctx) => {
+			const id = await ctx.db.insert("users", { clerkUserId: "departed-space-member" });
+			await ctx.db.insert("files_space_members", {
+				organizationId,
+				workspaceId,
+				spaceId: created._yay.nodeId,
+				principal: { kind: "user", id, lifetime: 1 },
+				level: "read",
+			});
+			return id;
+		});
+		const members = () => t.run((ctx) => ctx.db.query("files_space_members").collect());
+		expect(await members()).toHaveLength(2);
+		for (let i = 0; i < 10; i++) {
+			if (await t.mutation(internal.data_deletion.prepare_user_for_hard_deletion, { userId, _test_batchSize: 1 })) break;
+		}
+		expect(await members()).toMatchObject([{ principal: { id: db.userId } }]);
+		const requestId = await t.run((ctx) =>
+			data_deletion_db_request(ctx, { userId: db.userId, organizationId, workspaceId, scope: "workspace", eligibleAt: 0 }),
+		);
+		await data_deletion_test_process_workspace_request_until_done(t, { requestId, batchSize: 1 });
+		expect(await members()).toEqual([]);
+	});
+
 	test("the workspace purge deletes the workspace's saved profiles with wipe docs", async () => {
 		const t = test_convex();
 		const user = await t.run((ctx) =>
