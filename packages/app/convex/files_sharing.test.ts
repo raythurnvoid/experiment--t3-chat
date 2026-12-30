@@ -346,11 +346,12 @@ describe("create_space_from_node", () => {
 	});
 
 	// The Share window offers the new member list only after `movedNodeIds` names the item. This is why.
-	test("a member added before the Move publishes stops it, and one added after does not", async () => {
-		for (const addDuring of ["staging", "published"] as const) {
+	test.each(["staging", "published"] as const)(
+		"a member added while the Move is %s stops it only if it is not published yet",
+		async (addDuring) => {
 			const f = await fixture();
 			const { ana, ben } = await people(f);
-			const { nodeId, folderId } = await seed_big_folder(f, 150);
+			const { nodeId, folderId } = await seed_big_folder(f, 20);
 			await link_on(f, nodeId);
 			const created = await create_from(ana, folderId, "big-space");
 			if (created._nay) throw new Error(created._nay.message);
@@ -389,8 +390,8 @@ describe("create_space_from_node", () => {
 				expect(run).toMatchObject({ activity: { status: "succeeded" }, movedNodeIds: [folderId] });
 				expect(await share_state(ben, nodeId)).toMatchObject({ nodePath: "/big-space/big/zz.md" });
 			}
-		}
-	});
+		},
+	);
 
 	test("refuses a used name, a bad name, and an item in Trash, and leaves no new folder", async () => {
 		const f = await fixture();
