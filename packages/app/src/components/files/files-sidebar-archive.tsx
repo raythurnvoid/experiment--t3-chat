@@ -468,7 +468,7 @@ export const FilesSidebarArchive = memo(function FilesSidebarArchive(props: File
 			: null
 		: header?.status === "folder_in_trash"
 			? "This folder is in Trash. Restore it first."
-			: header?.status === "not_found" || deleted.refused
+			: header?.status === "not_found" || deleted.firstPage?.refused
 				? "Permission denied"
 				: entryRows.length === 0 && entryStatus === "done"
 					? "Trash is empty."
