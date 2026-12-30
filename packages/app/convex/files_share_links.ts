@@ -971,4 +971,4 @@ export const create_share_link_download_urls = action({
 	},
 });
 
-export { list_workspace_links } from "./files_share_links_list.ts";
+export { list_space_links, list_workspace_links } from "./files_share_links_list.ts";

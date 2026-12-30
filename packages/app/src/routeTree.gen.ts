@@ -31,6 +31,7 @@ import { Route as WOrganizationNameWorkspaceNamePluginsPluginNameRouteImport } f
 import { Route as WOrganizationNameWorkspaceNameRolesIndexRouteImport } from './routes/w/$organizationName/$workspaceName/roles/index'
 import { Route as WOrganizationNameWorkspaceNameServiceAccountsIndexRouteImport } from './routes/w/$organizationName/$workspaceName/service-accounts/index'
 import { Route as WOrganizationNameWorkspaceNameUsersIndexRouteImport } from './routes/w/$organizationName/$workspaceName/users/index'
+import { Route as WOrganizationNameWorkspaceNameUsersUserIdRouteImport } from './routes/w/$organizationName/$workspaceName/users/$userId'
 import { Route as WOrganizationNameWorkspaceNamePluginsPublisherIndexRouteImport } from './routes/w/$organizationName/$workspaceName/plugins/publisher/index'
 import { Route as WOrganizationNameWorkspaceNamePluginsPluginNamePagesPageIdRouteImport } from './routes/w/$organizationName/$workspaceName/plugins/$pluginName_.pages.$pageId'
 
@@ -163,6 +164,12 @@ const WOrganizationNameWorkspaceNameUsersIndexRoute =
     path: '/users/',
     getParentRoute: () => WOrganizationNameWorkspaceNameRouteRoute,
   } as any)
+const WOrganizationNameWorkspaceNameUsersUserIdRoute =
+  WOrganizationNameWorkspaceNameUsersUserIdRouteImport.update({
+    id: '/users/$userId',
+    path: '/users/$userId',
+    getParentRoute: () => WOrganizationNameWorkspaceNameRouteRoute,
+  } as any)
 const WOrganizationNameWorkspaceNamePluginsPublisherIndexRoute =
   WOrganizationNameWorkspaceNamePluginsPublisherIndexRouteImport.update({
     id: '/plugins/publisher/',
@@ -189,6 +196,7 @@ export interface FileRoutesByFullPath {
   '/w/$organizationName/$workspaceName/messages/search': typeof WOrganizationNameWorkspaceNameMessagesSearchRoute
   '/w/$organizationName/$workspaceName/messages/threads': typeof WOrganizationNameWorkspaceNameMessagesThreadsRoute
   '/w/$organizationName/$workspaceName/plugins/$pluginName': typeof WOrganizationNameWorkspaceNamePluginsPluginNameRoute
+  '/w/$organizationName/$workspaceName/users/$userId': typeof WOrganizationNameWorkspaceNameUsersUserIdRoute
   '/w/$organizationName/$workspaceName/api-keys/': typeof WOrganizationNameWorkspaceNameApiKeysIndexRoute
   '/w/$organizationName/$workspaceName/browser/': typeof WOrganizationNameWorkspaceNameBrowserIndexRoute
   '/w/$organizationName/$workspaceName/chat/': typeof WOrganizationNameWorkspaceNameChatIndexRoute
@@ -215,6 +223,7 @@ export interface FileRoutesByTo {
   '/w/$organizationName/$workspaceName/messages/search': typeof WOrganizationNameWorkspaceNameMessagesSearchRoute
   '/w/$organizationName/$workspaceName/messages/threads': typeof WOrganizationNameWorkspaceNameMessagesThreadsRoute
   '/w/$organizationName/$workspaceName/plugins/$pluginName': typeof WOrganizationNameWorkspaceNamePluginsPluginNameRoute
+  '/w/$organizationName/$workspaceName/users/$userId': typeof WOrganizationNameWorkspaceNameUsersUserIdRoute
   '/w/$organizationName/$workspaceName/api-keys': typeof WOrganizationNameWorkspaceNameApiKeysIndexRoute
   '/w/$organizationName/$workspaceName/browser': typeof WOrganizationNameWorkspaceNameBrowserIndexRoute
   '/w/$organizationName/$workspaceName/chat': typeof WOrganizationNameWorkspaceNameChatIndexRoute
@@ -242,6 +251,7 @@ export interface FileRoutesById {
   '/w/$organizationName/$workspaceName/messages/search': typeof WOrganizationNameWorkspaceNameMessagesSearchRoute
   '/w/$organizationName/$workspaceName/messages/threads': typeof WOrganizationNameWorkspaceNameMessagesThreadsRoute
   '/w/$organizationName/$workspaceName/plugins/$pluginName': typeof WOrganizationNameWorkspaceNamePluginsPluginNameRoute
+  '/w/$organizationName/$workspaceName/users/$userId': typeof WOrganizationNameWorkspaceNameUsersUserIdRoute
   '/w/$organizationName/$workspaceName/api-keys/': typeof WOrganizationNameWorkspaceNameApiKeysIndexRoute
   '/w/$organizationName/$workspaceName/browser/': typeof WOrganizationNameWorkspaceNameBrowserIndexRoute
   '/w/$organizationName/$workspaceName/chat/': typeof WOrganizationNameWorkspaceNameChatIndexRoute
@@ -270,6 +280,7 @@ export interface FileRouteTypes {
     | '/w/$organizationName/$workspaceName/messages/search'
     | '/w/$organizationName/$workspaceName/messages/threads'
     | '/w/$organizationName/$workspaceName/plugins/$pluginName'
+    | '/w/$organizationName/$workspaceName/users/$userId'
     | '/w/$organizationName/$workspaceName/api-keys/'
     | '/w/$organizationName/$workspaceName/browser/'
     | '/w/$organizationName/$workspaceName/chat/'
@@ -296,6 +307,7 @@ export interface FileRouteTypes {
     | '/w/$organizationName/$workspaceName/messages/search'
     | '/w/$organizationName/$workspaceName/messages/threads'
     | '/w/$organizationName/$workspaceName/plugins/$pluginName'
+    | '/w/$organizationName/$workspaceName/users/$userId'
     | '/w/$organizationName/$workspaceName/api-keys'
     | '/w/$organizationName/$workspaceName/browser'
     | '/w/$organizationName/$workspaceName/chat'
@@ -322,6 +334,7 @@ export interface FileRouteTypes {
     | '/w/$organizationName/$workspaceName/messages/search'
     | '/w/$organizationName/$workspaceName/messages/threads'
     | '/w/$organizationName/$workspaceName/plugins/$pluginName'
+    | '/w/$organizationName/$workspaceName/users/$userId'
     | '/w/$organizationName/$workspaceName/api-keys/'
     | '/w/$organizationName/$workspaceName/browser/'
     | '/w/$organizationName/$workspaceName/chat/'
@@ -499,6 +512,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof WOrganizationNameWorkspaceNameUsersIndexRouteImport
       parentRoute: typeof WOrganizationNameWorkspaceNameRouteRoute
     }
+    '/w/$organizationName/$workspaceName/users/$userId': {
+      id: '/w/$organizationName/$workspaceName/users/$userId'
+      path: '/users/$userId'
+      fullPath: '/w/$organizationName/$workspaceName/users/$userId'
+      preLoaderRoute: typeof WOrganizationNameWorkspaceNameUsersUserIdRouteImport
+      parentRoute: typeof WOrganizationNameWorkspaceNameRouteRoute
+    }
     '/w/$organizationName/$workspaceName/plugins/publisher/': {
       id: '/w/$organizationName/$workspaceName/plugins/publisher/'
       path: '/plugins/publisher'
@@ -525,6 +545,7 @@ interface WOrganizationNameWorkspaceNameRouteRouteChildren {
   WOrganizationNameWorkspaceNameMessagesSearchRoute: typeof WOrganizationNameWorkspaceNameMessagesSearchRoute
   WOrganizationNameWorkspaceNameMessagesThreadsRoute: typeof WOrganizationNameWorkspaceNameMessagesThreadsRoute
   WOrganizationNameWorkspaceNamePluginsPluginNameRoute: typeof WOrganizationNameWorkspaceNamePluginsPluginNameRoute
+  WOrganizationNameWorkspaceNameUsersUserIdRoute: typeof WOrganizationNameWorkspaceNameUsersUserIdRoute
   WOrganizationNameWorkspaceNameApiKeysIndexRoute: typeof WOrganizationNameWorkspaceNameApiKeysIndexRoute
   WOrganizationNameWorkspaceNameBrowserIndexRoute: typeof WOrganizationNameWorkspaceNameBrowserIndexRoute
   WOrganizationNameWorkspaceNameChatIndexRoute: typeof WOrganizationNameWorkspaceNameChatIndexRoute
@@ -557,6 +578,8 @@ const WOrganizationNameWorkspaceNameRouteRouteChildren: WOrganizationNameWorkspa
       WOrganizationNameWorkspaceNameMessagesThreadsRoute,
     WOrganizationNameWorkspaceNamePluginsPluginNameRoute:
       WOrganizationNameWorkspaceNamePluginsPluginNameRoute,
+    WOrganizationNameWorkspaceNameUsersUserIdRoute:
+      WOrganizationNameWorkspaceNameUsersUserIdRoute,
     WOrganizationNameWorkspaceNameApiKeysIndexRoute:
       WOrganizationNameWorkspaceNameApiKeysIndexRoute,
     WOrganizationNameWorkspaceNameBrowserIndexRoute:

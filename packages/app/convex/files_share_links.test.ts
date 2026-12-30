@@ -24,6 +24,7 @@ import {
 	read_links,
 	link_on,
 	insert_restricted_folder,
+	create_space,
 	view_of,
 	type Fixture,
 } from "./files_share_links.setup.test.ts";
@@ -275,17 +276,18 @@ describe("set_node_share_link", () => {
 		expect(await on()).toEqual({ _yay: null });
 	});
 
-	test("refuses while the file stores a folder that is no longer restricted, and Off still works", async () => {
+	test("refuses while the file stores a folder that is no longer a space, and Off still works", async () => {
 		const f = await fixture();
-		const { nodeId, folderId } = await seed_big_folder(f, files_subtree_ops_STEP_MAX_NODES + 1);
-		const args = { membershipId: f.db.membershipId, nodeId: folderId };
-		expect((await f.asOwner.mutation(api.files_sharing.restrict_node, args))._nay).toBeUndefined();
-		await f.t.finishAllScheduledFunctions(vi.runAllTimers);
-
-		// The unrestrict job stops before the file, so the file still stores the old restricted folder.
-		await reset_rate_limits(f.t, [f.db.userId]);
-		expect((await f.asOwner.mutation(api.files_sharing.unrestrict_node, args))._nay).toBeUndefined();
-		expect((await f.t.run((ctx) => ctx.db.get("files_nodes", nodeId)))?.restrictedScopeNodeId).toBe(folderId);
+		const { fileId: nodeId, folderId } = await create_space(f, "/team");
+		// Change the folder only, like a scope job that has not reached the file yet.
+		const set_space = (isSpace: boolean) =>
+			f.t.run((ctx) =>
+				ctx.db.patch("files_nodes", folderId, {
+					restrictedScopeNodeId: isSpace ? folderId : null,
+					isRestrictedScopeRoot: isSpace,
+				}),
+			);
+		await set_space(false);
 
 		await reset_rate_limits(f.t, [f.db.userId]);
 		const fileArgs = { membershipId: f.db.membershipId, nodeId };
@@ -298,27 +300,9 @@ describe("set_node_share_link", () => {
 			_yay: null,
 		});
 
-		// Control: once the job reaches the file, the same file gets its link.
-		await f.t.finishAllScheduledFunctions(vi.runAllTimers);
+		// Control: once the file and the folder agree again, the same file gets its link.
+		await set_space(true);
 		await link_on(f, nodeId);
-	});
-
-	test("allows a link on a file that a restrict job has not reached yet, and the job ends it", async () => {
-		const f = await fixture();
-		const { nodeId, folderId } = await seed_big_folder(f, files_subtree_ops_STEP_MAX_NODES + 1);
-		expect(
-			(await f.asOwner.mutation(api.files_sharing.restrict_node, { membershipId: f.db.membershipId, nodeId: folderId }))
-				._nay,
-		).toBeUndefined();
-		// The file still stores the open scope. Its link works until the job writes the file.
-		expect((await f.t.run((ctx) => ctx.db.get("files_nodes", nodeId)))?.restrictedScopeNodeId).toBeNull();
-		const link = await link_on(f, nodeId);
-		expect(link.restrictedScopeNodeId).toBeNull();
-
-		await f.t.finishAllScheduledFunctions(vi.runAllTimers);
-		expect((await f.t.run((ctx) => ctx.db.get("files_nodes", nodeId)))?.restrictedScopeNodeId).toBe(folderId);
-		expect(await read_links(f.t, nodeId)).toEqual([]);
-		expect(await view_of(f, link.token)).toBeNull();
 	});
 
 	test("refuses past the workspace link limit", async () => {
@@ -539,37 +523,6 @@ describe("set_node_share_link during a Move", () => {
 });
 
 describe("files_nodes_db_set_restricted_scope", () => {
-	test("opening a restricted folder ends the links inside before its job reaches them, and restricting it again does not bring them back", async () => {
-		const f = await fixture();
-		const { nodeId, folderId } = await seed_big_folder(f, files_subtree_ops_STEP_MAX_NODES + 1);
-		const args = { membershipId: f.db.membershipId, nodeId: folderId };
-		expect((await f.asOwner.mutation(api.files_sharing.restrict_node, args))._nay).toBeUndefined();
-		await f.t.finishAllScheduledFunctions(vi.runAllTimers);
-		const link = await link_on(f, nodeId);
-		expect(link.restrictedScopeNodeId).toBe(folderId);
-		const outside = await link_on(f, f.nodeId);
-
-		await reset_rate_limits(f.t, [f.db.userId]);
-		expect((await f.asOwner.mutation(api.files_sharing.unrestrict_node, args))._nay).toBeUndefined();
-		// The job has not reached the file yet, so only the folder's own scope change can have deleted the link.
-		expect((await f.t.run((ctx) => ctx.db.get("files_nodes", nodeId)))?.restrictedScopeNodeId).toBe(folderId);
-		expect(await read_links(f.t, nodeId)).toEqual([]);
-		expect(await read_links(f.t, f.nodeId)).toEqual([outside]);
-		expect(await view_of(f, link.token)).toBeNull();
-
-		// Restricting again makes the stored scope live again. A link that survived would show.
-		await reset_rate_limits(f.t, [f.db.userId]);
-		expect((await f.asOwner.mutation(api.files_sharing.restrict_node, args))._nay).toBeUndefined();
-		await f.t.finishAllScheduledFunctions(vi.runAllTimers);
-		expect((await f.t.run((ctx) => ctx.db.get("files_nodes", nodeId)))?.restrictedScopeNodeId).toBe(folderId);
-		expect(await read_links(f.t, nodeId)).toEqual([]);
-		expect(await view_of(f, link.token)).toBeNull();
-
-		// Control: a new link on the same file shows, so the old token is dead only because its doc is gone.
-		const fresh = await link_on(f, nodeId);
-		expect(await view_of(f, fresh.token)).not.toBeNull();
-	});
-
 	test("a scope write that changes nothing keeps the link, and a real change ends it", async () => {
 		const f = await fixture();
 		const link = await link_on(f, f.nodeId);
@@ -777,9 +730,8 @@ describe("list_workspace_links", () => {
 			textContent: "Secret",
 		});
 
-		// A member of the workspace with no role, so no workspace-wide read. The owner gives them the
-		// restricted folder only.
-		const grantOnly = await f.t.run(async (ctx) => {
+		// A member of the workspace with no role, so no read in General. The owner adds them to one space only.
+		const guest = await f.t.run(async (ctx) => {
 			const userId = await ctx.db.insert("users", { clerkUserId: null });
 			const membershipId = await ctx.db.insert("organizations_workspaces_users", {
 				organizationId: f.db.organizationId,
@@ -793,7 +745,7 @@ describe("list_workspace_links", () => {
 			});
 			return { userId, membershipId };
 		});
-		const asGrantOnly = f.t.withIdentity({ issuer: "https://clerk.test", external_id: grantOnly.userId });
+		const asGuest = f.t.withIdentity({ issuer: "https://clerk.test", external_id: guest.userId });
 
 		// An authorized member with no links gets an empty list, not null.
 		expect(
@@ -804,10 +756,10 @@ describe("list_workspace_links", () => {
 		const secretLink = await link_on(f, secretId);
 		await reset_rate_limits(f.t, [f.db.userId]);
 		expect(
-			await f.asOwner.mutation(api.files_sharing.set_node_share_grant, {
+			await f.asOwner.mutation(api.files_sharing.set_space_member, {
 				membershipId: f.db.membershipId,
 				nodeId: privateFolderId,
-				principal: { kind: "user", userId: grantOnly.userId },
+				userId: guest.userId,
 				level: "read",
 			}),
 		).toEqual({ _yay: null });
@@ -829,10 +781,10 @@ describe("list_workspace_links", () => {
 			await f.asMember.query(api.files_share_links_list.list_workspace_links, { membershipId: f.memberMembershipId }),
 		).toEqual([{ nodeId: f.nodeId, createdBy: f.db.userId, createdAt: openLink.createdAt }]);
 
-		// A member with only a folder grant reads the file in that folder only.
+		// A guest reads the file in their space only.
 		expect(
-			await asGrantOnly.query(api.files_share_links_list.list_workspace_links, {
-				membershipId: grantOnly.membershipId,
+			await asGuest.query(api.files_share_links_list.list_workspace_links, {
+				membershipId: guest.membershipId,
 			}),
 		).toEqual([{ nodeId: secretId, createdBy: f.db.userId, createdAt: secretLink.createdAt }]);
 	});

@@ -4,7 +4,6 @@ import { api, components } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
 import { test_create_saved_text_file, test_mocks, test_mocks_fill_db_with, test_run_with_flush } from "./setup.test.ts";
 import { access_control_db_set_service_account_grant } from "./access_control.ts";
-import { files_subtree_ops_STEP_MAX_NODES } from "./files_subtree_ops_rebuild.ts";
 import { files_MAX_TEXT_CONTENT_BYTES } from "../shared/files.ts";
 import { files_media_build_private_src } from "../shared/files-media.ts";
 import { files_sort_text_key } from "../shared/files-sort.ts";
@@ -12,7 +11,6 @@ import {
 	mock_share_storage,
 	fixture,
 	reset_rate_limits,
-	seed_big_folder,
 	read_links,
 	link_on,
 	insert_link,
@@ -90,25 +88,6 @@ describe("get_share_link_view", () => {
 			}
 		});
 		expect(await view_of(f, fullLink.token)).toBeNull();
-	});
-
-	test("shows the file until the restrict job writes it, then the job ends the link", async () => {
-		const f = await fixture();
-		const { nodeId, folderId } = await seed_big_folder(f, files_subtree_ops_STEP_MAX_NODES + 1);
-		const link = await link_on(f, nodeId);
-
-		expect(
-			(await f.asOwner.mutation(api.files_sharing.restrict_node, { membershipId: f.db.membershipId, nodeId: folderId }))
-				._nay,
-		).toBeUndefined();
-		// The first step of the job did not reach the file, so it still stores the open scope.
-		expect((await f.t.run((ctx) => ctx.db.get("files_nodes", nodeId)))?.restrictedScopeNodeId).toBeNull();
-		expect(await view_of(f, link.token)).not.toBeNull();
-
-		await f.t.finishAllScheduledFunctions(vi.runAllTimers);
-		expect((await f.t.run((ctx) => ctx.db.get("files_nodes", nodeId)))?.restrictedScopeNodeId).toBe(folderId);
-		expect(await read_links(f.t, nodeId)).toEqual([]);
-		expect(await view_of(f, link.token)).toBeNull();
 	});
 
 	test("reads the stored scope of the file and the live state of its scope folder", async () => {

@@ -1,31 +1,48 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { ConvexError } from "convex/values";
+import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { app_convex_Id } from "@/lib/app-convex-client.ts";
 
-const { queryMock, pageMock, mutationMock, anagraphicsMock, toastSuccessMock, toastErrorMock } = vi.hoisted(() => ({
+const { queryMock, pageMock, mutationMock, watchRunMock, toastSuccessMock, toastErrorMock } = vi.hoisted(() => ({
 	queryMock: vi.fn(),
 	pageMock: vi.fn(),
 	mutationMock: vi.fn(),
-	anagraphicsMock: vi.fn(),
+	watchRunMock: vi.fn(),
 	toastSuccessMock: vi.fn(),
 	toastErrorMock: vi.fn(),
 }));
 
-vi.mock("@/lib/files-invitations.ts", () => ({ files_INVITATIONS_ENABLED: true }));
-
 vi.mock("convex/react", () => ({
 	useQuery: (...args: unknown[]) => queryMock(...args),
 	usePaginatedQuery: (...args: unknown[]) => pageMock(...args),
-	useQueries: (...args: unknown[]) => anagraphicsMock(...args),
 }));
 
 vi.mock("sonner", () => ({
 	toast: { success: toastSuccessMock, error: toastErrorMock },
 }));
 
+vi.mock("@/components/my-link.tsx", () => ({
+	MyLink: (props: { params: { userId: string }; onClick: () => void; children: ReactNode }) => (
+		<a href={`#${props.params.userId}`} onClick={props.onClick}>
+			{props.children}
+		</a>
+	),
+}));
+
+vi.mock("@/components/files/files-clipboard.tsx", () => ({
+	FilesClipboardProvider: { useContext: () => ({ watchRun: watchRunMock }) },
+}));
+
 vi.mock("@/lib/app-tenant-context.tsx", () => ({
 	AppTenantProvider: {
-		useContext: () => ({ membershipId: "membership_1", organizationId: "organization_1", workspaceId: "workspace_1" }),
+		useContext: () => ({
+			membershipId: "membership_1",
+			organizationId: "organization_1",
+			workspaceId: "workspace_1",
+			organizationName: "acme",
+			workspaceName: "home",
+		}),
 	},
 }));
 
@@ -36,72 +53,39 @@ vi.mock("@/lib/app-convex-client.ts", () => ({
 	app_convex_api: {
 		files_sharing: {
 			get_node_share_state: "sharing",
-			set_node_share_grant: "set_grant",
-			remove_node_share_grant: "remove_grant",
-			restrict_node: "restrict_node",
-			unrestrict_node: "unrestrict_node",
-			set_node_workspace_view: "set_workspace_view",
+			list_space_members: "space_members",
+			set_space_member: "set_member",
+			leave_space: "leave",
+			create_space_from_node: "create_space",
 			set_node_public: "set_public",
 		},
-		files_share_links: { set_node_share_link: "set_link" },
+		files_share_links: { set_node_share_link: "set_link", list_space_links: "space_links" },
 		organizations_member_names: { search_workspace_members: "members" },
-		access_control: { list_roles: "roles", search_service_accounts: "accounts" },
+		access_control: { search_service_accounts: "accounts" },
 		users_anagraphics: { get_anagraphic: "anagraphic" },
 	},
 }));
 
 import { FilesShareModal } from "./files-share-modal.tsx";
 
-const SHARE = {
+/**
+ * A file in General, seen by a person who manages its sharing.
+ */
+const FILE_SHARE = {
 	nodeId: "node_1",
-	nodeName: "Reports",
-	nodeUpdatedAt: 123,
-	nodePath: "/Reports",
-	nodeKind: "folder",
-	organizationOwnerUserId: "owner_1",
+	nodeName: "notes.md",
+	nodePath: "/notes.md",
+	nodeKind: "file",
+	space: null as { nodeId: string; name: string; callerLevel: "read" | "write" | "manage" | null } | null,
+	inTrash: false,
 	canManage: true,
-	canRestrict: true,
-	canShareWithRoles: true,
-	canShareWithServiceAccounts: true,
-	serviceGrantableLevels: ["read", "write"],
-	scope: { nodeId: "node_1", name: "Reports", path: "/Reports", isSelf: true },
-	entries: [] as {
-		principal: { kind: "service_account"; serviceAccountId: string };
-		level: "read";
-		serviceAccountName: string | null;
-		servicePluginName: string | null;
-		coverage: { base: string | null; folder: null; role: null; workspace: null } | null;
-	}[],
-	// The owner is looking, so a restrict or an unrestrict never asks about their own access.
-	callerUserId: "owner_1",
-	callerCoverage: { base: "manage", folder: null, role: null, workspace: null },
-	callerRoles: [] as string[],
-	baseScope: null as { nodeId: string; name: string; path: string; workspaceView: boolean | null } | null,
-	linksInside: false,
-	access: "restricted_root",
-	workspaceView: false,
-	canAddPeople: true,
-	trash: null as { restrictedFolderDeleted: boolean } | null,
-	inheritedFrom: { restricted: null, extended: [] },
+	canCreateSpace: true,
+	callerUserId: "user_1",
+	organizationOwnerUserId: "owner_1",
 	link: null as { token: string; createdBy: string; createdAt: number } | null,
 	public: null as { isPublic: boolean; canChange: boolean; mediaKind: "image" | "video" } | null,
 };
 
-/**
- * A manager's view of a file, not a folder, so the public link section shows.
- */
-const FILE_SHARE = {
-	...SHARE,
-	nodeName: "notes.md",
-	nodePath: "/notes.md",
-	nodeKind: "file",
-	scope: null,
-	access: "inherits",
-};
-
-/**
- * A manager's view of an image file, so the section also has the public flag.
- */
 const IMAGE_SHARE = {
 	...FILE_SHARE,
 	nodeName: "photo.png",
@@ -110,108 +94,38 @@ const IMAGE_SHARE = {
 };
 
 /**
- * A folder in the open part of the workspace, with nobody added yet.
+ * A file in the private space "team", seen by one of its managers.
  */
-const OPEN_SHARE = { ...SHARE, scope: null, access: "inherits" };
-
-/**
- * A file inside the restricted folder Team.
- */
-const INSIDE_SHARE = {
-	...SHARE,
-	nodeName: "notes.md",
-	nodePath: "/Team/notes.md",
-	nodeKind: "file",
-	scope: { nodeId: "node_0", name: "Team", path: "/Team", isSelf: false },
-	baseScope: { nodeId: "node_0", name: "Team", path: "/Team", workspaceView: false },
-	access: "inherits",
-	inheritedFrom: {
-		restricted: {
-			nodeId: "node_0",
-			name: "Team",
-			path: "/Team",
-			workspaceView: false,
-			entries: [
-				{
-					principal: { kind: "user", userId: "user_1" },
-					level: "read",
-					serviceAccountName: null,
-					servicePluginName: null,
-				},
-			],
-		},
-		extended: [],
-	},
+const SPACE_SHARE = {
+	...FILE_SHARE,
+	nodePath: "/team/notes.md",
+	space: { nodeId: "space_1", name: "team", callerLevel: "manage" as const },
 };
 
-/**
- * A folder restricted on its own inside the restricted folder Team. The server sends no
- * `inheritedFrom.restricted` for a restricted item.
- */
-const TEAM_ROOT_SHARE = {
-	...INSIDE_SHARE,
-	nodeName: "Reports",
-	nodePath: "/Team/Reports",
-	nodeKind: "folder",
-	scope: { ...SHARE.scope },
-	access: "restricted_root",
-	inheritedFrom: { restricted: null, extended: [] },
-};
+const SPACE_MEMBERS = [
+	{ userId: "user_1", name: "Ada", level: "manage" },
+	{ userId: "user_2", name: "Ben", level: "read" },
+	{ userId: "user_3", name: null, level: "write" },
+];
 
 // Midday UTC, so the date reads the same in every time zone the tests may run in.
 const LINK = { token: "token_1", createdBy: "user_1", createdAt: Date.UTC(2026, 8, 27, 12) };
 
+const NAMES: Record<string, string> = { owner_1: "Owner", user_1: "Ada", user_2: "Ben", user_3: "Cleo", user_4: "Dan" };
+
 function mockShareState(shareState: object) {
-	queryMock.mockImplementation((query: string) =>
-		query === "sharing" ? shareState : query === "roles" ? [] : undefined,
-	);
-}
-
-/**
- * One page of the picker searches: two members and one app. A skipped search has no rows and, like
- * Convex's own hook, stays at "LoadingFirstPage".
- */
-function mockPickerPages() {
-	pageMock.mockImplementation((query: string, args: unknown) =>
-		args === "skip"
-			? { results: [], status: "LoadingFirstPage", loadMore: vi.fn() }
-			: {
-					results:
-						query === "members"
-							? [
-									{ userId: "owner_1", displayName: "Owner", avatarUrl: null },
-									{ userId: "user_1", displayName: "Ada", avatarUrl: null },
-								]
-							: [{ _id: "account_1", name: "Report bot", revokedAt: null }],
-					status: "Exhausted",
-					loadMore: vi.fn(),
-				},
-	);
-}
-
-/**
- * Open the add picker's menu.
- */
-async function openPicker() {
-	await waitForDialogFocus();
-	fireEvent.click(screen.getByRole("combobox", { name: "Person, role, or app to add" }));
-}
-
-function generalSection() {
-	return document.querySelector("[data-share-general]") as HTMLElement;
-}
-
-/**
- * Pick one option in the General access select.
- */
-async function chooseGeneral(name: string) {
-	await waitForDialogFocus();
-	fireEvent.click(screen.getByRole("combobox", { name: "Who can open this" }));
-	fireEvent.click(await screen.findByRole("option", { name }));
+	queryMock.mockImplementation((query: string, args: { userId: string } | "skip") => {
+		if (args === "skip") return undefined;
+		return query === "sharing" ? shareState : { displayName: NAMES[args.userId] };
+	});
 }
 
 function linkSection() {
 	return document.querySelector("[data-share-link]") as HTMLElement | null;
+}
+
+function memberRow(userId: string) {
+	return within(document.querySelector(`[data-share-principal="user:${userId}"]`) as HTMLElement);
 }
 
 /**
@@ -222,18 +136,30 @@ async function waitForDialogFocus() {
 	await waitFor(() => expect(screen.getByRole("dialog").contains(document.activeElement)).toBe(true));
 }
 
-function renderModal() {
-	return render(<FilesShareModal nodeId={"node_1" as app_convex_Id<"files_nodes">} onClose={() => {}} />);
+function renderModal(props: { startWithNewSpace?: boolean; onClose?: () => void } = {}) {
+	return render(<FilesShareModal nodeId={"node_1" as app_convex_Id<"files_nodes">} onClose={() => {}} {...props} />);
 }
 
 beforeEach(() => {
-	queryMock
-		.mockReset()
-		.mockImplementation((query: string) => (query === "sharing" ? SHARE : query === "roles" ? [] : undefined));
-	pageMock.mockReset();
-	mockPickerPages();
+	queryMock.mockReset();
+	mockShareState(SPACE_SHARE);
+	// Like Convex's own hook, a skipped list has no rows and stays at "LoadingFirstPage".
+	pageMock.mockReset().mockImplementation((query: string, args: unknown) => ({
+		results:
+			args === "skip"
+				? []
+				: query === "space_members"
+					? SPACE_MEMBERS
+					: query === "space_links"
+						? [{ nodeId: "node_9", name: "a.md", path: "/team/a.md", createdBy: "user_2", createdAt: LINK.createdAt }]
+						: query === "members"
+							? Object.entries(NAMES).map(([userId, displayName]) => ({ userId, displayName, avatarUrl: null }))
+							: [],
+		status: args === "skip" ? "LoadingFirstPage" : "Exhausted",
+		loadMore: vi.fn(),
+	}));
 	mutationMock.mockReset().mockResolvedValue({ _yay: null });
-	anagraphicsMock.mockReset().mockReturnValue({ owner_1: { displayName: "Owner" }, user_1: { displayName: "Ada" } });
+	watchRunMock.mockReset();
 	toastSuccessMock.mockReset();
 	toastErrorMock.mockReset();
 });
@@ -244,565 +170,173 @@ afterEach(() => {
 });
 
 describe("FilesShareModal", () => {
-	test("Add acknowledges the exact name and version shown to a personal sharer", async () => {
+	test("on a file inside a space, reads and changes the list of the whole space", async () => {
 		renderModal();
-		await openPicker();
-		fireEvent.click(await screen.findByRole("option", { name: /Ada/ }));
-		expect(screen.getByText(/will keep the name “Reports” even if you rename/)).toBeTruthy();
-		fireEvent.click(screen.getByRole("button", { name: "Add" }));
-		expect(mutationMock).toHaveBeenCalledWith(
-			"set_grant",
-			expect.objectContaining({
-				principal: { kind: "user", userId: "user_1" },
-				acknowledgedInvitationName: { name: "Reports", updatedAt: 123 },
-			}),
-		);
-	});
-
-	test.each(["Report bot", "Member"])("no invitation name for %s", async (name) => {
-		renderModal();
-		await openPicker();
-		fireEvent.click(await screen.findByRole("option", { name }));
-		expect(screen.queryByText(/will keep the name/)).toBeNull();
-		fireEvent.click(screen.getByRole("button", { name: "Add" }));
-		expect(mutationMock.mock.calls[0]![1]).not.toHaveProperty("acknowledgedInvitationName");
-	});
-
-	test("renders while the share state is still loading", () => {
-		queryMock.mockImplementation(() => undefined);
-		renderModal();
-
-		expect(screen.getByRole("status", { name: "Loading sharing" }).getAttribute("aria-busy")).toBe("true");
-	});
-
-	test("adds an active service account with a permitted level", async () => {
-		renderModal();
-		await openPicker();
-		fireEvent.click(await screen.findByRole("option", { name: "Report bot" }));
-		fireEvent.click(screen.getByRole("button", { name: "Add" }));
-
-		await waitFor(() =>
-			expect(mutationMock).toHaveBeenCalledWith("set_grant", {
-				membershipId: "membership_1",
-				nodeId: "node_1",
-				principal: { kind: "service_account", serviceAccountId: "account_1" },
-				level: "read",
-			}),
-		);
 		expect(pageMock).toHaveBeenCalledWith(
-			"accounts",
-			{ membershipId: "membership_1", text: "" },
-			{ initialNumItems: 20 },
+			"space_members",
+			{ membershipId: "membership_1", nodeId: "space_1" },
+			expect.anything(),
 		);
-	});
-
-	test("disables levels above the service grant ceiling", async () => {
-		renderModal();
-		await openPicker();
-		fireEvent.click(await screen.findByRole("option", { name: "Report bot" }));
-		fireEvent.click(screen.getByRole("combobox", { name: "Access level for the new person, role, or app" }));
-
-		expect((await screen.findByRole("option", { name: "Can manage" })).getAttribute("aria-disabled")).toBe("true");
-	});
-
-	test("keeps unavailable accounts distinct and removes only the service principal", async () => {
-		queryMock.mockImplementation((query: string) =>
-			query === "sharing"
-				? {
-						...SHARE,
-						entries: [
-							{
-								principal: { kind: "service_account", serviceAccountId: "account_1" },
-								level: "read",
-								serviceAccountName: null,
-								servicePluginName: null,
-							},
-						],
-					}
-				: [],
-		);
-
-		renderModal();
-		const row = document.querySelector('[data-share-principal="service_account:account_1"]') as HTMLElement;
-		expect(row.textContent).toContain("App unavailable");
-
-		fireEvent.click(within(row).getByRole("button", { name: "Remove App unavailable" }));
-
-		await waitFor(() =>
-			expect(mutationMock).toHaveBeenCalledWith("remove_grant", {
-				membershipId: "membership_1",
-				nodeId: "node_1",
-				principal: { kind: "service_account", serviceAccountId: "account_1" },
-			}),
-		);
-		expect(mutationMock).toHaveBeenCalledTimes(1);
-	});
-
-	test("says when a service account entry backs a plugin", () => {
-		mockShareState({
-			...SHARE,
-			entries: [
-				{
-					principal: { kind: "service_account", serviceAccountId: "account_1" },
-					level: "read",
-					serviceAccountName: "Chitchat bot",
-					servicePluginName: "chitchat",
-				},
-			],
-		});
-
-		renderModal();
-		const row = document.querySelector('[data-share-principal="service_account:account_1"]') as HTMLElement;
-		expect(row.textContent).toContain("Used by plugin chitchat: this also changes the folders the plugin can use.");
-	});
-
-	test("add people is available on an open folder", () => {
-		mockShareState(OPEN_SHARE);
-		renderModal();
-
-		expect(screen.getByRole("button", { name: "Add" })).toBeTruthy();
-		expect(
-			screen.getByText("They also get everything inside this folder, except restricted items inside it."),
-		).toBeTruthy();
-		expect(screen.getByText("Everyone in this workspace")).toBeTruthy();
-	});
-
-	test("add people is available on a file inside a restricted folder", () => {
-		mockShareState(INSIDE_SHARE);
-		renderModal();
-
-		expect(screen.getByRole("button", { name: "Add" })).toBeTruthy();
-		// The help text is about what is inside a folder, so a file does not show it.
-		expect(
-			screen.queryByText("They also get everything inside this folder, except restricted items inside it."),
-		).toBeNull();
-	});
-
-	test("Only people added restricts at once, without asking", async () => {
-		mockShareState({
-			...OPEN_SHARE,
-			access: "extended_root",
-			entries: [
-				{
-					principal: { kind: "user", userId: "user_1" },
-					level: "read",
-					serviceAccountName: null,
-					servicePluginName: null,
-					coverage: { base: "write", folder: null, role: null, workspace: null },
-				},
-			],
-		});
-		renderModal();
-		await chooseGeneral("Only people added");
-
-		expect(document.querySelector("[data-share-confirm]")).toBeNull();
-		await waitFor(() =>
-			expect(mutationMock).toHaveBeenCalledWith("restrict_node", { membershipId: "membership_1", nodeId: "node_1" }),
-		);
-	});
-
-	test("opening to the workspace again asks first when someone loses manage", async () => {
-		mockShareState({
-			...SHARE,
-			entries: [
-				{
-					principal: { kind: "user", userId: "user_1" },
-					level: "manage",
-					serviceAccountName: null,
-					servicePluginName: null,
-					// The workspace role gives edit only, so Ada can no longer change access after.
-					coverage: { base: "write", folder: null, role: null, workspace: null },
-				},
-			],
-		});
-		renderModal();
-		await chooseGeneral("Everyone in this workspace");
-
-		// The box shows next to the select that started the change.
-		const confirmBox = generalSection().querySelector('[data-share-confirm="unrestrict"]') as HTMLElement;
-		expect([...within(confirmBox).getByRole("alert").querySelectorAll("p")].map((line) => line.textContent)).toEqual([
-			"Ada can no longer change who has access.",
-		]);
-		expect(mutationMock).not.toHaveBeenCalled();
-
-		fireEvent.click(within(confirmBox).getByRole("button", { name: "Change" }));
-		await waitFor(() =>
-			expect(mutationMock).toHaveBeenCalledWith("unrestrict_node", { membershipId: "membership_1", nodeId: "node_1" }),
-		);
-	});
-
-	test("lowering your own only manage asks first and says where you land", async () => {
-		mockShareState({
-			...SHARE,
-			callerUserId: "user_1",
-			callerCoverage: { base: "write", folder: null, role: null, workspace: null },
-			entries: [
-				{
-					principal: { kind: "user", userId: "user_1" },
-					level: "manage",
-					serviceAccountName: null,
-					servicePluginName: null,
-					coverage: { base: "write", folder: null, role: null, workspace: null },
-				},
-			],
-		});
-		renderModal();
 		await waitForDialogFocus();
-		fireEvent.click(screen.getByRole("combobox", { name: "Access level for You" }));
+		fireEvent.click(memberRow("user_2").getByRole("combobox", { name: "Access level for Ben" }));
 		fireEvent.click(await screen.findByRole("option", { name: "Can edit" }));
 
-		// The item is restricted, so the workspace role gives nothing and the row is all you have.
-		const confirmBox = document.querySelector('[data-share-confirm="set"]') as HTMLElement;
-		expect(within(confirmBox).getByRole("alert").textContent).toBe("You'll only be able to edit this.");
-		expect(mutationMock).not.toHaveBeenCalled();
-
-		fireEvent.click(within(confirmBox).getByRole("button", { name: "Change" }));
 		await waitFor(() =>
-			expect(mutationMock).toHaveBeenCalledWith("set_grant", {
+			expect(mutationMock).toHaveBeenCalledWith("set_member", {
 				membershipId: "membership_1",
-				nodeId: "node_1",
-				principal: { kind: "user", userId: "user_1" },
+				nodeId: "space_1",
+				userId: "user_2",
 				level: "write",
+				addOnly: false,
 			}),
 		);
 	});
 
-	test("General access says why it cannot restrict when the caller cannot", async () => {
-		mockShareState({ ...INSIDE_SHARE, nodeKind: "folder", canRestrict: false });
+	test("your own row has no control, and a person who left can only be removed", async () => {
 		renderModal();
+		expect(memberRow("user_1").queryByRole("combobox")).toBeNull();
+		expect(memberRow("user_1").queryByRole("button")).toBeNull();
+		expect(memberRow("user_3").queryByRole("combobox")).toBeNull();
 
-		expect(generalSection().textContent).toContain("You need Can edit here to restrict this.");
 		await waitForDialogFocus();
-		fireEvent.click(screen.getByRole("combobox", { name: "Who can open this" }));
-		expect((await screen.findByRole("option", { name: "Only people added" })).getAttribute("aria-disabled")).toBe(
-			"true",
+		fireEvent.click(memberRow("user_3").getByRole("button", { name: "Remove Former member" }));
+		await waitFor(() =>
+			expect(mutationMock).toHaveBeenCalledWith(
+				"set_member",
+				expect.objectContaining({ userId: "user_3", level: null }),
+			),
 		);
 	});
 
-	test("Trash shows sharing as read-only and says to restore first", () => {
-		mockShareState({
-			...SHARE,
-			canRestrict: false,
-			canAddPeople: false,
-			trash: { restrictedFolderDeleted: false },
-			entries: [
-				{
-					principal: { kind: "user", userId: "user_1" },
-					level: "write",
-					serviceAccountName: null,
-					servicePluginName: null,
-					coverage: { base: null, folder: null, role: null, workspace: null },
-				},
-			],
-		});
+	test("the picker blocks people on the list, but not a person who left and came back", async () => {
 		renderModal();
-
-		expect
-			.soft(generalSection().textContent, "Trash must explain why restriction is blocked")
-			.toContain("Restore this item before changing its restriction.");
-		expect(
-			screen.queryByRole("combobox", { name: "Who can open this" }),
-			"Trash must not offer General access",
-		).toBeNull();
-		expect(screen.queryByRole("combobox", { name: "Access level for Ada" }), "Trash must not offer a level").toBeNull();
-	});
-
-	test("Trash keeps the first Add controls visible and disabled for a manager", () => {
-		mockShareState({
-			...OPEN_SHARE,
-			canRestrict: false,
-			canAddPeople: false,
-			trash: { restrictedFolderDeleted: false },
-		});
-		renderModal();
-
-		expect(screen.queryByRole("button", { name: "Add" }), "Trash must show the locked Add action").not.toBeNull();
-		expect(screen.getByRole("button", { name: "Add" }).hasAttribute("disabled")).toBe(true);
-		expect(screen.getByRole("combobox", { name: "Person, role, or app to add" }).hasAttribute("disabled")).toBe(true);
-		expect(
-			screen.getByRole("combobox", { name: "Access level for the new person, role, or app" }).hasAttribute("disabled"),
-		).toBe(true);
-		expect(screen.getByText("This item is in Trash. Restore it before you change who has access.")).toBeTruthy();
+		await waitForDialogFocus();
+		fireEvent.click(screen.getByRole("combobox", { name: "Person to add to the space" }));
+		expect((await screen.findByRole("option", { name: /Ben/ })).getAttribute("aria-disabled")).toBe("true");
+		fireEvent.click(screen.getByRole("option", { name: /Cleo/ }));
 		fireEvent.click(screen.getByRole("button", { name: "Add" }));
-		expect(mutationMock).not.toHaveBeenCalled();
-	});
 
-	test("Trash with a deleted restricted folder does not claim workspace access", async () => {
-		mockShareState({
-			...OPEN_SHARE,
-			canRestrict: false,
-			canAddPeople: false,
-			callerCoverage: { base: null, folder: null, role: null, workspace: null },
-			trash: { restrictedFolderDeleted: true },
-		});
-		renderModal();
-
-		expect(
-			generalSection().textContent,
-			"A deleted restricted folder must not look open to the workspace",
-		).not.toContain("Everyone in this workspace");
-		expect(within(generalSection()).getByText("Restricted folder deleted")).toBeTruthy();
-		expect(
-			within(generalSection()).getByText("Workspace roles give no access. The organization owner can still open it."),
-		).toBeTruthy();
-	});
-
-	test("General access names the folder above and its people", async () => {
-		mockShareState(INSIDE_SHARE);
-		renderModal();
-
-		const section = generalSection();
-		expect(section.textContent).toContain("People with access to Team");
-		expect(section.textContent).toContain("Ada (Can view)");
-
-		fireEvent.click(within(section).getByRole("button", { name: "Manage on Team" }));
 		await waitFor(() =>
-			expect(queryMock).toHaveBeenCalledWith("sharing", { membershipId: "membership_1", nodeId: "node_0" }),
+			expect(mutationMock).toHaveBeenCalledWith("set_member", {
+				membershipId: "membership_1",
+				nodeId: "space_1",
+				userId: "user_3",
+				level: "read",
+				addOnly: true,
+			}),
 		);
 	});
 
-	test("inherited names are hidden from a viewer who cannot manage that folder", () => {
+	test("a person who does not manage the space asks for no list and can still leave", async () => {
 		mockShareState({
-			...INSIDE_SHARE,
+			...SPACE_SHARE,
 			canManage: false,
-			canRestrict: false,
-			canShareWithServiceAccounts: false,
-			canAddPeople: false,
-			callerUserId: "user_1",
-			callerCoverage: null,
-			baseScope: { ...INSIDE_SHARE.baseScope, workspaceView: null },
-			inheritedFrom: {
-				restricted: { ...INSIDE_SHARE.inheritedFrom.restricted, entries: null, workspaceView: null },
-				extended: [],
-			},
+			canCreateSpace: false,
+			space: { ...SPACE_SHARE.space, callerLevel: "read" },
 		});
-		renderModal();
+		const onClose = vi.fn();
+		renderModal({ onClose });
+		expect(pageMock.mock.calls.filter(([, args]) => args !== "skip")).toEqual([]);
 
-		const section = generalSection();
-		expect(section.textContent).toContain("Change on Team.");
-		expect(section.textContent).not.toContain("Ada");
-		expect(within(section).queryByRole("combobox")).toBeNull();
-		expect(screen.queryByRole("button", { name: "Manage on Team" })).toBeNull();
-		expect(screen.queryByRole("button", { name: "Add" })).toBeNull();
-		expect(screen.getByText("Only people who can manage this can change access.")).toBeTruthy();
+		await waitForDialogFocus();
+		fireEvent.click(screen.getByRole("button", { name: "Leave" }));
+		// The first click only asks.
+		expect(mutationMock).not.toHaveBeenCalled();
+		fireEvent.click(screen.getByRole("button", { name: "Leave space" }));
+		await waitFor(() => expect(onClose).toHaveBeenCalled());
+		expect(mutationMock).toHaveBeenCalledWith("leave", { membershipId: "membership_1", nodeId: "space_1" });
 	});
 
-	test("Everyone can view from the workspace asks only because public links inside end", async () => {
-		mockShareState({ ...OPEN_SHARE, linksInside: true });
-		renderModal();
-		await chooseGeneral("Everyone in this workspace can view");
+	test("the dialog stays open when Leave is refused, and when the organization owner leaves", async () => {
+		const onClose = vi.fn();
+		mutationMock.mockResolvedValue({ _nay: { message: "You are the last manager of this space." } });
+		renderModal({ onClose });
+		await waitForDialogFocus();
+		fireEvent.click(screen.getByRole("button", { name: "Leave" }));
+		fireEvent.click(screen.getByRole("button", { name: "Leave space" }));
+		await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith("You are the last manager of this space."));
+		cleanup();
 
-		const confirmBox = generalSection().querySelector('[data-share-confirm="workspace_view"]') as HTMLElement;
-		expect(within(confirmBox).getByRole("heading").textContent).toBe(
-			'Change to "Everyone in this workspace can view"?',
-		);
-		expect(within(confirmBox).getByRole("alert").textContent).toBe(
-			"Any public links in this folder turn off. You can turn them on again after.",
+		mutationMock.mockResolvedValue({ _yay: null });
+		mockShareState({ ...SPACE_SHARE, callerUserId: "owner_1" });
+		renderModal({ onClose });
+		await waitForDialogFocus();
+		fireEvent.click(screen.getByRole("button", { name: "Leave" }));
+		fireEvent.click(screen.getByRole("button", { name: "Leave space" }));
+		await waitFor(() => expect(toastSuccessMock).toHaveBeenCalled());
+		expect(onClose).not.toHaveBeenCalled();
+	});
+
+	test("New space from this shows the new path first, then opens the new space while the Move runs", async () => {
+		mockShareState(FILE_SHARE);
+		mutationMock.mockResolvedValue({ _yay: { spaceId: "space_2", runId: "run_1" } });
+		renderModal({ startWithNewSpace: true });
+		await waitForDialogFocus();
+		fireEvent.change(screen.getByRole("textbox", { name: "Space name" }), { target: { value: "Big Plan" } });
+		expect(screen.getByRole("region", { name: "New space" }).textContent).toContain(
+			"“notes.md” moves from /notes.md to /big-plan/notes.md.",
 		);
 		expect(mutationMock).not.toHaveBeenCalled();
-
-		fireEvent.click(within(confirmBox).getByRole("button", { name: "Change" }));
-		await waitFor(() =>
-			expect(mutationMock).toHaveBeenCalledWith("set_workspace_view", {
-				membershipId: "membership_1",
-				nodeId: "node_1",
-				enabled: true,
-			}),
-		);
-		cleanup();
-		mutationMock.mockClear();
-
-		// Without a link it goes at once.
-		mockShareState(OPEN_SHARE);
-		renderModal();
-		await chooseGeneral("Everyone in this workspace can view");
-		expect(document.querySelector("[data-share-confirm]")).toBeNull();
-		await waitFor(() => expect(mutationMock).toHaveBeenCalledTimes(1));
-	});
-
-	test("a file that follows its folder shows General access as text and says how to limit it", async () => {
-		for (const [shareState, note] of [
-			[FILE_SHARE, "To limit who can open this file, move it to a private folder."],
-			[INSIDE_SHARE, "To limit who can open this file further, move it to another private folder."],
-		] as const) {
-			mockShareState({ ...shareState, canRestrict: false });
-			renderModal();
-			await waitForDialogFocus();
-
-			expect(screen.queryByRole("combobox", { name: "Who can open this" })).toBeNull();
-			expect(generalSection().textContent).toContain(`${note} Check who already has access first.`);
-			cleanup();
-		}
-	});
-
-	test("Only people added on a view-only item turns the workspace grant off", async () => {
-		mockShareState({ ...SHARE, workspaceView: true });
-		renderModal();
-		await chooseGeneral("Only people added");
+		fireEvent.click(screen.getByRole("button", { name: "Create space and move" }));
 
 		await waitFor(() =>
-			expect(mutationMock).toHaveBeenCalledWith("set_workspace_view", {
-				membershipId: "membership_1",
-				nodeId: "node_1",
-				enabled: false,
-			}),
+			expect(queryMock).toHaveBeenCalledWith("sharing", { membershipId: "membership_1", nodeId: "space_2" }),
 		);
-		expect(mutationMock).toHaveBeenCalledTimes(1);
+		expect(mutationMock).toHaveBeenCalledWith("create_space", {
+			membershipId: "membership_1",
+			nodeId: "node_1",
+			name: "big-plan",
+			requestId: expect.any(String),
+		});
+		expect(watchRunMock).toHaveBeenCalledWith(expect.objectContaining({ runId: "run_1", kind: "move" }));
+		// Only the watched run may say that the Move ended.
+		expect(toastSuccessMock.mock.calls).toEqual([["Space created"]]);
 	});
 
-	test("Everyone can view is offered inside a restricted folder only when that folder has it on", async () => {
-		mockShareState({ ...INSIDE_SHARE, nodeKind: "folder" });
+	test("a Move that cannot start shows its reason in the form and keeps the item open", async () => {
+		mockShareState(FILE_SHARE);
+		mutationMock.mockRejectedValue(new ConvexError({ message: "Wait for the current file operation to finish." }));
+		renderModal({ startWithNewSpace: true });
+		await waitForDialogFocus();
+		fireEvent.click(screen.getByRole("button", { name: "Create space and move" }));
+
+		const section = within(screen.getByRole("region", { name: "New space" }));
+		expect((await section.findByRole("alert")).textContent).toBe("Wait for the current file operation to finish.");
+		expect(watchRunMock).not.toHaveBeenCalled();
+		expect(queryMock.mock.lastCall).toBeDefined();
+		expect(queryMock).not.toHaveBeenCalledWith("sharing", { membershipId: "membership_1", nodeId: "space_2" });
+	});
+
+	test("the link list of the space turns off the link of the listed file", async () => {
 		renderModal();
 		await waitForDialogFocus();
-		fireEvent.click(screen.getByRole("combobox", { name: "Who can open this" }));
-		expect(await screen.findByRole("option", { name: "Only people added" })).toBeTruthy();
-		expect(screen.queryByRole("option", { name: "Everyone in this workspace can view" })).toBeNull();
-		cleanup();
-
-		// A restricted item inside Team gets no `inheritedFrom.restricted`, so the flag comes from `baseScope`.
-		mockShareState({ ...TEAM_ROOT_SHARE, baseScope: { ...TEAM_ROOT_SHARE.baseScope, workspaceView: true } });
-		renderModal();
-		await chooseGeneral("Everyone in this workspace can view");
-		await waitFor(() =>
-			expect(mutationMock).toHaveBeenCalledWith("set_workspace_view", {
-				membershipId: "membership_1",
-				nodeId: "node_1",
-				enabled: true,
-			}),
+		fireEvent.click(screen.getByRole("button", { name: "Show all public links in “team”" }));
+		expect(pageMock).toHaveBeenCalledWith(
+			"space_links",
+			{ membershipId: "membership_1", spaceId: "space_1" },
+			expect.anything(),
 		);
+		fireEvent.click(screen.getByRole("button", { name: "Turn off the public link of /team/a.md" }));
+
+		await waitFor(() => expect(toastSuccessMock).toHaveBeenCalledWith("Public link turned off"));
+		expect(mutationMock).toHaveBeenCalledWith("set_link", {
+			membershipId: "membership_1",
+			nodeId: "node_9",
+			enabled: false,
+		});
 	});
 
-	test("going back to a restricted folder that is not open to the workspace warns that members lose view", async () => {
-		mockShareState({ ...TEAM_ROOT_SHARE, workspaceView: true });
-		renderModal();
-		await chooseGeneral("People with access to Team");
-
-		const confirmBox = generalSection().querySelector('[data-share-confirm="unrestrict"]') as HTMLElement;
-		expect(within(confirmBox).getByRole("alert").textContent).toBe(
-			"People in this workspace who cannot open Team lose access.",
-		);
-		expect(mutationMock).not.toHaveBeenCalled();
-		cleanup();
-
-		// When everyone can view Team too, nobody loses access, so it goes at once.
-		mockShareState({
-			...TEAM_ROOT_SHARE,
-			workspaceView: true,
-			baseScope: { ...TEAM_ROOT_SHARE.baseScope, workspaceView: true },
-		});
-		renderModal();
-		await chooseGeneral("People with access to Team");
-		await waitFor(() =>
-			expect(mutationMock).toHaveBeenCalledWith("unrestrict_node", { membershipId: "membership_1", nodeId: "node_1" }),
-		);
-	});
-
-	test("a change that runs at once closes the confirm box of another change", async () => {
-		mockShareState({
-			...SHARE,
-			callerUserId: "user_1",
-			callerCoverage: { base: "write", folder: null, role: null, workspace: null },
-			entries: [
-				{
-					principal: { kind: "user", userId: "user_1" },
-					level: "manage",
-					serviceAccountName: null,
-					servicePluginName: null,
-					coverage: { base: "write", folder: null, role: null, workspace: null },
-				},
-			],
-		});
+	test("an item in Trash has no control", async () => {
+		mockShareState({ ...SPACE_SHARE, inTrash: true, canCreateSpace: false });
 		renderModal();
 		await waitForDialogFocus();
-		fireEvent.click(screen.getByRole("combobox", { name: "Access level for You" }));
-		fireEvent.click(await screen.findByRole("option", { name: "Can edit" }));
-		expect(document.querySelector('[data-share-confirm="set"]')).not.toBeNull();
-
-		// Turning view on keeps the caller's own row, so it runs at once.
-		await chooseGeneral("Everyone in this workspace can view");
-
-		await waitFor(() =>
-			expect(mutationMock).toHaveBeenCalledWith("set_workspace_view", {
-				membershipId: "membership_1",
-				nodeId: "node_1",
-				enabled: true,
-			}),
-		);
-		expect(document.querySelector("[data-share-confirm]")).toBeNull();
-	});
-
-	test("the level select has no manage on an Add-people item", async () => {
-		mockShareState(OPEN_SHARE);
-		renderModal();
-		await waitForDialogFocus();
-		fireEvent.click(screen.getByRole("combobox", { name: "Access level for the new person, role, or app" }));
-
-		expect(await screen.findByRole("option", { name: "Can edit" })).toBeTruthy();
-		expect(screen.getByRole("option", { name: "Can view" })).toBeTruthy();
-		expect(screen.queryByRole("option", { name: "Can manage" })).toBeNull();
-	});
-
-	test("hides service choices when the caller cannot manage service accounts", async () => {
-		queryMock.mockImplementation((query: string) =>
-			query === "sharing" ? { ...SHARE, canShareWithServiceAccounts: false } : [],
-		);
-
-		renderModal();
-		await openPicker();
-
-		expect(await screen.findByRole("option", { name: /Ada/ })).toBeTruthy();
-		expect(screen.queryByRole("option", { name: "Report bot" })).toBeNull();
-	});
-
-	test("shows the owner and people on the list in the picker, but does not pick them", async () => {
-		mockShareState({
-			...SHARE,
-			entries: [
-				{
-					principal: { kind: "user", userId: "user_1" },
-					level: "read",
-					serviceAccountName: null,
-					servicePluginName: null,
-					coverage: null,
-				},
-			],
-		});
-		renderModal();
-		await openPicker();
-
-		const owner = await screen.findByRole("option", { name: /Owner/ });
-		const ada = screen.getByRole("option", { name: /Ada/ });
-		expect([owner.getAttribute("aria-disabled"), ada.getAttribute("aria-disabled")]).toEqual(["true", "true"]);
-		expect(ada.textContent).toContain("Added");
-
-		fireEvent.click(ada);
-		expect(
-			screen.getByRole("combobox", { name: "Person, role, or app to add" }).getAttribute("data-principal-picker-value"),
-		).toBe("");
-	});
-
-	test("a filter key searches only that kind", async () => {
-		renderModal();
-		await openPicker();
-		fireEvent.click(await screen.findByRole("option", { name: /^app:/ }));
-
-		expect(await screen.findByRole("option", { name: "Report bot" })).toBeTruthy();
-		expect(pageMock).toHaveBeenCalledWith("members", "skip", { initialNumItems: 20 });
-	});
-
-	test("says no matches when the only search left is skipped", async () => {
-		renderModal();
-		await openPicker();
-		fireEvent.change(screen.getByRole("combobox", { name: "Person, role, or app to add" }), {
-			target: { value: "role:nobody" },
-		});
-
-		expect(await screen.findByText("No matches.")).toBeTruthy();
-		expect(screen.queryByRole("option", { name: /Ada/ })).toBeNull();
+		expect(pageMock.mock.calls.filter(([, args]) => args !== "skip")).toEqual([]);
+		expect(screen.queryByRole("button", { name: "Leave" })).toBeNull();
+		expect(linkSection()).toBeNull();
 	});
 
 	test("shows the public link section to a manager of a file, and the flag alone to an image editor", () => {
-		// `SHARE` is a folder.
+		mockShareState({ ...FILE_SHARE, nodeKind: "folder" });
 		renderModal();
 		expect(linkSection()).toBeNull();
 		cleanup();
@@ -815,7 +349,6 @@ describe("FilesShareModal", () => {
 		mockShareState(FILE_SHARE);
 		renderModal();
 		expect(linkSection()?.dataset.shareLink).toBe("off");
-		expect(linkSection()?.textContent).toContain("Only people with access can open this file.");
 		// A file that is not an image or video has no flag.
 		expect(document.querySelector("[data-share-public]")).toBeNull();
 		cleanup();
@@ -915,37 +448,5 @@ describe("FilesShareModal", () => {
 		expect(flag.dataset.sharePublic).toBe("on");
 		expect(flag.textContent).toContain("Public documents that use this image show it.");
 		expect(screen.queryByRole("combobox", { name: "Inside public documents" })).toBeNull();
-	});
-
-	test("names a creator who left, and shows Unknown when the profile is missing or failed", () => {
-		mockShareState({ ...FILE_SHARE, link: { ...LINK, createdBy: "gone_1" } });
-
-		// The creator is no longer a member, but the dialog still asks for their name.
-		anagraphicsMock.mockReturnValue({
-			owner_1: { displayName: "Owner" },
-			user_1: { displayName: "Ada" },
-			gone_1: { displayName: "Old Ana" },
-		});
-		renderModal();
-		expect(Object.keys(anagraphicsMock.mock.lastCall?.[0] ?? {})).toContain("gone_1");
-		expect(linkSection()?.textContent).toContain("Link created by Old Ana on");
-		cleanup();
-
-		anagraphicsMock.mockReturnValue({
-			owner_1: { displayName: "Owner" },
-			user_1: { displayName: "Ada" },
-			gone_1: null,
-		});
-		renderModal();
-		expect(linkSection()?.textContent).toContain("Link created by Unknown on");
-		cleanup();
-
-		anagraphicsMock.mockReturnValue({
-			owner_1: { displayName: "Owner" },
-			user_1: { displayName: "Ada" },
-			gone_1: new Error("failed"),
-		});
-		renderModal();
-		expect(linkSection()?.textContent).toContain("Link created by Unknown on");
 	});
 });

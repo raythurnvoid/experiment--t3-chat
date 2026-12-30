@@ -44,6 +44,7 @@ vi.mock("@/lib/app-convex-client.ts", () => ({
 		mutation: (...args: unknown[]) => mutationMock(...args),
 	},
 	app_convex_api: {
+		files_sharing: { get_people_view: "files_sharing.get_people_view" },
 		organizations_directory: { list: "organizations_directory.list" },
 		organizations: {
 			invite_user_to_organization_workspace: "organizations.invite_user_to_organization_workspace",

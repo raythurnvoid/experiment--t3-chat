@@ -15,7 +15,6 @@ import {
 	access_control_db_set_service_account_grant,
 	type access_control_Subject,
 } from "./access_control.ts";
-import { files_subtree_ops_STEP_MAX_NODES } from "./files_subtree_ops_rebuild.ts";
 import { quotas_db_ensure } from "./quotas.ts";
 import { rate_limiter_limit_by_key } from "./rate_limiter.ts";
 import { r2_server_side_copy } from "./r2_client.ts";
@@ -34,7 +33,8 @@ import {
 	set_public,
 	insert_media_file,
 	insert_restricted_folder,
-	create_restricted_folder,
+	create_space,
+	start_scope_job,
 	view_of,
 	type Fixture,
 } from "./files_share_links.setup.test.ts";
@@ -130,22 +130,30 @@ async function insert_guest(f: Fixture, clerkUserId: string) {
 	return { ...ids, as: f.t.withIdentity({ issuer: "https://clerk.test", external_id: ids.userId }) };
 }
 
-/** The owner adds `userId` to `nodeId` through Add people. */
+/** The owner adds `userId` to the space `spaceId`. */
 async function add_person(
 	f: Fixture,
-	nodeId: Id<"files_nodes">,
+	spaceId: Id<"files_nodes">,
 	userId: Id<"users">,
 	level: "read" | "write" | "manage",
 ) {
 	await reset_rate_limits(f.t, [f.db.userId]);
 	expect(
-		await f.asOwner.mutation(api.files_sharing.set_node_share_grant, {
+		await f.asOwner.mutation(api.files_sharing.set_space_member, {
 			membershipId: f.db.membershipId,
-			nodeId,
-			principal: { kind: "user", userId },
+			nodeId: spaceId,
+			userId,
 			level,
 		}),
 	).toEqual({ _yay: null });
+}
+
+/** A private space `/${name}` with an image inside. */
+async function space_with_image(f: Fixture, name: string) {
+	const folderId = await insert_restricted_folder(f, name);
+	const imageId = await insert_media_file(f, { parentId: folderId, path: `/${name}/a.png`, contentType: "image/png" });
+	await patch_node(f, imageId, { restrictedScopeNodeId: folderId });
+	return { folderId, imageId };
 }
 
 function can_act(
@@ -232,58 +240,27 @@ function insert_service_account(f: Fixture, name: string) {
 
 describe("view", () => {
 	describe("images added by a writer who cannot read them", () => {
-		test("a guest editor of an open page adds an open image: hidden until an editor makes it public", async () => {
+		test("a guest editor of a page in a space adds an image of the space and one of General: hidden until public", async () => {
 			const f = await fixture();
 			mock_object_store();
-			const pageId = await test_create_saved_text_file(f.t, {
-				membershipId: f.db.membershipId,
-				path: "/page.md",
-				textContent: "Start.\n",
-			});
-			const imageId = await insert_media_file(f, { parentId: "root", path: "/photo.png", contentType: "image/png" });
-			const guest = await insert_guest(f, "clerk-guest");
-			await add_person(f, pageId, guest.userId, "write");
-			const subject = { kind: "user", userId: guest.userId, plugin: null } as const;
-			expect(await can_act(f, subject, pageId, "content.write")).toBe(true);
-			expect(await can_act(f, subject, imageId, "content.read")).toBe(false);
-			const link = await link_on(f, pageId);
-
-			const written = await api_write(f, {
-				as: guest.as,
-				membershipId: guest.membershipId,
-				serviceAccountId: null,
-				path: "/page.md",
-				content: `![x](bonobo-file://${imageId})`,
-			});
-			expect(written.status).toBe(200);
-			expect(await read_links(f.t, pageId)).toEqual([link]);
-			expect(await shown(f, link.token)).toEqual([false]);
-
-			await set_public(f, imageId);
-			expect(await shown(f, link.token)).toEqual([true]);
-		}, 60_000);
-
-		test("a guest editor of a page in a restricted folder adds an image of the same folder: hidden until public", async () => {
-			const f = await fixture();
-			mock_object_store();
-			const folderId = await insert_restricted_folder(f, "r");
+			const { folderId, imageId } = await space_with_image(f, "r");
 			const pageId = await test_create_saved_text_file(f.t, {
 				membershipId: f.db.membershipId,
 				path: "/r/page.md",
 				textContent: "Start.\n",
 			});
 			expect((await read_node(f, pageId))?.restrictedScopeNodeId).toBe(folderId);
-			const imageId = await insert_media_file(f, {
-				parentId: folderId,
-				path: "/r/photo.png",
+			const generalImageId = await insert_media_file(f, {
+				parentId: "root",
+				path: "/photo.png",
 				contentType: "image/png",
 			});
-			await patch_node(f, imageId, { restrictedScopeNodeId: folderId });
 			const guest = await insert_guest(f, "clerk-guest");
-			await add_person(f, pageId, guest.userId, "write");
+			await add_person(f, folderId, guest.userId, "write");
 			const subject = { kind: "user", userId: guest.userId, plugin: null } as const;
 			expect(await can_act(f, subject, pageId, "content.write")).toBe(true);
-			expect(await can_act(f, subject, imageId, "content.read")).toBe(false);
+			// The guest never sees General, so they add an image they cannot read.
+			expect(await can_act(f, subject, generalImageId, "content.read")).toBe(false);
 			const link = await link_on(f, pageId);
 
 			const written = await api_write(f, {
@@ -291,16 +268,18 @@ describe("view", () => {
 				membershipId: guest.membershipId,
 				serviceAccountId: null,
 				path: "/r/page.md",
-				content: `![x](bonobo-file://${imageId})`,
+				content: `![x](bonobo-file://${imageId})\n\n![y](bonobo-file://${generalImageId})`,
 			});
 			expect(written.status).toBe(200);
 			expect(await read_links(f.t, pageId)).toEqual([link]);
-			// The same restricted area as the page no longer shows an image.
-			expect(await shown(f, link.token)).toEqual([false]);
+			// The same space as the page does not show an image either.
+			expect(await shown(f, link.token)).toEqual([false, false]);
 
+			await set_public(f, generalImageId);
+			expect(await shown(f, link.token)).toEqual([false, true]);
 			await set_public(f, imageId);
-			expect(await shown(f, link.token)).toEqual([true]);
-		});
+			expect(await shown(f, link.token)).toEqual([true, true]);
+		}, 60_000);
 
 		test("an account with write on a folder above the page adds an open image: hidden until public", async () => {
 			const f = await fixture();
@@ -539,11 +518,11 @@ describe("set_node_public", () => {
 
 	test("an editor may change it, and a viewer or an anonymous On may not", async () => {
 		const f = await fixture();
-		const imageId = await insert_media_file(f, { parentId: "root", path: "/photo.png", contentType: "image/png" });
+		const { folderId, imageId } = await space_with_image(f, "team");
 		const editor = await insert_guest(f, "clerk-editor");
 		const viewer = await insert_guest(f, "clerk-viewer");
-		await add_person(f, imageId, editor.userId, "write");
-		await add_person(f, imageId, viewer.userId, "read");
+		await add_person(f, folderId, editor.userId, "write");
+		await add_person(f, folderId, viewer.userId, "read");
 		const asAnonymousOwner = f.t.withIdentity({ issuer: process.env.VITE_CONVEX_HTTP_URL!, subject: f.db.userId });
 
 		await reset_rate_limits(f.t, [editor.userId, viewer.userId]);
@@ -557,9 +536,12 @@ describe("set_node_public", () => {
 		expect((await read_node(f, imageId))?.isPublic).toBe(true);
 		expect((await set_as(f, viewer.as, viewer.membershipId, imageId, false))._nay?.message).toBe("Permission denied");
 		expect((await read_node(f, imageId))?.isPublic).toBe(true);
-		// The member role edits every open file.
-		expect(await set_as(f, f.asMember, f.memberMembershipId, imageId, false)).toEqual({ _yay: { public: false } });
-		expect((await read_node(f, imageId))?.isPublic).toBeUndefined();
+		// The member role edits every file in General, and nothing in a space they are not in.
+		expect((await set_as(f, f.asMember, f.memberMembershipId, imageId, false))._nay?.message).toBe("Permission denied");
+		const generalId = await insert_media_file(f, { parentId: "root", path: "/photo.png", contentType: "image/png" });
+		expect(await set_as(f, f.asMember, f.memberMembershipId, generalId, true)).toEqual({ _yay: { public: true } });
+		expect(await set_as(f, f.asMember, f.memberMembershipId, generalId, false)).toEqual({ _yay: { public: false } });
+		expect((await read_node(f, generalId))?.isPublic).toBeUndefined();
 	});
 
 	test("refuses a folder and a node of another workspace", async () => {
@@ -579,16 +561,8 @@ describe("set_node_public", () => {
 
 	test("refuses On while a scope job above runs, and for a node a Move reserved", async () => {
 		const f = await fixture();
-		const big = await seed_big_folder(f, files_subtree_ops_STEP_MAX_NODES + 1);
-		await reset_rate_limits(f.t, [f.db.userId]);
-		expect(
-			(
-				await f.asOwner.mutation(api.files_sharing.restrict_node, {
-					membershipId: f.db.membershipId,
-					nodeId: big.folderId,
-				})
-			)._nay,
-		).toBeUndefined();
+		const big = await seed_big_folder(f, 1);
+		await start_scope_job(f, big.folderId);
 		expect((await set_as(f, f.asOwner, f.db.membershipId, big.nodeId, true))._nay?.message).toBe(
 			"Wait until the access change of this item or a folder above finishes",
 		);
@@ -634,55 +608,6 @@ describe("set_node_public", () => {
 });
 
 describe("writers", () => {
-	test("restricting a folder clears the flag of its images after the job", async () => {
-		const f = await fixture();
-		const { folderId, imageId } = await folder_with_public_image(f, "pub");
-		const { link } = await linked_page(f, "/page.md", [imageId]);
-		expect(await shown(f, link.token)).toEqual([true]);
-
-		await reset_rate_limits(f.t, [f.db.userId]);
-		expect(
-			(await f.asOwner.mutation(api.files_sharing.restrict_node, { membershipId: f.db.membershipId, nodeId: folderId }))
-				._nay,
-		).toBeUndefined();
-		await f.t.finishAllScheduledFunctions(vi.runAllTimers);
-
-		// The image is in the folder's area now, so a kept flag would show it again.
-		const image = await read_node(f, imageId);
-		expect(image?.restrictedScopeNodeId).toBe(folderId);
-		expect(image?.isPublic).toBeUndefined();
-		expect(await shown(f, link.token)).toEqual([false]);
-	});
-
-	test("unrestricting a folder clears the flag of its images too", async () => {
-		const f = await fixture();
-		const inner = await create_restricted_folder(f, "/r");
-		const imageId = await insert_media_file(f, {
-			parentId: inner.folderId,
-			path: "/r/x.png",
-			contentType: "image/png",
-			public: true,
-		});
-		await patch_node(f, imageId, { restrictedScopeNodeId: inner.folderId });
-		const { link } = await linked_page(f, "/page.md", [imageId]);
-		expect(await shown(f, link.token)).toEqual([true]);
-
-		await reset_rate_limits(f.t, [f.db.userId]);
-		expect(
-			(
-				await f.asOwner.mutation(api.files_sharing.unrestrict_node, {
-					membershipId: f.db.membershipId,
-					nodeId: inner.folderId,
-				})
-			)._nay,
-		).toBeUndefined();
-		await f.t.finishAllScheduledFunctions(vi.runAllTimers);
-		const image = await read_node(f, imageId);
-		expect(image?.restrictedScopeNodeId).toBeNull();
-		expect(image?.isPublic).toBeUndefined();
-		expect(await shown(f, link.token)).toEqual([false]);
-	});
-
 	test("a restore after the parent keeps public images in their original scopes", async () => {
 		const f = await fixture();
 		const archive = async (nodeIds: Id<"files_nodes">[]) => {
@@ -776,7 +701,7 @@ describe("Move", () => {
 	test("a public image moved into a restricted folder loses its flag", async () => {
 		const f = await fixture();
 		const { folderId, imageId } = await folder_with_public_image(f, "box");
-		const team = await create_restricted_folder(f, "/team");
+		const team = await create_space(f, "/team");
 		// An editor of the restricted folder who does not manage it.
 		await add_person(f, team.folderId, f.memberId, "write");
 		const { link } = await linked_page(f, "/page.md", [imageId]);
@@ -799,10 +724,24 @@ describe("Move", () => {
 		expect(await shown(f, link.token)).toEqual([false]);
 	});
 
+	test("a public image moved out of a space loses its flag", async () => {
+		const f = await fixture();
+		const { imageId } = await space_with_image(f, "team");
+		await set_public(f, imageId);
+		const { link } = await linked_page(f, "/page.md", [imageId]);
+		expect(await shown(f, link.token)).toEqual([true]);
+
+		expect(await move(f, { itemIds: [imageId], targetParentId: "root" })).toEqual({ _yay: null });
+		const image = await read_node(f, imageId);
+		expect(image).toMatchObject({ path: "/a.png", restrictedScopeNodeId: null });
+		expect(image?.isPublic).toBeUndefined();
+		expect(await shown(f, link.token)).toEqual([false]);
+	});
+
 	test("a public image moved into a restricted folder is hidden already while the Move runs", async () => {
 		const f = await fixture();
 		const { folderId, imageId } = await folder_with_public_image(f, "box");
-		const team = await create_restricted_folder(f, "/team");
+		const team = await create_space(f, "/team");
 		const { link } = await linked_page(f, "/page.md", [imageId]);
 		expect(await shown(f, link.token)).toEqual([true]);
 		let afterSteps = 0;
@@ -982,9 +921,9 @@ describe("public API", () => {
 
 	test("a key of a person who reads but cannot edit the file answers 404", async () => {
 		const f = await fixture();
-		const imageId = await insert_media_file(f, { parentId: "root", path: "/photo.png", contentType: "image/png" });
+		const { folderId, imageId } = await space_with_image(f, "team");
 		const viewer = await insert_guest(f, "clerk-viewer");
-		await add_person(f, imageId, viewer.userId, "read");
+		await add_person(f, folderId, viewer.userId, "read");
 		const subject = { kind: "user", userId: viewer.userId, plugin: null } as const;
 		expect(await can_act(f, subject, imageId, "content.read")).toBe(true);
 		const key = await viewer.as.mutation(api.public_api.api_credential_create, {
@@ -1002,16 +941,8 @@ describe("public API", () => {
 	test("On while a scope job above runs answers 409", async () => {
 		const f = await fixture();
 		await f.t.run((ctx) => ctx.db.patch("users", f.db.userId, { clerkUserId: "clerk-share-owner" }));
-		const big = await seed_big_folder(f, files_subtree_ops_STEP_MAX_NODES + 1);
-		await reset_rate_limits(f.t, [f.db.userId]);
-		expect(
-			(
-				await f.asOwner.mutation(api.files_sharing.restrict_node, {
-					membershipId: f.db.membershipId,
-					nodeId: big.folderId,
-				})
-			)._nay,
-		).toBeUndefined();
+		const big = await seed_big_folder(f, 1);
+		await start_scope_job(f, big.folderId);
 		const key = await create_key(f, { serviceAccountId: null, scopes: ["files:publish"] });
 		if (key._nay) throw new Error(key._nay.message);
 

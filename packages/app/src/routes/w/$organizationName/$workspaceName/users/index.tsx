@@ -2,7 +2,7 @@ import "./index.css";
 
 import { createFileRoute } from "@tanstack/react-router";
 import { usePaginatedQuery, useQueries, useQuery } from "convex/react";
-import { Crown, LogOut, Search, Trash2, UserPlus, Users as UsersIcon } from "lucide-react";
+import { Crown, FolderLock, LogOut, Search, Trash2, UserPlus, Users as UsersIcon } from "lucide-react";
 import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
@@ -19,6 +19,7 @@ import {
 	MyInputIcon,
 	MyInputLabel,
 } from "@/components/my-input.tsx";
+import { MyLink } from "@/components/my-link.tsx";
 import {
 	MyModal,
 	MyModalCloseTrigger,
@@ -91,6 +92,8 @@ type RouteUsersUserListItem_Props = {
 	canLeaveOrganization: boolean;
 	organizationIsPersonal: boolean;
 	canTransferOwnership: boolean;
+	/** Whether the caller may open the page with this person's private spaces. */
+	canOpenSpaces: boolean;
 	onRemove: (userId: app_convex_Id<"users">) => void;
 	onRoleChange: (userId: app_convex_Id<"users">, role: access_control_RoleRef | null) => void;
 	onTransfer: (userId: app_convex_Id<"users">, displayName: string) => void;
@@ -110,11 +113,13 @@ const RouteUsersUserListItem = memo(function RouteUsersUserListItem(props: Route
 		canLeaveOrganization,
 		organizationIsPersonal,
 		canTransferOwnership,
+		canOpenSpaces,
 		onRemove,
 		onRoleChange,
 		onTransfer,
 	} = props;
 
+	const { organizationName, workspaceName } = AppTenantProvider.useContext();
 	const isCurrentUser = userId === authUserId;
 	const isOwner = role?.kind === "owner";
 	const removeLabel = isCurrentUser ? "Leave" : "Remove";
@@ -253,6 +258,17 @@ const RouteUsersUserListItem = memo(function RouteUsersUserListItem(props: Route
 			</div>
 
 			<div className={"RouteUsersUserListItem-actions" satisfies RouteUsersUserListItem_ClassNames}>
+				{canOpenSpaces ? (
+					<MyLink
+						variant="button-outline"
+						to="/w/$organizationName/$workspaceName/users/$userId"
+						params={{ organizationName, workspaceName, userId }}
+						aria-label={`Spaces of ${displayName}`}
+					>
+						<FolderLock aria-hidden />
+						Spaces
+					</MyLink>
+				) : null}
 				{canTransferOwnership ? (
 					<MyButton
 						variant="outline"
@@ -304,6 +320,8 @@ type RouteUsersList_Props = {
 	canLeaveOrganization: boolean;
 	organizationIsPersonal: boolean;
 	canTransferOwnership: boolean;
+	/** Whether the caller may open the page with this person's private spaces. */
+	canOpenSpaces: boolean;
 	onRemove: (userId: app_convex_Id<"users">) => void;
 	onRoleChange: (userId: app_convex_Id<"users">, role: access_control_RoleRef | null) => void;
 	onTransfer: (userId: app_convex_Id<"users">, displayName: string) => void;
@@ -329,6 +347,7 @@ const RouteUsersList = memo(function RouteUsersList(props: RouteUsersList_Props)
 		canLeaveOrganization,
 		organizationIsPersonal,
 		canTransferOwnership,
+		canOpenSpaces,
 		onRemove,
 		onRoleChange,
 		onTransfer,
@@ -363,6 +382,7 @@ const RouteUsersList = memo(function RouteUsersList(props: RouteUsersList_Props)
 						canLeaveOrganization={canLeaveOrganization}
 						organizationIsPersonal={organizationIsPersonal}
 						canTransferOwnership={canTransferOwnership && role?.kind !== "owner"}
+						canOpenSpaces={canOpenSpaces}
 						onRemove={onRemove}
 						onRoleChange={onRoleChange}
 						onTransfer={onTransfer}
@@ -655,6 +675,7 @@ function RouteUsers() {
 		{ initialNumItems: MEMBERS_PAGE_SIZE },
 	);
 	const memberUserIds = members.results.map((member) => member.userId);
+	const peopleView = useQuery(app_convex_api.files_sharing.get_people_view, { membershipId });
 	const currentOrganizationRole = useQuery(
 		app_convex_api.access_control.get_current_user_role,
 		defaultWorkspace ? { organizationId, workspaceId: defaultWorkspace._id } : "skip",
@@ -1067,6 +1088,7 @@ function RouteUsers() {
 					canLeaveOrganization={canLeaveOrganization}
 					organizationIsPersonal={organizationIsPersonal}
 					canTransferOwnership={canTransferOwnership}
+					canOpenSpaces={!!peopleView}
 					onRemove={handleRemove}
 					onRoleChange={handleRoleChange}
 					onTransfer={handleTransferTarget}

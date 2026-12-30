@@ -1,0 +1,99 @@
+@layer components {
+	/* #region root */
+	.RouteUserSpaces {
+		display: flex;
+		flex-direction: column;
+		align-items: start;
+		gap: 12px;
+
+		width: min(100%, 960px);
+		min-height: 0;
+		height: 100%;
+		margin-inline: auto;
+		padding: 24px;
+		overflow: auto;
+	}
+
+	.RouteUserSpaces-title {
+		margin: 0;
+
+		font-size: 24px;
+		font-weight: 650;
+		line-height: 1.2;
+		color: var(--color-fg-12);
+
+		overflow-wrap: anywhere;
+	}
+
+	.RouteUserSpaces-email,
+	.RouteUserSpaces-text {
+		margin: 0;
+
+		font-size: 16px;
+		line-height: 1.45;
+		color: var(--color-fg-08);
+
+		overflow-wrap: anywhere;
+	}
+
+	.RouteUserSpaces-list {
+		display: flex;
+		flex-direction: column;
+		align-self: stretch;
+		gap: 10px;
+
+		margin: 0;
+		padding: 0;
+
+		list-style: none;
+	}
+
+	.RouteUserSpaces-load-more {
+		align-self: center;
+	}
+	/* #endregion root */
+
+	/* #region space */
+	.RouteUserSpacesItem {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 12px;
+
+		padding: 14px;
+		border: 1px solid var(--color-base-1-07);
+		border-radius: 8px;
+
+		background: var(--color-base-1-03);
+	}
+
+	.RouteUserSpacesItem-icon {
+		flex: none;
+
+		width: 20px;
+		height: 20px;
+
+		color: var(--color-fg-08);
+	}
+
+	/* The link wrapper is the flex item. It takes the free width, so the level stays on the right. */
+	.RouteUserSpacesItem > a {
+		flex: 1 1 12rem;
+		min-width: 0;
+	}
+
+	.RouteUserSpacesItem-name {
+		font-size: 16px;
+		font-weight: 600;
+		color: var(--color-fg-11);
+
+		overflow-wrap: anywhere;
+	}
+
+	.RouteUserSpacesItem-level-trigger {
+		justify-content: space-between;
+
+		min-width: 130px;
+	}
+	/* #endregion space */
+}

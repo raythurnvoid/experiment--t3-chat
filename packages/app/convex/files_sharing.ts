@@ -2,7 +2,8 @@
 import { paginationOptsValidator, paginationResultValidator } from "convex/server";
 import { v } from "convex/values";
 import { doc } from "convex-helpers/validators";
-import type { Id } from "./_generated/dataModel.js";
+import { api } from "./_generated/api.js";
+import type { Doc, Id } from "./_generated/dataModel.js";
 import { query, type MutationCtx, type QueryCtx } from "./_generated/server.js";
 import { mutation } from "./functions.ts";
 import {
@@ -12,18 +13,22 @@ import {
 	access_control_db_has_permission,
 } from "./access_control.ts";
 import { files_sharing_db_set_node_public } from "./files_sharing_db.ts";
-import { organizations_db_get_membership, organizations_membership_lifetimes_db_get } from "./organizations_memberships_db.ts";
+import {
+	organizations_db_get_membership,
+	organizations_membership_lifetimes_db_get,
+} from "./organizations_memberships_db.ts";
 import { organizations_membership_lifetimes_db_ensure } from "./organizations_membership_lifetimes.ts";
 import { files_media_validation_db_advance_version } from "./files_media_validation.ts";
 import { rate_limiter_limit_by_key } from "./rate_limiter.ts";
 import app_convex_schema from "./schema.ts";
-import { v_result } from "../server/convex-utils.ts";
+import { convex_error, v_result } from "../server/convex-utils.ts";
 import { files_share_links_db_is_selected } from "../server/files-share-links.ts";
 import { server_convex_get_user_fallback_to_anonymous } from "../server/server-utils.ts";
 import { files_saved_placement_db_get_node } from "../server/files-saved-placement.ts";
+import { files_nodes_db_require_user_writable } from "../server/files-write-policy.ts";
 import { Result } from "common/errors-as-values-utils.ts";
 import { access_control_PERMISSION_CATALOG, type access_control_Permission } from "../shared/access-control.ts";
-import { files_is_inline_media_content_type } from "../shared/files.ts";
+import { files_ROOT_ID, files_is_inline_media_content_type, files_normalize_name } from "../shared/files.ts";
 
 export const experimental_reuseContext = true;
 
@@ -64,6 +69,23 @@ async function authorize_node_sharing(
 	});
 }
 
+/**
+ * The live membership behind one member row, or null when the row gives no access.
+ *
+ * A person who leaves the workspace gets a new lifetime, also when they come back. So the old row
+ * stays without power until a manager adds the person again or removes the row.
+ */
+async function db_get_space_member_person(ctx: QueryCtx | MutationCtx, member: Doc<"files_space_members">) {
+	if (member.principal.kind !== "user") return null;
+	const lifetime = await organizations_membership_lifetimes_db_get(ctx, {
+		workspaceId: member.workspaceId,
+		userId: member.principal.id,
+	});
+	if (!lifetime?.active || !lifetime.membershipId || lifetime.lifetime !== member.principal.lifetime) return null;
+	const person = await ctx.db.get("organizations_workspaces_users", lifetime.membershipId);
+	return person?.active && !person.pendingOrganizationRemoval ? person : null;
+}
+
 export const get_node_share_state = query({
 	args: {
 		membershipId: v.id("organizations_workspaces_users"),
@@ -76,9 +98,26 @@ export const get_node_share_state = query({
 			nodePath: v.string(),
 			nodeName: v.string(),
 			nodeKind: doc(app_convex_schema, "files_nodes").fields.kind,
-			spaceId: v.union(v.id("files_nodes"), v.null()),
+			/**
+			 * The private space that holds the item, or the item itself when it is one. Null in General.
+			 */
+			space: v.union(
+				v.null(),
+				v.object({
+					nodeId: v.id("files_nodes"),
+					name: v.string(),
+					/**
+					 * The caller's own level on the member list. Null for an owner who is not on the list.
+					 */
+					callerLevel: v.union(doc(app_convex_schema, "files_space_members").fields.level, v.null()),
+				}),
+			),
 			inTrash: v.boolean(),
 			canManage: v.boolean(),
+			/**
+			 * Whether the caller may make a new private space and move this item into it.
+			 */
+			canCreateSpace: v.boolean(),
 			callerUserId: v.id("users"),
 			organizationOwnerUserId: v.id("users"),
 			/**
@@ -164,16 +203,44 @@ export const get_node_share_state = query({
 					}
 				: null;
 
+		const spaceNode = node.restrictedScopeNodeId
+			? await files_saved_placement_db_get_node(ctx.db, node.restrictedScopeNodeId)
+			: null;
+		const callerRow = spaceNode
+			? await ctx.db
+					.query("files_space_members")
+					.withIndex("by_space_principal", (q) => q.eq("spaceId", spaceNode._id).eq("principal.id", userAuth.id))
+					.unique()
+			: null;
+
 		return {
 			nodeId: node._id,
 			nodePath: node.path,
 			nodeName: node.name,
 			nodeKind: node.kind,
-			spaceId: node.restrictedScopeNodeId,
+			space: spaceNode && {
+				nodeId: spaceNode._id,
+				name: spaceNode.name,
+				callerLevel: callerRow && (await db_get_space_member_person(ctx, callerRow)) ? callerRow.level : null,
+			},
 			inTrash: node.archiveOperationId !== null,
 			organizationOwnerUserId: organization.ownerUserId,
 			callerUserId: userAuth.id,
 			canManage,
+			// A space cannot go inside another space. Taking an item out of a space needs Manage there.
+			canCreateSpace:
+				!node.isRestrictedScopeRoot &&
+				node.archiveOperationId === null &&
+				(node.restrictedScopeNodeId === null || canManage) &&
+				(await access_control_db_has_permission(ctx, {
+					organizationId: organization._id,
+					workspaceId: membership.workspaceId,
+					defaultWorkspaceId,
+					organizationOwnerUserId: organization.ownerUserId,
+					resource: { kind: "workspace", id: String(membership.workspaceId) },
+					permission: "content.write",
+					userId: userAuth.id,
+				})),
 			link,
 			public: publicFlag,
 		};
@@ -185,35 +252,46 @@ const spaceArgs = { membershipId: v.id("organizations_workspaces_users"), nodeId
 
 export const list_space_members = query({
 	args: { ...spaceArgs, paginationOpts: paginationOptsValidator },
-	returns: paginationResultValidator(v.object({ userId: v.id("users"), name: v.string(), level: memberLevel })),
+	returns: paginationResultValidator(
+		v.object({
+			userId: v.id("users"),
+			/**
+			 * Null when the person left the workspace. The row gives no access, and a manager can remove it.
+			 */
+			name: v.union(v.string(), v.null()),
+			level: memberLevel,
+		}),
+	),
 	handler: async (ctx, args) => {
 		const refused = { page: [], isDone: true, continueCursor: "" };
 		const userAuth = await server_convex_get_user_fallback_to_anonymous(ctx);
 		if (!userAuth) return refused;
 		const access = await authorize_node_sharing(ctx, { ...args, userAuth, permission: "content.permissions.manage" });
 		if (access._nay || !access._yay.node.isRestrictedScopeRoot) return refused;
-		const { membership, organization } = access._yay;
+		const { organization } = access._yay;
 		const result = await ctx.db
 			.query("files_space_members")
 			.withIndex("by_space_principal", (q) => q.eq("spaceId", args.nodeId))
 			.paginate({ ...args.paginationOpts, numItems: Math.min(args.paginationOpts.numItems, 25) });
 		const page = [];
-		for (const { principal, level } of result.page) {
-			if (principal.kind !== "user" || principal.id === organization.ownerUserId) continue;
-			const lifetime = await organizations_membership_lifetimes_db_get(ctx, {
-				workspaceId: membership.workspaceId,
-				userId: principal.id,
-			});
-			if (!lifetime?.active || !lifetime.membershipId || lifetime.lifetime !== principal.lifetime) continue;
-			const person = await ctx.db.get("organizations_workspaces_users", lifetime.membershipId);
-			if (person?.active) page.push({ userId: principal.id, name: person.displayName, level });
+		for (const member of result.page) {
+			// The dialog shows the owner above the list, so leave out their one row.
+			// No door writes a service account row yet.
+			if (member.principal.kind !== "user" || member.principal.id === organization.ownerUserId) continue;
+			const person = await db_get_space_member_person(ctx, member);
+			page.push({ userId: member.principal.id, name: person?.displayName ?? null, level: member.level });
 		}
 		return { ...result, page };
 	},
 });
 
 export const set_space_member = mutation({
-	args: { ...spaceArgs, userId: v.id("users"), level: v.union(memberLevel, v.null()), addOnly: v.optional(v.boolean()) },
+	args: {
+		...spaceArgs,
+		userId: v.id("users"),
+		level: v.union(memberLevel, v.null()),
+		addOnly: v.optional(v.boolean()),
+	},
 	returns: v_result({ _yay: v.null() }),
 	handler: async (ctx, args) => {
 		const userAuth = await server_convex_get_user_fallback_to_anonymous(ctx);
@@ -228,8 +306,7 @@ export const set_space_member = mutation({
 		if (args.userId === organization.ownerUserId)
 			return Result({ _nay: { message: "The organization owner always has access." } });
 		// The acting manager must still have access at commit, including when two managers remove each other.
-		if (args.userId === userAuth.id)
-			return Result({ _nay: { message: "Ask another manager to change your access." } });
+		if (args.userId === userAuth.id) return Result({ _nay: { message: "Ask another manager to change your access." } });
 		const existing = await ctx.db
 			.query("files_space_members")
 			.withIndex("by_space_principal", (q) => q.eq("spaceId", args.nodeId).eq("principal.id", args.userId))
@@ -266,6 +343,265 @@ export const set_space_member = mutation({
 		return Result({ _yay: null });
 	},
 });
+
+/**
+ * Take the caller off the member list of one space.
+ *
+ * The last person with Manage on the list cannot leave, so somebody in the space can always change
+ * the list. The organization owner can always leave, because the owner keeps access without a row.
+ */
+export const leave_space = mutation({
+	args: spaceArgs,
+	returns: v_result({ _yay: v.null() }),
+	handler: async (ctx, args) => {
+		const userAuth = await server_convex_get_user_fallback_to_anonymous(ctx);
+		if (!userAuth) return Result({ _nay: { message: "Unauthenticated" } });
+		const rateLimit = await rate_limiter_limit_by_key(ctx, { name: "files_sharing_write", key: userAuth.id });
+		if (rateLimit) return Result({ _nay: { message: rateLimit.message } });
+		const access = await authorize_node_sharing(ctx, { ...args, userAuth, permission: "content.read" });
+		if (access._nay) return access;
+		const { node, organization, membership } = access._yay;
+		if (!node.isRestrictedScopeRoot || node.archiveOperationId !== null)
+			return Result({ _nay: { message: "Choose a live private space." } });
+		const own = await ctx.db
+			.query("files_space_members")
+			.withIndex("by_space_principal", (q) => q.eq("spaceId", node._id).eq("principal.id", userAuth.id))
+			.unique();
+		if (!own) return Result({ _nay: { message: "You are not on the member list of this space." } });
+
+		if (own.level === "manage" && userAuth.id !== organization.ownerUserId) {
+			let hasOtherManager = false;
+			// Two managers who leave at the same time both read this range, so the second one tries again
+			// and is refused.
+			for await (const other of ctx.db
+				.query("files_space_members")
+				.withIndex("by_space_level", (q) => q.eq("spaceId", node._id).eq("level", "manage"))) {
+				if (other._id === own._id || other.principal.kind !== "user") continue;
+				if (await db_get_space_member_person(ctx, other)) {
+					hasOtherManager = true;
+					break;
+				}
+				const lifetime = await organizations_membership_lifetimes_db_get(ctx, {
+					workspaceId: other.workspaceId,
+					userId: other.principal.id,
+				});
+				// This person left the workspace, so the row can never give access again. Delete it, so the
+				// next Leave does not read it.
+				if (lifetime && lifetime.lifetime !== other.principal.lifetime)
+					await ctx.db.delete("files_space_members", other._id);
+			}
+			if (!hasOtherManager)
+				return Result({
+					_nay: { message: "You are the last manager of this space. Give another person Can manage, then leave." },
+				});
+		}
+
+		await ctx.db.delete("files_space_members", own._id);
+		await files_media_validation_db_advance_version(ctx, {
+			organizationId: membership.organizationId,
+			workspaceId: membership.workspaceId,
+		});
+		return Result({ _yay: null });
+	},
+});
+
+/**
+ * Make a new private space and start a Move of one item into it.
+ *
+ * It calls the two public doors, so the new space and the Move keep all of their own checks. The Move
+ * ends later in the background. Until then the item keeps its old place and its old readers.
+ */
+export const create_space_from_node = mutation({
+	args: { ...spaceArgs, name: v.string(), requestId: v.string() },
+	returns: v_result({ _yay: v.object({ spaceId: v.id("files_nodes"), runId: v.id("files_transfer_runs") }) }),
+	handler: async (ctx, args) => {
+		const userAuth = await server_convex_get_user_fallback_to_anonymous(ctx);
+		if (!userAuth) return Result({ _nay: { message: "Unauthenticated" } });
+		const access = await authorize_node_sharing(ctx, { ...args, userAuth, permission: "content.write" });
+		if (access._nay) return access;
+		const { node, membership } = access._yay;
+		if (node.isRestrictedScopeRoot) return Result({ _nay: { message: "This folder is already a private space." } });
+		if (node.archiveOperationId !== null)
+			return Result({ _nay: { message: `"${node.name}" is in Trash. Restore it first.` } });
+
+		// The Move finds these three in the background, after the new space exists. Check them now, so a
+		// refusal leaves no empty space.
+		const parent =
+			node.parentId === files_ROOT_ID ? null : await files_saved_placement_db_get_node(ctx.db, node.parentId);
+		for (const item of parent ? [node, parent] : [node]) {
+			const writable = await files_nodes_db_require_user_writable(ctx, { node: item, userId: userAuth.id });
+			if (writable._nay) return Result({ _nay: { message: `"${item.name}": ${writable._nay.message}` } });
+		}
+		if (node.restrictedScopeNodeId) {
+			const manage = await access_control_db_authorize_membership(ctx, {
+				userAuth,
+				membership,
+				permission: "content.permissions.manage",
+				fileNode: node,
+			});
+			if (manage._nay)
+				return Result({ _nay: { message: "You need Can manage on this space to move an item out of it." } });
+		}
+
+		const name = files_normalize_name("folder", args.name);
+		if (name._nay) return Result({ _nay: { message: name._nay.message } });
+		const created = (await ctx.runMutation(api.files_nodes.create_folder_node, {
+			membershipId: args.membershipId,
+			parentId: files_ROOT_ID,
+			path: name._yay,
+			privateSpace: true,
+		})) as { _yay?: { nodeId: Id<"files_nodes"> }; _nay?: { message: string } };
+		if (!created._yay) return Result({ _nay: { message: created._nay!.message } });
+		const spaceId = created._yay.nodeId;
+
+		const moved = (await ctx.runMutation(api.files_transfer.accept_input, {
+			membershipId: args.membershipId,
+			requestId: args.requestId,
+			kind: "move",
+			expectedSourceCount: 1,
+			sourceIds: [node._id],
+			targetParentId: spaceId,
+		})) as { _yay?: { runId: Id<"files_transfer_runs"> }; _nay?: { message: string } };
+		// Throw, so the new space goes away too. A returned refusal would keep it.
+		if (!moved._yay) throw convex_error({ message: moved._nay!.message });
+		return Result({ _yay: { spaceId, runId: moved._yay.runId } });
+	},
+});
+
+// #region person
+/**
+ * Whose spaces the caller may look up for another person: every space for the organization owner, and
+ * for anybody else only the spaces they manage. Null when they manage none.
+ */
+async function db_get_people_view(
+	ctx: QueryCtx,
+	args: { userAuth: { id: Id<"users"> }; membershipId: Id<"organizations_workspaces_users"> },
+) {
+	const membership = await organizations_db_get_membership(ctx, {
+		userId: args.userAuth.id,
+		membershipId: args.membershipId,
+	});
+	if (!membership) return null;
+	const authorized = await access_control_db_authorize_membership(ctx, {
+		userAuth: args.userAuth,
+		membership,
+		permission: null,
+	});
+	if (authorized._nay) return null;
+	const { organization } = authorized._yay;
+	if (organization.ownerUserId === args.userAuth.id) return { kind: "all" as const, membership, organization };
+
+	const lifetime = await organizations_membership_lifetimes_db_get(ctx, {
+		workspaceId: membership.workspaceId,
+		userId: args.userAuth.id,
+	});
+	if (!lifetime?.active) return null;
+	const managed = await ctx.db
+		.query("files_space_members")
+		.withIndex("by_workspace_principal_lifetime_level", (q) =>
+			q
+				.eq("workspaceId", membership.workspaceId)
+				.eq("principal.id", args.userAuth.id)
+				.eq("principal.lifetime", lifetime.lifetime)
+				.eq("level", "manage"),
+		)
+		.first();
+	return managed ? { kind: "managed" as const, membership, organization, lifetime: lifetime.lifetime } : null;
+}
+
+export const get_people_view = query({
+	args: { membershipId: v.id("organizations_workspaces_users") },
+	returns: v.union(
+		v.null(),
+		v.object({ kind: v.union(v.literal("all"), v.literal("managed")), organizationOwnerUserId: v.id("users") }),
+	),
+	handler: async (ctx, args) => {
+		const userAuth = await server_convex_get_user_fallback_to_anonymous(ctx);
+		const view = userAuth && (await db_get_people_view(ctx, { userAuth, membershipId: args.membershipId }));
+		return view && { kind: view.kind, organizationOwnerUserId: view.organization.ownerUserId };
+	},
+});
+
+/**
+ * The spaces of one person in this workspace.
+ *
+ * The owner gets every space of the person. A manager gets every space that manager manages, and
+ * `level` is null where the person is not on the list. So each page is full, and it says nothing about
+ * other spaces.
+ */
+export const list_person_spaces = query({
+	args: {
+		membershipId: v.id("organizations_workspaces_users"),
+		userId: v.id("users"),
+		paginationOpts: paginationOptsValidator,
+	},
+	returns: paginationResultValidator(
+		v.object({
+			spaceId: v.id("files_nodes"),
+			name: v.string(),
+			inTrash: v.boolean(),
+			level: v.union(memberLevel, v.null()),
+		}),
+	),
+	handler: async (ctx, args) => {
+		const refused = { page: [], isDone: true, continueCursor: "" };
+		const userAuth = await server_convex_get_user_fallback_to_anonymous(ctx);
+		const view = userAuth && (await db_get_people_view(ctx, { userAuth, membershipId: args.membershipId }));
+		if (!view) return refused;
+		const { workspaceId } = view.membership;
+		const personLifetime = await organizations_membership_lifetimes_db_get(ctx, { workspaceId, userId: args.userId });
+		if (!personLifetime?.active) return refused;
+
+		const listed =
+			view.kind === "all"
+				? ctx.db
+						.query("files_space_members")
+						.withIndex("by_workspace_principal_lifetime_level", (q) =>
+							q
+								.eq("workspaceId", workspaceId)
+								.eq("principal.id", args.userId)
+								.eq("principal.lifetime", personLifetime.lifetime),
+						)
+				: ctx.db
+						.query("files_space_members")
+						.withIndex("by_workspace_principal_lifetime_level", (q) =>
+							q
+								.eq("workspaceId", workspaceId)
+								.eq("principal.id", userAuth.id)
+								.eq("principal.lifetime", view.lifetime)
+								.eq("level", "manage"),
+						);
+		const result = await listed.paginate({
+			...args.paginationOpts,
+			numItems: Math.min(args.paginationOpts.numItems, 25),
+		});
+
+		const page = [];
+		for (const row of result.page) {
+			const space = await files_saved_placement_db_get_node(ctx.db, row.spaceId);
+			// The permanent delete removes the member rows before the folder, so the folder is always here.
+			if (!space) continue;
+			const member =
+				view.kind === "all"
+					? row
+					: await ctx.db
+							.query("files_space_members")
+							.withIndex("by_space_principal", (q) => q.eq("spaceId", row.spaceId).eq("principal.id", args.userId))
+							.unique();
+			page.push({
+				spaceId: space._id,
+				name: space.name,
+				inTrash: space.archiveOperationId !== null,
+				level:
+					member?.principal.kind === "user" && member.principal.lifetime === personLifetime.lifetime
+						? member.level
+						: null,
+			});
+		}
+		return { ...result, page };
+	},
+});
+// #endregion person
 
 // #region public flag
 

@@ -10,6 +10,7 @@ import {
 	fixture,
 	reset_rate_limits,
 	seed_big_folder,
+	create_space,
 	read_links,
 	link_on,
 	view_of,
@@ -132,7 +133,7 @@ describe("public Move share links", () => {
 		expect(await read_links(f.t, f.nodeId)).toEqual([link]);
 	});
 
-	test("a folder moved into another folder keeps its old links dead after that folder is restricted and opened again", async () => {
+	test("a folder moved into another folder keeps its old links dead after it goes into a space and back", async () => {
 		const f = await fixture();
 		const { nodeId, folderId } = await seed_big_folder(f, files_subtree_ops_STEP_MAX_NODES + 1);
 		const link = await link_on(f, nodeId);
@@ -142,26 +143,7 @@ describe("public Move share links", () => {
 			path: "dest",
 		});
 		const destId = dest._yay!.nodeId;
-		// Fill the new parent with folders that sort before `big`. Then the first step of each scope job
-		// does not reach `big`, and both jobs reach it only after the folder is open again.
-		await f.t.run(async (ctx) => {
-			for (let index = 0; index <= files_subtree_ops_STEP_MAX_NODES; index++) {
-				const name = `a${String(index).padStart(3, "0")}`;
-				await ctx.db.insert("files_nodes", {
-					...test_mocks.files.base(),
-					organizationId: f.db.organizationId,
-					workspaceId: f.db.workspaceId,
-					createdBy: f.db.userId,
-					updatedBy: f.db.userId,
-					parentId: destId,
-					name,
-					sortName: files_sort_text_key(name),
-					path: `/dest/${name}`,
-					treePath: `/dest/${name}/`,
-					pathDepth: 2,
-				});
-			}
-		});
+		const space = await create_space(f, "/team");
 
 		await reset_rate_limits(f.t, [f.db.userId]);
 		expect(
@@ -173,18 +155,18 @@ describe("public Move share links", () => {
 		).toEqual({ _yay: null });
 		expect(await read_links(f.t, nodeId)).toEqual([]);
 
-		// The link doc stores the open scope. Restricting `dest` and opening it again keep that scope, so only
-		// the move hook can end it.
-		for (const door of [api.files_sharing.restrict_node, api.files_sharing.unrestrict_node]) {
+		// The old link doc stored General. After the trip through a space the file is in General again, so a
+		// link that survived would show.
+		for (const targetParentId of [space.folderId, destId]) {
 			await reset_rate_limits(f.t, [f.db.userId]);
 			expect(
-				(await f.asOwner.mutation(door, { membershipId: f.db.membershipId, nodeId: destId }))._nay,
-			).toBeUndefined();
+				await test_move_nodes(f.t, f.asOwner, {
+					membershipId: f.db.membershipId,
+					itemIds: [folderId],
+					targetParentId,
+				}),
+			).toEqual({ _yay: null });
 		}
-		// Move repair has finished before the later scope jobs run.
-		expect((await f.t.run((ctx) => ctx.db.get("files_nodes", nodeId)))?.path).toBe("/dest/big/zz.md");
-
-		await f.t.finishAllScheduledFunctions(vi.runAllTimers);
 		expect(await f.t.run((ctx) => ctx.db.get("files_nodes", nodeId))).toMatchObject({
 			path: "/dest/big/zz.md",
 			restrictedScopeNodeId: null,
@@ -194,6 +176,37 @@ describe("public Move share links", () => {
 
 		// Control: a new link on the same file shows, so the old token is dead only because its doc is gone.
 		const fresh = await link_on(f, nodeId);
+		expect(await view_of(f, fresh.token)).not.toBeNull();
+	}, 120_000);
+
+	test("a Move into or out of a space ends the link, and a Move back does not revive it", async () => {
+		const f = await fixture();
+		const space = await create_space(f, "/team");
+		const move = async (targetParentId: Id<"files_nodes"> | "root") => {
+			await reset_rate_limits(f.t, [f.db.userId]);
+			expect(
+				await test_move_nodes(f.t, f.asOwner, {
+					membershipId: f.db.membershipId,
+					itemIds: [space.fileId],
+					targetParentId,
+				}),
+			).toEqual({ _yay: null });
+		};
+		const outside = await link_on(f, f.nodeId);
+		const inSpace = await link_on(f, space.fileId);
+		expect(inSpace.restrictedScopeNodeId).toBe(space.folderId);
+		expect(await view_of(f, inSpace.token)).not.toBeNull();
+
+		await move("root");
+		expect(await read_links(f.t, space.fileId)).toEqual([]);
+		const inGeneral = await link_on(f, space.fileId);
+		await move(space.folderId);
+		expect(await read_links(f.t, space.fileId)).toEqual([]);
+		expect([await view_of(f, inSpace.token), await view_of(f, inGeneral.token)]).toEqual([null, null]);
+		expect(await read_links(f.t, f.nodeId)).toEqual([outside]);
+
+		// Control: a new link on the same file shows, so the old tokens are dead only because their docs are gone.
+		const fresh = await link_on(f, space.fileId);
 		expect(await view_of(f, fresh.token)).not.toBeNull();
 	}, 120_000);
 

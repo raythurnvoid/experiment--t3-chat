@@ -1,18 +1,28 @@
 import "./files-share-modal.css";
 
 import { usePaginatedQuery, useQuery } from "convex/react";
-import { Link2, Plug, Plus, ShieldCheck, Trash2 } from "lucide-react";
-import { memo, useRef, useState } from "react";
+import { ConvexError } from "convex/values";
+import { FolderLock, Link2, LogOut, Plus, Trash2 } from "lucide-react";
+import { memo, useId, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { CopyIconButton } from "@/components/copy-icon-button.tsx";
 import { CopyPathIcon } from "@/components/copy-path-icon.tsx";
+import { FilesClipboardProvider } from "@/components/files/files-clipboard.tsx";
 import { FilesNameHeading } from "@/components/files/files-name-heading.tsx";
 import { MyAvatar, MyAvatarFallback, MyAvatarImage } from "@/components/my-avatar.tsx";
 import { MyBadge } from "@/components/my-badge.tsx";
 import { MyButton, type MyButton_ClassNames } from "@/components/my-button.tsx";
 import { MyIconButton } from "@/components/my-icon-button.tsx";
-import { MyInput, MyInputArea, MyInputBackground, MyInputBox, MyInputControl } from "@/components/my-input.tsx";
+import {
+	MyInput,
+	MyInputArea,
+	MyInputBackground,
+	MyInputBox,
+	MyInputControl,
+	MyInputLabel,
+} from "@/components/my-input.tsx";
+import { MyLink } from "@/components/my-link.tsx";
 import {
 	MyModal,
 	MyModalCloseTrigger,
@@ -34,11 +44,12 @@ import {
 } from "@/components/my-select.tsx";
 import { MySkeleton } from "@/components/my-skeleton.tsx";
 import { MySwitch } from "@/components/my-switch.tsx";
-import { PrincipalPicker, type PrincipalPicker_Principal } from "@/components/principal-picker.tsx";
+import { PrincipalPicker } from "@/components/principal-picker.tsx";
 import { useFn } from "@/hooks/utils-hooks.ts";
 import {
 	app_convex,
 	app_convex_api,
+	type app_convex_FunctionReturnType,
 	type app_convex_Id,
 } from "@/lib/app-convex-client.ts";
 import { AppTenantProvider } from "@/lib/app-tenant-context.tsx";
@@ -50,6 +61,7 @@ import {
 	access_control_FILE_SHARE_LEVELS,
 	type access_control_FileShareLevel,
 } from "../../../shared/access-control.ts";
+import { files_normalize_name } from "../../../shared/files.ts";
 
 // #region entry row
 type FilesShareModalEntry_ClassNames =
@@ -58,44 +70,32 @@ type FilesShareModalEntry_ClassNames =
 	| "FilesShareModalEntry-main"
 	| "FilesShareModalEntry-name"
 	| "FilesShareModalEntry-meta"
-	| "FilesShareModalEntry-hint"
 	| "FilesShareModalEntry-actions"
 	| "FilesShareModalEntry-level-trigger";
 
 type FilesShareModalEntry_Props = {
-	principal: PrincipalPicker_Principal;
+	userId: app_convex_Id<"users">;
 	name: string;
-	/** The person's picture. Undefined for a role or an app, and for a person without one. */
-	avatarUrl: string | undefined;
 	/** Shown under the name, e.g. what the level means or why this row cannot change. */
 	meta: string;
-	/** Says when another source gives more than this row, e.g. "Can manage through workspace role". */
-	hint: string | null;
+	/** Null for the organization owner, who always has full access. */
 	level: access_control_FileShareLevel | null;
-	/** `false` renders the row read-only, with no select and no Remove. */
-	editable: boolean;
+	/** `read` shows no control. `remove` is a person who left the workspace: they can only be removed. */
+	mode: "edit" | "remove" | "read";
 	/** This row is the one being saved. */
 	pending: boolean;
 	/** A write is running somewhere in the dialog, so no control here may start a second one. */
 	busy: boolean;
-	onLevelChange: (principal: PrincipalPicker_Principal, level: access_control_FileShareLevel) => void;
-	onRemove: (principal: PrincipalPicker_Principal) => void;
+	onLevelChange: (userId: app_convex_Id<"users">, level: access_control_FileShareLevel) => void;
+	onRemove: (userId: app_convex_Id<"users">) => void;
+	/** The person page opens, so the dialog can close. */
+	onOpenPerson: () => void;
 };
 
 const FilesShareModalEntry = memo(function FilesShareModalEntry(props: FilesShareModalEntry_Props) {
-	const {
-		principal,
-		name,
-		avatarUrl,
-		meta,
-		hint,
-		level,
-		editable,
-		pending,
-		busy,
-		onLevelChange,
-		onRemove,
-	} = props;
+	const { userId, name, meta, level, mode, pending, busy, onLevelChange, onRemove, onOpenPerson } = props;
+
+	const { organizationName, workspaceName } = AppTenantProvider.useContext();
 
 	// `data-share-principal` is the only stable way a browser test can find one row: names are free
 	// text and ids from `useId()` change on every render. It is listed as a selector in
@@ -103,36 +103,35 @@ const FilesShareModalEntry = memo(function FilesShareModalEntry(props: FilesShar
 	return (
 		<li
 			className={"FilesShareModalEntry" satisfies FilesShareModalEntry_ClassNames}
-			data-share-principal={PrincipalPicker.value(principal)}
+			data-share-principal={PrincipalPicker.value({ kind: "user", userId })}
 			data-share-level={level ?? undefined}
 		>
-			{principal.kind === "user" ? (
-				<MyAvatar size="32px" className={"FilesShareModalEntry-icon" satisfies FilesShareModalEntry_ClassNames}>
-					<MyAvatarImage src={avatarUrl} alt={name} fallbackDelay={false} />
-					<MyAvatarFallback>{compute_fallback_user_name(name)}</MyAvatarFallback>
-				</MyAvatar>
-			) : (
-				<div className={"FilesShareModalEntry-icon" satisfies FilesShareModalEntry_ClassNames} aria-hidden>
-					{principal.kind === "role" ? <ShieldCheck /> : <Plug />}
-				</div>
-			)}
+			<MyAvatar size="32px" className={"FilesShareModalEntry-icon" satisfies FilesShareModalEntry_ClassNames}>
+				<MyAvatarImage alt={name} fallbackDelay={false} />
+				<MyAvatarFallback>{compute_fallback_user_name(name)}</MyAvatarFallback>
+			</MyAvatar>
 
 			<div className={"FilesShareModalEntry-main" satisfies FilesShareModalEntry_ClassNames}>
-				<span className={"FilesShareModalEntry-name" satisfies FilesShareModalEntry_ClassNames}>{name}</span>
+				{mode === "remove" ? (
+					<span className={"FilesShareModalEntry-name" satisfies FilesShareModalEntry_ClassNames}>{name}</span>
+				) : (
+					<MyLink
+						className={"FilesShareModalEntry-name" satisfies FilesShareModalEntry_ClassNames}
+						to="/w/$organizationName/$workspaceName/users/$userId"
+						params={{ organizationName, workspaceName, userId }}
+						onClick={onOpenPerson}
+					>
+						{name}
+					</MyLink>
+				)}
 				<span className={"FilesShareModalEntry-meta" satisfies FilesShareModalEntry_ClassNames}>{meta}</span>
-				{hint ? (
-					<span className={"FilesShareModalEntry-hint" satisfies FilesShareModalEntry_ClassNames}>{hint}</span>
-				) : null}
 			</div>
 
 			<div className={"FilesShareModalEntry-actions" satisfies FilesShareModalEntry_ClassNames}>
 				{level === null ? (
 					<MyBadge variant="secondary">Full access</MyBadge>
-				) : editable ? (
-					<MySelect
-						value={level}
-						setValue={(value) => onLevelChange(principal, value as access_control_FileShareLevel)}
-					>
+				) : mode === "edit" ? (
+					<MySelect value={level} setValue={(value) => onLevelChange(userId, value as access_control_FileShareLevel)}>
 						{/* The row being saved keeps its value and uses `aria-disabled`, not `disabled`. A real
 						    `disabled` drops keyboard focus to the page, and the user loses their place in the
 						    list. `aria-disabled` keeps focus, and the trigger does not open while it is set.
@@ -158,11 +157,7 @@ const FilesShareModalEntry = memo(function FilesShareModalEntry(props: FilesShar
 						<MySelectPopover unmountOnHide>
 							<MySelectPopoverContent>
 								{access_control_FILE_SHARE_LEVEL_KEYS.map((levelKey) => (
-									<MySelectItem
-										key={levelKey}
-										value={levelKey}
-										data-share-level={levelKey}
-									>
+									<MySelectItem key={levelKey} value={levelKey} data-share-level={levelKey}>
 										{access_control_FILE_SHARE_LEVELS[levelKey].label}
 										{level === levelKey ? <MySelectItemIndicator /> : null}
 									</MySelectItem>
@@ -170,7 +165,7 @@ const FilesShareModalEntry = memo(function FilesShareModalEntry(props: FilesShar
 							</MySelectPopoverContent>
 						</MySelectPopover>
 					</MySelect>
-				) : (
+				) : mode === "remove" ? null : (
 					<MyBadge variant="outline">
 						{/* Hidden text, not `aria-label`: ARIA forbids naming a plain span. */}
 						<span className="sr-only">Access: </span>
@@ -178,13 +173,13 @@ const FilesShareModalEntry = memo(function FilesShareModalEntry(props: FilesShar
 					</MyBadge>
 				)}
 
-				{editable && level !== null ? (
+				{mode !== "read" ? (
 					<MyIconButton
 						variant="ghost_destructive"
 						tooltip={`Remove ${name}`}
 						disabled={busy && !pending}
 						aria-busy={pending || undefined}
-						onClick={() => onRemove(principal)}
+						onClick={() => onRemove(userId)}
 					>
 						<Trash2 aria-hidden />
 					</MyIconButton>
@@ -367,6 +362,241 @@ const FilesShareModalLink = memo(function FilesShareModalLink(props: FilesShareM
 });
 // #endregion link
 
+// #region space links
+type FilesShareModalSpaceLinks_ClassNames = "FilesShareModalSpaceLinks" | "FilesShareModalSpaceLinks-toggle";
+
+type FilesShareModalSpaceLinks_CustomAttributes = {
+	"data-share-link-node": string;
+};
+
+type FilesShareModalSpaceLinksItem_Props = {
+	link: app_convex_FunctionReturnType<typeof app_convex_api.files_share_links.list_space_links>["page"][number];
+	pending: boolean;
+	busy: boolean;
+	onTurnOff: (nodeId: app_convex_Id<"files_nodes">) => void;
+};
+
+const FilesShareModalSpaceLinksItem = memo(function FilesShareModalSpaceLinksItem(
+	props: FilesShareModalSpaceLinksItem_Props,
+) {
+	const { link, pending, busy, onTurnOff } = props;
+
+	const creator = useQuery(app_convex_api.users_anagraphics.get_anagraphic, { userId: link.createdBy });
+
+	return (
+		<li
+			className={"FilesShareModalEntry" satisfies FilesShareModalEntry_ClassNames}
+			{...({ "data-share-link-node": link.nodeId } satisfies Partial<FilesShareModalSpaceLinks_CustomAttributes>)}
+		>
+			<div className={"FilesShareModalEntry-icon" satisfies FilesShareModalEntry_ClassNames} aria-hidden>
+				<Link2 />
+			</div>
+			<div className={"FilesShareModalEntry-main" satisfies FilesShareModalEntry_ClassNames}>
+				<span className={"FilesShareModalEntry-name" satisfies FilesShareModalEntry_ClassNames}>{link.path}</span>
+				<span className={"FilesShareModalEntry-meta" satisfies FilesShareModalEntry_ClassNames}>
+					Link created by {creator?.displayName ?? "Unknown"} on {format_time(link.createdAt)}.
+				</span>
+			</div>
+			<div className={"FilesShareModalEntry-actions" satisfies FilesShareModalEntry_ClassNames}>
+				<MyButton
+					variant="outline"
+					aria-label={`Turn off the public link of ${link.path}`}
+					aria-busy={pending || undefined}
+					disabled={busy}
+					onClick={() => onTurnOff(link.nodeId)}
+				>
+					Turn off
+				</MyButton>
+			</div>
+		</li>
+	);
+});
+
+type FilesShareModalSpaceLinks_Props = {
+	/** Null for General. */
+	space: { nodeId: app_convex_Id<"files_nodes">; name: string } | null;
+	/** The key of the write that is running, or null. */
+	pendingKey: string | null;
+	onTurnOff: (nodeId: app_convex_Id<"files_nodes">) => void;
+};
+
+/**
+ * Every public link of the space, for the people who manage it. It loads only after the user opens it.
+ */
+const FilesShareModalSpaceLinks = memo(function FilesShareModalSpaceLinks(props: FilesShareModalSpaceLinks_Props) {
+	const { space, pendingKey, onTurnOff } = props;
+
+	const { membershipId } = AppTenantProvider.useContext();
+	const listId = useId();
+	const [open, setOpen] = useState(false);
+	const links = usePaginatedQuery(
+		app_convex_api.files_share_links.list_space_links,
+		open ? { membershipId, spaceId: space?.nodeId ?? null } : "skip",
+		{ initialNumItems: 25 },
+	);
+	const spaceText = space ? `“${space.name}”` : "General";
+
+	return (
+		<section
+			aria-label="Public links of the space"
+			className={cn(
+				"FilesShareModal-section" satisfies FilesShareModal_ClassNames,
+				"FilesShareModalSpaceLinks" satisfies FilesShareModalSpaceLinks_ClassNames,
+			)}
+		>
+			<MyButton
+				variant="outline"
+				className={"FilesShareModalSpaceLinks-toggle" satisfies FilesShareModalSpaceLinks_ClassNames}
+				aria-expanded={open}
+				aria-controls={listId}
+				onClick={() => setOpen(!open)}
+			>
+				{open ? `Hide public links in ${spaceText}` : `Show all public links in ${spaceText}`}
+			</MyButton>
+			<div id={listId} hidden={!open}>
+				{links.results.length > 0 ? (
+					<ul
+						className={"FilesShareModal-list" satisfies FilesShareModal_ClassNames}
+						aria-label={`Public links in ${spaceText}`}
+					>
+						{links.results.map((link) => (
+							<FilesShareModalSpaceLinksItem
+								key={link.nodeId}
+								link={link}
+								pending={pendingKey === `link:${link.nodeId}`}
+								busy={pendingKey !== null}
+								onTurnOff={onTurnOff}
+							/>
+						))}
+					</ul>
+				) : (
+					<p className={"FilesShareModal-section-text" satisfies FilesShareModal_ClassNames}>
+						{links.status === "LoadingFirstPage" ? "Loading links…" : `No public links in ${spaceText}.`}
+					</p>
+				)}
+				{links.status === "CanLoadMore" ? (
+					<MyButton variant="ghost" onClick={() => links.loadMore(25)}>
+						Show more
+					</MyButton>
+				) : null}
+			</div>
+		</section>
+	);
+});
+// #endregion space links
+
+// #region new space
+type FilesShareModalNewSpace_ClassNames = "FilesShareModalNewSpace" | "FilesShareModalNewSpace-list";
+
+type FilesShareModalNewSpace_Props = {
+	nodeName: string;
+	nodeKind: "file" | "folder";
+	nodePath: string;
+	/** The private space the item leaves. Null in General. */
+	fromSpaceName: string | null;
+	defaultOpen: boolean;
+	pending: boolean;
+	busy: boolean;
+	error: string | null;
+	onCreate: (name: string) => void;
+};
+
+/**
+ * Make a private space from the open item. It says what the Move changes before the user confirms.
+ */
+const FilesShareModalNewSpace = memo(function FilesShareModalNewSpace(props: FilesShareModalNewSpace_Props) {
+	const { nodeName, nodeKind, nodePath, fromSpaceName, defaultOpen, pending, busy, error, onCreate } = props;
+
+	const [open, setOpen] = useState(defaultOpen);
+	const [name, setName] = useState(() => {
+		const base = nodeKind === "file" ? nodeName.replace(/\.[^.]+$/u, "") : nodeName;
+		return files_normalize_name("folder", `${base}-space`)._yay ?? "";
+	});
+	// The server cleans the name in the same way, so the user sees the real path.
+	const folderName = name.trim() ? files_normalize_name("folder", name)._yay : undefined;
+
+	return (
+		<section
+			aria-label="New space"
+			className={cn(
+				"FilesShareModal-section" satisfies FilesShareModal_ClassNames,
+				"FilesShareModalNewSpace" satisfies FilesShareModalNewSpace_ClassNames,
+			)}
+		>
+			{open ? (
+				<form
+					className={"FilesShareModal-confirm" satisfies FilesShareModal_ClassNames}
+					onSubmit={(event) => {
+						event.preventDefault();
+						if (folderName && !busy) onCreate(folderName);
+					}}
+				>
+					<h3 className={"FilesShareModal-section-heading" satisfies FilesShareModal_ClassNames}>
+						New space from this {nodeKind}
+					</h3>
+					<MyInput layout="stacked">
+						<MyInputLabel>Space name</MyInputLabel>
+						<MyInputBackground />
+						<MyInputArea>
+							<MyInputControl
+								type="text"
+								required
+								value={name}
+								disabled={busy}
+								onChange={(event) => setName(event.currentTarget.value)}
+							/>
+						</MyInputArea>
+						<MyInputBox />
+					</MyInput>
+					<ul className={"FilesShareModalNewSpace-list" satisfies FilesShareModalNewSpace_ClassNames}>
+						<li>
+							{folderName
+								? `“${nodeName}” moves from ${nodePath} to /${folderName}/${nodeName}.`
+								: "Type a name without “..” to see the new path."}
+						</li>
+						<li>Only you and the organization owner can open the new space, until you add people.</li>
+						{fromSpaceName ? <li>{`People in “${fromSpaceName}” lose access to it.`}</li> : null}
+						<li>
+							{nodeKind === "file"
+								? "A public link to this file ends."
+								: "Public links to files inside end. Deleted items of this folder move too."}
+						</li>
+					</ul>
+					{error ? (
+						<p className={"FilesShareModalLink-error" satisfies FilesShareModalLink_ClassNames} role="alert">
+							{error}
+						</p>
+					) : null}
+					<div className={"FilesShareModal-section-actions" satisfies FilesShareModal_ClassNames}>
+						<MyButton type="submit" variant="accent" disabled={busy || !folderName} aria-busy={pending || undefined}>
+							Create space and move
+						</MyButton>
+						<MyButton variant="ghost" disabled={busy} onClick={() => setOpen(false)}>
+							Cancel
+						</MyButton>
+					</div>
+				</form>
+			) : (
+				<div className={"FilesShareModal-section-header" satisfies FilesShareModal_ClassNames}>
+					<p
+						className={cn(
+							"FilesShareModal-section-main" satisfies FilesShareModal_ClassNames,
+							"FilesShareModal-section-text" satisfies FilesShareModal_ClassNames,
+						)}
+					>
+						To limit who can open this {nodeKind}, move it into its own private space.
+					</p>
+					<MyButton variant="outline" disabled={busy} onClick={() => setOpen(true)}>
+						<FolderLock aria-hidden />
+						New space from this
+					</MyButton>
+				</div>
+			)}
+		</section>
+	);
+});
+// #endregion new space
+
 // #region copy
 type FilesShareModalCopy_ClassNames =
 	| "FilesShareModalCopy"
@@ -468,18 +698,15 @@ type FilesShareModalSkeleton_ClassNames =
 	| "FilesShareModalSkeleton-name"
 	| "FilesShareModalSkeleton-meta"
 	| "FilesShareModalSkeleton-text"
-	| "FilesShareModalSkeleton-general-level"
 	| "FilesShareModalSkeleton-link-switch"
 	| "FilesShareModalSkeleton-copy-field";
 
 /**
- * Stands in for the dialog while it loads, in its most common shape: a file shared with nobody, so
- * the list has only the owner row, General access is the workspace, and the link is off.
+ * Stands in for the dialog while it loads, in the shape of a file in a private space.
  *
- * It uses the same section, add row, entry row, and General access classes as the loaded dialog, and
- * each bar is as tall as the text line or button it stands for. So that shape loads with no layout
- * shift. A list with added people, or a folder (no link section), still changes height when the data
- * arrives.
+ * It uses the same section, add row and entry row classes as the loaded dialog, and each bar is as
+ * tall as the text line or button it stands for. Other shapes, such as an item in General or a folder
+ * (no link section), still change height when the data arrives.
  */
 const FilesShareModalSkeleton = memo(function FilesShareModalSkeleton() {
 	return (
@@ -493,7 +720,7 @@ const FilesShareModalSkeleton = memo(function FilesShareModalSkeleton() {
 			aria-busy
 		>
 			<section className={"FilesShareModal-section" satisfies FilesShareModal_ClassNames}>
-				<h3 className={"FilesShareModal-section-heading" satisfies FilesShareModal_ClassNames}>People with access</h3>
+				<h3 className={"FilesShareModal-section-heading" satisfies FilesShareModal_ClassNames}>Who has access</h3>
 				<div className={"FilesShareModal-add" satisfies FilesShareModal_ClassNames}>
 					<MySkeleton
 						className={"FilesShareModalSkeleton-add-principal" satisfies FilesShareModalSkeleton_ClassNames}
@@ -557,7 +784,6 @@ type FilesShareModal_ClassNames =
 	| "FilesShareModal-section-text"
 	| "FilesShareModal-section-actions"
 	| "FilesShareModal-confirm"
-	| "FilesShareModal-subheading"
 	| "FilesShareModal-add"
 	| "FilesShareModal-add-level-trigger"
 	| "FilesShareModal-list"
@@ -566,15 +792,23 @@ type FilesShareModal_ClassNames =
 export type FilesShareModal_Props = {
 	/** The node the dialog is about. `null` keeps it closed. */
 	nodeId: app_convex_Id<"files_nodes"> | null;
+	/** Open the "New space from this" form at once. */
+	startWithNewSpace?: boolean;
 	onClose: () => void;
 };
 
 export const FilesShareModal = memo(function FilesShareModal(props: FilesShareModal_Props) {
-	const { nodeId, onClose } = props;
+	const { nodeId, startWithNewSpace = false, onClose } = props;
 
 	const { organizationName, workspaceName, membershipId } = AppTenantProvider.useContext();
+	const { watchRun } = FilesClipboardProvider.useContext();
 
-	const viewNodeId = nodeId;
+	/** The space just made from `nodeId`. The dialog shows it, so the user can add people at once. */
+	const [createdSpace, setCreatedSpace] = useState<{
+		fromNodeId: app_convex_Id<"files_nodes">;
+		spaceId: app_convex_Id<"files_nodes">;
+	} | null>(null);
+	const viewNodeId = createdSpace && createdSpace.fromNodeId === nodeId ? createdSpace.spaceId : nodeId;
 	const [addPrincipalValue, setAddPrincipalValue] = useState("");
 	/** The text in the add field. A pick puts the picked name here. */
 	const [addPrincipalText, setAddPrincipalText] = useState("");
@@ -588,6 +822,12 @@ export const FilesShareModal = memo(function FilesShareModal(props: FilesShareMo
 	const [publicError, setPublicError] = useState<{ nodeId: app_convex_Id<"files_nodes">; message: string } | null>(
 		null,
 	);
+	/** Why the last "New space from this" was refused. Keyed by node, like `linkError`. */
+	const [newSpaceError, setNewSpaceError] = useState<{
+		nodeId: app_convex_Id<"files_nodes">;
+		message: string;
+	} | null>(null);
+	const [leaveConfirmOpen, setLeaveConfirmOpen] = useState(false);
 	const dialogRef = useRef<HTMLDivElement>(null);
 	const addPrincipalInputRef = useRef<HTMLInputElement>(null);
 
@@ -595,35 +835,49 @@ export const FilesShareModal = memo(function FilesShareModal(props: FilesShareMo
 		app_convex_api.files_sharing.get_node_share_state,
 		viewNodeId ? { membershipId, nodeId: viewNodeId } : "skip",
 	);
-	const canEditList = !!shareState?.spaceId && shareState.canManage && !shareState.inTrash;
+	const space = shareState?.space ?? null;
+	const canEditList = !!space && !!shareState?.canManage && !shareState.inTrash;
 	const members = usePaginatedQuery(
 		app_convex_api.files_sharing.list_space_members,
-		canEditList && shareState.spaceId ? { membershipId, nodeId: shareState.spaceId } : "skip",
+		canEditList ? { membershipId, nodeId: space.nodeId } : "skip",
 		{ initialNumItems: 25 },
 	);
 	const creator = useQuery(
 		app_convex_api.users_anagraphics.get_anagraphic,
 		shareState?.link ? { userId: shareState.link.createdBy } : "skip",
 	);
+	const owner = useQuery(
+		app_convex_api.users_anagraphics.get_anagraphic,
+		canEditList ? { userId: shareState.organizationOwnerUserId } : "skip",
+	);
 	const selected = PrincipalPicker.fromValue(addPrincipalValue);
-	const taken = new Set(members.results.map(({ userId }) => PrincipalPicker.value({ kind: "user", userId })));
+	// A person without a name left the workspace. When they are back, a manager can add them again.
+	const taken = new Set(
+		members.results.flatMap(({ userId, name }) =>
+			name === null ? [] : [PrincipalPicker.value({ kind: "user", userId })],
+		),
+	);
 	const busy = pendingKey !== null;
 	const loading = shareState === undefined;
 	const trash = shareState?.inTrash;
 	const nodeKindText = shareState?.nodeKind === "folder" ? "folder" : "file";
 	const level = addLevel ?? "read";
+	const isOrganizationOwner = !!shareState && shareState.callerUserId === shareState.organizationOwnerUserId;
 
-	const handleClose = useFn(() => {
-		if (pendingKey) {
-			return;
-		}
-
+	const resetAndClose = useFn(() => {
 		setAddPrincipalValue("");
 		setAddPrincipalText("");
 		setAddLevel(null);
 		setLinkError(null);
 		setPublicError(null);
+		setNewSpaceError(null);
+		setLeaveConfirmOpen(false);
+		setCreatedSpace(null);
 		onClose();
+	});
+
+	const handleClose = useFn(() => {
+		if (!pendingKey) resetAndClose();
 	});
 
 	/** Every write here answers the same way, so they all report through this. */
@@ -673,24 +927,92 @@ export const FilesShareModal = memo(function FilesShareModal(props: FilesShareMo
 		},
 	);
 
-	const changeMember = useFn((principal: PrincipalPicker_Principal, next: access_control_FileShareLevel | null, addOnly = false) => {
-		if (principal.kind !== "user" || !shareState?.spaceId || pendingKey) return;
+	const changeMember = useFn(
+		(userId: app_convex_Id<"users">, next: access_control_FileShareLevel | null, addOnly: boolean) => {
+			if (!space || pendingKey) return;
+			runShareWrite({
+				key: PrincipalPicker.value({ kind: "user", userId }),
+				request: app_convex.mutation(app_convex_api.files_sharing.set_space_member, {
+					membershipId,
+					nodeId: space.nodeId,
+					userId,
+					level: next,
+					addOnly,
+				}),
+				successMessage: next ? "Space access updated" : "Removed from space",
+				onDone: () => {
+					// A level change keeps the focus on its row. Add and Remove take away the control that had it.
+					if (next && !addOnly) return;
+					setAddPrincipalValue("");
+					setAddPrincipalText("");
+					setAddLevel(null);
+					addPrincipalInputRef.current?.focus();
+				},
+			});
+		},
+	);
+
+	const handleLeave = useFn(() => {
+		if (!space || pendingKey) return;
 		runShareWrite({
-			key: PrincipalPicker.value(principal),
-			request: app_convex.mutation(app_convex_api.files_sharing.set_space_member, {
-				membershipId,
-				nodeId: shareState.spaceId,
-				userId: principal.userId,
-				level: next,
-				addOnly,
-			}),
-			successMessage: next ? "Space access updated" : "Removed from space",
+			key: "leave",
+			request: app_convex.mutation(app_convex_api.files_sharing.leave_space, { membershipId, nodeId: space.nodeId }),
+			successMessage: `You left “${space.name}”`,
 			onDone: () => {
-				setAddPrincipalValue("");
-				setAddPrincipalText("");
-				setAddLevel(null);
-				addPrincipalInputRef.current?.focus();
+				setLeaveConfirmOpen(false);
+				// The owner still has access, so the dialog stays open for them.
+				if (!isOrganizationOwner) resetAndClose();
 			},
+		});
+	});
+
+	const handleCreateSpace = useFn((name: string) => {
+		if (!viewNodeId || !shareState || pendingKey) return;
+		setNewSpaceError(null);
+		runShareWrite({
+			key: "new-space",
+			request: app_convex
+				.mutation(app_convex_api.files_sharing.create_space_from_node, {
+					membershipId,
+					nodeId: viewNodeId,
+					name,
+					requestId: crypto.randomUUID(),
+				})
+				.then((result) => {
+					if (result._yay) {
+						// The Move runs in the background. Its own toast says when it ends, or why it stopped.
+						watchRun({
+							runId: result._yay.runId,
+							kind: "move",
+							subject: `“${shareState.nodeName}”`,
+							onFinish: null,
+						});
+						setCreatedSpace({ fromNodeId: viewNodeId, spaceId: result._yay.spaceId });
+					}
+					return result;
+				})
+				.catch((error: unknown) => {
+					// The server throws when the Move cannot start, so the new space goes away too.
+					if (error instanceof ConvexError && typeof error.data?.message === "string") {
+						return { _nay: { message: error.data.message as string } };
+					}
+					throw error;
+				}),
+			successMessage: "Space created",
+			onRefused: (message) => setNewSpaceError({ nodeId: viewNodeId, message }),
+		});
+	});
+
+	const handleTurnOffLink = useFn((linkNodeId: app_convex_Id<"files_nodes">) => {
+		if (pendingKey) return;
+		runShareWrite({
+			key: `link:${linkNodeId}`,
+			request: app_convex.mutation(app_convex_api.files_share_links.set_node_share_link, {
+				membershipId,
+				nodeId: linkNodeId,
+				enabled: false,
+			}),
+			successMessage: "Public link turned off",
 		});
 	});
 
@@ -749,7 +1071,13 @@ export const FilesShareModal = memo(function FilesShareModal(props: FilesShareMo
 					) : (
 						<MyModalHeading>Share</MyModalHeading>
 					)}
-					<MyModalDescription>{`Access to this ${nodeKindText} follows its space.`}</MyModalDescription>
+					<MyModalDescription>
+						{space && shareState && space.nodeId !== shareState.nodeId
+							? `This ${nodeKindText} is in the space “${space.name}”. Access is for the whole space.`
+							: space
+								? "Access is for the whole space."
+								: `Access to this ${nodeKindText} follows its space.`}
+					</MyModalDescription>
 				</MyModalHeader>
 
 				<MyModalScrollableArea>
@@ -762,18 +1090,26 @@ export const FilesShareModal = memo(function FilesShareModal(props: FilesShareMo
 						</div>
 					) : (
 						<div className={"FilesShareModal-body" satisfies FilesShareModal_ClassNames}>
-							<section className="FilesShareModal-section" aria-label="Space access">
-								<h3 className="FilesShareModal-section-heading">
-									{shareState.spaceId ? "Private space" : "General"}
+							<section
+								className={"FilesShareModal-section" satisfies FilesShareModal_ClassNames}
+								aria-label="Space access"
+								data-share-space={space?.nodeId ?? "general"}
+							>
+								<h3 className={"FilesShareModal-section-heading" satisfies FilesShareModal_ClassNames}>
+									{space ? `Who has access to “${space.name}”` : "General"}
 								</h3>
-								<p className="FilesShareModal-section-text">
-									{!shareState.spaceId
-										? "Workspace permissions apply here."
-										: "Changes apply to the whole space, including deleted items. The organization owner always has access."}
+								<p className={"FilesShareModal-section-text" satisfies FilesShareModal_ClassNames}>
+									{!space
+										? "People with a workspace role can open General. The role says who can edit."
+										: trash
+											? "This item is in Trash. Restore it first to change who has access."
+											: canEditList
+												? "This list is for the whole space, with its deleted items."
+												: "Only the managers of this space can see and change the member list."}
 								</p>
 								{canEditList && (
 									<>
-										<div className="FilesShareModal-add">
+										<div className={"FilesShareModal-add" satisfies FilesShareModal_ClassNames}>
 											<PrincipalPicker
 												ref={addPrincipalInputRef}
 												label="Person to add to the space"
@@ -796,7 +1132,12 @@ export const FilesShareModal = memo(function FilesShareModal(props: FilesShareMo
 											/>
 											<MySelect value={level} setValue={(value) => setAddLevel(value as access_control_FileShareLevel)}>
 												<MySelectTrigger disabled={busy}>
-													<MyButton variant="outline" aria-label="New member access" data-share-level={level}>
+													<MyButton
+														variant="outline"
+														className={"FilesShareModal-add-level-trigger" satisfies FilesShareModal_ClassNames}
+														aria-label="New member access"
+														data-share-level={level}
+													>
 														{access_control_FILE_SHARE_LEVELS[level].label}
 														<MySelectOpenIndicator />
 													</MyButton>
@@ -814,34 +1155,120 @@ export const FilesShareModal = memo(function FilesShareModal(props: FilesShareMo
 											</MySelect>
 											<MyButton
 												disabled={busy || selected?.kind !== "user"}
-												onClick={() => selected && changeMember(selected, level, true)}
+												onClick={() => selected?.kind === "user" && changeMember(selected.userId, level, true)}
 											>
 												<Plus aria-hidden />
 												Add
 											</MyButton>
 										</div>
-										<ul className="FilesShareModal-list" aria-label="Space members">
+										<ul
+											className={"FilesShareModal-list" satisfies FilesShareModal_ClassNames}
+											aria-label="Space members"
+										>
+											<FilesShareModalEntry
+												userId={shareState.organizationOwnerUserId}
+												name={owner?.displayName ?? "Organization owner"}
+												meta="Organization owner. Always has access."
+												level={null}
+												mode="read"
+												pending={false}
+												busy={busy}
+												onLevelChange={(userId, next) => changeMember(userId, next, false)}
+												onRemove={(userId) => changeMember(userId, null, false)}
+												onOpenPerson={resetAndClose}
+											/>
 											{members.results.map((entry) => (
 												<FilesShareModalEntry
 													key={entry.userId}
-													principal={{ kind: "user", userId: entry.userId }}
-													name={entry.name || "Workspace member"}
-													avatarUrl={undefined}
-													meta={access_control_FILE_SHARE_LEVELS[entry.level].description}
-													hint={null}
+													userId={entry.userId}
+													name={entry.name === null ? "Former member" : entry.name || "Workspace member"}
+													meta={
+														entry.name === null
+															? "Left the workspace, so they have no access."
+															: shareState.callerUserId === entry.userId
+																? "This is you."
+																: access_control_FILE_SHARE_LEVELS[entry.level].description
+													}
 													level={entry.level}
-													editable={shareState.callerUserId !== entry.userId}
+													mode={
+														entry.name === null ? "remove" : shareState.callerUserId === entry.userId ? "read" : "edit"
+													}
 													pending={pendingKey === PrincipalPicker.value({ kind: "user", userId: entry.userId })}
 													busy={busy}
-													onLevelChange={changeMember}
-													onRemove={(person) => changeMember(person, null)}
+													onLevelChange={(userId, next) => changeMember(userId, next, false)}
+													onRemove={(userId) => changeMember(userId, null, false)}
+													onOpenPerson={resetAndClose}
 												/>
 											))}
 										</ul>
-										{members.status === "CanLoadMore" && <MyButton onClick={() => members.loadMore(25)}>Show more</MyButton>}
+										{members.status === "CanLoadMore" && (
+											<MyButton variant="ghost" onClick={() => members.loadMore(25)}>
+												Show more
+											</MyButton>
+										)}
 									</>
 								)}
+
+								{space?.callerLevel && !trash ? (
+									leaveConfirmOpen ? (
+										<div
+											className={"FilesShareModal-confirm" satisfies FilesShareModal_ClassNames}
+											role="group"
+											aria-label="Leave this space"
+										>
+											<p className={"FilesShareModal-section-text" satisfies FilesShareModal_ClassNames}>
+												{isOrganizationOwner
+													? `Leave “${space.name}”? You own the organization, so you can still open it.`
+													: `Leave “${space.name}”? You can no longer open anything in it. Only a manager can add you again.`}
+											</p>
+											<div className={"FilesShareModal-section-actions" satisfies FilesShareModal_ClassNames}>
+												<MyButton
+													variant="destructive"
+													disabled={busy}
+													aria-busy={pendingKey === "leave" || undefined}
+													onClick={handleLeave}
+												>
+													Leave space
+												</MyButton>
+												<MyButton variant="ghost" disabled={busy} onClick={() => setLeaveConfirmOpen(false)}>
+													Cancel
+												</MyButton>
+											</div>
+										</div>
+									) : (
+										<div className={"FilesShareModal-section-header" satisfies FilesShareModal_ClassNames}>
+											<p
+												className={cn(
+													"FilesShareModal-section-main" satisfies FilesShareModal_ClassNames,
+													"FilesShareModal-section-text" satisfies FilesShareModal_ClassNames,
+												)}
+											>
+												Your access: {access_control_FILE_SHARE_LEVELS[space.callerLevel].label}
+											</p>
+											<MyButton variant="outline" disabled={busy} onClick={() => setLeaveConfirmOpen(true)}>
+												<LogOut aria-hidden />
+												Leave
+											</MyButton>
+										</div>
+									)
+								) : null}
 							</section>
+
+							{shareState.canCreateSpace ? (
+								<FilesShareModalNewSpace
+									key={shareState.nodeId}
+									nodeName={shareState.nodeName}
+									nodeKind={shareState.nodeKind}
+									nodePath={shareState.nodePath}
+									fromSpaceName={space?.name ?? null}
+									defaultOpen={startWithNewSpace}
+									pending={pendingKey === "new-space"}
+									busy={busy}
+									error={newSpaceError?.nodeId === viewNodeId ? newSpaceError.message : null}
+									onCreate={handleCreateSpace}
+								/>
+							) : null}
+
 							{/* A link opens one file, never a folder, and only a manager may turn it on or off. An
 							    image or video also shows its public flag to anybody who may edit it. A file in Trash
 							    has no link (moving it there deleted the link), and its sharing is read-only. */}
@@ -869,8 +1296,17 @@ export const FilesShareModal = memo(function FilesShareModal(props: FilesShareMo
 								/>
 							) : null}
 
-							{/* Every reader gets these. They follow `viewNodeId`, so after a step up they copy the
-							    folder the dialog shows now. */}
+							{shareState.canManage && !trash ? (
+								<FilesShareModalSpaceLinks
+									key={space?.nodeId ?? "general"}
+									space={space}
+									pendingKey={pendingKey}
+									onTurnOff={handleTurnOffLink}
+								/>
+							) : null}
+
+							{/* Every reader gets these. They follow `viewNodeId`, so for a new space they copy the
+							    space. */}
 							<FilesShareModalCopy
 								nodeKindText={nodeKindText}
 								path={shareState.nodePath}

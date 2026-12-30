@@ -11,6 +11,7 @@ import {
 	test_run_with_flush,
 } from "./setup.test.ts";
 import { access_control_db_ensure_role_assignment } from "./access_control.ts";
+import { files_subtree_ops_db_start_rebuild } from "./files_subtree_ops_rebuild.ts";
 import { files_sort_text_key } from "../shared/files-sort.ts";
 import { crypto_random_hex } from "../server/crypto-utils.ts";
 
@@ -172,18 +173,37 @@ export async function insert_installation(f: {
 }
 
 /**
- * Restrict the folder of a new file at `${path}/notes.md` and let its scope job end.
+ * A private space of the owner at `path`, with one file `notes.md` inside.
  */
-export async function create_restricted_folder(f: Fixture, path: string) {
-	const fileId = await test_create_saved_text_file(f.t, { membershipId: f.db.membershipId, path: `${path}/notes.md` });
-	const folderId = (await f.t.run((ctx) => ctx.db.get("files_nodes", fileId)))!.parentId as Id<"files_nodes">;
+export async function create_space(f: Fixture, path: string) {
 	await reset_rate_limits(f.t, [f.db.userId]);
-	expect(
-		(await f.asOwner.mutation(api.files_sharing.restrict_node, { membershipId: f.db.membershipId, nodeId: folderId }))
-			._nay,
-	).toBeUndefined();
-	await f.t.finishAllScheduledFunctions(vi.runAllTimers);
-	return { fileId, folderId };
+	const created = await f.asOwner.mutation(api.files_nodes.create_folder_node, {
+		membershipId: f.db.membershipId,
+		parentId: "root",
+		path,
+		privateSpace: true,
+	});
+	if (created._nay) throw new Error(created._nay.message);
+	const fileId = await test_create_saved_text_file(f.t, { membershipId: f.db.membershipId, path: `${path}/notes.md` });
+	return { fileId, folderId: created._yay.nodeId };
+}
+
+/**
+ * Start a scope job on a folder and leave it running, like the cleanup of a large Move.
+ */
+export function start_scope_job(f: Fixture, folderId: Id<"files_nodes">) {
+	return f.t.run(async (ctx) =>
+		files_subtree_ops_db_start_rebuild(ctx, {
+			organizationId: f.db.organizationId,
+			workspaceId: f.db.workspaceId,
+			userId: f.db.userId,
+			membership: null,
+			roots: [(await ctx.db.get("files_nodes", folderId))!],
+			budget: { nodes: 0, hasPaginated: false },
+			deferWalk: true,
+			now: Date.now(),
+		}),
+	);
 }
 
 /**
