@@ -4328,11 +4328,12 @@ const app_convex_schema = defineSchema({
 		/**
 		 * The saved nodes whose access decides the draft moves that `ownerTreePath` goes through, the
 		 * nearest first: a move into a saved folder adds that folder, and a move into a private folder its
-		 * nearest saved ancestor. A move into the root, or a private folder at the root, adds none.
+		 * nearest saved ancestor. Null means a move into General at the root.
 		 * Usually empty or one id. When the owner cannot read one of them any more, the
 		 * place is not shown, so its path never names a folder the owner cannot read.
 		 */
-		destinationAccessNodeIds: v.array(v.id("files_nodes")),
+		destinationAccessNodeIds: v.array(v.union(v.id("files_nodes"), v.null())),
+		restrictedScopeNodeId: v.optional(v.id("files_nodes")),
 		/**
 		 * Bumped each time the flush schedules the place fields job for this place.
 		 */
@@ -4470,6 +4471,7 @@ const app_convex_schema = defineSchema({
 				"moveView.view",
 				"kind",
 				"isVisible",
+				"restrictedScopeNodeId",
 			],
 		}),
 
@@ -5902,8 +5904,13 @@ const app_convex_schema = defineSchema({
 		]),
 
 	files_pending_plain_text_chunks: defineTable(
-		v.object({ ...files_pending_index_fields, ...files_plain_text_chunk_fields }),
+		v.object({
+			...files_pending_index_fields,
+			...files_plain_text_chunk_fields,
+			restrictedScopeNodeId: v.optional(v.id("files_nodes")),
+		}),
 	)
+		.index("by_pendingUpdate_space", ["pendingUpdateId", "moveView.cohortId", "restrictedScopeNodeId"])
 		.searchIndex("search_by_plainTextChunk", {
 			searchField: "plainTextChunk",
 			filterFields: [
@@ -5913,6 +5920,7 @@ const app_convex_schema = defineSchema({
 				"moveView.view",
 				"archiveOperationId",
 				"userId",
+				"restrictedScopeNodeId",
 			],
 		})
 		.index("by_pendingUpdate_chunkIndex", [
