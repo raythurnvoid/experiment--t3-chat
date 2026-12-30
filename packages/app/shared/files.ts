@@ -865,9 +865,9 @@ export function files_derive_tree_path_for_file_node(path: string, kind: app_con
 export const files_TEXT_SEARCH_MAX_RESULTS = 1024;
 
 /**
- * How many folders above a saved node it keeps in `ancestor1` to `ancestor12`.
+ * How many folders above a saved node it keeps in `ancestor1` to `ancestor11`.
  */
-export const files_ANCESTOR_FIELD_COUNT = 12;
+export const files_ANCESTOR_FIELD_COUNT = 11;
 
 type files_AncestorField = Extract<keyof app_convex_Doc<"files_nodes">, `ancestor${number}`>;
 

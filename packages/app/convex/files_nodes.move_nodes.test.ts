@@ -11,6 +11,7 @@ import { access_control_db_ensure_role_assignment } from "./access_control.ts";
 import {
 	test_convex,
 	test_finish_archive_jobs,
+	test_finish_transfer_run,
 	test_finish_pending_update_run,
 	test_save_file_pending_update,
 	test_rename_node,
@@ -42,13 +43,14 @@ import {
 } from "./files_nodes.setup.test.ts";
 import { accept_move_proposals_for_test } from "./files_nodes.move_nodes.setup.test.ts";
 import {
+	add_member,
 	archive,
 	fixture,
-	folder,
 	read_node,
 	restore,
 	run_to_end,
 	seed_tree,
+	step,
 } from "./files_archive_runs.setup.test.ts";
 
 const generateTextMock = vi.hoisted(() => vi.fn());
@@ -958,6 +960,104 @@ describe("paged folder moves and scope jobs", () => {
 		expect(pagedMoves.count, "the folder needs more than one Move page").toBeGreaterThan(1);
 	});
 
+	test("a large Move and its Trash walk both resume from saved progress", async () => {
+		vi.useFakeTimers();
+		const f = await fixture();
+		const membershipId = f.db.membershipId;
+		const tree = await seed_tree(f, { name: "work", folderCount: 1, filesPerFolder: 120 });
+		const folderId = tree.folderIds[0]!;
+		const archived = await archive(f, tree.fileIds.slice(0, 80));
+		if (archived._nay) throw new Error(archived._nay.message);
+		if (archived._yay) await run_to_end(f, archived._yay);
+		const created = await f.asOwner.mutation(api.files_nodes.create_folder_node, {
+			membershipId,
+			parentId: "root",
+			path: "Launch",
+			privateSpace: true,
+		});
+		if (created._nay) throw new Error(created._nay.message);
+		const space = created._yay.nodeId;
+		const started = await f.asOwner.mutation(api.files_transfer.accept_input, {
+			membershipId,
+			requestId: crypto.randomUUID(),
+			kind: "move",
+			expectedSourceCount: 1,
+			sourceIds: [folderId],
+			targetParentId: space,
+		});
+		if (started._nay) throw new Error(started._nay.message);
+		const { runId } = started._yay;
+		expect(await f.asOwner.mutation(api.files_transfer.seal, { membershipId, runId })).toEqual({ _yay: null });
+		// Stop the driver between committed steps. A new driver only knows the run ID.
+		await expect(test_finish_transfer_run(f.asOwner, runId, async () => {
+			const cohort = await f.t.run((ctx) => ctx.db.query("files_move_cohorts").first());
+			if (cohort?.workPhase === "sides" && cohort.stagingCursor) throw new Error("Move paused");
+		}, { stepwise: true })).rejects.toThrow("Move paused");
+		await expect(test_finish_transfer_run(f.asOwner, runId, async () => {
+			const parent = await read_node(f, folderId);
+			if (!parent.scopeOpId) return;
+			const first = await read_node(f, tree.fileIds[0]!);
+			const last = await read_node(f, tree.fileIds[79]!);
+			if (first.restrictedScopeNodeId === space && last.restrictedScopeNodeId === null) throw new Error("Trash paused");
+		})).rejects.toThrow("Trash paused");
+		await test_finish_transfer_run(f.asOwner, runId);
+		const children = await f.t.run((ctx) => ctx.db.query("files_nodes").collect());
+		expect(children.filter((node) => node.parentId === folderId && node.restrictedScopeNodeId === space)).toHaveLength(120);
+		expect(await f.t.run((ctx) => ctx.db.query("files_subtree_ops").first())).toBeNull();
+	}, 120_000);
+
+	test("Restore during a Move's Trash walk uses the live folder's space", async () => {
+		vi.useFakeTimers();
+		const f = await fixture();
+		const tree = await seed_tree(f, { name: "work", folderCount: 1, filesPerFolder: 2 });
+		const folderId = tree.folderIds[0]!;
+		const fileId = tree.fileIds[0]!;
+		const archived = await archive(f, tree.fileIds);
+		if (archived._nay) throw new Error(archived._nay.message);
+		if (archived._yay) await run_to_end(f, archived._yay);
+		const membershipId = f.db.membershipId;
+		const created = await f.asOwner.mutation(api.files_nodes.create_folder_node, {
+			membershipId,
+			parentId: "root",
+			path: "Launch",
+			privateSpace: true,
+		});
+		if (created._nay) throw new Error(created._nay.message);
+		const space = created._yay.nodeId;
+		let request: Awaited<ReturnType<typeof restore>> | undefined;
+		let completed = false;
+		const moved = await test_move_nodes(f.t, f.asOwner, {
+			membershipId,
+			itemIds: [folderId],
+			targetParentId: space,
+			onStep: async () => {
+				const parent = await read_node(f, folderId);
+				if (request) {
+					if (request._yay && !completed && !parent.scopeOpId) {
+						const ended = await run_to_end(f, request._yay);
+						expect(ended.activity.status).toBe("succeeded");
+						completed = true;
+					}
+					return;
+				}
+				if (!parent.scopeOpId || parent.moveCohortId) return;
+				expect(parent.restrictedScopeNodeId).toBe(space);
+				expect((await read_node(f, fileId)).restrictedScopeNodeId).toBeNull();
+				request = await restore(f, [fileId]);
+				if (!request._yay) throw new Error(request._nay?.message ?? "Expected a Restore job");
+				await step(f, request._yay.runId);
+				expect((await read_node(f, fileId)).archiveOperationId).not.toBeNull();
+			},
+		});
+		expect(moved).toEqual({ _yay: null });
+		expect(completed).toBe(true);
+		expect(await read_node(f, fileId)).toMatchObject({
+			archiveOperationId: null,
+			restrictedScopeNodeId: space,
+			path: "/Launch/d0/f000.md",
+		});
+	});
+
 	test("a Move and a Rename leave Trash items at their delete-time path, and give them the folder's new scope", async () => {
 		vi.useFakeTimers();
 		const f = await fixture();
@@ -969,11 +1069,14 @@ describe("paged folder moves and scope jobs", () => {
 		const archived = await archive(f, trashIds);
 		expect(archived._nay).toBeUndefined();
 		if (archived._yay) await run_to_end(f, archived._yay);
-		const otherId = await folder(f, "/other");
-		expect(
-			(await f.asOwner.mutation(api.files_sharing.restrict_node, { membershipId: f.db.membershipId, nodeId: otherId }))
-				._nay,
-		).toBeUndefined();
+		const created = await f.asOwner.mutation(api.files_nodes.create_folder_node, {
+			membershipId: f.db.membershipId,
+			parentId: "root",
+			path: "other",
+			privateSpace: true,
+		});
+		if (created._nay) throw new Error(created._nay.message);
+		const otherId = created._yay.nodeId;
 		const read_trash = () =>
 			f.t.run(async (ctx) => ({
 				nodes: await Promise.all(trashIds.map((id) => ctx.db.get("files_nodes", id))),
@@ -986,6 +1089,13 @@ describe("paged folder moves and scope jobs", () => {
 				entries: await ctx.db.query("files_trash_entries").collect(),
 			}));
 		const before = await read_trash();
+		const member = await add_member(f);
+		const openDeletedFile = () =>
+			member.asUser.query(api.files_tree.get_file_node_for_membership, {
+				membershipId: member.membershipId,
+				fileNodeId: trashIds[0]!,
+			});
+		expect(await openDeletedFile()).toMatchObject({ _id: trashIds[0] });
 		const collected = new Set<string>();
 		test_spy_handler(descendant_page, async (handler, ctx, args) => {
 			const result = await handler(ctx, args);
@@ -1004,6 +1114,7 @@ describe("paged folder moves and scope jobs", () => {
 				})
 			)._nay,
 		).toBeUndefined();
+		expect(await openDeletedFile(), "the old reader cannot open a deleted file after its folder moves").toBeNull();
 		expect(
 			(await test_rename_node(f.t, f.asOwner, { membershipId: f.db.membershipId, nodeId: folderId, path: "renamed" }))
 				._nay,
@@ -1014,14 +1125,14 @@ describe("paged folder moves and scope jobs", () => {
 				restrictedScopeNodeId: otherId,
 			});
 		// The Move into the restricted folder starts a scope job. It changes only the scope of the Trash
-		// items and of their metadata docs, so their paths and text chunks stay.
+		// items and of their search rows. The delete-time paths stay.
 		const after = await read_trash();
 		expect(after.nodes, "Trash items keep every field but the scope").toEqual(
 			before.nodes.map((node) => ({ ...node, restrictedScopeNodeId: otherId })),
 		);
 		expect(after.metadataDocs).toEqual(before.metadataDocs.map((doc) => ({ ...doc, restrictedScopeNodeId: otherId })));
 		expect(after.entries, "the Trash entries stay in the folder's Trash").toEqual(before.entries);
-		expect(after.chunks).toEqual(before.chunks);
+		expect(after.chunks).toEqual(before.chunks.map((chunk) => ({ ...chunk, restrictedScopeNodeId: otherId })));
 		expect(
 			trashIds.filter((id) => collected.has(id)),
 			"the Move reads live children only",
@@ -1034,6 +1145,20 @@ describe("paged folder moves and scope jobs", () => {
 		const back = await read_node(f, trashIds[0]!);
 		expect(back).toMatchObject({ archiveOperationId: null, path: "/other/renamed/f000.md" });
 		expect(back.parentId).toBe(folderId);
+		expect(
+			await test_move_nodes(f.t, f.asOwner, {
+				membershipId: f.db.membershipId,
+				itemIds: [folderId],
+				targetParentId: "root",
+			}),
+		).toEqual({ _yay: null });
+		for (const id of trashIds) expect((await read_node(f, id)).restrictedScopeNodeId).toBeNull();
+		expect(
+			await member.asUser.query(api.files_tree.get_file_node_for_membership, {
+				membershipId: member.membershipId,
+				fileNodeId: trashIds[1]!,
+			}),
+		).toMatchObject({ _id: trashIds[1] });
 	});
 
 	test("a restrict of a big folder commits now and a job gives every child the new scope", async () => {

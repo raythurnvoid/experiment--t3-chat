@@ -28,6 +28,7 @@ const FIELDS: Partial<Record<TableNames, readonly string[]>> = {
 	organizations_workspaces: ["organizationId"],
 	access_control_roles: ["organizationId", "permissions"],
 	access_control_role_assignments: ["organizationId", "workspaceId", "userId", "role"],
+	files_space_members: ["organizationId", "workspaceId", "spaceId", "principal", "level"],
 	access_control_permission_grants: [
 		"organizationId",
 		"workspaceId",

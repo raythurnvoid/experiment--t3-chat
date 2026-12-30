@@ -136,21 +136,21 @@ describe("files_search_query_parse", () => {
 		const folderRangeProblem =
 			"A folder works with words, exact values and any value. Remove the folder to compare numbers or dates";
 		const tooDeepProblem = "This folder is too deep to search inside. Search a folder higher up";
-		const twelveLevels = `/${Array.from({ length: 12 }, (_, index) => `f${index}`).join("/")}`;
+		const elevenLevels = `/${Array.from({ length: 11 }, (_, index) => `f${index}`).join("/")}`;
 
 		expect(problems("file.path:/tasks/** metadata.priority:>2")).toEqual([null, folderRangeProblem]);
 		expect(problems("metadata.title:Rec* file.path:/tasks/**")).toEqual([folderRangeProblem, null]);
 		expect(problems("metadata.priority:>2")).toEqual([null]);
 		// `/**` at the root scopes nothing, so a range or a prefix still runs.
 		expect(problems("file.path:/** metadata.priority:>2")).toEqual([null, null]);
-		expect(problems(`file.path:${twelveLevels}/** notes`)).toEqual([null]);
-		expect(problems(`file.path:${twelveLevels}/f12/** notes`)).toEqual([tooDeepProblem]);
-		expect(problems(`file.path:${twelveLevels}/f12/** metadata.a:*`)).toEqual([tooDeepProblem, null]);
+		expect(problems(`file.path:${elevenLevels}/** notes`)).toEqual([null]);
+		expect(problems(`file.path:${elevenLevels}/f12/** notes`)).toEqual([tooDeepProblem]);
+		expect(problems(`file.path:${elevenLevels}/f12/** metadata.a:*`)).toEqual([tooDeepProblem, null]);
 		// `/*` reads one more ancestor field, so it reaches one level less deep.
-		expect(problems(`file.path:${twelveLevels.slice(0, twelveLevels.lastIndexOf("/"))}/* notes`)).toEqual([null]);
-		expect(problems(`file.path:${twelveLevels}/* notes`)).toEqual([tooDeepProblem]);
+		expect(problems(`file.path:${elevenLevels.slice(0, elevenLevels.lastIndexOf("/"))}/* notes`)).toEqual([null]);
+		expect(problems(`file.path:${elevenLevels}/* notes`)).toEqual([tooDeepProblem]);
 		// An exact path alone does not scope anything, so its depth does not matter.
-		expect(problems(`file.path:${twelveLevels}/f12`)).toEqual([null]);
+		expect(problems(`file.path:${elevenLevels}/f12`)).toEqual([null]);
 	});
 
 	test("reads file.path as an exact path or a folder glob", () => {
@@ -175,14 +175,17 @@ describe("files_search_query_parse", () => {
 		]);
 	});
 
-	test("file.content takes words and no folder", () => {
+	test("file.content can search a top-level space", () => {
 		expect(parse_one('file.content:"annual report"').match).toEqual({ op: "eq", value: "annual report", quoted: true });
 		expect(parse_one("file.content:report").problem).toBeNull();
 		expect(parse_one("file.content:rep*").problem).toBe('file.content takes words, like file.content:"annual report"');
 		expect(parse_one("file.content:*").problem).toBe("file.content needs a value");
 		expect(
 			files_search_query_parse("file.content:report file.path:/tasks/**").filters.map((filter) => filter.problem),
-		).toEqual(["Contents search does not work inside a folder. Remove the folder to search contents", null]);
+		).toEqual([null, null]);
+		expect(
+			files_search_query_parse("file.content:report file.path:/tasks/archive/**").filters.map((filter) => filter.problem),
+		).toEqual(["Search contents in General or a private space.", null]);
 		expect(
 			files_search_query_parse("file.content:report file.path:/**").filters.map((filter) => filter.problem),
 		).toEqual([null, null]);

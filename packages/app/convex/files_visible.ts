@@ -2602,7 +2602,7 @@ export const internal_search_name_saved = internalQuery({
 			scope = await files_saved_placement_db_get_node(ctx.db, args.movedIn.savedNodeId);
 			if (scope?.kind !== "folder" || scope.archiveOperationId !== null) return Result({ _yay: search_name_done });
 		} else if (root.parent.kind === "private") return Result({ _yay: search_name_done });
-		// A node keeps only its top 12 ancestors, so a deeper folder cannot scope a name search.
+		// A node keeps only its top 11 ancestors, so a deeper folder cannot scope a name search.
 		if (scope && scope.pathDepth > files_ANCESTOR_FIELD_COUNT) {
 			if (args.movedIn) return Result({ _yay: { ...search_name_done, tooDeep: true } });
 			return Result({ _nay: { message: "This folder is too deep to search inside. Search a folder higher up." } });

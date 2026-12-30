@@ -1537,13 +1537,13 @@ async function db_headers(ctx: MutationCtx, cohort: Doc<"files_move_cohorts">, a
 		}
 		return tooLong;
 	}
+	if (physical.isRestrictedScopeRoot && parentId !== "root") {
+		return Result({ _nay: { name: "permission_denied", message: "A private space must stay at the top level." } });
+	}
 	const scope = physical.isRestrictedScopeRoot ? physical._id : (parent?.restrictedScopeNodeId ?? null);
 	// A public file keeps its flag only inside its own restricted area. A Move into another area clears
 	// it, like a restrict does.
 	const isPublic = (old ?? physical).restrictedScopeNodeId === scope ? (old ?? physical).isPublic : undefined;
-	// The people added to the new parent's chain can open the item after the Move. An extended root keeps
-	// its own added people and links to that chain too.
-	const destinationExtendedScopeNodeId = scope === physical._id ? null : (parent?.extendedScopeNodeId ?? null);
 	if (selected) {
 		const run = cohort.origin.kind === "transfer" ? await ctx.db.get("files_transfer_runs", cohort.origin.runId) : null;
 		// A delete stays in its folder, so this parent is its current one. An approved delete from a
@@ -1766,26 +1766,9 @@ async function db_headers(ctx: MutationCtx, cohort: Doc<"files_move_cohorts">, a
 		lowercaseExtension: files_lowercase_extension(path, physical.kind),
 		restrictedScopeNodeId: scope,
 		isRestrictedScopeRoot: scope === physical._id,
-		// A restricted folder is a boundary of the area it lands in. A moved folder whose unrestrict op
-		// still runs is not one at the new place. A destination folder does not move and keeps its value.
-		parentScopeNodeId:
-			scope === physical._id
-				? (parent?.restrictedScopeNodeId ?? null)
-				: record.role === "anchor"
-					? old?.parentScopeNodeId
-					: undefined,
-		// An extended root keeps its added people and links to the chain where it lands. Any other item
-		// takes the chain of its new parent, so people added to the old folder lose it.
-		extendedScopeNodeId:
-			scope === physical._id
-				? null
-				: physical.parentExtendedScopeNodeId !== undefined
-					? physical._id
-					: destinationExtendedScopeNodeId,
-		parentExtendedScopeNodeId:
-			scope !== physical._id && physical.parentExtendedScopeNodeId !== undefined
-				? destinationExtendedScopeNodeId
-				: undefined,
+		parentScopeNodeId: scope === physical._id ? null : undefined,
+		extendedScopeNodeId: null,
+		parentExtendedScopeNodeId: undefined,
 		isPublic,
 		archiveOperationId: afterArchive,
 		// A Move collects live items only, so an item that ends in Trash here goes to Trash in this Move.
@@ -1945,8 +1928,14 @@ async function db_sides(ctx: MutationCtx, cohort: Doc<"files_move_cohorts">, act
 	let done = false;
 	// Skip empty phases, then stop after one native page.
 	while (cursor.part < 2 && !paginated) {
-		// Text search reads current placement by ID. Unchanged chunks can serve both views.
-		if (cursor.part === 1 && before && !ownsContent && before.archiveOperationId === after.archiveOperationId) {
+		// The search index can share chunks only when both views have the same audience.
+		if (
+			cursor.part === 1 &&
+			before &&
+			!ownsContent &&
+			before.archiveOperationId === after.archiveOperationId &&
+			before.restrictedScopeNodeId === after.restrictedScopeNodeId
+		) {
 			cursor.part++;
 			continue;
 		}
@@ -2040,6 +2029,7 @@ async function db_sides(ctx: MutationCtx, cohort: Doc<"files_move_cohorts">, act
 					await ctx.db.patch("files_plain_text_chunks", _id, { moveView: beforeTag });
 					await sourceDb.insert("files_plain_text_chunks", {
 						...fields,
+						restrictedScopeNodeId: after.restrictedScopeNodeId ?? undefined,
 						moveView: afterTag,
 						archiveOperationId: after.archiveOperationId ?? undefined,
 					});
@@ -2476,11 +2466,7 @@ async function db_cleanup_nodes(ctx: MutationCtx, cohort: Doc<"files_move_cohort
 		finalNode.archiveOperationId === null
 	) {
 		const before = await ctx.db.get("files_saved_places", record.beforePlaceId);
-		if (
-			before &&
-			(before.restrictedScopeNodeId !== finalNode.restrictedScopeNodeId ||
-				before.extendedScopeNodeId !== finalNode.extendedScopeNodeId)
-		)
+		if (before && before.restrictedScopeNodeId !== finalNode.restrictedScopeNodeId)
 			await files_subtree_ops_db_start_rebuild(ctx, {
 				organizationId: cohort.organizationId,
 				workspaceId: cohort.workspaceId,

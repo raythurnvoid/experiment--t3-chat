@@ -226,18 +226,11 @@ describe("FilesSearchPalette", () => {
 		expect(navigateMock.mock.calls.at(-1)?.[0].search({})).toMatchObject({ q: "file.path:/docs/** plan" });
 	});
 
-	test("with a folder, names search inside it and Contents says why it is empty", async () => {
+	test("a private space scopes both name and content hits", async () => {
 		savedPages.set(saved_key({ kind: "name", text: "plan" }, "/docs"), [[saved_row("/docs/plan.md")]]);
 		await open_search("file.path:/docs/** plan");
-
-		const contents = await screen.findByRole("group", { name: "Contents" });
-		expect(
-			within(contents).getByText(
-				"Contents search does not work inside a folder. Remove the folder to search contents.",
-			),
-		).toBeTruthy();
-		expect(within(screen.getByRole("group", { name: "Names" })).getByRole("button", { name: /plan\.md/ })).toBeTruthy();
-		expect(savedArgsSeen.some((args) => args.clause.kind === "content")).toBe(false);
+		await screen.findByRole("button", { name: /plan\.md/ });
+		expect(savedArgsSeen.some((args) => args.clause.kind === "content" && args.folderPath === "/docs")).toBe(true);
 	});
 
 	test("shows the problem the search answered for its list", async () => {

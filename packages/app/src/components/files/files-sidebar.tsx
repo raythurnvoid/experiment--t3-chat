@@ -3929,6 +3929,7 @@ type FilesSidebarTopSection_Props = {
 	onClearSelectionClick: () => void;
 	onCreateRootFileClick: () => void;
 	onCreateRootFolderClick: () => void;
+	onCreateSpaceClick: () => void;
 	onArchiveSelectionClick: () => void;
 	onOpenArchiveClick: () => void;
 	onUploadFileClick: () => void;
@@ -3958,6 +3959,7 @@ const FilesSidebarTopSection = memo(function FilesSidebarTopSection(props: Files
 		onClearSelectionClick,
 		onCreateRootFileClick,
 		onCreateRootFolderClick,
+		onCreateSpaceClick,
 		onArchiveSelectionClick,
 		onOpenArchiveClick,
 		onUploadFileClick,
@@ -4033,6 +4035,17 @@ const FilesSidebarTopSection = memo(function FilesSidebarTopSection(props: Files
 						>
 							<MyIconButtonIcon>
 								<FolderPlus />
+							</MyIconButtonIcon>
+						</MyIconButton>
+						<MyIconButton
+							className={cn("FilesSidebarTopSection-actions-icon-button" satisfies FilesSidebarTopSection_ClassNames)}
+							variant="ghost-highlightable"
+							tooltip="New private space"
+							onClick={onCreateSpaceClick}
+							disabled={isBusy || !canWriteRoot}
+						>
+							<MyIconButtonIcon>
+								<Lock />
 							</MyIconButtonIcon>
 						</MyIconButton>
 					</div>
@@ -6777,6 +6790,7 @@ export const FilesSidebar = memo(function FilesSidebar(props: FilesSidebar_Props
 		(
 			parentNodeId: typeof files_ROOT_ID | app_convex_Id<"files_nodes">,
 			kind: app_convex_Doc<"files_nodes">["kind"],
+			privateSpace = false,
 		) => {
 			if (!treeItems) {
 				console.error(should_never_happen("[FilesSidebar.createWritableSidebarNode] missing deps", { treeItems }));
@@ -6802,6 +6816,7 @@ export const FilesSidebar = memo(function FilesSidebar(props: FilesSidebar_Props
 			const createNodePromise =
 				kind === "folder"
 					? convex.mutation(app_convex_api.files_nodes.create_folder_node, {
+							privateSpace,
 							membershipId,
 							parentId: parentNodeId === files_ROOT_ID ? files_ROOT_ID : (parentNodeId as app_convex_Id<"files_nodes">),
 							path: nextNodeName,
@@ -7627,6 +7642,7 @@ export const FilesSidebar = memo(function FilesSidebar(props: FilesSidebar_Props
 				onClearSelectionClick={handleClearSelectionClick}
 				onCreateRootFileClick={handleCreateRootFileClick}
 				onCreateRootFolderClick={handleCreateRootFolderClick}
+				onCreateSpaceClick={() => createWritableSidebarNode(files_ROOT_ID, "folder", true)}
 				onArchiveSelectionClick={handleArchiveSelectionClick}
 				onOpenArchiveClick={handleOpenArchiveClick}
 				onUploadFileClick={handleUploadFileClick}

@@ -676,7 +676,12 @@ async function insert_docs(
 		...(moveView ? { moveView } : {}),
 	};
 	for (const item of items) {
-		if (item.kind === "text") await db.insert("files_plain_text_chunks", { ...scope, ...item.value });
+		if (item.kind === "text")
+			await db.insert("files_plain_text_chunks", {
+				...scope,
+				...item.value,
+				restrictedScopeNodeId: run.placement.restrictedScopeNodeId ?? undefined,
+			});
 		else
 			await db.insert("files_metadata_docs", {
 				...scope,

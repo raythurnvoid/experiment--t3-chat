@@ -847,7 +847,7 @@ const FilesMoveConfirmModal = memo(function FilesMoveConfirmModal(props: FilesMo
 				</MyModalHeader>
 				<MyModalScrollableArea>
 					<p className={"FilesMoveConfirmModal-text" satisfies FilesMoveConfirmModal_ClassNames}>
-						Direct invitations stay. Other people may gain or lose access.
+						People may gain or lose access. Deleted items inside a moved folder move too.
 					</p>
 					<p className={"FilesMoveConfirmModal-text" satisfies FilesMoveConfirmModal_ClassNames}>
 						Moving a file to another folder ends its public link. Moving a folder ends public links inside it. Check

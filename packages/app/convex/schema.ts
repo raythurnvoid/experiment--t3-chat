@@ -582,7 +582,6 @@ const files_saved_placement_fields = {
 	ancestor9: v.optional(v.id("files_nodes")),
 	ancestor10: v.optional(v.id("files_nodes")),
 	ancestor11: v.optional(v.id("files_nodes")),
-	ancestor12: v.optional(v.id("files_nodes")),
 	contentType: v.union(v.string(), v.null()),
 	// Same as the `files_nodes` fields. Optional for the same reasons.
 	contentTypeEssence: v.optional(v.union(v.string(), v.null())),
@@ -3317,7 +3316,7 @@ const app_convex_schema = defineSchema({
 				"ancestor9",
 				"ancestor10",
 				"ancestor11",
-				"ancestor12",
+				"restrictedScopeNodeId",
 			],
 		}),
 
@@ -5129,6 +5128,17 @@ const app_convex_schema = defineSchema({
 		.index("by_organization_workspace", ["organizationId", "workspaceId"])
 		.index("by_expiresAt", ["expiresAt"]),
 
+	files_space_members: defineTable({
+		organizationId: v.id("organizations"),
+		workspaceId: v.id("organizations_workspaces"),
+		spaceId: v.id("files_nodes"),
+		principal: v.union(
+			v.object({ kind: v.literal("user"), id: v.id("users"), lifetime: v.number() }),
+			v.object({ kind: v.literal("service_account"), id: v.id("access_control_service_accounts") }),
+		),
+		level: v.union(v.literal("read"), v.literal("write"), v.literal("manage")),
+	}).index("by_space_principal", ["spaceId", "principal.id"]),
+
 	files_nodes: defineTable({
 		moveCohortId: v.optional(v.id("files_move_cohorts")),
 		// The write wrapper creates the head for each file. Folders have no head.
@@ -5185,7 +5195,6 @@ const app_convex_schema = defineSchema({
 		ancestor9: v.optional(v.id("files_nodes")),
 		ancestor10: v.optional(v.id("files_nodes")),
 		ancestor11: v.optional(v.id("files_nodes")),
-		ancestor12: v.optional(v.id("files_nodes")),
 		kind: v.union(v.literal("folder"), v.literal("file")),
 		name: v.string(),
 		/**
@@ -5660,7 +5669,7 @@ const app_convex_schema = defineSchema({
 				"ancestor9",
 				"ancestor10",
 				"ancestor11",
-				"ancestor12",
+				"restrictedScopeNodeId",
 			],
 		}),
 
@@ -5855,12 +5864,20 @@ const app_convex_schema = defineSchema({
 		v.object({
 			...files_committed_index_fields,
 			...files_plain_text_chunk_fields,
+			restrictedScopeNodeId: v.optional(v.id("files_nodes")),
 			moveView: v.optional(files_index_view_tag_validator),
 		}),
 	)
 		.searchIndex("search_by_plainTextChunk", {
 			searchField: "plainTextChunk",
-			filterFields: ["organizationId", "workspaceId", "moveView.cohortId", "moveView.view", "archiveOperationId"],
+			filterFields: [
+				"organizationId",
+				"workspaceId",
+				"moveView.cohortId",
+				"moveView.view",
+				"archiveOperationId",
+				"restrictedScopeNodeId",
+			],
 		})
 		.index("by_organization_workspace_source_fileNode_yjsSequence_chunkIndex", [
 			"organizationId",

@@ -1268,6 +1268,29 @@ them resolve the reader with `files_nodes_db_get_tree_reader`. A node the caller
 
 ## File sharing
 
+### Spaces branch, first slice
+
+The Files app uses one tree. General has a null `restrictedScopeNodeId`. Each private space is a
+top-level folder that names itself in this field. Create it with `create_folder_node` and
+`privateSpace: true`. It can be renamed but cannot move below a folder. Moving an ordinary folder
+changes its live contents at publication. Older Trash items follow in the Move repair job and keep
+their old readers until updated. Restore checks the current parent.
+
+`files_space_members` grants read, write or manage on a whole space. The organization owner can
+always manage. Check the person's active workspace lifetime on every use. Only another manager
+may change a manager's own access. The Share dialog calls `list_space_members` and
+`set_space_member` on the space. The schema also accepts service accounts. Their management UI
+has not moved to Spaces yet.
+
+Saved name and content search default to General. Use `file.path:/Launch/**` with words to search
+a private space. Both indexes filter by space before reading hits. A name search now reaches 11
+folder levels or 10 for direct children. Always recheck access before returning a hit.
+
+### Earlier sharing model
+
+The remaining notes below describe the earlier model and entry points still awaiting conversion.
+Do not use the former Share mutations for Spaces.
+
 `convex/files_sharing.ts` owns member sharing. Six mutations plus one query:
 `get_node_share_state`, `restrict_node`, `unrestrict_node`, `set_node_workspace_view`,
 `set_node_share_grant`, `remove_node_share_grant`, `set_node_public`. The first five writes take

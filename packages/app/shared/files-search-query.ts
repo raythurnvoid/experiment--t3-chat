@@ -180,7 +180,7 @@ const FOLDER_NEEDS_GLOB_PROBLEM =
 	"Add /* to search this folder or /** to search all its subfolders, like file.path:/tasks/**";
 const FOLDER_ALONE_PROBLEM = "Add words or a filter to search inside the folder";
 const FOLDER_CHILDREN_FILTER_PROBLEM = "/* works with words only. Use /** with a filter";
-const CONTENT_FOLDER_PROBLEM = "Contents search does not work inside a folder. Remove the folder to search contents";
+export const files_search_query_CONTENT_FOLDER_PROBLEM = "Search contents in General or a private space.";
 // The index cuts longer metadata strings, so a longer value could match the wrong files.
 export const files_search_query_VALUE_TOO_LONG_PROBLEM = "Search values can have at most 1,024 characters" as const;
 // A guest is a member whose role cannot read the workspace's open files. The server refuses their
@@ -192,7 +192,7 @@ export const files_search_query_GUEST_FIELD_PROBLEM =
 // The index keeps no docs for a longer field, so the search would always find nothing.
 const FIELD_TOO_LONG_PROBLEM = `Fields can have at most ${files_search_query_FIELD_PATH_MAX_LENGTH} characters`;
 // The server can search inside a folder only up to this many levels below the root.
-const FOLDER_SEARCH_MAX_DEPTH = 12;
+const FOLDER_SEARCH_MAX_DEPTH = 11;
 const RANGE_COMPARATORS = [
 	["gte", ">="],
 	["lte", "<="],
@@ -599,8 +599,8 @@ export function files_search_query_parse(query: string): ParsedQuery {
 			folder.problem = FOLDER_CHILDREN_FILTER_PROBLEM;
 		} else if (depth > FOLDER_SEARCH_MAX_DEPTH - (glob.depth === "children" ? 1 : 0)) {
 			folder.problem = FOLDER_TOO_DEEP_PROBLEM;
-		} else if (clause !== "text" && clause.key.namespace === "file" && clause.key.name === "content") {
-			clause.problem = CONTENT_FOLDER_PROBLEM;
+		} else if (depth > 1 && clause !== "text" && clause.key.namespace === "file" && clause.key.name === "content") {
+			clause.problem = files_search_query_CONTENT_FOLDER_PROBLEM;
 		} else if (
 			clause !== "text" &&
 			clause.key.namespace !== "file" &&

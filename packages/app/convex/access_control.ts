@@ -541,30 +541,6 @@ function db_get_public_permission_grant(
 		.first();
 }
 
-function db_get_workspace_permission_grant(
-	ctx: QueryCtx | MutationCtx,
-	args: {
-		organizationId: Id<"organizations">;
-		workspaceId: Id<"organizations_workspaces">;
-		resourceKind: access_control_ResourceKind;
-		resourceId: string;
-		permission: access_control_GrantPermission;
-	},
-) {
-	return ctx.db
-		.query("access_control_permission_grants")
-		.withIndex("by_organization_workspace_resource_public_permission", (q) =>
-			q
-				.eq("organizationId", args.organizationId)
-				.eq("workspaceId", args.workspaceId)
-				.eq("resourceKind", args.resourceKind)
-				.eq("resourceId", args.resourceId)
-				.eq("principalKind", "workspace")
-				.eq("permission", args.permission),
-		)
-		.first();
-}
-
 function db_get_role_permission_grant(
 	ctx: QueryCtx | MutationCtx,
 	args: {
@@ -902,305 +878,28 @@ async function db_set_role_assignment(
 
 // #region Permission check
 
-/**
- * Access to a restricted file or folder.
- *
- * Once a node is restricted, a role's own permissions give nothing here. Only a grant gets in: one
- * that names the user, one that is public, or one that names a role the user holds. So even an admin
- * with workspace-wide `content.read` is locked out unless a grant names them. Only the owner is let
- * through, earlier, in `access_control_db_has_permission`.
- *
- * The one exception is a `workspace` grant ("Everyone in this workspace can view"). It lets the user
- * read when their own workspace access could read an open item, so a guest stays out. Only a caller
- * that checks a restricted root passes `workspace_allows`: chain roots never hold this grant.
- *
- * The caller never falls back to the role check. It also asks this for each extended root ("Add
- * people") at or above the node, where the same rule holds.
- */
-async function has_restricted_file_permission(
+async function has_space_permission(
 	ctx: QueryCtx | MutationCtx,
 	args: {
 		organizationId: Id<"organizations">;
 		workspaceId: Id<"organizations_workspaces">;
-		defaultWorkspaceId: Id<"organizations_workspaces">;
 		scopeNodeId: Id<"files_nodes">;
+		principalId: Id<"users"> | Id<"access_control_service_accounts">;
 		permission: access_control_GrantPermission;
-		userId?: Id<"users">;
-		allowPublic?: boolean;
-		/** Shares one role lookup across the roots of one chain walk. */
-		get_role_refs?: () => Promise<access_control_RoleRef[]>;
-		/** Whether the user's own workspace access gives `permission` on an open item. */
-		workspace_allows?: () => Promise<boolean>;
 	},
 ) {
-	const grantKey = {
-		organizationId: args.organizationId,
+	const member = await ctx.db
+		.query("files_space_members")
+		.withIndex("by_space_principal", (q) => q.eq("spaceId", args.scopeNodeId).eq("principal.id", args.principalId))
+		.unique();
+	if (!member || member.organizationId !== args.organizationId || member.workspaceId !== args.workspaceId) return false;
+	if (!access_control_FILE_SHARE_LEVELS[member.level].permissions.some((p) => p === args.permission)) return false;
+	if (member.principal.kind === "service_account") return true;
+	const lifetime = await organizations_membership_lifetimes_db_get(ctx, {
 		workspaceId: args.workspaceId,
-		resourceKind: "file",
-		resourceId: String(args.scopeNodeId),
-		permission: args.permission,
-	} as const;
-
-	if (args.userId && (await db_get_user_permission_grant(ctx, { ...grantKey, userId: args.userId }))) {
-		return true;
-	}
-
-	if (args.allowPublic && (await db_get_public_permission_grant(ctx, grantKey))) {
-		return true;
-	}
-
-	if (!args.userId) {
-		return false;
-	}
-
-	const refs = args.get_role_refs
-		? await args.get_role_refs()
-		: await access_control_db_resolve_role_refs(ctx, {
-				organizationId: args.organizationId,
-				workspaceId: args.workspaceId,
-				defaultWorkspaceId: args.defaultWorkspaceId,
-				userId: args.userId,
-			});
-
-	const roleGrants = await Promise.all(refs.map((role) => db_get_role_permission_grant(ctx, { ...grantKey, role })));
-	if (roleGrants.some(Boolean)) {
-		return true;
-	}
-
-	// Read last, so a user with their own grant or a role grant pays nothing for it. The grant is view
-	// only, so a check for any other permission skips the read.
-	return Boolean(
-		args.workspace_allows &&
-		args.permission === "content.read" &&
-		(await db_get_workspace_permission_grant(ctx, grantKey)) &&
-		(await args.workspace_allows()),
-	);
-}
-
-/**
- * How many dead scope nodes `access_control_db_resolve_live_restricted_scope` follows. Each one is a
- * restricted folder that was opened again while its scope job had not reached the node yet.
- */
-const DEAD_SCOPE_MAX_HOPS = 8;
-
-/**
- * The restricted scope that is really in force for a node, or `null` when the node uses normal
- * workspace access.
- *
- * The pointer saved on a node can be out of date. A scope job rewrites the nodes inside a folder in
- * later steps, so a node can still point at a folder that is not restricted any more. That folder
- * now stores the scope it got from above when it was opened. So follow its pointer: to a restricted
- * folder above it, or to `null` when nothing above is restricted. Reading a dead pointer as open
- * would show the node to every member until the job reaches it.
- *
- * A Trash item can keep a dead pointer until a scope job reaches it. Access then goes through the
- * opened folder.
- *
- * A folder above can be opened too before its own job reaches the dead folder, so the chain can be
- * longer than one hop. Past `DEAD_SCOPE_MAX_HOPS`, keep the node's stored scope. The unrestrict
- * kept that folder's list at view or edit, so its people get in, as they will once the job rewrites
- * the node.
- *
- * A pointer at a deleted node, or at a node of another organization or workspace, also keeps the
- * node's stored scope, so it stays closed. Only a Trash item can point at a deleted node: Delete
- * permanently removes a restricted folder only from Trash, after its live items have left it. Such a
- * Trash item gets no workspace-role access. The owner and its own added people may still get in.
- * No grant names a node of another workspace, so a crossed pointer is closed too.
- *
- * Every permission check and list filter reads `restrictedScopeNodeId` through here, so the rule for
- * "is this pointer real" exists once. A second copy of it would let the permission check and the list
- * filter drift apart, and then a file would be locked in a list but still open by id, or the other way
- * round. Public links are the one exception: `files_share_links_db_check_scope` in
- * `server/files-share-links.ts` refuses a dead pointer instead of following it.
- */
-export async function access_control_db_resolve_live_restricted_scope(
-	ctx: QueryCtx | MutationCtx,
-	args: {
-		organizationId: Doc<"files_nodes">["organizationId"];
-		workspaceId: Doc<"files_nodes">["workspaceId"];
-		restrictedScopeNodeId: Id<"files_nodes"> | null;
-	},
-) {
-	let scopeNodeId = args.restrictedScopeNodeId;
-	for (let hop = 0; scopeNodeId && hop < DEAD_SCOPE_MAX_HOPS; hop += 1) {
-		const scopeNode = await ctx.db.get("files_nodes", scopeNodeId);
-		if (!scopeNode || scopeNode.organizationId !== args.organizationId || scopeNode.workspaceId !== args.workspaceId) {
-			return args.restrictedScopeNodeId;
-		}
-		if (scopeNode.restrictedScopeNodeId === scopeNode._id) {
-			return scopeNode._id;
-		}
-
-		scopeNodeId = scopeNode.restrictedScopeNodeId;
-	}
-
-	// The chain ended at `null`, so nothing above is restricted.
-	if (!scopeNodeId) {
-		return null;
-	}
-
-	// Too many hops. Stay closed.
-	return args.restrictedScopeNodeId;
-}
-
-/**
- * Whether an "Add people" grant reaches a node: a grant on an extended root at or above it, in the
- * same restricted area. Follow `extendedScopeNodeId` to the nearest root, then each root's
- * `parentExtendedScopeNodeId`. A pointer at a node that is no longer an extended root (its job still
- * runs) follows that node's own pointer, at most `DEAD_SCOPE_MAX_HOPS` times in a row.
- *
- * The chain stops, closed, at anything that does not fit: a missing node, another tenant, a root that
- * is not above the node (a Move job has not reached the node yet), or a root in another restricted
- * area. The node's normal access still works then. Only its added people wait for the job. Each hop
- * must go up, so a bad pointer can never loop.
- *
- * A Trash item keeps the path it had at delete time, but its folders may have moved since. So its
- * first root is trusted without a path check. Each later root must still be above the root before it.
- *
- * A Trash item follows the access of its folder, but its area pointer is old until a scope job reaches
- * it. An unrestrict above gives its live roots the outer area first. So for a Trash item compare the
- * live areas (`access_control_db_resolve_live_restricted_scope`). A live item compares the stored
- * pointers: a scope job that has not reached it yet stops its chain.
- */
-export async function access_control_db_extended_chain_allows(
-	ctx: QueryCtx | MutationCtx,
-	args: {
-		organizationId: Id<"organizations">;
-		workspaceId: Id<"organizations_workspaces">;
-		/**
-		 * `archiveOperationId` is missing for a live item.
-		 */
-		node: Pick<Doc<"files_nodes">, "_id" | "treePath" | "restrictedScopeNodeId" | "extendedScopeNodeId"> &
-			Partial<Pick<Doc<"files_nodes">, "archiveOperationId">>;
-		get_node: (nodeId: Id<"files_nodes">) => Promise<Doc<"files_nodes"> | null>;
-		root_allows: (rootId: Id<"files_nodes">) => Promise<boolean>;
-		/**
-		 * Pass a cached resolver when there is one. Only a Trash item uses it.
-		 */
-		live_scope?: (pointer: Id<"files_nodes"> | null) => Promise<Id<"files_nodes"> | null>;
-	},
-) {
-	const isTrash = Boolean(args.node.archiveOperationId);
-	const live_scope =
-		args.live_scope ??
-		((pointer: Id<"files_nodes"> | null) =>
-			access_control_db_resolve_live_restricted_scope(ctx, {
-				organizationId: args.organizationId,
-				workspaceId: args.workspaceId,
-				restrictedScopeNodeId: pointer,
-			}));
-	const area_of = async (pointer: Id<"files_nodes"> | null) => (isTrash ? await live_scope(pointer) : pointer);
-	const nodeArea = await area_of(args.node.restrictedScopeNodeId);
-	let pointer = args.node.extendedScopeNodeId;
-	let lastPathLength = Infinity;
-	// Each root must be above the path below it: the node's path first, then the root before it.
-	let belowTreePath = isTrash ? null : args.node.treePath;
-	for (let deadHops = 0; pointer && deadHops <= DEAD_SCOPE_MAX_HOPS;) {
-		const root = await args.get_node(pointer);
-		if (
-			!root ||
-			root.organizationId !== args.organizationId ||
-			root.workspaceId !== args.workspaceId ||
-			// A file's `treePath` has no trailing `/`, so only a folder can be above the node.
-			!(
-				root._id === args.node._id ||
-				(root.kind === "folder" && (belowTreePath === null || belowTreePath.startsWith(root.treePath)))
-			) ||
-			root.treePath.length >= lastPathLength ||
-			(await area_of(root.restrictedScopeNodeId)) !== nodeArea
-		) {
-			return false;
-		}
-		lastPathLength = root.treePath.length;
-		belowTreePath = root.treePath;
-		if (root.parentExtendedScopeNodeId === undefined) {
-			deadHops += 1;
-			pointer = root.extendedScopeNodeId;
-			continue;
-		}
-		if (await args.root_allows(root._id)) {
-			return true;
-		}
-		deadHops = 0;
-		pointer = root.parentExtendedScopeNodeId;
-	}
-	return false;
-}
-
-/**
- * The permissions an extended root can give. Added people get view or edit only, so a check for any
- * other permission skips the chain: on a deep path each walk costs a few reads per level.
- */
-const EXTENDED_ROOT_PERMISSIONS: ReadonlySet<access_control_GrantPermission> = new Set(
-	access_control_FILE_SHARE_LEVELS.write.permissions,
-);
-
-/**
- * `access_control_db_extended_chain_allows` for a file resource. It reads the node and its roots as
- * a Move shows them, so a moved item does not keep the added people of its old place.
- */
-async function db_file_resource_chain_allows(
-	ctx: QueryCtx | MutationCtx,
-	args: {
-		organizationId: Id<"organizations">;
-		workspaceId: Id<"organizations_workspaces">;
-		resource: Extract<access_control_Resource, { kind: "file" }>;
-		permission: access_control_GrantPermission;
-		root_allows: (rootId: Id<"files_nodes">) => Promise<boolean>;
-	},
-) {
-	if (!EXTENDED_ROOT_PERMISSIONS.has(args.permission)) {
-		return false;
-	}
-	const nodeId = ctx.db.normalizeId("files_nodes", args.resource.id);
-	const node = nodeId ? await files_saved_placement_db_get_node(ctx.db, nodeId) : null;
-	if (!node) {
-		return false;
-	}
-	return await access_control_db_extended_chain_allows(ctx, {
-		...args,
-		node,
-		get_node: (rootId) => files_saved_placement_db_get_node(ctx.db, rootId),
+		userId: member.principal.id,
 	});
-}
-
-/** A service account's grant on one scope root, or a grant to the account's role there. */
-async function db_has_account_scope_grant(
-	ctx: QueryCtx | MutationCtx,
-	args: {
-		organizationId: Id<"organizations">;
-		workspaceId: Id<"organizations_workspaces">;
-		account: Doc<"access_control_service_accounts">;
-		scopeNodeId: Id<"files_nodes">;
-		permission: access_control_GrantPermission;
-	},
-) {
-	const grant = await ctx.db
-		.query("access_control_permission_grants")
-		.withIndex("by_organization_workspace_resource_serviceAccount_permission", (q) =>
-			q
-				.eq("organizationId", args.organizationId)
-				.eq("workspaceId", args.workspaceId)
-				.eq("resourceKind", "file")
-				.eq("resourceId", args.scopeNodeId)
-				.eq("principalKind", "service_account")
-				.eq("serviceAccountId", args.account._id)
-				.eq("permission", args.permission),
-		)
-		.first();
-	// The account's role gives the shares that name it, as it does for a member.
-	return (
-		grant !== null ||
-		(args.account.role !== undefined &&
-			(await db_get_role_permission_grant(ctx, {
-				organizationId: args.organizationId,
-				workspaceId: args.workspaceId,
-				resourceKind: "file",
-				resourceId: String(args.scopeNodeId),
-				role: args.account.role,
-				permission: args.permission,
-			})) !== null)
-	);
+	return lifetime?.active === true && lifetime.lifetime === member.principal.lifetime;
 }
 
 /**
@@ -1289,14 +988,6 @@ export function access_control_create_file_checker(
 			};
 		});
 
-	const live_scope = (
-		tenant: { organizationId: Id<"organizations">; workspaceId: Id<"organizations_workspaces"> },
-		pointer: Id<"files_nodes"> | null,
-	) =>
-		once(`live:${pointer}`, () =>
-			access_control_db_resolve_live_restricted_scope(ctx, { ...tenant, restrictedScopeNodeId: pointer }),
-		);
-
 	// As a Move shows it, so a moved item does not keep the added people of its old place.
 	// Keep copies in Trash too: a chosen folder in Trash is read once, not once per check. A Restore
 	// calls `forget` for each item it brings back, so its copy read in Trash does not stay.
@@ -1377,56 +1068,6 @@ export function access_control_create_file_checker(
 		return false;
 	};
 
-	/** "Add people": a grant on an extended root at or above the node. Each root's answer is shared. */
-	const chain_allows = async (
-		tenant: NonNullable<Awaited<ReturnType<typeof load_tenant>>>,
-		principal: Exclude<CheckedPrincipal, { kind: "plugin_pair" }>,
-		node: FileNodeRef,
-		permission: access_control_Permission,
-	) => {
-		if (!EXTENDED_ROOT_PERMISSIONS.has(permission)) {
-			return false;
-		}
-		const full =
-			node.treePath !== undefined && node.extendedScopeNodeId !== undefined
-				? { ...node, treePath: node.treePath, extendedScopeNodeId: node.extendedScopeNodeId }
-				: await get_node(node._id);
-		if (!full) {
-			return false;
-		}
-		return await access_control_db_extended_chain_allows(ctx, {
-			...tenant,
-			node: { ...full, restrictedScopeNodeId: node.restrictedScopeNodeId },
-			get_node,
-			live_scope: (pointer) => live_scope(tenant, pointer),
-			root_allows: (rootId) =>
-				once(`root:${principal.kind}:${rootId}:${permission}`, async () => {
-					if (principal.kind === "user") {
-						const userId = principal.userId;
-						return await has_restricted_file_permission(ctx, {
-							...tenant,
-							scopeNodeId: rootId,
-							permission,
-							userId,
-							get_role_refs: () =>
-								once("role_refs", () => access_control_db_resolve_role_refs(ctx, { ...tenant, userId })),
-						});
-					}
-					const account = await once("account", () =>
-						ctx.db.get("access_control_service_accounts", principal.serviceAccountId),
-					);
-					return (
-						account !== null &&
-						account.revokedAt === null &&
-						account.organizationId === tenant.organizationId &&
-						account.workspaceId === tenant.workspaceId &&
-						(await db_has_account_scope_grant(ctx, { ...tenant, account, scopeNodeId: rootId, permission }))
-					);
-				}),
-		});
-	};
-
-	/** One principal's access on a live scope (null = open). */
 	const scope_allows = async (
 		tenant: NonNullable<Awaited<ReturnType<typeof load_tenant>>>,
 		principal: CheckedPrincipal,
@@ -1467,39 +1108,20 @@ export function access_control_create_file_checker(
 					permission,
 				}),
 			);
-			return base || (node !== null && (await chain_allows(tenant, principal, node, permission)));
+			return base;
 		}
 
-		// An open node needs the workspace permission. Asking here, not trusting the caller, keeps a
-		// guest with one shared folder out of every open node. A `workspace` grant asks the same question,
-		// so both share this cached answer.
-		const open_allows = () =>
-			once(`user:null:${permission}`, async () => {
-				if (principal.userId === tenant.organizationOwnerUserId) {
-					return true;
-				}
-				return await access_control_db_has_permission(ctx, {
-					...tenant,
-					userId: principal.userId,
-					resource: { kind: "workspace", id: tenant.workspaceId },
-					permission,
-				});
-			});
-		const base = scopeNodeId
-			? await once(`user:${scopeNodeId}:${permission}`, async () => {
-					if (principal.userId === tenant.organizationOwnerUserId) {
-						return true;
-					}
-					return await has_restricted_file_permission(ctx, {
+		if (principal.userId === tenant.organizationOwnerUserId) return true;
+		return await once(`user:${scopeNodeId}:${permission}`, () =>
+			scopeNodeId
+				? has_space_permission(ctx, { ...tenant, scopeNodeId, permission, principalId: principal.userId })
+				: access_control_db_has_permission(ctx, {
 						...tenant,
-						scopeNodeId,
-						permission,
 						userId: principal.userId,
-						workspace_allows: open_allows,
-					});
-				})
-			: await open_allows();
-		return base || (node !== null && (await chain_allows(tenant, principal, node, permission)));
+						resource: { kind: "workspace", id: tenant.workspaceId },
+						permission,
+					}),
+		);
 	};
 
 	/**
@@ -1538,7 +1160,7 @@ export function access_control_create_file_checker(
 			tenant,
 			principal,
 			parent,
-			await live_scope(tenant, parent.restrictedScopeNodeId),
+			parent.restrictedScopeNodeId,
 			permission,
 		);
 	};
@@ -1575,11 +1197,11 @@ export function access_control_create_file_checker(
 				tenant,
 				subject,
 				saved,
-				await live_scope(tenant, saved.restrictedScopeNodeId),
+				saved.restrictedScopeNodeId,
 				permission,
 			);
 		}
-		const scopeNodeId = node ? await live_scope(tenant, node.restrictedScopeNodeId) : null;
+		const scopeNodeId = node?.restrictedScopeNodeId ?? null;
 		if (subject.kind === "service_account") {
 			return await scope_allows(tenant, subject, node, scopeNodeId, permission);
 		}
@@ -1726,27 +1348,10 @@ export async function access_control_db_has_permission(
 			return await has_workspace_grant(args.resource.id);
 		}
 
-		// Every file grant sits on a restricted or an extended root, so no grant on the node itself is
-		// read here: an extended root is the first link of its own chain.
-		const scopeNodeId = await access_control_db_resolve_live_restricted_scope(ctx, {
-			organizationId: args.organizationId,
-			workspaceId: args.workspaceId,
-			restrictedScopeNodeId: args.resource.restrictedScopeNodeId,
-		});
-		const scopeArgs = { organizationId: args.organizationId, workspaceId: args.workspaceId, account };
-		if (
-			scopeNodeId
-				? await db_has_account_scope_grant(ctx, { ...scopeArgs, scopeNodeId, permission: args.permission })
-				: await has_workspace_grant(args.workspaceId)
-		) {
-			return true;
-		}
-		return await db_file_resource_chain_allows(ctx, {
-			...args,
-			resource: args.resource,
-			root_allows: (rootId) =>
-				db_has_account_scope_grant(ctx, { ...scopeArgs, scopeNodeId: rootId, permission: args.permission }),
-		});
+		const scopeNodeId = args.resource.restrictedScopeNodeId;
+		return scopeNodeId
+			? await has_space_permission(ctx, { ...args, scopeNodeId, principalId: account._id })
+			: await has_workspace_grant(args.workspaceId);
 	}
 
 	const userId = args.userId;
@@ -1814,63 +1419,14 @@ export async function access_control_db_has_permission(
 	}
 
 	if (resource.kind === "file") {
-		const scopeNodeId = await access_control_db_resolve_live_restricted_scope(ctx, {
-			organizationId: args.organizationId,
-			workspaceId: args.workspaceId,
-			restrictedScopeNodeId: resource.restrictedScopeNodeId,
-		});
-		const scopeArgs = {
-			organizationId: args.organizationId,
-			workspaceId: args.workspaceId,
-			defaultWorkspaceId: args.defaultWorkspaceId,
-			permission: args.permission,
-			userId,
-			allowPublic: args.allowPublic,
-		};
+		const scopeNodeId = resource.restrictedScopeNodeId;
 		if (scopeNodeId) {
-			if (
-				await has_restricted_file_permission(ctx, {
-					...scopeArgs,
-					scopeNodeId,
-					// A `workspace` grant asks the same question as an open node below.
-					workspace_allows: () =>
-						access_control_db_has_permission(ctx, {
-							...args,
-							allowPublic: undefined,
-							resource: { kind: "workspace", id: args.workspaceId },
-						}),
-				})
-			) {
-				return true;
-			}
-		} else if (
-			(args.allowPublic &&
-				(await db_get_public_permission_grant(ctx, {
-					organizationId: args.organizationId,
-					workspaceId: args.workspaceId,
-					resourceKind: "file",
-					resourceId: resource.id,
-					permission: args.permission,
-				}))) ||
-			// An open node uses workspace access. Every user grant on a file sits on a scope root, so no
-			// grant on the node itself is read here.
-			(await access_control_db_has_permission(ctx, {
-				...args,
-				allowPublic: undefined,
-				resource: { kind: "workspace", id: args.workspaceId },
-			}))
-		) {
-			return true;
+			return !!userId && (await has_space_permission(ctx, { ...args, scopeNodeId, principalId: userId }));
 		}
-		// "Add people": a grant on an extended root at or above the node.
-		let roleRefs: Promise<access_control_RoleRef[]> | undefined;
-		const get_role_refs = () =>
-			(roleRefs ??= userId ? access_control_db_resolve_role_refs(ctx, { ...args, userId }) : Promise.resolve([]));
-		return await db_file_resource_chain_allows(ctx, {
+		return await access_control_db_has_permission(ctx, {
 			...args,
-			resource,
-			root_allows: (rootId) =>
-				has_restricted_file_permission(ctx, { ...scopeArgs, scopeNodeId: rootId, get_role_refs }),
+			allowPublic: undefined,
+			resource: { kind: "workspace", id: args.workspaceId },
 		});
 	}
 
@@ -3010,11 +2566,7 @@ export const get_service_account_grant_management_state = query({
 				return null;
 			}
 
-			const scopeNodeId = await access_control_db_resolve_live_restricted_scope(ctx, {
-				organizationId: membership.organizationId,
-				workspaceId: membership.workspaceId,
-				restrictedScopeNodeId: node.restrictedScopeNodeId,
-			});
+			const scopeNodeId = node.restrictedScopeNodeId;
 			if (scopeNodeId) {
 				resource = { kind: "file", nodeId: scopeNodeId };
 			}

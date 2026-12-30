@@ -233,6 +233,7 @@ export function useFilesSearchSaved(args: {
 			: pathFilter.path;
 	const childrenOnly = pathFilter?.depth === "children";
 	const hasFolder = folderPath !== undefined;
+	const canSearchContents = !hasFolder || (!childrenOnly && /^\/[^/]+$/.test(folderPath));
 	// The parser keeps at most one chip next to the folder.
 	const clauseFilter = parsed.filters.find(
 		(filter) => filter.problem === null && !(filter.key.namespace === "file" && filter.key.name === "path"),
@@ -261,9 +262,9 @@ export function useFilesSearchSaved(args: {
 			clause: { kind: "name", text: textQuery.value, ...(childrenOnly ? { childrenOnly } : {}) },
 			folderPath,
 		};
-		second = withContents && !hasFolder ? { membershipId, clause: { kind: "content", text } } : null;
+		second = withContents && canSearchContents ? { membershipId, clause: { kind: "content", text }, folderPath } : null;
 	} else if (contentText !== null) {
-		first = { membershipId, clause: { kind: "content", text: contentText } };
+		first = { membershipId, clause: { kind: "content", text: contentText }, folderPath };
 	} else if (clauseFilter?.key.namespace === "file") {
 		first = { membershipId, clause: { kind: "link" }, folderPath };
 	} else if (clauseFilter) {
@@ -358,7 +359,7 @@ export function useFilesSearchSaved(args: {
 					),
 		contents:
 			isText && withContents
-				? hasFolder
+				? !canSearchContents
 					? ("folder" as const)
 					: files_merge_search_lists(secondResults, true, secondView.loading)
 				: null,

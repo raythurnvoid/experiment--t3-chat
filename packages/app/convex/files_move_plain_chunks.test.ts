@@ -1,3 +1,4 @@
+import { organizations_membership_lifetimes_db_record } from "./organizations_membership_lifetimes.ts";
 import { Workpool } from "@convex-dev/workpool";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { FunctionArgs, FunctionReturnType } from "convex/server";
@@ -13,6 +14,7 @@ import {
 	test_finish_saved_scope_jobs,
 	test_finish_transfer_run,
 	test_move_nodes,
+	test_mocks_fill_db_with,
 	test_progress_guard,
 	test_spy_handler,
 } from "./setup.test.ts";
@@ -35,10 +37,21 @@ afterEach(() => {
 	vi.useRealTimers();
 });
 
-async function fixture() {
+async function fixture(privateSpace = false) {
 	const f = await create_fixture();
-	const source = await create_folder(f, "/source");
-	const target = await create_folder(f, "/target");
+	const folder = async (path: string) => {
+		if (!privateSpace) return await create_folder(f, path);
+		const created = await f.asUser.mutation(api.files_nodes.create_folder_node, {
+			membershipId: f.db.membershipId,
+			path,
+			parentId: "root",
+			privateSpace,
+		});
+		if (created._nay) throw new Error(created._nay.message);
+		return { _id: created._yay.nodeId };
+	};
+	const source = await folder("/source");
+	const target = await folder("/target");
 	const nodeId = await test_create_saved_text_file(f.t, {
 		membershipId: f.db.membershipId,
 		path: "/source/note.txt",
@@ -677,55 +690,136 @@ describe("Move unchanged plain chunks", () => {
 		120_000,
 	);
 
-	test("scope changes use current access while sharing normal chunks", async () => {
-		const f = await fixture();
+	test("spaces change name and content search at Move publication", async () => {
+		const f = await fixture(true);
 		const readers = [await add_member(f, "losing"), await add_member(f, "gaining")];
 		for (const [index, nodeId] of [f.sourceId, f.targetId].entries()) {
 			expect(
-				await f.asUser.mutation(api.files_sharing.restrict_node, { membershipId: f.db.membershipId, nodeId }),
-			).toEqual({ _yay: null });
-			expect(
-				await f.asUser.mutation(api.files_sharing.set_node_share_grant, {
+				await f.asUser.mutation(api.files_sharing.set_space_member, {
 					membershipId: f.db.membershipId,
 					nodeId,
-					principal: { kind: "user", userId: readers[index]!.userId },
+					userId: readers[index]!.userId,
 					level: "read",
 				}),
 			).toEqual({ _yay: null });
 		}
-		// Drive the real scope repair before starting this Move.
-		while (true) {
-			const op = await f.t.run((ctx) => ctx.db.query("files_subtree_ops").first());
-			if (!op) break;
-			const walk = (await f.t.run((ctx) =>
-				ctx.db
-					.query("files_subtree_op_walks")
-					.withIndex("by_op", (q) => q.eq("opId", op._id))
-					.unique(),
-			))!;
-			await f.t.mutation(internal.files_subtree_ops.advance, { opId: op._id, step: walk.step });
-		}
-		const original = await chunks(f);
 		const read = (index: number) =>
 			readers[index]!.asUser.query(api.files_tree.get_file_node_for_membership, {
 				membershipId: readers[index]!.membershipId,
 				fileNodeId: f.nodeId,
 			});
+		const content = { kind: "content" as const, text: "movechunkneedle" };
+		const name = { kind: "name" as const, text: "note" };
 		expect(await read(0)).not.toBeNull();
 		expect(await read(1)).toBeNull();
+		for (const clause of [content, name]) {
+			expect(await saved_search(f, clause, "/source", readers[0]!)).toEqual([{ nodeId: f.nodeId, path: "/source/note.txt" }]);
+			expect(await saved_search(f, clause, undefined, readers[0]!)).toEqual([]);
+		}
 		const move = await start_move(f, f.nodeId);
 		await drive_to(f, move, "publish");
 		expect(await read(0)).not.toBeNull();
 		expect(await read(1)).toBeNull();
 		await drive_to(f, move, "finish_sides");
 		expect(await read(0), "old scope reader loses access at publication").toBeNull();
-		expect(await read(1), "new scope reader gains the current placement").toMatchObject({ path: "/target/note.txt" });
-		expect(await saved_search(f, { kind: "content", text: "movechunkneedle" }, undefined, readers[0]!)).toEqual([]);
-		expect(await saved_search(f, { kind: "content", text: "movechunkneedle" }, undefined, readers[1]!)).toEqual([
-			{ nodeId: f.nodeId, path: "/target/note.txt" },
-		]);
-		await assert_reused(f, original);
+		expect(await read(1)).toMatchObject({ path: "/target/note.txt" });
+		for (const clause of [content, name]) {
+			expect(await saved_search(f, clause, "/source", readers[0]!)).toEqual([]);
+			expect(await saved_search(f, clause, "/target", readers[1]!)).toEqual([{ nodeId: f.nodeId, path: "/target/note.txt" }]);
+		}
 		await finish(f, move);
-		await assert_reused(f, original);
+		expect((await chunks(f)).map((row) => row.restrictedScopeNodeId)).toEqual(
+			expect.arrayContaining([f.targetId]),
+		);
+		expect(await saved_search(f, content, "/target", readers[1]!)).toHaveLength(1);
+	}, 120_000);
+
+	test("spaces refuse edits by viewers and revoke reads, searches and saves", async () => {
+		const f = await fixture(true);
+		const viewer = await add_member(f, "viewer", "member");
+		await f.t.run((ctx) => test_mocks_fill_db_with.plan(ctx, { userId: viewer.userId, plan: "Pay As You Go" }));
+		expect(
+			await f.asUser.mutation(api.files_nodes_content.set_file_non_collaborative, {
+				membershipId: f.db.membershipId,
+				nodeId: f.nodeId,
+				acknowledgeDropCollaborativeHistory: true,
+			}),
+		).toHaveProperty("_yay");
+		const membershipId = viewer.membershipId;
+		const set = (level: "read" | "write" | null) =>
+			f.asUser.mutation(api.files_sharing.set_space_member, {
+				membershipId: f.db.membershipId,
+				nodeId: f.sourceId,
+				userId: viewer.userId,
+				level,
+			});
+		const read = () => viewer.asUser.query(api.files_tree.get_file_node_for_membership, { membershipId, fileNodeId: f.nodeId });
+		const save = () => viewer.asUser.action(api.files_nodes_content.replace_file_content, {
+			membershipId,
+			nodeId: f.nodeId,
+			requestId: crypto.randomUUID(),
+			text: "updated content",
+		});
+		expect(await read()).toBeNull();
+		expect(await set("read")).toEqual({ _yay: null });
+		expect(await read()).toMatchObject({ _id: f.nodeId });
+		expect((await save())._nay?.message).toBe("Permission denied");
+		expect(await set("write")).toEqual({ _yay: null });
+		expect((await save())._nay).toBeUndefined();
+		expect(await set(null)).toEqual({ _yay: null });
+		expect(await read()).toBeNull();
+		for (const kind of ["name", "content"] as const) {
+			const result = await viewer.asUser.query(api.files_nodes.search_saved, {
+				membershipId,
+				clause: { kind, text: kind === "name" ? "note" : "updated" },
+				folderPath: "/source",
+				paginationOpts: { cursor: null, numItems: 10 },
+			});
+			expect(result.page).toEqual([{ kind: "problem", message: "Folder not found" }]);
+		}
+		expect((await save())._nay?.message).toBe("Permission denied");
+		expect(await set("read")).toEqual({ _yay: null });
+		expect(await read()).not.toBeNull();
+		for (const active of [false, true]) {
+			await f.t.run(async (ctx) => {
+				await ctx.db.patch("organizations_workspaces_users", membershipId, { active });
+				const membership = (await ctx.db.get("organizations_workspaces_users", membershipId))!;
+				await organizations_membership_lifetimes_db_record(ctx, [{ membership, active }]);
+			});
+			expect(await read(), "a prior lifetime cannot reopen a space").toBeNull();
+		}
+	}, 120_000);
+
+	test("spaces keep one manager when two remove each other", async () => {
+		const f = await fixture(true);
+		const managers = [await add_member(f, "first"), await add_member(f, "second")];
+		for (const manager of managers) {
+			expect(await f.asUser.mutation(api.files_sharing.set_space_member, {
+				membershipId: f.db.membershipId,
+				nodeId: f.sourceId,
+				userId: manager.userId,
+				level: "manage",
+			})).toEqual({ _yay: null });
+		}
+		const results = await Promise.all(managers.map((manager, i) =>
+			manager.asUser.mutation(api.files_sharing.set_space_member, {
+				membershipId: manager.membershipId,
+				nodeId: f.sourceId,
+				userId: managers[1 - i]!.userId,
+				level: null,
+			}),
+		));
+		expect(results.filter((result) => !result._nay)).toHaveLength(1);
+		const members = await f.asUser.query(api.files_sharing.list_space_members, {
+			membershipId: f.db.membershipId,
+			nodeId: f.sourceId,
+			paginationOpts: { cursor: null, numItems: 10 },
+		});
+		expect(members.page.map((member) => member.level)).toEqual(["manage"]);
+		expect((await test_move_nodes(f.t, f.asUser, {
+			membershipId: f.db.membershipId,
+			itemIds: [f.sourceId],
+			targetParentId: f.targetId,
+		}))._nay).toBeDefined();
 	}, 120_000);
 });

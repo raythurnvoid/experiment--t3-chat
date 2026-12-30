@@ -1137,7 +1137,7 @@ describe("useFilesSearchSaved", () => {
 		});
 	});
 
-	test("a folder scopes names, blocks contents, and shows the folder problem", () => {
+	test("a space scopes names and contents, and shows the folder problem", () => {
 		saved.answers.set(JSON.stringify({ kind: "name", text: "plan" }), {
 			results: [{ kind: "problem", message: "Folder not found" }],
 			status: "Exhausted",
@@ -1152,8 +1152,15 @@ describe("useFilesSearchSaved", () => {
 				savedStream: { kind: "normal", generation: 0 },
 				searchGeneration: 0,
 			},
+			{
+				membershipId: MEMBERSHIP_ID,
+				clause: { kind: "content", text: "plan" },
+				folderPath: "/docs",
+				savedStream: { kind: "normal", generation: 0 },
+				searchGeneration: 0,
+			},
 		]);
-		expect(result.current.contents).toBe("folder");
+		expect(result.current.contents).not.toBe("folder");
 		expect(result.current.names).toMatchObject({ rows: [], status: "done", problem: "Folder not found" });
 		// The sidebar asks for no contents list.
 		expect(render_search("plan", false).result.current.contents).toBeNull();

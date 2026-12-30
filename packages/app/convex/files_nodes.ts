@@ -140,6 +140,7 @@ import { organizations_db_get_membership } from "./organizations_memberships_db.
 import { ai_chat_workspaces_db_authorize_file_scope } from "./ai_chat_workspaces.ts";
 import { files_db_resolve_scope } from "./files_scopes.ts";
 import { files_share_links_db_delete_for_node } from "./files_share_links_db.ts";
+import { organizations_membership_lifetimes_db_ensure } from "./organizations_membership_lifetimes.ts";
 import { files_nodes_db_set_public } from "./files_sharing_db.ts";
 import { files_updated_by_db_delete_for_node, files_updated_by_db_sync_node } from "./files_updated_by.ts";
 import { files_db_authorize_file_read } from "./files_volume_access.ts";
@@ -185,6 +186,7 @@ import {
 	files_search_query_FIELD_PATH_MAX_LENGTH,
 	files_search_query_FOLDER_PATH_MAX_LENGTH,
 	files_search_query_GUEST_FIELD_PROBLEM,
+	files_search_query_CONTENT_FOLDER_PROBLEM,
 	files_search_query_GUEST_NAME_PROBLEM,
 	files_search_query_VALUE_TOO_LONG_PROBLEM,
 } from "../shared/files-search-query.ts";
@@ -862,6 +864,7 @@ export async function authorize_leaving_restricted_scope(
 
 export const create_folder_node = mutation({
 	args: {
+		privateSpace: v.optional(v.boolean()),
 		membershipId: v.id("organizations_workspaces_users"),
 		parentId: v.union(v.id("files_nodes"), v.literal(files_ROOT_ID)),
 		path: v.string(),
@@ -898,7 +901,9 @@ export const create_folder_node = mutation({
 			return authorized;
 		}
 
-		// We trust that the front-end is validating the input correctly.
+		if (args.privateSpace && (args.parentId !== files_ROOT_ID || path_extract_segments_from(args.path).length !== 1)) {
+			return Result({ _nay: { message: "Create a private space at the top level." } });
+		}
 		const nodeIdResult = await files_nodes_db_create_node_recursively_at_path(ctx, {
 			userId: userAuth.id,
 			organizationId: membership.organizationId,
@@ -913,7 +918,23 @@ export const create_folder_node = mutation({
 			return nodeIdResult;
 		}
 
-		return Result({ _yay: { nodeId: nodeIdResult._yay } });
+		const nodeId = nodeIdResult._yay;
+		if (args.privateSpace) {
+			await ctx.db.patch("files_nodes", nodeId, {
+				restrictedScopeNodeId: nodeId,
+				isRestrictedScopeRoot: true,
+				parentScopeNodeId: null,
+			});
+			const lifetime = await organizations_membership_lifetimes_db_ensure(ctx, membership);
+			await ctx.db.insert("files_space_members", {
+				organizationId: membership.organizationId,
+				workspaceId: membership.workspaceId,
+				spaceId: nodeId,
+				principal: { kind: "user", id: userAuth.id, lifetime },
+				level: "manage",
+			});
+		}
+		return Result({ _yay: { nodeId } });
 	},
 });
 
@@ -3277,20 +3298,9 @@ export async function files_nodes_db_restore_node(
 		pathDepth: files_path_depth(path),
 		lowercaseExtension: files_lowercase_extension(path, args.node.kind),
 		restrictedScopeNodeId,
-		// A boundary, live or former, points at the area where it lands.
-		...(args.node.isRestrictedScopeRoot || args.node.parentScopeNodeId !== undefined
-			? { parentScopeNodeId: args.parent?.restrictedScopeNodeId ?? null }
-			: {}),
-		// The added people of the old place stay there. It takes the chain of where it lands.
-		extendedScopeNodeId:
-			restrictedScopeNodeId === args.node._id
-				? null
-				: args.node.parentExtendedScopeNodeId !== undefined
-					? args.node._id
-					: (args.parent?.extendedScopeNodeId ?? null),
-		...(args.node.parentExtendedScopeNodeId !== undefined
-			? { parentExtendedScopeNodeId: args.parent?.extendedScopeNodeId ?? null }
-			: {}),
+		parentScopeNodeId: restrictedScopeNodeId === args.node._id ? null : undefined,
+		extendedScopeNodeId: null,
+		parentExtendedScopeNodeId: undefined,
 		// Like the scope op: a public file stays public only in its own area.
 		isPublic: args.node.restrictedScopeNodeId === restrictedScopeNodeId ? args.node.isPublic : undefined,
 		updatedBy: args.updatedBy,
@@ -6958,6 +6968,7 @@ export const search_saved = query({
 				message: v.union(
 					v.literal("Folder not found"),
 					v.literal("This folder is too deep to search inside. Search a folder higher up"),
+					v.literal(files_search_query_CONTENT_FOLDER_PROBLEM),
 					v.literal(files_search_query_GUEST_NAME_PROBLEM),
 				),
 			}),
@@ -7105,7 +7116,7 @@ export const search_saved = query({
 			if (!folder) {
 				return { ...refused, page: [{ kind: "problem" as const, message: "Folder not found" as const }] };
 			}
-			// A node keeps only its top 12 ancestors, so a deeper folder cannot scope a name search. Direct
+			// A node keeps only its top 11 ancestors, so a deeper folder cannot scope a name search. Direct
 			// children also read the ancestor field below the folder, so they reach one level less deep.
 			if (folder.pathDepth > files_ANCESTOR_FIELD_COUNT - (clause.kind === "name" && clause.childrenOnly ? 1 : 0)) {
 				return {
@@ -7124,9 +7135,9 @@ export const search_saved = query({
 
 		if (clause.kind === "name" || clause.kind === "content") {
 			const text = clause.text.trim();
-			// Contents have no folder scope in the search box.
-			if (text.length === 0 || text.length > SEARCH_SAVED_TEXT_MAX_LENGTH || (clause.kind === "content" && folder)) {
-				return refused;
+			if (text.length === 0 || text.length > SEARCH_SAVED_TEXT_MAX_LENGTH) return refused;
+			if (clause.kind === "content" && folder && !folder.isRestrictedScopeRoot) {
+				return { ...refused, page: [{ kind: "problem" as const, message: files_search_query_CONTENT_FOLDER_PROBLEM }] };
 			}
 
 			if (clause.kind === "name") {
@@ -7153,6 +7164,7 @@ export const search_saved = query({
 							.withSearchIndex("search_name", (q) => {
 								const active = q
 									.search("name", text)
+									.eq("restrictedScopeNodeId", folder?.restrictedScopeNodeId ?? null)
 									.eq("cohortId", saved.tag!.cohortId)
 									.eq("view", saved.tag!.view)
 									.eq("archiveOperationId", null);
@@ -7166,6 +7178,7 @@ export const search_saved = query({
 							.withSearchIndex("search_name", (q) => {
 								const active = q
 									.search("name", text)
+									.eq("restrictedScopeNodeId", folder?.restrictedScopeNodeId ?? null)
 									.eq("workspaceId", membership.workspaceId)
 									.eq("moveCohortId", undefined)
 									.eq("archiveOperationId", null);
@@ -7186,6 +7199,7 @@ export const search_saved = query({
 				.withSearchIndex("search_by_plainTextChunk", (q) =>
 					q
 						.search("plainTextChunk", text)
+						.eq("restrictedScopeNodeId", folder?.restrictedScopeNodeId ?? undefined)
 						.eq("organizationId", membership.organizationId)
 						.eq("workspaceId", membership.workspaceId)
 						.eq("archiveOperationId", undefined)
@@ -7198,8 +7212,7 @@ export const search_saved = query({
 			}
 			const chunks = result.page;
 			const snippet = db_search_snippet_reader(ctx);
-			// Accepted exception: content search filters after the search index; a locked item is never
-			// returned for a content match.
+			// Check current access again before returning text from a search hit.
 			const rows = await readable_rows(
 				await Promise.all(
 					chunks.map((chunk) => files_saved_placement_db_get_node(ctx.db, chunk.fileNodeId, saved.tag)),

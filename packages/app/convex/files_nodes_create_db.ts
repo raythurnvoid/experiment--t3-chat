@@ -63,6 +63,7 @@ export async function files_nodes_db_insert_committed_text_chunks(
 			}),
 		),
 	);
+	const placement = await files_saved_placement_db_get_node(ctx.db, args.nodeId, args.moveView);
 	// Large plain text can have more chunks than Convex allows in one I/O batch.
 	for (let start = 0; start < args.chunks.length; start += 100) {
 		const chunks = args.chunks.slice(start, start + 100);
@@ -70,6 +71,7 @@ export async function files_nodes_db_insert_committed_text_chunks(
 		await Promise.all(
 			chunks.map((chunk) =>
 				ctx.db.insert("files_plain_text_chunks", {
+					restrictedScopeNodeId: placement?.restrictedScopeNodeId ?? undefined,
 					organizationId: args.organizationId,
 					workspaceId: args.workspaceId,
 					fileNodeId: args.nodeId,

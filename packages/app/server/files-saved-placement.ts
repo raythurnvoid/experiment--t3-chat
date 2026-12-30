@@ -185,7 +185,6 @@ function apply_place(node: Doc<"files_nodes">, place: Doc<"files_saved_places">)
 		ancestor9: place.ancestor9,
 		ancestor10: place.ancestor10,
 		ancestor11: place.ancestor11,
-		ancestor12: place.ancestor12,
 		publishedFromPrivateNodeId: place.publishedFromPrivateNodeId,
 	};
 }
