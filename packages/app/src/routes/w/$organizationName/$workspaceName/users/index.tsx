@@ -675,7 +675,7 @@ function RouteUsers() {
 		{ initialNumItems: MEMBERS_PAGE_SIZE },
 	);
 	const memberUserIds = members.results.map((member) => member.userId);
-	const peopleView = useQuery(app_convex_api.files_sharing.get_people_view, { membershipId });
+	const peopleView = useQuery(app_convex_api.files_sharing.get_people_view, { membershipId, person: null });
 	const currentOrganizationRole = useQuery(
 		app_convex_api.access_control.get_current_user_role,
 		defaultWorkspace ? { organizationId, workspaceId: defaultWorkspace._id } : "skip",

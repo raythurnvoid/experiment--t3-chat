@@ -3,7 +3,7 @@ import "./files-share-modal.css";
 import { usePaginatedQuery, useQuery } from "convex/react";
 import { ConvexError } from "convex/values";
 import { FolderLock, Link2, LogOut, Plus, Trash2 } from "lucide-react";
-import { memo, useId, useRef, useState } from "react";
+import { memo, useId, useRef, useState, type RefObject } from "react";
 import { toast } from "sonner";
 
 import { CopyIconButton } from "@/components/copy-icon-button.tsx";
@@ -189,6 +189,191 @@ const FilesShareModalEntry = memo(function FilesShareModalEntry(props: FilesShar
 	);
 });
 // #endregion entry row
+
+// #region add
+type FilesShareModalAdd_ClassNames = "FilesShareModalAdd" | "FilesShareModalAdd-level-trigger";
+
+type FilesShareModalAdd_Props = {
+	inputRef: RefObject<HTMLInputElement | null>;
+	ownerUserId: app_convex_Id<"users">;
+	takenValues: ReadonlySet<string>;
+	busy: boolean;
+	/** `onDone` runs only when the server said yes, so a refusal keeps the choice. */
+	onAdd: (userId: app_convex_Id<"users">, level: access_control_FileShareLevel, onDone: () => void) => void;
+};
+
+/**
+ * The row that adds one person to a space. Key it by the space, so a choice for one space never goes
+ * to another one.
+ */
+const FilesShareModalAdd = memo(function FilesShareModalAdd(props: FilesShareModalAdd_Props) {
+	const { inputRef, ownerUserId, takenValues, busy, onAdd } = props;
+
+	const [principalValue, setPrincipalValue] = useState("");
+	/** The text in the add field. A pick puts the picked name here. */
+	const [principalText, setPrincipalText] = useState("");
+	const [level, setLevel] = useState<access_control_FileShareLevel>("read");
+	const selected = PrincipalPicker.fromValue(principalValue);
+
+	const handleAdd = useFn(() => {
+		if (selected?.kind !== "user") return;
+		onAdd(selected.userId, level, () => {
+			setPrincipalValue("");
+			setPrincipalText("");
+			setLevel("read");
+		});
+	});
+
+	return (
+		<div className={"FilesShareModalAdd" satisfies FilesShareModalAdd_ClassNames}>
+			<PrincipalPicker
+				ref={inputRef}
+				label="Person to add to the space"
+				placeholder="Add a person…"
+				text={principalText}
+				selectedValue={principalValue}
+				takenValues={takenValues}
+				ownerUserId={ownerUserId}
+				roles={[]}
+				canPickApps={false}
+				disabled={busy}
+				onTextChange={(text) => {
+					setPrincipalText(text);
+					setPrincipalValue("");
+				}}
+				onPick={(value, name) => {
+					setPrincipalValue(value);
+					setPrincipalText(name);
+				}}
+			/>
+			<MySelect value={level} setValue={(value) => setLevel(value as access_control_FileShareLevel)}>
+				<MySelectTrigger disabled={busy}>
+					<MyButton
+						variant="outline"
+						className={"FilesShareModalAdd-level-trigger" satisfies FilesShareModalAdd_ClassNames}
+						aria-label="New member access"
+						data-share-level={level}
+					>
+						{access_control_FILE_SHARE_LEVELS[level].label}
+						<MySelectOpenIndicator />
+					</MyButton>
+				</MySelectTrigger>
+				<MySelectPopover unmountOnHide>
+					<MySelectPopoverContent>
+						{access_control_FILE_SHARE_LEVEL_KEYS.map((key) => (
+							<MySelectItem key={key} value={key}>
+								{access_control_FILE_SHARE_LEVELS[key].label}
+								{level === key && <MySelectItemIndicator />}
+							</MySelectItem>
+						))}
+					</MySelectPopoverContent>
+				</MySelectPopover>
+			</MySelect>
+			<MyButton disabled={busy || selected?.kind !== "user"} onClick={handleAdd}>
+				<Plus aria-hidden />
+				Add
+			</MyButton>
+		</div>
+	);
+});
+// #endregion add
+
+// #region leave
+type FilesShareModalLeave_Props = {
+	spaceName: string;
+	callerLevel: access_control_FileShareLevel;
+	isOrganizationOwner: boolean;
+	/** The server lets the caller leave only when they name another manager. */
+	needsManager: boolean;
+	/** Another manager from the loaded part of the member list. Null when none is loaded yet. */
+	otherManager: { userId: app_convex_Id<"users">; name: string } | null;
+	membersStatus: "LoadingFirstPage" | "CanLoadMore" | "LoadingMore" | "Exhausted";
+	pending: boolean;
+	busy: boolean;
+	onLoadMoreMembers: () => void;
+	onLeave: (otherManagerUserId: app_convex_Id<"users"> | null) => void;
+};
+
+/**
+ * The caller's own level, and the way out of the space. Key it by the space, so an open question is
+ * never about another one.
+ */
+const FilesShareModalLeave = memo(function FilesShareModalLeave(props: FilesShareModalLeave_Props) {
+	const {
+		spaceName,
+		callerLevel,
+		isOrganizationOwner,
+		needsManager,
+		otherManager,
+		membersStatus,
+		pending,
+		busy,
+		onLoadMoreMembers,
+		onLeave,
+	} = props;
+
+	const [open, setOpen] = useState(false);
+	const missesManager = needsManager && !otherManager;
+
+	return open ? (
+		<div
+			className={"FilesShareModal-confirm" satisfies FilesShareModal_ClassNames}
+			role="group"
+			aria-label="Leave this space"
+		>
+			<p className={"FilesShareModal-section-text" satisfies FilesShareModal_ClassNames}>
+				{isOrganizationOwner
+					? `Leave “${spaceName}”? You own the organization, so you can still open it.`
+					: `Leave “${spaceName}”? You can no longer open anything in it. Only a manager can add you again.`}
+			</p>
+			{needsManager ? (
+				<p className={"FilesShareModal-section-text" satisfies FilesShareModal_ClassNames} role="status">
+					{otherManager
+						? `${otherManager.name} stays as a manager.`
+						: membersStatus === "Exhausted"
+							? "You are the last manager of this space. Give another person Can manage, then leave."
+							: membersStatus === "CanLoadMore"
+								? "Another manager must stay. The part of the list you loaded has none. Load more people to find one."
+								: "Looking for another manager…"}
+				</p>
+			) : null}
+			<div className={"FilesShareModal-section-actions" satisfies FilesShareModal_ClassNames}>
+				{missesManager && membersStatus !== "Exhausted" ? (
+					<MyButton variant="outline" disabled={busy || membersStatus !== "CanLoadMore"} onClick={onLoadMoreMembers}>
+						Load more people
+					</MyButton>
+				) : null}
+				<MyButton
+					variant="destructive"
+					disabled={busy || missesManager}
+					aria-busy={pending || undefined}
+					onClick={() => onLeave(needsManager && otherManager ? otherManager.userId : null)}
+				>
+					Leave space
+				</MyButton>
+				<MyButton variant="ghost" disabled={busy} onClick={() => setOpen(false)}>
+					Cancel
+				</MyButton>
+			</div>
+		</div>
+	) : (
+		<div className={"FilesShareModal-section-header" satisfies FilesShareModal_ClassNames}>
+			<p
+				className={cn(
+					"FilesShareModal-section-main" satisfies FilesShareModal_ClassNames,
+					"FilesShareModal-section-text" satisfies FilesShareModal_ClassNames,
+				)}
+			>
+				Your access: {access_control_FILE_SHARE_LEVELS[callerLevel].label}
+			</p>
+			<MyButton variant="outline" disabled={busy} onClick={() => setOpen(true)}>
+				<LogOut aria-hidden />
+				Leave
+			</MyButton>
+		</div>
+	);
+});
+// #endregion leave
 
 // #region link
 type FilesShareModalLink_ClassNames =
@@ -597,6 +782,77 @@ const FilesShareModalNewSpace = memo(function FilesShareModalNewSpace(props: Fil
 });
 // #endregion new space
 
+// #region new space move
+type FilesShareModalNewSpaceMove_CustomAttributes = {
+	"data-share-move": "running" | "paused" | "stopped";
+};
+
+type FilesShareModalNewSpaceMove_Props = {
+	nodeName: string;
+	spaceName: string;
+	/** Undefined while it loads. */
+	activity:
+		| NonNullable<app_convex_FunctionReturnType<typeof app_convex_api.files_transfer_status.get>>["activity"]
+		| undefined;
+	onOpenRun: () => void;
+	onBack: () => void;
+};
+
+/**
+ * Stands in for the dialog body until the item is in its new space. A change to any member list before
+ * that stops the Move, so this offers no such control.
+ */
+const FilesShareModalNewSpaceMove = memo(function FilesShareModalNewSpaceMove(
+	props: FilesShareModalNewSpaceMove_Props,
+) {
+	const { nodeName, spaceName, activity, onOpenRun, onBack } = props;
+
+	const state =
+		activity?.finishedAt !== undefined ? "stopped" : activity?.status === "awaiting_input" ? "paused" : "running";
+	const oldAccessText = `“${nodeName}” is still in its old place. The same people can open it, and public links still work.`;
+
+	return (
+		<section
+			aria-label="Move into the new space"
+			className={"FilesShareModal-section" satisfies FilesShareModal_ClassNames}
+			{...({ "data-share-move": state } satisfies Partial<FilesShareModalNewSpaceMove_CustomAttributes>)}
+		>
+			<h3 className={"FilesShareModal-section-heading" satisfies FilesShareModal_ClassNames}>
+				{state === "running"
+					? `Moving “${nodeName}” into “${spaceName}”…`
+					: state === "paused"
+						? "The Move is paused"
+						: "The Move did not finish"}
+			</h3>
+			<p className={"FilesShareModal-section-text" satisfies FilesShareModal_ClassNames} role="status">
+				{state === "running"
+					? "You can add people when the Move finishes. Until then, the same people as before can open it."
+					: state === "paused"
+						? `${oldAccessText} Open the Move to see why it waits.`
+						: `${oldAccessText} The new space “${spaceName}” is empty.`}
+			</p>
+			{activity?.errorMessage ? (
+				<p className={"FilesShareModalLink-error" satisfies FilesShareModalLink_ClassNames} role="alert">
+					{activity.errorMessage}
+				</p>
+			) : null}
+			{state === "running" ? null : (
+				<div className={"FilesShareModal-section-actions" satisfies FilesShareModal_ClassNames}>
+					<MyButton variant="outline" onClick={onOpenRun}>
+						Open the Move
+					</MyButton>
+					{state === "stopped" ? (
+						<MyButton variant="ghost" onClick={onBack}>
+							Back to “{nodeName}”
+						</MyButton>
+					) : null}
+				</div>
+			)}
+		</section>
+	);
+});
+// #endregion new space move
+
 // #region copy
 type FilesShareModalCopy_ClassNames =
 	| "FilesShareModalCopy"
@@ -721,7 +977,7 @@ const FilesShareModalSkeleton = memo(function FilesShareModalSkeleton() {
 		>
 			<section className={"FilesShareModal-section" satisfies FilesShareModal_ClassNames}>
 				<h3 className={"FilesShareModal-section-heading" satisfies FilesShareModal_ClassNames}>Who has access</h3>
-				<div className={"FilesShareModal-add" satisfies FilesShareModal_ClassNames}>
+				<div className={"FilesShareModalAdd" satisfies FilesShareModalAdd_ClassNames}>
 					<MySkeleton
 						className={"FilesShareModalSkeleton-add-principal" satisfies FilesShareModalSkeleton_ClassNames}
 					/>
@@ -784,8 +1040,6 @@ type FilesShareModal_ClassNames =
 	| "FilesShareModal-section-text"
 	| "FilesShareModal-section-actions"
 	| "FilesShareModal-confirm"
-	| "FilesShareModal-add"
-	| "FilesShareModal-add-level-trigger"
 	| "FilesShareModal-list"
 	| "FilesShareModal-unavailable";
 
@@ -801,19 +1055,27 @@ export const FilesShareModal = memo(function FilesShareModal(props: FilesShareMo
 	const { nodeId, startWithNewSpace = false, onClose } = props;
 
 	const { organizationName, workspaceName, membershipId } = AppTenantProvider.useContext();
-	const { watchRun } = FilesClipboardProvider.useContext();
+	const { watchRun, openRun } = FilesClipboardProvider.useContext();
 
-	/** The space just made from `nodeId`. The dialog shows it, so the user can add people at once. */
+	/** The space just made from an item, with the Move that fills it. */
 	const [createdSpace, setCreatedSpace] = useState<{
 		fromNodeId: app_convex_Id<"files_nodes">;
+		fromNodeName: string;
 		spaceId: app_convex_Id<"files_nodes">;
+		spaceName: string;
+		runId: app_convex_Id<"files_transfer_runs">;
 	} | null>(null);
-	const viewNodeId = createdSpace && createdSpace.fromNodeId === nodeId ? createdSpace.spaceId : nodeId;
-	const [addPrincipalValue, setAddPrincipalValue] = useState("");
-	/** The text in the add field. A pick puts the picked name here. */
-	const [addPrincipalText, setAddPrincipalText] = useState("");
-	/** The level the user picked for the next add. Null until they pick one: the default depends on the item. */
-	const [addLevel, setAddLevel] = useState<access_control_FileShareLevel | null>(null);
+	const newSpace = createdSpace?.fromNodeId === nodeId ? createdSpace : null;
+	const newSpaceRun = useQuery(
+		app_convex_api.files_transfer_status.get,
+		newSpace ? { membershipId, runId: newSpace.runId } : "skip",
+	);
+	// The server lists the item here once it is in the new space. A Move can end without moving it, for
+	// example when the user skips the item, so the run's status is not enough.
+	const isMovedToNewSpace = !!newSpaceRun && newSpaceRun.movedNodeIds.length > 0;
+	// Null means the run is gone. Then show the item in the place it has now.
+	const waitsForNewSpace = !!newSpace && !isMovedToNewSpace && newSpaceRun !== null;
+	const viewNodeId = newSpace && isMovedToNewSpace ? newSpace.spaceId : nodeId;
 	/** The one row, or button, waiting for an answer. Every write here is a single small call. */
 	const [pendingKey, setPendingKey] = useState<string | null>(null);
 	/** Why the last public link write was refused, kept with the node it was about. */
@@ -827,7 +1089,6 @@ export const FilesShareModal = memo(function FilesShareModal(props: FilesShareMo
 		nodeId: app_convex_Id<"files_nodes">;
 		message: string;
 	} | null>(null);
-	const [leaveConfirmOpen, setLeaveConfirmOpen] = useState(false);
 	const dialogRef = useRef<HTMLDivElement>(null);
 	const addPrincipalInputRef = useRef<HTMLInputElement>(null);
 
@@ -836,7 +1097,7 @@ export const FilesShareModal = memo(function FilesShareModal(props: FilesShareMo
 		viewNodeId ? { membershipId, nodeId: viewNodeId } : "skip",
 	);
 	const space = shareState?.space ?? null;
-	const canEditList = !!space && !!shareState?.canManage && !shareState.inTrash;
+	const canEditList = !!space && !!shareState?.canManage && !shareState.inTrash && !waitsForNewSpace;
 	const members = usePaginatedQuery(
 		app_convex_api.files_sharing.list_space_members,
 		canEditList ? { membershipId, nodeId: space.nodeId } : "skip",
@@ -850,28 +1111,25 @@ export const FilesShareModal = memo(function FilesShareModal(props: FilesShareMo
 		app_convex_api.users_anagraphics.get_anagraphic,
 		canEditList ? { userId: shareState.organizationOwnerUserId } : "skip",
 	);
-	const selected = PrincipalPicker.fromValue(addPrincipalValue);
 	// A person without a name left the workspace. When they are back, a manager can add them again.
 	const taken = new Set(
 		members.results.flatMap(({ userId, name }) =>
 			name === null ? [] : [PrincipalPicker.value({ kind: "user", userId })],
 		),
 	);
+	const otherManager = members.results.find(
+		({ userId, name, level }) => level === "manage" && name !== null && userId !== shareState?.callerUserId,
+	);
 	const busy = pendingKey !== null;
 	const loading = shareState === undefined;
 	const trash = shareState?.inTrash;
 	const nodeKindText = shareState?.nodeKind === "folder" ? "folder" : "file";
-	const level = addLevel ?? "read";
 	const isOrganizationOwner = !!shareState && shareState.callerUserId === shareState.organizationOwnerUserId;
 
 	const resetAndClose = useFn(() => {
-		setAddPrincipalValue("");
-		setAddPrincipalText("");
-		setAddLevel(null);
 		setLinkError(null);
 		setPublicError(null);
 		setNewSpaceError(null);
-		setLeaveConfirmOpen(false);
 		setCreatedSpace(null);
 		onClose();
 	});
@@ -928,7 +1186,12 @@ export const FilesShareModal = memo(function FilesShareModal(props: FilesShareMo
 	);
 
 	const changeMember = useFn(
-		(userId: app_convex_Id<"users">, next: access_control_FileShareLevel | null, addOnly: boolean) => {
+		(
+			userId: app_convex_Id<"users">,
+			next: access_control_FileShareLevel | null,
+			/** Set for a new person. Runs when they are on the list. */
+			onAdded: (() => void) | null,
+		) => {
 			if (!space || pendingKey) return;
 			runShareWrite({
 				key: PrincipalPicker.value({ kind: "user", userId }),
@@ -937,29 +1200,34 @@ export const FilesShareModal = memo(function FilesShareModal(props: FilesShareMo
 					nodeId: space.nodeId,
 					userId,
 					level: next,
-					addOnly,
+					addOnly: onAdded !== null,
 				}),
 				successMessage: next ? "Space access updated" : "Removed from space",
 				onDone: () => {
 					// A level change keeps the focus on its row. Add and Remove take away the control that had it.
-					if (next && !addOnly) return;
-					setAddPrincipalValue("");
-					setAddPrincipalText("");
-					setAddLevel(null);
+					if (next && !onAdded) return;
+					onAdded?.();
 					addPrincipalInputRef.current?.focus();
 				},
 			});
 		},
 	);
 
-	const handleLeave = useFn(() => {
+	const handleAdd = useFn<FilesShareModalAdd_Props["onAdd"]>((userId, level, onDone) => {
+		changeMember(userId, level, onDone);
+	});
+
+	const handleLeave = useFn((otherManagerUserId: app_convex_Id<"users"> | null) => {
 		if (!space || pendingKey) return;
 		runShareWrite({
 			key: "leave",
-			request: app_convex.mutation(app_convex_api.files_sharing.leave_space, { membershipId, nodeId: space.nodeId }),
+			request: app_convex.mutation(app_convex_api.files_sharing.leave_space, {
+				membershipId,
+				nodeId: space.nodeId,
+				otherManagerUserId,
+			}),
 			successMessage: `You left “${space.name}”`,
 			onDone: () => {
-				setLeaveConfirmOpen(false);
 				// The owner still has access, so the dialog stays open for them.
 				if (!isOrganizationOwner) resetAndClose();
 			},
@@ -987,7 +1255,13 @@ export const FilesShareModal = memo(function FilesShareModal(props: FilesShareMo
 							subject: `“${shareState.nodeName}”`,
 							onFinish: null,
 						});
-						setCreatedSpace({ fromNodeId: viewNodeId, spaceId: result._yay.spaceId });
+						setCreatedSpace({
+							fromNodeId: viewNodeId,
+							fromNodeName: shareState.nodeName,
+							spaceId: result._yay.spaceId,
+							spaceName: name,
+							runId: result._yay.runId,
+						});
 					}
 					return result;
 				})
@@ -999,6 +1273,8 @@ export const FilesShareModal = memo(function FilesShareModal(props: FilesShareMo
 					throw error;
 				}),
 			successMessage: "Space created",
+			// The form is gone, so keep the focus in the dialog.
+			onDone: () => dialogRef.current?.focus(),
 			onRefused: (message) => setNewSpaceError({ nodeId: viewNodeId, message }),
 		});
 	});
@@ -1081,7 +1357,17 @@ export const FilesShareModal = memo(function FilesShareModal(props: FilesShareMo
 				</MyModalHeader>
 
 				<MyModalScrollableArea>
-					{loading ? (
+					{newSpace && waitsForNewSpace ? (
+						<div className={"FilesShareModal-body" satisfies FilesShareModal_ClassNames}>
+							<FilesShareModalNewSpaceMove
+								nodeName={newSpace.fromNodeName}
+								spaceName={newSpace.spaceName}
+								activity={newSpaceRun?.activity}
+								onOpenRun={() => openRun(newSpace.runId)}
+								onBack={() => setCreatedSpace(null)}
+							/>
+						</div>
+					) : loading ? (
 						<FilesShareModalSkeleton />
 					) : !shareState ? (
 						<div className={"FilesShareModal-unavailable" satisfies FilesShareModal_ClassNames} role="alert">
@@ -1100,7 +1386,7 @@ export const FilesShareModal = memo(function FilesShareModal(props: FilesShareMo
 								</h3>
 								<p className={"FilesShareModal-section-text" satisfies FilesShareModal_ClassNames}>
 									{!space
-										? "People with a workspace role can open General. The role says who can edit."
+										? "People with View workspace content can open General."
 										: trash
 											? "This item is in Trash. Restore it first to change who has access."
 											: canEditList
@@ -1109,58 +1395,14 @@ export const FilesShareModal = memo(function FilesShareModal(props: FilesShareMo
 								</p>
 								{canEditList && (
 									<>
-										<div className={"FilesShareModal-add" satisfies FilesShareModal_ClassNames}>
-											<PrincipalPicker
-												ref={addPrincipalInputRef}
-												label="Person to add to the space"
-												placeholder="Add a person…"
-												text={addPrincipalText}
-												selectedValue={addPrincipalValue}
-												takenValues={taken}
-												ownerUserId={shareState.organizationOwnerUserId}
-												roles={[]}
-												canPickApps={false}
-												disabled={busy}
-												onTextChange={(text) => {
-													setAddPrincipalText(text);
-													setAddPrincipalValue("");
-												}}
-												onPick={(value, name) => {
-													setAddPrincipalValue(value);
-													setAddPrincipalText(name);
-												}}
-											/>
-											<MySelect value={level} setValue={(value) => setAddLevel(value as access_control_FileShareLevel)}>
-												<MySelectTrigger disabled={busy}>
-													<MyButton
-														variant="outline"
-														className={"FilesShareModal-add-level-trigger" satisfies FilesShareModal_ClassNames}
-														aria-label="New member access"
-														data-share-level={level}
-													>
-														{access_control_FILE_SHARE_LEVELS[level].label}
-														<MySelectOpenIndicator />
-													</MyButton>
-												</MySelectTrigger>
-												<MySelectPopover unmountOnHide>
-													<MySelectPopoverContent>
-														{access_control_FILE_SHARE_LEVEL_KEYS.map((key) => (
-															<MySelectItem key={key} value={key}>
-																{access_control_FILE_SHARE_LEVELS[key].label}
-																{level === key && <MySelectItemIndicator />}
-															</MySelectItem>
-														))}
-													</MySelectPopoverContent>
-												</MySelectPopover>
-											</MySelect>
-											<MyButton
-												disabled={busy || selected?.kind !== "user"}
-												onClick={() => selected?.kind === "user" && changeMember(selected.userId, level, true)}
-											>
-												<Plus aria-hidden />
-												Add
-											</MyButton>
-										</div>
+										<FilesShareModalAdd
+											key={space.nodeId}
+											inputRef={addPrincipalInputRef}
+											ownerUserId={shareState.organizationOwnerUserId}
+											takenValues={taken}
+											busy={busy}
+											onAdd={handleAdd}
+										/>
 										<ul
 											className={"FilesShareModal-list" satisfies FilesShareModal_ClassNames}
 											aria-label="Space members"
@@ -1173,8 +1415,8 @@ export const FilesShareModal = memo(function FilesShareModal(props: FilesShareMo
 												mode="read"
 												pending={false}
 												busy={busy}
-												onLevelChange={(userId, next) => changeMember(userId, next, false)}
-												onRemove={(userId) => changeMember(userId, null, false)}
+												onLevelChange={(userId, next) => changeMember(userId, next, null)}
+												onRemove={(userId) => changeMember(userId, null, null)}
 												onOpenPerson={resetAndClose}
 											/>
 											{members.results.map((entry) => (
@@ -1195,8 +1437,8 @@ export const FilesShareModal = memo(function FilesShareModal(props: FilesShareMo
 													}
 													pending={pendingKey === PrincipalPicker.value({ kind: "user", userId: entry.userId })}
 													busy={busy}
-													onLevelChange={(userId, next) => changeMember(userId, next, false)}
-													onRemove={(userId) => changeMember(userId, null, false)}
+													onLevelChange={(userId, next) => changeMember(userId, next, null)}
+													onRemove={(userId) => changeMember(userId, null, null)}
 													onOpenPerson={resetAndClose}
 												/>
 											))}
@@ -1210,47 +1452,23 @@ export const FilesShareModal = memo(function FilesShareModal(props: FilesShareMo
 								)}
 
 								{space?.callerLevel && !trash ? (
-									leaveConfirmOpen ? (
-										<div
-											className={"FilesShareModal-confirm" satisfies FilesShareModal_ClassNames}
-											role="group"
-											aria-label="Leave this space"
-										>
-											<p className={"FilesShareModal-section-text" satisfies FilesShareModal_ClassNames}>
-												{isOrganizationOwner
-													? `Leave “${space.name}”? You own the organization, so you can still open it.`
-													: `Leave “${space.name}”? You can no longer open anything in it. Only a manager can add you again.`}
-											</p>
-											<div className={"FilesShareModal-section-actions" satisfies FilesShareModal_ClassNames}>
-												<MyButton
-													variant="destructive"
-													disabled={busy}
-													aria-busy={pendingKey === "leave" || undefined}
-													onClick={handleLeave}
-												>
-													Leave space
-												</MyButton>
-												<MyButton variant="ghost" disabled={busy} onClick={() => setLeaveConfirmOpen(false)}>
-													Cancel
-												</MyButton>
-											</div>
-										</div>
-									) : (
-										<div className={"FilesShareModal-section-header" satisfies FilesShareModal_ClassNames}>
-											<p
-												className={cn(
-													"FilesShareModal-section-main" satisfies FilesShareModal_ClassNames,
-													"FilesShareModal-section-text" satisfies FilesShareModal_ClassNames,
-												)}
-											>
-												Your access: {access_control_FILE_SHARE_LEVELS[space.callerLevel].label}
-											</p>
-											<MyButton variant="outline" disabled={busy} onClick={() => setLeaveConfirmOpen(true)}>
-												<LogOut aria-hidden />
-												Leave
-											</MyButton>
-										</div>
-									)
+									<FilesShareModalLeave
+										key={space.nodeId}
+										spaceName={space.name}
+										callerLevel={space.callerLevel}
+										isOrganizationOwner={isOrganizationOwner}
+										needsManager={space.leaveNeedsManager}
+										otherManager={
+											otherManager
+												? { userId: otherManager.userId, name: otherManager.name || "Workspace member" }
+												: null
+										}
+										membersStatus={members.status}
+										pending={pendingKey === "leave"}
+										busy={busy}
+										onLoadMoreMembers={() => members.loadMore(25)}
+										onLeave={handleLeave}
+									/>
 								) : null}
 							</section>
 

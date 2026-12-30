@@ -300,8 +300,8 @@
 	}
 	/* #endregion skeleton */
 
-	/* #region add row */
-	.FilesShareModal-add {
+	/* #region add */
+	.FilesShareModalAdd {
 		display: flex;
 		align-items: center;
 		gap: 8px;
@@ -309,13 +309,13 @@
 
 	/* The level picker stays as wide as its longest label, so it never resizes as the selection
 	   changes. The person field takes the leftover width. */
-	.FilesShareModal-add-level-trigger {
+	.FilesShareModalAdd-level-trigger {
 		flex: none;
 		justify-content: space-between;
 
 		min-width: 130px;
 	}
-	/* #endregion add row */
+	/* #endregion add */
 
 	/* #region entry row */
 	.FilesShareModal-list {
@@ -407,11 +407,11 @@
 	/* #endregion entry row */
 
 	@media (max-width: 640px) {
-		.FilesShareModal-add {
+		.FilesShareModalAdd {
 			flex-wrap: wrap;
 		}
 
-		.FilesShareModal-add .PrincipalPicker,
+		.FilesShareModalAdd .PrincipalPicker,
 		.FilesShareModalSkeleton-add-principal {
 			flex-basis: 100%;
 		}

@@ -1,10 +1,19 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { PaginationOptions } from "convex/server";
 import { ConvexError } from "convex/values";
 import { api } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
 import { access_control_db_ensure_role_assignment } from "./access_control.ts";
 import { organizations_membership_lifetimes_db_record } from "./organizations_membership_lifetimes.ts";
-import { fixture, mock_share_storage, reset_rate_limits, type Fixture } from "./files_share_links.setup.test.ts";
+import {
+	fixture,
+	link_on,
+	mock_share_storage,
+	read_links,
+	reset_rate_limits,
+	seed_big_folder,
+	type Fixture,
+} from "./files_share_links.setup.test.ts";
 import { test_create_saved_text_file, test_finish_transfer_run } from "./setup.test.ts";
 
 beforeEach(() => {
@@ -76,8 +85,12 @@ async function set_level(
 	).toEqual({ _yay: null });
 }
 
-const leave = (person: Person, nodeId: Id<"files_nodes">) =>
-	person.asUser.mutation(api.files_sharing.leave_space, { membershipId: person.membershipId, nodeId });
+const leave = (person: Person, nodeId: Id<"files_nodes">, otherManager: Person | null = null) =>
+	person.asUser.mutation(api.files_sharing.leave_space, {
+		membershipId: person.membershipId,
+		nodeId,
+		otherManagerUserId: otherManager && otherManager.userId,
+	});
 
 const share_state = (person: Person, nodeId: Id<"files_nodes">) =>
 	person.asUser.query(api.files_sharing.get_node_share_state, { membershipId: person.membershipId, nodeId });
@@ -104,6 +117,19 @@ async function end_membership(f: Fixture, person: Person, args: { returns: boole
 	}
 }
 
+/**
+ * Read a list as one grown page. A live page keeps its end when rows are added inside it, so it can hold
+ * more rows than one read may look up.
+ */
+async function read_grown_page<Page extends { continueCursor: string }>(
+	read: (paginationOpts: PaginationOptions) => Promise<Page>,
+) {
+	const first = await read({ cursor: null, numItems: 25 });
+	const second = await read({ cursor: first.continueCursor, numItems: 25 });
+	return await read({ cursor: null, numItems: 25, endCursor: second.continueCursor });
+}
+const SPLIT_PAGE = { page: [], pageStatus: "SplitRequired", splitCursor: expect.any(String) };
+
 async function people(f: Fixture) {
 	const owner: Person = { userId: f.db.userId, membershipId: f.db.membershipId, asUser: f.asOwner };
 	return { owner, ana: await add_person(f, "Ana"), ben: await add_person(f, "Ben") };
@@ -117,14 +143,18 @@ describe("leave_space", () => {
 		await set_level(ana, spaceId, ben, "manage");
 		await end_membership(f, ben, { returns: true });
 
-		expect((await leave(ana, spaceId))._nay?.message).toBe(
-			"You are the last manager of this space. Give another person Can manage, then leave.",
-		);
-		expect(await share_state(ana, spaceId)).toMatchObject({ canManage: true, space: { callerLevel: "manage" } });
+		const refusal = "Another person with Can manage must stay in this space. Add one, then leave.";
+		for (const named of [null, ana, ben]) expect((await leave(ana, spaceId, named))._nay?.message).toBe(refusal);
+		expect(await share_state(ana, spaceId)).toMatchObject({
+			canManage: true,
+			space: { callerLevel: "manage", leaveNeedsManager: true },
+		});
 
-		// Ben is back in the workspace. Once Ana adds Ben again, Ana can leave.
+		// Ben is back in the workspace. Can edit is not enough, and once Ben can manage, Ana can leave.
+		await set_level(ana, spaceId, ben, "write");
+		expect((await leave(ana, spaceId, ben))._nay?.message).toBe(refusal);
 		await set_level(ana, spaceId, ben, "manage");
-		expect(await leave(ana, spaceId)).toEqual({ _yay: null });
+		expect(await leave(ana, spaceId, ben)).toEqual({ _yay: null });
 		expect(await share_state(ana, spaceId)).toBeNull();
 		expect(await share_state(ben, spaceId)).toMatchObject({ canManage: true });
 	});
@@ -135,8 +165,50 @@ describe("leave_space", () => {
 		const spaceId = await create_space(ana, "plans");
 		await set_level(ana, spaceId, ben, "manage");
 
-		const results = await Promise.all([leave(ana, spaceId), leave(ben, spaceId)]);
+		const results = await Promise.all([leave(ana, spaceId, ben), leave(ben, spaceId, ana)]);
 		expect(results.filter((result) => result._nay)).toHaveLength(1);
+	});
+
+	test("reads the same number of rows with many managers who left the workspace", async () => {
+		const count_queries = async (staleCount: number) => {
+			const f = await fixture();
+			const { ana, ben } = await people(f);
+			const spaceId = await create_space(ana, "plans");
+			await f.t.run(async (ctx) => {
+				for (let index = 0; index < staleCount; index++) {
+					await ctx.db.insert("files_space_members", {
+						organizationId: f.db.organizationId,
+						workspaceId: f.db.workspaceId,
+						spaceId,
+						principal: { kind: "user", id: await ctx.db.insert("users", { clerkUserId: null }), lifetime: 1 },
+						level: "manage",
+					});
+				}
+			});
+			await set_level(ana, spaceId, ben, "manage");
+			return await ana.asUser.run(async (ctx) => {
+				const before = await ctx.meta.getTransactionMetrics();
+				const left = await ctx.runMutation(api.files_sharing.leave_space, {
+					membershipId: ana.membershipId,
+					nodeId: spaceId,
+					otherManagerUserId: ben.userId,
+				});
+				expect(left).toEqual({ _yay: null });
+				const after = await ctx.meta.getTransactionMetrics();
+				return after.databaseQueries.used - before.databaseQueries.used;
+			});
+		};
+		expect(await count_queries(40)).toBe(await count_queries(0));
+	});
+
+	test("the organization owner on the list counts as the manager who stays", async () => {
+		const f = await fixture();
+		const { owner, ana } = await people(f);
+		const spaceId = await create_space(owner, "plans");
+		await set_level(owner, spaceId, ana, "manage");
+
+		expect(await share_state(ana, spaceId)).toMatchObject({ space: { leaveNeedsManager: false } });
+		expect(await leave(ana, spaceId)).toEqual({ _yay: null });
 	});
 
 	test("lets a viewer leave, and the owner leave their own space and keep access", async () => {
@@ -187,6 +259,56 @@ describe("list_space_members", () => {
 	});
 });
 
+describe("a page that grew", () => {
+	test("splits before it looks up members, spaces or links", async () => {
+		const f = await fixture();
+		const { owner, ana } = await people(f);
+		const spaceId = await create_space(ana, "plans");
+		await f.t.run(async (ctx) => {
+			const own = (await ctx.db
+				.query("files_space_members")
+				.withIndex("by_space_principal", (q) => q.eq("spaceId", spaceId))
+				.first())!;
+			const { _id, _creationTime, ...member } = own;
+			for (let index = 0; index < 60; index++) {
+				const userId = await ctx.db.insert("users", { clerkUserId: null });
+				await ctx.db.insert("files_space_members", {
+					...member,
+					principal: { kind: "user", id: userId, lifetime: 1 },
+				});
+				// The split comes before the lookups, so these rows can point at the same space and file.
+				await ctx.db.insert("files_space_members", member);
+				await ctx.db.insert("files_share_links", {
+					organizationId: f.db.organizationId,
+					workspaceId: f.db.workspaceId,
+					nodeId: f.nodeId,
+					restrictedScopeNodeId: null,
+					token: `token-${index}`,
+					createdBy: f.db.userId,
+					createdAt: Date.now(),
+				});
+			}
+		});
+
+		const at = { membershipId: owner.membershipId };
+		expect(
+			await read_grown_page((paginationOpts) =>
+				owner.asUser.query(api.files_sharing.list_space_members, { ...at, nodeId: spaceId, paginationOpts }),
+			),
+		).toMatchObject(SPLIT_PAGE);
+		expect(
+			await read_grown_page((paginationOpts) =>
+				owner.asUser.query(api.files_sharing.list_person_spaces, { ...at, userId: ana.userId, paginationOpts }),
+			),
+		).toMatchObject(SPLIT_PAGE);
+		expect(
+			await read_grown_page((paginationOpts) =>
+				owner.asUser.query(api.files_share_links.list_space_links, { ...at, spaceId: null, paginationOpts }),
+			),
+		).toMatchObject(SPLIT_PAGE);
+	});
+});
+
 describe("create_space_from_node", () => {
 	const create_from = (person: Person, nodeId: Id<"files_nodes">, name: string) =>
 		person.asUser.mutation(api.files_sharing.create_space_from_node, {
@@ -221,6 +343,53 @@ describe("create_space_from_node", () => {
 			link: null,
 		});
 		expect(await share_state(ben, f.nodeId)).toBeNull();
+	});
+
+	// The Share window offers the new member list only after `movedNodeIds` names the item. This is why.
+	test("a member added before the Move publishes stops it, and one added after does not", async () => {
+		for (const addDuring of ["staging", "published"] as const) {
+			const f = await fixture();
+			const { ana, ben } = await people(f);
+			const { nodeId, folderId } = await seed_big_folder(f, 150);
+			await link_on(f, nodeId);
+			const created = await create_from(ana, folderId, "big-space");
+			if (created._nay) throw new Error(created._nay.message);
+			const { spaceId, runId } = created._yay;
+			const read_run = async () =>
+				(await ana.asUser.query(api.files_transfer_status.get, { membershipId: ana.membershipId, runId }))!;
+
+			let movedWhenAdded: number | null = null;
+			await test_finish_transfer_run(ana.asUser, runId, async () => {
+				if (movedWhenAdded !== null) return;
+				const cohort = await f.t.run((ctx) =>
+					ctx.db
+						.query("files_move_cohorts")
+						.withIndex("by_origin_run", (q) => q.eq("origin.kind", "transfer").eq("origin.runId", runId))
+						.order("desc")
+						.first(),
+				);
+				if (cohort?.phase !== addDuring) return;
+				movedWhenAdded = (await read_run()).movedNodeIds.length;
+				await set_level(ana, spaceId, ben, "read");
+			});
+
+			const run = await read_run();
+			if (addDuring === "staging") {
+				expect(movedWhenAdded).toBe(0);
+				expect(run).toMatchObject({
+					activity: { status: "awaiting_input" },
+					movedNodeIds: [],
+					conflicts: [{ kind: "source_changed" }],
+				});
+				// The old place, the old readers and the public link all stay.
+				expect(await share_state(ben, nodeId)).toMatchObject({ nodePath: "/big/zz.md", space: null });
+				expect(await read_links(f.t, nodeId)).toHaveLength(1);
+			} else {
+				expect(movedWhenAdded).toBe(1);
+				expect(run).toMatchObject({ activity: { status: "succeeded" }, movedNodeIds: [folderId] });
+				expect(await share_state(ben, nodeId)).toMatchObject({ nodePath: "/big-space/big/zz.md" });
+			}
+		}
 	});
 
 	test("refuses a used name, a bad name, and an item in Trash, and leaves no new folder", async () => {
@@ -283,7 +452,24 @@ describe("list_person_spaces", () => {
 			.map((space) => `${space.name}:${space.level}`)
 			.sort();
 	const view = async (person: Person) =>
-		(await person.asUser.query(api.files_sharing.get_people_view, { membershipId: person.membershipId }))?.kind ?? null;
+		(
+			await person.asUser.query(api.files_sharing.get_people_view, {
+				membershipId: person.membershipId,
+				person: null,
+			})
+		)?.kind ?? null;
+
+	test("gives the person id only for text that is a user id", async () => {
+		const f = await fixture();
+		const { owner, ana } = await people(f);
+		const read_person = async (person: string) =>
+			(await owner.asUser.query(api.files_sharing.get_people_view, { membershipId: owner.membershipId, person }))
+				?.personUserId;
+
+		expect(await read_person(ana.userId)).toBe(ana.userId);
+		expect(await read_person("unknown")).toBeNull();
+		expect(await read_person(f.nodeId)).toBeNull();
+	});
 
 	test("shows the owner every space, a manager only their own spaces, and other people nothing", async () => {
 		const f = await fixture();

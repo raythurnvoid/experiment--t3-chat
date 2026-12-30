@@ -8,7 +8,11 @@ import {
 	access_control_db_filter_readable_file_nodes,
 } from "./access_control.ts";
 import { files_share_links_MAX_PER_WORKSPACE } from "./files_share_links_db.ts";
-import { files_nodes_db_get_tree_reader } from "./files_tree_db.ts";
+import {
+	files_nodes_db_get_tree_reader,
+	files_tree_db_page_needs_split,
+	files_tree_db_page_split_required,
+} from "./files_tree_db.ts";
 import { organizations_db_get_membership } from "./organizations_memberships_db.ts";
 import app_convex_schema from "./schema.ts";
 import { files_saved_placement_db_get_node } from "../server/files-saved-placement.ts";
@@ -16,6 +20,8 @@ import { files_share_links_db_is_selected } from "../server/files-share-links.ts
 import { server_convex_get_user_fallback_to_anonymous } from "../server/server-utils.ts";
 
 export const experimental_reuseContext = true;
+
+const SPACE_LINKS_PAGE_MAX_ITEMS = 25;
 
 /**
  * List the public links of one workspace, one item for each linked file the caller may read. The Files
@@ -111,13 +117,16 @@ export const list_space_links = query({
 				space.workspaceId !== membership.workspaceId)
 		)
 			return refused;
-		const authorized = await access_control_db_authorize_membership(ctx, {
-			userAuth,
-			membership,
-			permission: "content.permissions.manage",
-			...(space ? { fileNode: space } : {}),
-		});
-		if (authorized._nay) return refused;
+		// The list has names and paths, so it needs read too. An old custom role can have manage without read.
+		for (const permission of ["content.read", "content.permissions.manage"] as const) {
+			const authorized = await access_control_db_authorize_membership(ctx, {
+				userAuth,
+				membership,
+				permission,
+				...(space ? { fileNode: space } : {}),
+			});
+			if (authorized._nay) return refused;
+		}
 
 		const result = await ctx.db
 			.query("files_share_links")
@@ -127,7 +136,12 @@ export const list_space_links = query({
 					.eq("workspaceId", membership.workspaceId)
 					.eq("restrictedScopeNodeId", args.spaceId),
 			)
-			.paginate({ ...args.paginationOpts, numItems: Math.min(args.paginationOpts.numItems, 25) });
+			.paginate({
+				...args.paginationOpts,
+				numItems: Math.min(args.paginationOpts.numItems, SPACE_LINKS_PAGE_MAX_ITEMS),
+			});
+		if (files_tree_db_page_needs_split(result, SPACE_LINKS_PAGE_MAX_ITEMS))
+			return files_tree_db_page_split_required(result);
 
 		const page = [];
 		for (const link of result.page) {

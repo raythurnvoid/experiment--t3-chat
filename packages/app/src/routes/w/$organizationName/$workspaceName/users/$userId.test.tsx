@@ -54,13 +54,14 @@ import { Route } from "./$userId.tsx";
 const Page = (Route as unknown as { options: { component: ComponentType } }).options.component;
 
 function mockView(view: object | null) {
-	queryMock.mockImplementation((query: string) =>
-		query === "view" ? view : { displayName: "Ada", email: "ada@example.com" },
+	queryMock.mockImplementation((query: string, args: unknown) =>
+		args === "skip" ? undefined : query === "view" ? view : { displayName: "Ada", email: "ada@example.com" },
 	);
 }
 
 beforeEach(() => {
-	mockView({ kind: "managed", organizationOwnerUserId: "owner_1" });
+	queryMock.mockReset();
+	mockView({ kind: "managed", organizationOwnerUserId: "owner_1", personUserId: "user_1" });
 	pageMock.mockReset().mockImplementation((_query: string, args: unknown) => ({
 		results:
 			args === "skip"
@@ -114,8 +115,16 @@ describe("RouteUserSpaces", () => {
 		expect(screen.queryByRole("combobox")).toBeNull();
 	});
 
+	test("a URL without a real user id shows a message and sends the text to no typed query", () => {
+		mockView({ kind: "all", organizationOwnerUserId: "owner_1", personUserId: null });
+		render(<Page />);
+		expect(screen.getByRole("status").textContent).toBe("This person is not in this workspace.");
+		expect(queryMock.mock.calls.filter(([query, args]) => query === "person" && args !== "skip")).toEqual([]);
+		expect(pageMock.mock.calls.every(([, args]) => args === "skip")).toBe(true);
+	});
+
 	test("asks for no spaces when the caller manages none, and for the organization owner", () => {
-		for (const view of [null, { kind: "all", organizationOwnerUserId: "user_1" }]) {
+		for (const view of [null, { kind: "all", organizationOwnerUserId: "user_1", personUserId: "user_1" }]) {
 			mockView(view);
 			render(<Page />);
 			cleanup();

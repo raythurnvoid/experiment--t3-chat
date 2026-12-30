@@ -193,6 +193,29 @@ describe("set_node_share_link", () => {
 		});
 		expect(refused._nay?.message).toBe('You need "View workspace content" on this file to create a public link');
 		expect(await read_links(f.t, f.nodeId)).toHaveLength(0);
+
+		// The link list has names and paths, so it stays empty too, but not in a space they manage.
+		await link_on(f, f.nodeId);
+		const list = async (spaceId: Id<"files_nodes"> | null) =>
+			(
+				await f.asMember.query(api.files_share_links.list_space_links, {
+					membershipId: f.memberMembershipId,
+					spaceId,
+					paginationOpts: { cursor: null, numItems: 25 },
+				})
+			).page.map((link) => link.path);
+		expect(await list(null)).toEqual([]);
+
+		const { fileId, folderId: spaceId } = await create_space(f, "/team");
+		const added = await f.asOwner.mutation(api.files_sharing.set_space_member, {
+			membershipId: f.db.membershipId,
+			nodeId: spaceId,
+			userId: f.memberId,
+			level: "manage",
+		});
+		expect(added).toEqual({ _yay: null });
+		await link_on(f, fileId);
+		expect(await list(spaceId)).toEqual(["/team/notes.md"]);
 	});
 
 	test("refuses folders, stored text blobs, and unfinished uploads", async () => {

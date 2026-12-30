@@ -4,14 +4,17 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { app_convex_Id } from "@/lib/app-convex-client.ts";
 
-const { queryMock, pageMock, mutationMock, watchRunMock, toastSuccessMock, toastErrorMock } = vi.hoisted(() => ({
-	queryMock: vi.fn(),
-	pageMock: vi.fn(),
-	mutationMock: vi.fn(),
-	watchRunMock: vi.fn(),
-	toastSuccessMock: vi.fn(),
-	toastErrorMock: vi.fn(),
-}));
+const { queryMock, pageMock, mutationMock, watchRunMock, openRunMock, toastSuccessMock, toastErrorMock } = vi.hoisted(
+	() => ({
+		queryMock: vi.fn(),
+		pageMock: vi.fn(),
+		mutationMock: vi.fn(),
+		watchRunMock: vi.fn(),
+		openRunMock: vi.fn(),
+		toastSuccessMock: vi.fn(),
+		toastErrorMock: vi.fn(),
+	}),
+);
 
 vi.mock("convex/react", () => ({
 	useQuery: (...args: unknown[]) => queryMock(...args),
@@ -31,7 +34,7 @@ vi.mock("@/components/my-link.tsx", () => ({
 }));
 
 vi.mock("@/components/files/files-clipboard.tsx", () => ({
-	FilesClipboardProvider: { useContext: () => ({ watchRun: watchRunMock }) },
+	FilesClipboardProvider: { useContext: () => ({ watchRun: watchRunMock, openRun: openRunMock }) },
 }));
 
 vi.mock("@/lib/app-tenant-context.tsx", () => ({
@@ -59,6 +62,7 @@ vi.mock("@/lib/app-convex-client.ts", () => ({
 			create_space_from_node: "create_space",
 			set_node_public: "set_public",
 		},
+		files_transfer_status: { get: "run" },
 		files_share_links: { set_node_share_link: "set_link", list_space_links: "space_links" },
 		organizations_member_names: { search_workspace_members: "members" },
 		access_control: { search_service_accounts: "accounts" },
@@ -76,7 +80,12 @@ const FILE_SHARE = {
 	nodeName: "notes.md",
 	nodePath: "/notes.md",
 	nodeKind: "file",
-	space: null as { nodeId: string; name: string; callerLevel: "read" | "write" | "manage" | null } | null,
+	space: null as {
+		nodeId: string;
+		name: string;
+		callerLevel: "read" | "write" | "manage" | null;
+		leaveNeedsManager: boolean;
+	} | null,
 	inTrash: false,
 	canManage: true,
 	canCreateSpace: true,
@@ -99,7 +108,7 @@ const IMAGE_SHARE = {
 const SPACE_SHARE = {
 	...FILE_SHARE,
 	nodePath: "/team/notes.md",
-	space: { nodeId: "space_1", name: "team", callerLevel: "manage" as const },
+	space: { nodeId: "space_1", name: "team", callerLevel: "manage" as const, leaveNeedsManager: false },
 };
 
 const SPACE_MEMBERS = [
@@ -160,6 +169,7 @@ beforeEach(() => {
 	}));
 	mutationMock.mockReset().mockResolvedValue({ _yay: null });
 	watchRunMock.mockReset();
+	openRunMock.mockReset();
 	toastSuccessMock.mockReset();
 	toastErrorMock.mockReset();
 });
@@ -232,7 +242,7 @@ describe("FilesShareModal", () => {
 			...SPACE_SHARE,
 			canManage: false,
 			canCreateSpace: false,
-			space: { ...SPACE_SHARE.space, callerLevel: "read" },
+			space: { ...SPACE_SHARE.space, callerLevel: "read", leaveNeedsManager: false },
 		});
 		const onClose = vi.fn();
 		renderModal({ onClose });
@@ -244,7 +254,61 @@ describe("FilesShareModal", () => {
 		expect(mutationMock).not.toHaveBeenCalled();
 		fireEvent.click(screen.getByRole("button", { name: "Leave space" }));
 		await waitFor(() => expect(onClose).toHaveBeenCalled());
-		expect(mutationMock).toHaveBeenCalledWith("leave", { membershipId: "membership_1", nodeId: "space_1" });
+		expect(mutationMock).toHaveBeenCalledWith("leave", {
+			membershipId: "membership_1",
+			nodeId: "space_1",
+			otherManagerUserId: null,
+		});
+	});
+
+	test("a manager leaves only once the loaded list has another current manager, and names that person", async () => {
+		mockShareState({ ...SPACE_SHARE, space: { ...SPACE_SHARE.space, leaveNeedsManager: true } });
+		const loadMore = vi.fn();
+		// Ada is the caller. The former member still has a Can manage row, which does not count.
+		let loaded = [...SPACE_MEMBERS, { userId: "user_5", name: null, level: "manage" }];
+		pageMock.mockImplementation((query: string) => ({
+			results: query === "space_members" ? loaded : [],
+			status: "CanLoadMore",
+			loadMore,
+		}));
+		const { rerender } = renderModal();
+		await waitForDialogFocus();
+		fireEvent.click(screen.getByRole("button", { name: "Leave" }));
+		expect(screen.getByRole("button", { name: "Leave space" }).hasAttribute("disabled")).toBe(true);
+		fireEvent.click(screen.getByRole("button", { name: "Load more people" }));
+		expect(loadMore).toHaveBeenCalled();
+
+		loaded = [...loaded, { userId: "user_4", name: "Dan", level: "manage" }];
+		rerender(<FilesShareModal nodeId={"node_1" as app_convex_Id<"files_nodes">} onClose={vi.fn()} />);
+		expect(screen.getByRole("group", { name: "Leave this space" }).textContent).toContain("Dan stays as a manager.");
+		fireEvent.click(screen.getByRole("button", { name: "Leave space" }));
+		await waitFor(() =>
+			expect(mutationMock).toHaveBeenCalledWith("leave", {
+				membershipId: "membership_1",
+				nodeId: "space_1",
+				otherManagerUserId: "user_4",
+			}),
+		);
+	});
+
+	test("a chosen person, level and Leave question do not follow the item into another space", async () => {
+		const { rerender } = renderModal();
+		await waitForDialogFocus();
+		fireEvent.click(screen.getByRole("combobox", { name: "Person to add to the space" }));
+		fireEvent.click(await screen.findByRole("option", { name: /Cleo/ }));
+		fireEvent.click(screen.getByRole("combobox", { name: "New member access" }));
+		fireEvent.click(await screen.findByRole("option", { name: "Can manage" }));
+		fireEvent.click(screen.getByRole("button", { name: "Leave" }));
+		expect(screen.getByRole("button", { name: "Add" }).hasAttribute("disabled")).toBe(false);
+
+		// Another manager moves the file while the dialog stays open.
+		mockShareState({ ...SPACE_SHARE, space: { ...SPACE_SHARE.space, nodeId: "space_2", name: "plans" } });
+		rerender(<FilesShareModal nodeId={"node_1" as app_convex_Id<"files_nodes">} onClose={vi.fn()} />);
+
+		expect(screen.getByRole("heading", { name: "Who has access to “plans”" })).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Add" }).hasAttribute("disabled")).toBe(true);
+		expect(screen.getByRole("combobox", { name: "New member access" }).dataset.shareLevel).toBe("read");
+		expect(screen.queryByRole("button", { name: "Leave space" })).toBeNull();
 	});
 
 	test("the dialog stays open when Leave is refused, and when the organization owner leaves", async () => {
@@ -267,21 +331,36 @@ describe("FilesShareModal", () => {
 		expect(onClose).not.toHaveBeenCalled();
 	});
 
-	test("New space from this shows the new path first, then opens the new space while the Move runs", async () => {
-		mockShareState(FILE_SHARE);
+	test("New space from this shows the new path first, then the member list only after the Move published", async () => {
+		type Run = { activity: { status: string; finishedAt?: number }; movedNodeIds: string[] };
+		// The new space already exists, so only the run says whether the item is in it.
+		const show = (run: Run | null | undefined) =>
+			queryMock.mockImplementation((query: string, args: { nodeId?: string; userId: string } | "skip") => {
+				if (args === "skip") return undefined;
+				if (query === "run") return run;
+				if (query !== "sharing") return { displayName: NAMES[args.userId] };
+				return args.nodeId === "space_2"
+					? { ...SPACE_SHARE, space: { ...SPACE_SHARE.space, nodeId: "space_2", name: "big-plan" } }
+					: { ...SPACE_SHARE, nodePath: "/team/notes.md" };
+			});
+		const node = (
+			<FilesShareModal nodeId={"node_1" as app_convex_Id<"files_nodes">} startWithNewSpace onClose={vi.fn()} />
+		);
+		const moveState = () => document.querySelector<HTMLElement>("[data-share-move]")?.dataset.shareMove ?? null;
+		const canEditAccess = () => screen.queryByRole("button", { name: "Add" }) !== null;
+
+		show(undefined);
 		mutationMock.mockResolvedValue({ _yay: { spaceId: "space_2", runId: "run_1" } });
-		renderModal({ startWithNewSpace: true });
+		const { rerender } = render(node);
 		await waitForDialogFocus();
 		fireEvent.change(screen.getByRole("textbox", { name: "Space name" }), { target: { value: "Big Plan" } });
 		expect(screen.getByRole("region", { name: "New space" }).textContent).toContain(
-			"“notes.md” moves from /notes.md to /big-plan/notes.md.",
+			"“notes.md” moves from /team/notes.md to /big-plan/notes.md.",
 		);
 		expect(mutationMock).not.toHaveBeenCalled();
 		fireEvent.click(screen.getByRole("button", { name: "Create space and move" }));
 
-		await waitFor(() =>
-			expect(queryMock).toHaveBeenCalledWith("sharing", { membershipId: "membership_1", nodeId: "space_2" }),
-		);
+		await waitFor(() => expect(moveState()).toBe("running"));
 		expect(mutationMock).toHaveBeenCalledWith("create_space", {
 			membershipId: "membership_1",
 			nodeId: "node_1",
@@ -289,8 +368,27 @@ describe("FilesShareModal", () => {
 			requestId: expect.any(String),
 		});
 		expect(watchRunMock).toHaveBeenCalledWith(expect.objectContaining({ runId: "run_1", kind: "move" }));
-		// Only the watched run may say that the Move ended.
+		// Only the run may say that the Move ended.
 		expect(toastSuccessMock.mock.calls).toEqual([["Space created"]]);
+		// No list can change now, not the one of the old space either: that would stop the Move.
+		expect(canEditAccess()).toBe(false);
+
+		show({ activity: { status: "awaiting_input" }, movedNodeIds: [] });
+		rerender(<FilesShareModal {...node.props} onClose={vi.fn()} />);
+		expect([moveState(), canEditAccess()]).toEqual(["paused", false]);
+		fireEvent.click(screen.getByRole("button", { name: "Open the Move" }));
+		expect(openRunMock).toHaveBeenCalledWith("run_1");
+
+		// A skipped item ends the run as "succeeded", but nothing moved.
+		show({ activity: { status: "succeeded", finishedAt: 1 }, movedNodeIds: [] });
+		rerender(<FilesShareModal {...node.props} onClose={vi.fn()} />);
+		expect([moveState(), canEditAccess()]).toEqual(["stopped", false]);
+		expect(screen.getByRole("button", { name: "Back to “notes.md”" })).toBeTruthy();
+
+		show({ activity: { status: "running" }, movedNodeIds: ["node_1"] });
+		rerender(<FilesShareModal {...node.props} onClose={vi.fn()} />);
+		expect(screen.getByRole("heading", { name: "Who has access to “big-plan”" })).toBeTruthy();
+		expect([moveState(), canEditAccess()]).toEqual([null, true]);
 	});
 
 	test("a Move that cannot start shows its reason in the form and keeps the item open", async () => {

@@ -135,7 +135,8 @@ type RouteUserSpaces_ClassNames =
 	| "RouteUserSpaces-load-more";
 
 type RouteUserSpaces_Props = {
-	userId: app_convex_Id<"users">;
+	/** The person from the URL. Any text can be there. */
+	personParam: string;
 };
 
 /**
@@ -143,30 +144,32 @@ type RouteUserSpaces_Props = {
  * manager sees the spaces that manager manages, also those where the person has no access.
  */
 const RouteUserSpaces = memo(function RouteUserSpaces(props: RouteUserSpaces_Props) {
-	const { userId } = props;
+	const { personParam } = props;
 
 	const { organizationName, workspaceName, organizationId, workspaceId, membershipId } = AppTenantProvider.useContext();
 	const auth = AppAuthProvider.useAuth();
 
 	const [pendingSpaceId, setPendingSpaceId] = useState<app_convex_Id<"files_nodes"> | null>(null);
 
-	const view = useQuery(app_convex_api.files_sharing.get_people_view, { membershipId });
-	const person = useQuery(app_convex_api.users_anagraphics.get_workspace_member_anagraphic, {
-		organizationId,
-		workspaceId,
-		userId,
-	});
-	const isOwner = view?.organizationOwnerUserId === userId;
+	const view = useQuery(app_convex_api.files_sharing.get_people_view, { membershipId, person: personParam });
+	const userId = view?.personUserId ?? null;
+	// Ask only with a checked id. The server throws on any other text.
+	const member = useQuery(
+		app_convex_api.users_anagraphics.get_workspace_member_anagraphic,
+		userId ? { organizationId, workspaceId, userId } : "skip",
+	);
+	const person = userId ? member : null;
+	const isOwner = userId !== null && view?.organizationOwnerUserId === userId;
 	const spaces = usePaginatedQuery(
 		app_convex_api.files_sharing.list_person_spaces,
-		view && person && !isOwner ? { membershipId, userId } : "skip",
+		userId && person && !isOwner ? { membershipId, userId } : "skip",
 		{ initialNumItems: SPACES_PAGE_SIZE },
 	);
 
 	const handleLevelChange = useFn(
 		(spaceId: app_convex_Id<"files_nodes">, level: access_control_FileShareLevel | null) => {
 			const current = spaces.results.find((space) => space.spaceId === spaceId);
-			if (pendingSpaceId || !current || current.level === level) return;
+			if (!userId || pendingSpaceId || !current || current.level === level) return;
 
 			setPendingSpaceId(spaceId);
 			app_convex
@@ -272,7 +275,7 @@ const Route = createFileRoute("/w/$organizationName/$workspaceName/users/$userId
 	component: function RouteUserSpacesPage() {
 		const { userId } = Route.useParams();
 		// A new person starts with a fresh page.
-		return <RouteUserSpaces key={userId} userId={userId as app_convex_Id<"users">} />;
+		return <RouteUserSpaces key={userId} personParam={userId} />;
 	},
 });
 

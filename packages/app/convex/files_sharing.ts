@@ -1,5 +1,5 @@
 // Space membership applies to the whole top-level folder.
-import { paginationOptsValidator, paginationResultValidator } from "convex/server";
+import { paginationOptsValidator, paginationResultValidator, type RegisteredMutation } from "convex/server";
 import { v } from "convex/values";
 import { doc } from "convex-helpers/validators";
 import { api } from "./_generated/api.js";
@@ -12,7 +12,11 @@ import {
 	access_control_db_authorize_node,
 	access_control_db_has_permission,
 } from "./access_control.ts";
+// Keep these two as type imports. The modules behind them are too heavy for the Share window.
+import type { create_folder_node } from "./files_nodes.ts";
 import { files_sharing_db_set_node_public } from "./files_sharing_db.ts";
+import type { accept_input } from "./files_transfer.ts";
+import { files_tree_db_page_needs_split, files_tree_db_page_split_required } from "./files_tree_db.ts";
 import {
 	organizations_db_get_membership,
 	organizations_membership_lifetimes_db_get,
@@ -86,6 +90,20 @@ async function db_get_space_member_person(ctx: QueryCtx | MutationCtx, member: D
 	return person?.active && !person.pendingOrganizationRemoval ? person : null;
 }
 
+/**
+ * Whether this one person has a live Can manage row on the member list of the space.
+ */
+async function db_is_space_manager(
+	ctx: QueryCtx | MutationCtx,
+	args: { spaceId: Id<"files_nodes">; userId: Id<"users"> },
+) {
+	const member = await ctx.db
+		.query("files_space_members")
+		.withIndex("by_space_principal", (q) => q.eq("spaceId", args.spaceId).eq("principal.id", args.userId))
+		.unique();
+	return member?.level === "manage" && (await db_get_space_member_person(ctx, member)) !== null;
+}
+
 export const get_node_share_state = query({
 	args: {
 		membershipId: v.id("organizations_workspaces_users"),
@@ -110,6 +128,10 @@ export const get_node_share_state = query({
 					 * The caller's own level on the member list. Null for an owner who is not on the list.
 					 */
 					callerLevel: v.union(doc(app_convex_schema, "files_space_members").fields.level, v.null()),
+					/**
+					 * Whether the caller must name another manager to leave. See `leave_space`.
+					 */
+					leaveNeedsManager: v.boolean(),
 				}),
 			),
 			inTrash: v.boolean(),
@@ -212,6 +234,7 @@ export const get_node_share_state = query({
 					.withIndex("by_space_principal", (q) => q.eq("spaceId", spaceNode._id).eq("principal.id", userAuth.id))
 					.unique()
 			: null;
+		const callerLevel = callerRow && (await db_get_space_member_person(ctx, callerRow)) ? callerRow.level : null;
 
 		return {
 			nodeId: node._id,
@@ -221,7 +244,11 @@ export const get_node_share_state = query({
 			space: spaceNode && {
 				nodeId: spaceNode._id,
 				name: spaceNode.name,
-				callerLevel: callerRow && (await db_get_space_member_person(ctx, callerRow)) ? callerRow.level : null,
+				callerLevel,
+				leaveNeedsManager:
+					callerLevel === "manage" &&
+					userAuth.id !== organization.ownerUserId &&
+					!(await db_is_space_manager(ctx, { spaceId: spaceNode._id, userId: organization.ownerUserId })),
 			},
 			inTrash: node.archiveOperationId !== null,
 			organizationOwnerUserId: organization.ownerUserId,
@@ -248,6 +275,7 @@ export const get_node_share_state = query({
 });
 
 const memberLevel = doc(app_convex_schema, "files_space_members").fields.level;
+const SPACE_PAGE_MAX_ITEMS = 25;
 const spaceArgs = { membershipId: v.id("organizations_workspaces_users"), nodeId: v.id("files_nodes") };
 
 export const list_space_members = query({
@@ -272,7 +300,8 @@ export const list_space_members = query({
 		const result = await ctx.db
 			.query("files_space_members")
 			.withIndex("by_space_principal", (q) => q.eq("spaceId", args.nodeId))
-			.paginate({ ...args.paginationOpts, numItems: Math.min(args.paginationOpts.numItems, 25) });
+			.paginate({ ...args.paginationOpts, numItems: Math.min(args.paginationOpts.numItems, SPACE_PAGE_MAX_ITEMS) });
+		if (files_tree_db_page_needs_split(result, SPACE_PAGE_MAX_ITEMS)) return files_tree_db_page_split_required(result);
 		const page = [];
 		for (const member of result.page) {
 			// The dialog shows the owner above the list, so leave out their one row.
@@ -349,9 +378,18 @@ export const set_space_member = mutation({
  *
  * The last person with Manage on the list cannot leave, so somebody in the space can always change
  * the list. The organization owner can always leave, because the owner keeps access without a row.
+ *
+ * The caller names one other manager, and this reads only that person. Rows of people who left the
+ * workspace stay on the list, so a search for a live manager could read the whole list.
  */
 export const leave_space = mutation({
-	args: spaceArgs,
+	args: {
+		...spaceArgs,
+		/**
+		 * A manager who stays. Null when `leaveNeedsManager` of `get_node_share_state` is false.
+		 */
+		otherManagerUserId: v.union(v.id("users"), v.null()),
+	},
 	returns: v_result({ _yay: v.null() }),
 	handler: async (ctx, args) => {
 		const userAuth = await server_convex_get_user_fallback_to_anonymous(ctx);
@@ -370,29 +408,17 @@ export const leave_space = mutation({
 		if (!own) return Result({ _nay: { message: "You are not on the member list of this space." } });
 
 		if (own.level === "manage" && userAuth.id !== organization.ownerUserId) {
-			let hasOtherManager = false;
-			// Two managers who leave at the same time both read this range, so the second one tries again
-			// and is refused.
-			for await (const other of ctx.db
-				.query("files_space_members")
-				.withIndex("by_space_level", (q) => q.eq("spaceId", node._id).eq("level", "manage"))) {
-				if (other._id === own._id || other.principal.kind !== "user") continue;
-				if (await db_get_space_member_person(ctx, other)) {
-					hasOtherManager = true;
-					break;
-				}
-				const lifetime = await organizations_membership_lifetimes_db_get(ctx, {
-					workspaceId: other.workspaceId,
-					userId: other.principal.id,
-				});
-				// This person left the workspace, so the row can never give access again. Delete it, so the
-				// next Leave does not read it.
-				if (lifetime && lifetime.lifetime !== other.principal.lifetime)
-					await ctx.db.delete("files_space_members", other._id);
-			}
+			// The organization owner counts too. The member list leaves out their row, so nobody can name it.
+			// Two managers who leave at the same time read each other's row, so the second one tries again and
+			// is refused.
+			const hasOtherManager =
+				(await db_is_space_manager(ctx, { spaceId: node._id, userId: organization.ownerUserId })) ||
+				(args.otherManagerUserId !== null &&
+					args.otherManagerUserId !== userAuth.id &&
+					(await db_is_space_manager(ctx, { spaceId: node._id, userId: args.otherManagerUserId })));
 			if (!hasOtherManager)
 				return Result({
-					_nay: { message: "You are the last manager of this space. Give another person Can manage, then leave." },
+					_nay: { message: "Another person with Can manage must stay in this space. Add one, then leave." },
 				});
 		}
 
@@ -404,6 +430,16 @@ export const leave_space = mutation({
 		return Result({ _yay: null });
 	},
 });
+
+type create_folder_node_Result =
+	typeof create_folder_node extends RegisteredMutation<infer _Visibility, infer _Args, infer ReturnValue>
+		? Awaited<ReturnValue>
+		: never;
+
+type accept_input_Result =
+	typeof accept_input extends RegisteredMutation<infer _Visibility, infer _Args, infer ReturnValue>
+		? Awaited<ReturnValue>
+		: never;
 
 /**
  * Make a new private space and start a Move of one item into it.
@@ -450,8 +486,8 @@ export const create_space_from_node = mutation({
 			parentId: files_ROOT_ID,
 			path: name._yay,
 			privateSpace: true,
-		})) as { _yay?: { nodeId: Id<"files_nodes"> }; _nay?: { message: string } };
-		if (!created._yay) return Result({ _nay: { message: created._nay!.message } });
+		})) as create_folder_node_Result;
+		if (created._nay) return Result({ _nay: { message: created._nay.message } });
 		const spaceId = created._yay.nodeId;
 
 		const moved = (await ctx.runMutation(api.files_transfer.accept_input, {
@@ -461,9 +497,9 @@ export const create_space_from_node = mutation({
 			expectedSourceCount: 1,
 			sourceIds: [node._id],
 			targetParentId: spaceId,
-		})) as { _yay?: { runId: Id<"files_transfer_runs"> }; _nay?: { message: string } };
+		})) as accept_input_Result;
 		// Throw, so the new space goes away too. A returned refusal would keep it.
-		if (!moved._yay) throw convex_error({ message: moved._nay!.message });
+		if (moved._nay) throw convex_error({ message: moved._nay.message });
 		return Result({ _yay: { spaceId, runId: moved._yay.runId } });
 	},
 });
@@ -510,15 +546,34 @@ async function db_get_people_view(
 }
 
 export const get_people_view = query({
-	args: { membershipId: v.id("organizations_workspaces_users") },
+	args: {
+		membershipId: v.id("organizations_workspaces_users"),
+		/**
+		 * The person from the page URL. It is any text, so it is not a `users` id yet. Null for no person.
+		 */
+		person: v.union(v.string(), v.null()),
+	},
 	returns: v.union(
 		v.null(),
-		v.object({ kind: v.union(v.literal("all"), v.literal("managed")), organizationOwnerUserId: v.id("users") }),
+		v.object({
+			kind: v.union(v.literal("all"), v.literal("managed")),
+			organizationOwnerUserId: v.id("users"),
+			/**
+			 * `person` as an id for the other queries. Null when the text is not a `users` id.
+			 */
+			personUserId: v.union(v.id("users"), v.null()),
+		}),
 	),
 	handler: async (ctx, args) => {
 		const userAuth = await server_convex_get_user_fallback_to_anonymous(ctx);
 		const view = userAuth && (await db_get_people_view(ctx, { userAuth, membershipId: args.membershipId }));
-		return view && { kind: view.kind, organizationOwnerUserId: view.organization.ownerUserId };
+		return (
+			view && {
+				kind: view.kind,
+				organizationOwnerUserId: view.organization.ownerUserId,
+				personUserId: args.person === null ? null : ctx.db.normalizeId("users", args.person),
+			}
+		);
 	},
 });
 
@@ -573,8 +628,9 @@ export const list_person_spaces = query({
 						);
 		const result = await listed.paginate({
 			...args.paginationOpts,
-			numItems: Math.min(args.paginationOpts.numItems, 25),
+			numItems: Math.min(args.paginationOpts.numItems, SPACE_PAGE_MAX_ITEMS),
 		});
+		if (files_tree_db_page_needs_split(result, SPACE_PAGE_MAX_ITEMS)) return files_tree_db_page_split_required(result);
 
 		const page = [];
 		for (const row of result.page) {
