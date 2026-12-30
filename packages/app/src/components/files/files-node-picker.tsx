@@ -20,17 +20,14 @@ import { MyButton } from "@/components/my-button.tsx";
 import type { MyMenuItem_ClassNames } from "@/components/my-menu.tsx";
 import { MySearchSelectItem, MySearchSelectList } from "@/components/my-search-select.tsx";
 import { MySelectItemsGroup, MySelectItemsGroupText } from "@/components/my-select.tsx";
-import { useFilesSavedView } from "@/hooks/files-saved-view-hooks.ts";
-import { useFilesPaginatedQuery } from "@/hooks/files-paginated-query-hooks.ts";
-import { files_merge_search_lists } from "@/hooks/files-search-hooks.ts";
+import { useFilesSearchRound, useFilesSearchSaved, type FilesSearchSavedList } from "@/hooks/files-search-hooks.ts";
+import { useFn } from "@/hooks/utils-hooks.ts";
 import { app_convex_api, type app_convex_Doc, type app_convex_Id } from "@/lib/app-convex-client.ts";
 import { AppTenantProvider } from "@/lib/app-tenant-context.tsx";
 import { files_ROOT_ID } from "@/lib/files.ts";
-import { detect_search_query_mode } from "@/lib/files-search.ts";
 import { FilesTreeProvider } from "@/lib/files-tree-context.tsx";
 import { path_name_of } from "@/lib/paths.ts";
 import { cn } from "@/lib/utils.ts";
-import type { files_SavedStream } from "../../../shared/files.ts";
 import { files_search_query_folder_path } from "../../../shared/files-search-query.ts";
 
 // #region item content
@@ -158,7 +155,7 @@ type FilesNodePicker_Item =
 	| { kind: "node"; key: string; row: FilesNodePicker_Row; pickable: FilesNodePicker_Pickable }
 	| { kind: "folder"; key: string; folder: FilesNodePicker_Folder; label: string; pickable: FilesNodePicker_Pickable }
 	| { kind: "leading"; key: string; row: FilesNodePicker_LeadingRow }
-	| { kind: "more"; key: string; loadMore: () => void };
+	| { kind: "more"; key: string; loadMore: () => void; label?: string };
 
 type FilesNodePicker_ClassNames =
 	| "FilesNodePicker-breadcrumb"
@@ -251,6 +248,27 @@ export type FilesNodePicker_Props = {
 		  }
 	);
 
+// The listbox owns the keyboard selection. Each space sends it the rows from its own pagers.
+const PickerSpace = memo(function PickerSpace(props: {
+	membershipId: app_convex_Id<"organizations_workspaces_users">;
+	path: string;
+	text: string;
+	picker: "folder" | "file";
+	onRows: (path: string, rows: FilesSearchSavedList | null) => void;
+}) {
+	const { membershipId, path, text, picker, onRows } = props;
+	const { names } = useFilesSearchSaved({
+		membershipId,
+		searchQuery: text,
+		withContents: false,
+		picker,
+		spacePath: path,
+	});
+	useEffect(() => onRows(path, names), [path, names, onRows]);
+	useEffect(() => () => onRows(path, null), [path, onRows]);
+	return null;
+});
+
 /**
  * Pick a file or a folder of the workspace, one folder or one search at a time, with pages of 50
  * and Show more.
@@ -297,41 +315,39 @@ export const FilesNodePicker = memo(function FilesNodePicker(props: FilesNodePic
 		select === "folder" && !isSearch && folderId !== null ? { membershipId, nodeId: folderId } : "skip",
 	);
 
-	// Search the name words the search box searches: `readme.md` searches `readme`.
-	const nameQuery = detect_search_query_mode(nameText);
-	// Like `useFilesSearchSaved`: search the normal rows and, during a Move, the visible Move view too.
-	const savedView = useFilesSavedView(membershipId, isSearch);
-	const searchArgs = (savedStream: files_SavedStream | null) =>
-		isSearch && savedStream !== null
-			? {
-					membershipId,
-					savedStream,
-					searchGeneration: savedView.searchGeneration!,
-					clause: {
-						kind: "name" as const,
-						text: nameQuery.mode === "name" ? nameQuery.value : nameText,
-						nodeKind: select === "folder" ? ("folder" as const) : undefined,
-					},
-					// Text with no "/" searches the open folder, or the whole workspace at the root.
-					folderPath: slashIndex === -1 && folderPath === "/" ? undefined : folderPath,
-				}
-			: ("skip" as const);
-	const searchOptions = { initialNumItems: FILES_NODE_PICKER_PAGE_SIZE };
-	const normalSearch = useFilesPaginatedQuery(
-		app_convex_api.files_nodes.search_saved,
-		searchArgs(savedView.normal),
-		searchOptions,
-	);
-	const cohortSearch = useFilesPaginatedQuery(
-		app_convex_api.files_nodes.search_saved,
-		searchArgs(savedView.cohort),
-		searchOptions,
-	);
-	const search = files_merge_search_lists(
-		savedView.normal === null ? [] : [normalSearch, ...(savedView.cohort === null ? [] : [cohortSearch])],
-		true,
-		savedView.loading,
-	);
+	const picker = select === "folder" ? "folder" : "file";
+	const request = useFilesSearchSaved({
+		membershipId,
+		searchQuery: nameText,
+		withContents: false,
+		picker,
+		spacePath: slashIndex === -1 && folderPath === "/" ? undefined : folderPath,
+	});
+	const round = useFilesSearchRound(membershipId, request.directory, scope);
+	const [reported, setReported] = useState<{ scope: string; rows: Map<string, FilesSearchSavedList> }>({
+		scope,
+		rows: new Map(),
+	});
+	const report = useFn((path: string, list: FilesSearchSavedList | null) => {
+		setReported((previous) => {
+			const rows = new Map(previous.scope === scope ? previous.rows : []);
+			if (list) rows.set(path, list);
+			else rows.delete(path);
+			return { scope, rows };
+		});
+	});
+	const spaces =
+		request.acrossSpaces && !round.loading ? round.spaces.filter(([, row]) => row.archiveOperationId === null) : [];
+	const groups = [
+		...(!request.acrossSpaces || round.hasGeneral
+			? [{ key: "search", label: request.acrossSpaces ? "General" : null, list: request.names }]
+			: []),
+		...spaces.map(([key, row]) => ({
+			key,
+			label: row.name,
+			list: reported.scope === scope ? reported.rows.get(row.path) : undefined,
+		})),
+	];
 
 	const toPickerRows = (rows: ReturnType<typeof FilesTreeProvider.usePickerFolder>["children"]["rows"]) =>
 		rows.flatMap((row): FilesNodePicker_Row[] =>
@@ -348,14 +364,20 @@ export const FilesNodePicker = memo(function FilesNodePicker(props: FilesNodePic
 						},
 					],
 		);
-	const searchRows = search.rows.map((row): FilesNodePicker_Row => ({
-		nodeId: row.nodeId,
-		name: path_name_of(row.path),
-		path: row.path,
-		kind: row.kind,
-		contentType: row.contentType,
-		locked: row.locked,
+	const searchGroups = groups.map(({ key, label, list }) => ({
+		key,
+		label,
+		list,
+		rows: (list?.rows ?? []).map((row): FilesNodePicker_Row => ({
+			nodeId: row.nodeId,
+			name: path_name_of(row.path),
+			path: row.path,
+			kind: row.kind,
+			contentType: row.contentType,
+			locked: row.locked,
+		})),
 	}));
+	const searchRows = searchGroups.flatMap((group) => group.rows);
 	const sharedRows = browse.shared ? toPickerRows(browse.shared.rows) : [];
 	const childRows = toPickerRows(browse.children.rows);
 
@@ -367,13 +389,7 @@ export const FilesNodePicker = memo(function FilesNodePicker(props: FilesNodePic
 	const shownFileIdsText = !pickableFilesQuery
 		? ""
 		: isSearch
-			? [
-					...new Set(
-						[...normalSearch.results, ...cohortSearch.results].flatMap((row) =>
-							row.kind === "file" && !row.locked ? [row.nodeId] : [],
-						),
-					),
-				].join(",")
+			? [...new Set(searchRows.flatMap((row) => (row.kind === "file" && !row.locked ? [row.nodeId] : [])))].join(",")
 			: [...(browse.shared?.rows ?? []), ...browse.children.rows]
 					.flatMap((row) => (row.kind === "file" && !row.locked ? [row._id] : []))
 					.join(",");
@@ -431,23 +447,39 @@ export const FilesNodePicker = memo(function FilesNodePicker(props: FilesNodePic
 		});
 	}
 	if (isSearch) {
-		sections.push({
-			key: "search",
-			label: null,
-			items: [
-				...searchRows.map((row) => nodeItem("search", row)),
-				...(search.status === "more" ? [moreItem("search", search.loadMore)] : []),
-			],
-		});
-		statusText = search.problem
-			? search.problem
-			: search.status === "loading"
+		for (const { key, label, rows, list } of searchGroups) {
+			if (!rows.length && list?.status !== "more") continue;
+			sections.push({
+				key,
+				label,
+				items: [
+					...rows.map((row) => nodeItem(key, row)),
+					...(list?.status === "more" ? [moreItem(key, list.loadMore)] : []),
+				],
+			});
+		}
+		const loading =
+			(request.acrossSpaces && round.loading) || groups.some(({ list }) => !list || list.status === "loading");
+		if (request.acrossSpaces && !loading && round.count < round.total) {
+			sections.push({
+				key: "next",
+				label: null,
+				items: [{ kind: "more", key: "spaces:more", loadMore: round.next, label: "Search more spaces" }],
+			});
+		}
+		statusText =
+			groups.find(({ list }) => list?.problem)?.list?.problem ??
+			(loading
 				? "Loading…"
-				: search.status === "done" && searchRows.length === 0
-					? select === "folder"
-						? "No matching folders"
-						: "No matching files"
-					: null;
+				: groups.some(({ list }) => list?.isTopMatches)
+					? "Showing the best matches. Add another word to find more."
+					: request.acrossSpaces
+						? `${round.count} of ${round.total} spaces searched`
+						: request.names.status === "done" && !searchRows.length
+							? select === "folder"
+								? "No matching folders"
+								: "No matching files"
+							: null);
 	} else if (folderId === null) {
 		statusText =
 			folder === undefined
@@ -484,7 +516,7 @@ export const FilesNodePicker = memo(function FilesNodePicker(props: FilesNodePic
 		if (browse.shared && (sharedRows.length > 0 || browse.shared.status === "more")) {
 			sections.push({
 				key: "shared",
-				label: "Shared with you",
+				label: "My spaces",
 				items: [
 					...sharedRows.map((row) => nodeItem("shared", row)),
 					...(browse.shared.status === "more" ? [moreItem("shared", browse.shared.loadMore)] : []),
@@ -619,7 +651,7 @@ export const FilesNodePicker = memo(function FilesNodePicker(props: FilesNodePic
 					? item.label
 					: item.kind === "leading"
 						? item.row.label
-						: "Show more";
+						: (item.label ?? "Show more");
 		const content =
 			item.kind === "more" ? (
 				label
@@ -714,6 +746,16 @@ export const FilesNodePicker = memo(function FilesNodePicker(props: FilesNodePic
 
 	return (
 		<>
+			{spaces.map(([id, row]) => (
+				<PickerSpace
+					key={id}
+					membershipId={membershipId}
+					path={row.path}
+					text={nameText}
+					picker={picker}
+					onRows={report}
+				/>
+			))}
 			{/* Keep the path, with its root, mounted in every folder. Enter on a folder of the path would
 			    otherwise remove the focused button, and the focus would fall to the page body. */}
 			<nav

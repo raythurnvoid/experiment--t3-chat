@@ -141,22 +141,14 @@ function set_folder(args: {
 		}
 }
 
-/**
- * Answer the "Shared with you" streams: the member's own shares get `rows`, their roles get none.
- */
-function set_shared_roots(rows: Array<ReturnType<typeof tree_row>>) {
-	for (const principalIndex of [0, 1, 2] as const) {
-		results.set(
-			watch_key(getFunctionName(app_convex_api.files_tree.list_tree_shared_roots), {
-				membershipId: MEMBERSHIP_ID,
-				principalIndex,
-				reportViewChange: true,
-				savedStream: NORMAL_STREAM,
-				paginationOpts: { cursor: null },
-			}),
-			{ ...EMPTY_PAGE, page: principalIndex === 0 ? rows : [] },
-		);
-	}
+function set_shared_roots(rows: Array<ReturnType<typeof tree_row>>, general = true) {
+	results.set(
+		watch_key(getFunctionName(app_convex_api.files_tree.list_my_spaces), {
+			membershipId: MEMBERSHIP_ID,
+			paginationOpts: { cursor: null },
+		}),
+		{ ...EMPTY_PAGE, page: rows, general, total: rows.length + Number(general) },
+	);
 }
 
 /**
@@ -245,6 +237,7 @@ beforeEach(() => {
 	listeners.clear();
 	subscriptions.length = 0;
 	set_move_view(null);
+	set_shared_roots([]);
 	onPick.mockReset();
 	client = new ConvexReactClient("https://picker-test.convex.cloud");
 	// Keep the real pagination and subscription hooks. Only replace the server watches.
@@ -260,7 +253,8 @@ beforeEach(() => {
 					callbacks.delete(notify);
 				};
 			},
-			localQueryResult: () => results.get(key) as never,
+			localQueryResult: () =>
+				(results.get(key) ?? (key.includes('"exact_name"') ? EMPTY_PAGE : results.get(key))) as never,
 			localQueryLogs: () => undefined,
 			journal: () => undefined,
 		};
@@ -581,13 +575,39 @@ describe("FilesNodePicker", () => {
 		expect(onPick, "the IME takes this Enter").not.toHaveBeenCalled();
 	});
 
+	test("a guest finds a file without typing the space and loses it with access", async () => {
+		set_shared_roots([tree_row({ id: "team", parentId: "root", kind: "folder" })], false);
+		results.set(
+			watch_key(getFunctionName(app_convex_api.files_nodes.search_saved), {
+				membershipId: MEMBERSHIP_ID,
+				savedStream: NORMAL_STREAM,
+				searchGeneration: 1,
+				folderPath: "/team",
+				clause: { kind: "name", text: "notes" },
+				paginationOpts: { cursor: null },
+			}),
+			{
+				...EMPTY_PAGE,
+				page: [{ kind: "file", nodeId: "notes", path: "/team/notes.md", contentType: "text/markdown" }],
+			},
+		);
+		render(<PickerHarness initialQuery="notes" />);
+		await screen.findByRole("option", { name: /notes.md/ });
+		act(() => {
+			set_shared_roots([], false);
+			for (const [key, callbacks] of listeners)
+				if (key.includes("list_my_spaces")) callbacks.forEach((notify) => notify());
+		});
+		await waitFor(() => expect(option_names()).toEqual([]));
+	});
+
 	test("at the root, a member without workspace read sees only the shared roots", async () => {
 		// `list_tree_children` refuses the root to this member with an empty, done page.
 		set_folder({ parentId: "root" });
-		set_shared_roots([tree_row({ id: "team", parentId: "projects", kind: "folder" })]);
+		set_shared_roots([tree_row({ id: "team", parentId: "root", kind: "folder" })], false);
 		render(<PickerHarness initialQuery="" />);
 
-		const group = await screen.findByRole("group", { name: "Shared with you" });
+		const group = await screen.findByRole("group", { name: "My spaces" });
 		expect(
 			within(group)
 				.getAllByRole("option")

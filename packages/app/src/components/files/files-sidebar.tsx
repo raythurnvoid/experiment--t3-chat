@@ -142,7 +142,7 @@ import {
 } from "@/lib/dom-utils.ts";
 import { Result } from "common/errors-as-values-utils.ts";
 import { useGlobalCustomEvent, useGlobalEventList } from "@/lib/global-event.tsx";
-import { useFn, useVal } from "@/hooks/utils-hooks.ts";
+import { useFn, useLiveRef, useVal } from "@/hooks/utils-hooks.ts";
 import {
 	files_ROOT_ID,
 	files_SYNTHETIC_ROOT_FOLDER,
@@ -6347,7 +6347,7 @@ export const FilesSidebar = memo(function FilesSidebar(props: FilesSidebar_Props
 			// checks above stop it when the item, its folder or the workspace changed meanwhile.
 			if (normalizedName.includes("/") && !confirmedMove) {
 				const seenMove = { name: itemData.name, parentId: itemData.parentId, membershipId };
-				confirmMove(() => renameItem(item, value, seenMove));
+				confirmMove(() => latestRename.current(item, value, seenMove));
 				return;
 			}
 
@@ -6406,6 +6406,7 @@ export const FilesSidebar = memo(function FilesSidebar(props: FilesSidebar_Props
 				});
 		},
 	);
+	const latestRename = useLiveRef(renameItem);
 
 	/**
 	 * Handle Enter while an item is being renamed.
@@ -7027,8 +7028,10 @@ export const FilesSidebar = memo(function FilesSidebar(props: FilesSidebar_Props
 	});
 
 	// A share in the "My spaces" group or a search match may have no tree row.
+	const propertiesTreeNode = propertiesNodeId && treeNodeById.get(propertiesNodeId);
+	const propertiesSearchRow = search.names.rows.find((row) => row.nodeId === propertiesNodeId);
 	const propertiesRow =
-		(propertiesNodeId && treeNodeById.get(propertiesNodeId)) ??
+		propertiesTreeNode ?? (propertiesSearchRow && { name: path_name_of(propertiesSearchRow.path), kind: propertiesSearchRow.kind }) ??
 		treeFolders.sharedRoots.rows.find((node) => node._id === propertiesNodeId);
 	const propertiesMatch = useQuery(
 		app_convex_api.files_tree.get_file_node_for_membership,
@@ -7227,7 +7230,7 @@ export const FilesSidebar = memo(function FilesSidebar(props: FilesSidebar_Props
 		handleArchive(firstSelectedNodeId);
 	});
 
-	const handleUnarchive = useFn((nodeId: string) => {
+	const handleUnarchive = useFn(function unarchive(nodeId: string) {
 		markFileAsPending(nodeId);
 		convex
 			.mutation(app_convex_api.files_nodes.unarchive_nodes, {
@@ -7240,7 +7243,7 @@ export const FilesSidebar = memo(function FilesSidebar(props: FilesSidebar_Props
 					if (result._nay.name === "parent_in_trash" && result._nay.data?.folderId) {
 						const folderId = result._nay.data.folderId;
 						toast.error(result._nay.message, {
-							action: { label: "Restore folder", onClick: () => handleUnarchive(folderId) },
+							action: { label: "Restore folder", onClick: () => unarchive(folderId) },
 						});
 						return;
 					}

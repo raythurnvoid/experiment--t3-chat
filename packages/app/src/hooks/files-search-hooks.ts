@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
-import { useConvex, type UsePaginatedQueryResult } from "convex/react";
+import { useEffect, useMemo, useState } from "react";
+import { useAppLocalStorageValue } from "@/lib/storage.ts";
+import { useConvex, useQueries, type UsePaginatedQueryResult } from "convex/react";
 import type { FunctionArgs, FunctionReturnType } from "convex/server";
 import { useFn } from "./utils-hooks.ts";
 import { useFilesSavedIndexView, useFilesSavedView } from "./files-saved-view-hooks.ts";
@@ -20,6 +21,55 @@ import { files_sort_compare, type files_sort_RowKey, type files_sort_Sort } from
 import { files_table_metadata_field, type files_table_Filter } from "../../shared/files-table.ts";
 
 const FILES_SEARCH_SAVED_PAGE_SIZE = 50;
+const ROUND = 20;
+
+export function useFilesSearchRound(
+	membershipId: app_convex_Id<"organizations_workspaces_users">,
+	directory: ReturnType<typeof useFilesSearchSaved>["directory"],
+	scope: string,
+) {
+	const [round, setRound] = useState({ scope, wanted: ROUND });
+	const wanted = round.scope === scope ? round.wanted : ROUND;
+	const preferences = useAppLocalStorageValue(`app_state::files_spaces::scope::${membershipId}`);
+	const preferred = useMemo(
+		() => (directory.firstPage ? [...new Set([...preferences.pinned, ...preferences.recent])].slice(0, wanted) : []),
+		[preferences, wanted, directory.firstPage],
+	);
+	// Stored IDs are only hints. Resolve each through the current membership before showing a name.
+	const priority = useQueries(
+		useMemo(
+			() =>
+				Object.fromEntries(
+					preferred.map((fileNodeId) => [
+						fileNodeId,
+						{ query: app_convex_api.files_tree.get_file_node_for_membership, args: { membershipId, fileNodeId } },
+					]),
+				),
+			[preferred, membershipId],
+		),
+	) as Record<
+		string,
+		FunctionReturnType<typeof app_convex_api.files_tree.get_file_node_for_membership> | undefined | Error
+	>;
+	const first = directory.firstPage;
+	const hasGeneral = first?.general === true;
+	const total = first?.total ?? 0;
+	const byId = new Map<string, { name: string; path: string; archiveOperationId: string | null }>();
+	for (const id of preferred) {
+		const node = priority[id];
+		if (node && !(node instanceof Error) && node.restrictedScopeNodeId === id && node._id === id) byId.set(id, node);
+	}
+	for (const row of directory.results) byId.set(row._id, row);
+	const spaces = [...byId].slice(0, wanted - Number(hasGeneral));
+	const loading = !first || preferred.some((id) => priority[id] === undefined);
+	const count = Math.min(wanted, total);
+	useEffect(() => {
+		if (spaces.length + Number(hasGeneral) < count && directory.status === "CanLoadMore") directory.loadMore(ROUND);
+	}, [spaces.length, hasGeneral, count, directory]);
+	const next = () => setRound({ scope, wanted: wanted + ROUND });
+	return { spaces, loading, count, total, hasGeneral, next, nextCount: Math.min(ROUND, total - count) };
+}
+
 
 type FilesSearchSavedResult = FunctionReturnType<typeof app_convex_api.files_nodes.search_saved>["page"][number];
 
@@ -218,12 +268,13 @@ export function useFilesSearchSaved(args: {
 	searchQuery: string;
 	withContents: boolean;
 	spacePath?: string;
+	picker?: "file" | "folder";
 }) {
 	const { membershipId, searchQuery, withContents } = args;
 
 	type SearchArgs = Omit<FunctionArgs<typeof app_convex_api.files_nodes.search_saved>, "paginationOpts">;
 
-	const parsed = files_search_query_parse(searchQuery);
+	const parsed = files_search_query_parse(args.picker ? "" : searchQuery);
 	const isInvalid = parsed.filters.some((filter) => filter.problem !== null);
 	const pathFilter = search_path_filter(parsed.filters);
 	// A glob scopes the clause, and `/**` at the root scopes nothing. An exact path is its own clause:
@@ -244,8 +295,9 @@ export function useFilesSearchSaved(args: {
 		clauseFilter?.key.namespace === "file" && clauseFilter.key.name === "content" && clauseFilter.match.op === "eq"
 			? clauseFilter.match.value
 			: null;
-	const text = search_free_text(parsed.text);
-	const textQuery = isInvalid || text.length === 0 ? null : detect_search_query_mode(text);
+	const text = args.picker ? searchQuery : search_free_text(parsed.text);
+	const detected = isInvalid || text.length === 0 ? null : detect_search_query_mode(text);
+	const textQuery = args.picker && detected && detected.mode !== "name" ? { mode: "name", value: text } : detected;
 	const isText = textQuery?.mode === "name";
 
 	let first: SearchArgs | null = null;
@@ -261,7 +313,12 @@ export function useFilesSearchSaved(args: {
 	} else if (textQuery) {
 		first = {
 			membershipId,
-			clause: { kind: "name", text: textQuery.value, ...(childrenOnly ? { childrenOnly } : {}) },
+			clause: {
+				kind: "name",
+				text: textQuery.value,
+				...(childrenOnly ? { childrenOnly } : {}),
+				...(args.picker === "folder" ? { nodeKind: "folder" as const } : {}),
+			},
 			folderPath,
 		};
 		second = withContents && canSearchContents ? { membershipId, clause: { kind: "content", text }, folderPath } : null;
@@ -300,13 +357,15 @@ export function useFilesSearchSaved(args: {
 	const directory = useFilesPaginatedQuery(
 		app_convex_api.files_tree.list_my_spaces,
 		acrossSpaces ? { membershipId } : "skip",
-		{ initialNumItems: 20 },
+		{ initialNumItems: ROUND },
 	);
 	const grouped = acrossSpaces && !(directory.firstPage?.general && directory.firstPage.total === 1);
-	const preview = grouped || args.spacePath !== undefined;
+	const preview = grouped || (args.spacePath !== undefined && !args.picker);
 	const options = { initialNumItems: preview ? 10 : FILES_SEARCH_SAVED_PAGE_SIZE };
 	const exact: SearchArgs | null =
-		isText && (acrossSpaces || args.spacePath !== undefined)
+		isText &&
+		(acrossSpaces || args.spacePath !== undefined) &&
+		(!args.picker || (args.picker === "file" && (!hasFolder || canSearchContents)))
 			? { membershipId, folderPath, clause: { kind: "exact_name", text } }
 			: null;
 	const exactNormal = useFilesPaginatedQuery(
