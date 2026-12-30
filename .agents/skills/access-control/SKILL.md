@@ -1283,7 +1283,9 @@ may change a manager's own access. The Share dialog calls `list_space_members` a
 has not moved to Spaces yet.
 
 Saved name and content search default to General. Use `file.path:/Launch/**` with words to search
-a private space. Both indexes filter by space before reading hits. A name search now reaches 11
+a private space. Both indexes filter by space before reading hits. The name index uses the
+parent's space (`nameSpaceId`), so the root stays visible in General even when locked. The
+content index uses the file's own space. A name search now reaches 11
 folder levels or 10 for direct children. Always recheck access before returning a hit.
 
 ### Earlier sharing model

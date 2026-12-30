@@ -43,6 +43,8 @@ import {
 	add_member,
 	archive,
 	fixture,
+	purge,
+	purge_job,
 	read_node,
 	restore,
 	run_to_end,
@@ -957,6 +959,28 @@ describe("paged folder moves and scope jobs", () => {
 		expect(pagedMoves.count, "the folder needs more than one Move page").toBeGreaterThan(1);
 	});
 
+	test("spaces purge the member list with the folder", async () => {
+		vi.useFakeTimers();
+		const f = await fixture();
+		const created = await f.asOwner.mutation(api.files_nodes.create_folder_node, {
+			membershipId: f.db.membershipId,
+			parentId: "root",
+			path: "Launch",
+			privateSpace: true,
+		});
+		if (created._nay) throw new Error(created._nay.message);
+		const id = created._yay.nodeId;
+		const members = () => f.t.run((ctx) => ctx.db.query("files_space_members").collect());
+		const archived = await archive(f, [id]);
+		if (archived._nay) throw new Error(archived._nay.message);
+		if (archived._yay) await run_to_end(f, archived._yay);
+		expect(await members()).toHaveLength(1);
+		const { runId } = await purge(f, [id]);
+		if (runId) await run_to_end(f, await purge_job(f, runId));
+		expect(await f.t.run((ctx) => ctx.db.get("files_nodes", id))).toBeNull();
+		expect(await members()).toEqual([]);
+	});
+
 	test("a large Move and its Trash walk both resume from saved progress", async () => {
 		vi.useFakeTimers();
 		const f = await fixture();
@@ -1130,7 +1154,7 @@ describe("paged folder moves and scope jobs", () => {
 		// items and of their search rows. The delete-time paths stay.
 		const after = await read_trash();
 		expect(after.nodes, "Trash items keep every field but the scope").toEqual(
-			before.nodes.map((node) => ({ ...node, restrictedScopeNodeId: otherId })),
+			before.nodes.map((node) => ({ ...node, restrictedScopeNodeId: otherId, nameSpaceId: otherId })),
 		);
 		expect(after.metadataDocs).toEqual(before.metadataDocs.map((doc) => ({ ...doc, restrictedScopeNodeId: otherId })));
 		expect(after.entries, "the Trash entries stay in the folder's Trash").toEqual(before.entries);

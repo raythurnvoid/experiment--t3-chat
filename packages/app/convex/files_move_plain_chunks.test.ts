@@ -633,6 +633,39 @@ describe("Move unchanged plain chunks", () => {
 		});
 	}, 120_000);
 
+	test("spaces show a locked root in General name search", async () => {
+		const f = await fixture(true);
+		const member = await add_member(f, "finder");
+		const result = await member.asUser.query(api.files_nodes.search_saved, {
+			membershipId: member.membershipId,
+			clause: { kind: "name", text: "source" },
+			paginationOpts: { cursor: null, numItems: 10 },
+		});
+		expect(result.page).toMatchObject([{ nodeId: f.sourceId, locked: true }]);
+		expect(await saved_search(f, { kind: "name", text: "source" })).toEqual([{ nodeId: f.sourceId, path: "/source" }]);
+	});
+
+	test("spaces require a new Move review when membership changes before publication", async () => {
+		const f = await fixture(true);
+		const member = await add_member(f, "reader");
+		const set = (level: "read" | null) =>
+			f.asUser.mutation(api.files_sharing.set_space_member, {
+				membershipId: f.db.membershipId,
+				nodeId: f.sourceId,
+				userId: member.userId,
+				level,
+			});
+		expect(await set("read")).toEqual({ _yay: null });
+		const move = await start_move(f, f.nodeId);
+		await drive_to(f, move, "publish");
+		expect(await set(null)).toEqual({ _yay: null });
+		await finish(f, move);
+		expect(await f.t.run((ctx) => ctx.db.get("files_move_cohorts", move.cohortId))).toMatchObject({
+			visibleView: "before",
+			errorCode: "needs_review",
+		});
+	}, 120_000);
+
 	test("spaces change name and content search at Move publication", async () => {
 		const f = await fixture(true);
 		const readers = [await add_member(f, "losing"), await add_member(f, "gaining")];
@@ -744,6 +777,14 @@ describe("Move unchanged plain chunks", () => {
 				level: "manage",
 			})).toEqual({ _yay: null });
 		}
+		const duplicate = await f.asUser.mutation(api.files_sharing.set_space_member, {
+			membershipId: f.db.membershipId,
+			nodeId: f.sourceId,
+			userId: managers[0]!.userId,
+			level: "read",
+			addOnly: true,
+		});
+		expect(duplicate._nay?.message).toBe("This person already has access. Change their level in the member list.");
 		const results = await Promise.all(managers.map((manager, i) =>
 			manager.asUser.mutation(api.files_sharing.set_space_member, {
 				membershipId: manager.membershipId,

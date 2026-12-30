@@ -925,6 +925,7 @@ export const create_folder_node = mutation({
 				isRestrictedScopeRoot: true,
 				parentScopeNodeId: null,
 			});
+			await files_updated_by_db_sync_node(ctx, { nodeId });
 			const lifetime = await organizations_membership_lifetimes_db_ensure(ctx, membership);
 			await ctx.db.insert("files_space_members", {
 				organizationId: membership.organizationId,
@@ -3298,6 +3299,7 @@ export async function files_nodes_db_restore_node(
 		pathDepth: files_path_depth(path),
 		lowercaseExtension: files_lowercase_extension(path, args.node.kind),
 		restrictedScopeNodeId,
+		nameSpaceId: args.parent?.restrictedScopeNodeId ?? undefined,
 		parentScopeNodeId: restrictedScopeNodeId === args.node._id ? null : undefined,
 		extendedScopeNodeId: null,
 		parentExtendedScopeNodeId: undefined,
@@ -7164,7 +7166,7 @@ export const search_saved = query({
 							.withSearchIndex("search_name", (q) => {
 								const active = q
 									.search("name", text)
-									.eq("restrictedScopeNodeId", folder?.restrictedScopeNodeId ?? null)
+									.eq("nameSpaceId", folder?.restrictedScopeNodeId ?? undefined)
 									.eq("cohortId", saved.tag!.cohortId)
 									.eq("view", saved.tag!.view)
 									.eq("archiveOperationId", null);
@@ -7178,7 +7180,7 @@ export const search_saved = query({
 							.withSearchIndex("search_name", (q) => {
 								const active = q
 									.search("name", text)
-									.eq("restrictedScopeNodeId", folder?.restrictedScopeNodeId ?? null)
+									.eq("nameSpaceId", folder?.restrictedScopeNodeId ?? undefined)
 									.eq("workspaceId", membership.workspaceId)
 									.eq("moveCohortId", undefined)
 									.eq("archiveOperationId", null);

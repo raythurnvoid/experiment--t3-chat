@@ -167,6 +167,7 @@ function apply_place(node: Doc<"files_nodes">, place: Doc<"files_saved_places">)
 		archivedPathLength: place.archivedPathLength,
 		archivedPath: place.archivedPath,
 		restrictedScopeNodeId: place.restrictedScopeNodeId,
+		nameSpaceId: place.nameSpaceId,
 		isRestrictedScopeRoot: place.isRestrictedScopeRoot,
 		parentScopeNodeId: place.parentScopeNodeId,
 		extendedScopeNodeId: place.extendedScopeNodeId,

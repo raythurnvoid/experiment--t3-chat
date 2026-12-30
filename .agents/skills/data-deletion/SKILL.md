@@ -21,6 +21,9 @@ Load each companion skill that owns the affected boundary:
 - Organization/workspace deletion is also split: UI-facing mutations remove structure/access immediately where needed, then the data deletion worker purges heavy tenant content in batches.
 - Admin data reset is not account deletion. It preserves the account and default tenant while deleting reset-owned content.
 - Large deletes must remain retryable, bounded, and idempotent. Keep limited indexed reads and leave queue docs in place while work remains.
+- Keep `files_space_members` in Trash. Permanent deletion drains the space's members before
+  removing its folder. Workspace purge drains the tenant index. User cleanup drains the principal
+  index before finalizing the account.
 - Personal plugin file consents drain before their pair, installation or saved
   root. Pair cleanup reads `plugins_file_consents.by_pair` in batches. User,
   installation and workspace cleanup select pairs through `by_user`,

@@ -73,6 +73,7 @@ export type files_VisibleTreeNode = Omit<
 	| "updatedBy"
 	| "readOnlyDecisionId"
 	| "sortName"
+	| "nameSpaceId"
 	| "isRestrictedScopeRoot"
 	| "extendedScopeNodeId"
 > & {

@@ -443,6 +443,17 @@ export async function files_purge_db_drain_node_batch(
 	}
 	if (yjsSnapshots.length + versionSnapshots.length + yjsCleanupTasks.length > 0) return { kind: "more" as const };
 
+	if (node.isRestrictedScopeRoot) {
+		const members = await ctx.db
+			.query("files_space_members")
+			.withIndex("by_space_principal", (q) => q.eq("spaceId", nodeId))
+			.take(DRAIN_BATCH_SIZE);
+		if (members.length > 0) {
+			await Promise.all(members.map((member) => ctx.db.delete("files_space_members", member._id)));
+			return { kind: "more" as const };
+		}
+	}
+
 	const [yjsLastSequences, fileStats, folderSorts, shareGrants, saveRequests] = await Promise.all([
 		ctx.db
 			.query("files_yjs_docs_last_sequences")

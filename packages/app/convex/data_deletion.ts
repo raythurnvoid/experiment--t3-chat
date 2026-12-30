@@ -1619,7 +1619,12 @@ async function db_purge_organization_workspace_content_batch(
 	// Public links point at file nodes by id. Delete them before the file-node pass too. The purge
 	// fence above already hides them from visitors.
 	// Pending updates and indexed fields no longer need removal records at this point.
-	for (const table of ["files_share_links", "files_failed_upload_lists", "files_failed_upload_removals"] as const) {
+	for (const table of [
+		"files_space_members",
+		"files_share_links",
+		"files_failed_upload_lists",
+		"files_failed_upload_removals",
+	] as const) {
 		const docs = await ctx.db
 			.query(table)
 			.withIndex("by_organization_workspace_node", (q) =>
@@ -2923,6 +2928,14 @@ async function db_drain_user_direct_permission_grants_batch(
 	ctx: MutationCtx,
 	args: { userId: Id<"users">; batchSize: number },
 ) {
+	const members = await ctx.db
+		.query("files_space_members")
+		.withIndex("by_principal", (q) => q.eq("principal.id", args.userId))
+		.take(args.batchSize);
+	if (members.length > 0) {
+		await Promise.all(members.map((member) => ctx.db.delete("files_space_members", member._id)));
+		return members.length;
+	}
 	const grants = await ctx.db
 		.query("access_control_permission_grants")
 		.withIndex("by_user_organization_workspace_resource_permission", (q) => q.eq("userId", args.userId))

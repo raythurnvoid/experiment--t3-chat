@@ -563,6 +563,7 @@ const files_saved_placement_fields = {
 	// Same as the `files_nodes` field.
 	archivedPath: v.optional(v.string()),
 	restrictedScopeNodeId: v.union(v.id("files_nodes"), v.null()),
+	nameSpaceId: v.optional(v.id("files_nodes")),
 	isRestrictedScopeRoot: v.boolean(),
 	// Same as the `files_nodes` fields.
 	parentScopeNodeId: v.optional(v.union(v.id("files_nodes"), v.null())),
@@ -3316,7 +3317,7 @@ const app_convex_schema = defineSchema({
 				"ancestor9",
 				"ancestor10",
 				"ancestor11",
-				"restrictedScopeNodeId",
+				"nameSpaceId",
 			],
 		}),
 
@@ -5137,9 +5138,14 @@ const app_convex_schema = defineSchema({
 			v.object({ kind: v.literal("service_account"), id: v.id("access_control_service_accounts") }),
 		),
 		level: v.union(v.literal("read"), v.literal("write"), v.literal("manage")),
-	}).index("by_space_principal", ["spaceId", "principal.id"]),
+	})
+		.index("by_space_principal", ["spaceId", "principal.id"])
+		.index("by_principal", ["principal.id"])
+		.index("by_organization_workspace_node", ["organizationId", "workspaceId", "spaceId"]),
 
 	files_nodes: defineTable({
+		// The space's own name appears in General. Its contents appear inside the space.
+		nameSpaceId: v.optional(v.id("files_nodes")),
 		moveCohortId: v.optional(v.id("files_move_cohorts")),
 		// The write wrapper creates the head for each file. Folders have no head.
 		contentHeadId: v.optional(v.id("files_saved_content_heads")),
@@ -5669,7 +5675,7 @@ const app_convex_schema = defineSchema({
 				"ancestor9",
 				"ancestor10",
 				"ancestor11",
-				"restrictedScopeNodeId",
+				"nameSpaceId",
 			],
 		}),
 

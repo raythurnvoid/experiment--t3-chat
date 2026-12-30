@@ -186,6 +186,7 @@ function placement_header_from_place(place: Doc<"files_saved_places">) {
 		...header,
 		archivedPathLength: place.archivedPathLength,
 		archivedPath: place.archivedPath,
+		nameSpaceId: place.nameSpaceId,
 		parentScopeNodeId: place.parentScopeNodeId,
 		extendedScopeNodeId: place.extendedScopeNodeId,
 		parentExtendedScopeNodeId: place.parentExtendedScopeNodeId,
@@ -1210,6 +1211,7 @@ async function db_rename_parents(ctx: MutationCtx, cohort: Doc<"files_move_cohor
 			contentShapeMismatchAt: null,
 			contentYjsStateTooLargeByteSize: null,
 			restrictedScopeNodeId: parent?.restrictedScopeNodeId ?? null,
+			nameSpaceId: parent?.restrictedScopeNodeId ?? undefined,
 			isRestrictedScopeRoot: false,
 			extendedScopeNodeId: parent?.extendedScopeNodeId ?? null,
 			archiveOperationId: null,
@@ -1538,7 +1540,7 @@ async function db_headers(ctx: MutationCtx, cohort: Doc<"files_move_cohorts">, a
 		return tooLong;
 	}
 	if (physical.isRestrictedScopeRoot && parentId !== "root") {
-		return Result({ _nay: { name: "permission_denied", message: "A private space must stay at the top level." } });
+		return Result({ _nay: { name: "permission_denied", message: `The private space "${name}" must stay at the top level.` } });
 	}
 	const scope = physical.isRestrictedScopeRoot ? physical._id : (parent?.restrictedScopeNodeId ?? null);
 	// A public file keeps its flag only inside its own restricted area. A Move into another area clears
@@ -1617,8 +1619,7 @@ async function db_headers(ctx: MutationCtx, cohort: Doc<"files_move_cohorts">, a
 				});
 		}
 
-		// Moving into an Add people folder only adds access at the destination.
-		// Crossing a restricted boundary changes the item's main access list.
+		// Crossing a space boundary changes who can open the item.
 		if (run?.origin.kind === "api") {
 			const apiScopes = (await ctx.db.get("api_credentials", run.origin.credentialId))?.scopes ?? [];
 			const before = old ?? physical;
@@ -1765,6 +1766,7 @@ async function db_headers(ctx: MutationCtx, cohort: Doc<"files_move_cohorts">, a
 		pathDepth: path_extract_segments_from(path).length,
 		lowercaseExtension: files_lowercase_extension(path, physical.kind),
 		restrictedScopeNodeId: scope,
+		nameSpaceId: parent?.restrictedScopeNodeId ?? undefined,
 		isRestrictedScopeRoot: scope === physical._id,
 		parentScopeNodeId: scope === physical._id ? null : undefined,
 		extendedScopeNodeId: null,

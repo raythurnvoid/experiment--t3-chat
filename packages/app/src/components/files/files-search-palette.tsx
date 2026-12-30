@@ -341,7 +341,7 @@ const FilesSearchPaletteContent = memo(function FilesSearchPaletteContent(props:
 					{!isActive || isDebouncing || !isSearching ? (
 						<div className={cn("FilesSearchPalette-state" satisfies FilesSearchPalette_ClassNames)} role="status">
 							{!isActive ? (
-								"Search file names and contents, or add one filter."
+								"Search names and contents in General. Add a space with file.path:/Launch/**."
 							) : isDebouncing ? (
 								<MySpinner />
 							) : hasInvalidFilter ? (
@@ -364,7 +364,7 @@ const FilesSearchPaletteContent = memo(function FilesSearchPaletteContent(props:
 									label="Contents"
 									list={
 										search.contents === "folder"
-											? "Contents search does not work inside a folder. Remove the folder to search contents."
+											? "Search contents in General or select the whole private space."
 											: search.contents
 									}
 									snippetText={text}

@@ -673,7 +673,7 @@ export const FilesShareModal = memo(function FilesShareModal(props: FilesShareMo
 		},
 	);
 
-	const changeMember = useFn((principal: PrincipalPicker_Principal, next: access_control_FileShareLevel | null) => {
+	const changeMember = useFn((principal: PrincipalPicker_Principal, next: access_control_FileShareLevel | null, addOnly = false) => {
 		if (principal.kind !== "user" || !shareState?.spaceId || pendingKey) return;
 		runShareWrite({
 			key: PrincipalPicker.value(principal),
@@ -682,6 +682,7 @@ export const FilesShareModal = memo(function FilesShareModal(props: FilesShareMo
 				nodeId: shareState.spaceId,
 				userId: principal.userId,
 				level: next,
+				addOnly,
 			}),
 			successMessage: next ? "Space access updated" : "Removed from space",
 			onDone: () => {
@@ -813,7 +814,7 @@ export const FilesShareModal = memo(function FilesShareModal(props: FilesShareMo
 											</MySelect>
 											<MyButton
 												disabled={busy || selected?.kind !== "user"}
-												onClick={() => selected && changeMember(selected, level)}
+												onClick={() => selected && changeMember(selected, level, true)}
 											>
 												<Plus aria-hidden />
 												Add

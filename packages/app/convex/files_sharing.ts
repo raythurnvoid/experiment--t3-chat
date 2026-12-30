@@ -213,7 +213,7 @@ export const list_space_members = query({
 });
 
 export const set_space_member = mutation({
-	args: { ...spaceArgs, userId: v.id("users"), level: v.union(memberLevel, v.null()) },
+	args: { ...spaceArgs, userId: v.id("users"), level: v.union(memberLevel, v.null()), addOnly: v.optional(v.boolean()) },
 	returns: v_result({ _yay: v.null() }),
 	handler: async (ctx, args) => {
 		const userAuth = await server_convex_get_user_fallback_to_anonymous(ctx);
@@ -251,6 +251,8 @@ export const set_space_member = mutation({
 			if (!person || person.pendingOrganizationRemoval)
 				return Result({ _nay: { message: "Choose a current workspace member." } });
 			const lifetime = await organizations_membership_lifetimes_db_ensure(ctx, person);
+			if (args.addOnly && existing?.principal.kind === "user" && existing.principal.lifetime === lifetime)
+				return Result({ _nay: { message: "This person already has access. Change their level in the member list." } });
 			const row = {
 				...tenant,
 				spaceId: node._id,

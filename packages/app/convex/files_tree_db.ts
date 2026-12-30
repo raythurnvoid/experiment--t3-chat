@@ -110,6 +110,7 @@ export function files_tree_db_get_public_node_fields(
 		readOnlyDecisionId: _readOnlyDecisionId,
 		sortName: _sortName,
 		isRestrictedScopeRoot: _isRestrictedScopeRoot,
+		nameSpaceId: _nameSpaceId,
 		parentScopeNodeId: _parentScopeNodeId,
 		scopeOpId: _scopeOpId,
 		extendedScopeNodeId: _extendedScopeNodeId,

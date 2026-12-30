@@ -329,6 +329,7 @@ function node_insert_fields(args: {
 		contentShapeMismatchAt: null,
 		contentYjsStateTooLargeByteSize: null,
 		restrictedScopeNodeId: args.restrictedScopeNodeId,
+		nameSpaceId: args.restrictedScopeNodeId ?? undefined,
 		// A new node inherits its parent's scope, so it is never its own restricted root.
 		isRestrictedScopeRoot: false,
 		extendedScopeNodeId: args.extendedScopeNodeId,

@@ -70,6 +70,7 @@ export async function files_nodes_db_rebuild_node(
 		pathDepth: files_path_depth(path),
 		// A child that is its own restricted folder keeps its scope.
 		restrictedScopeNodeId,
+		nameSpaceId: parent.restrictedScopeNodeId ?? undefined,
 		...(isBoundary ? { parentScopeNodeId: parent.restrictedScopeNodeId } : {}),
 		// A restricted root starts with no added people from above. An extended root keeps its own and
 		// links to its parent's chain. Any other child takes its parent's chain.
@@ -85,6 +86,7 @@ export async function files_nodes_db_rebuild_node(
 		node.treePath === fields.treePath &&
 		node.pathDepth === fields.pathDepth &&
 		node.restrictedScopeNodeId === fields.restrictedScopeNodeId &&
+		node.nameSpaceId === fields.nameSpaceId &&
 		(!isBoundary || node.parentScopeNodeId === parent.restrictedScopeNodeId) &&
 		node.extendedScopeNodeId === fields.extendedScopeNodeId &&
 		(!isExtendedRoot || node.parentExtendedScopeNodeId === parent.extendedScopeNodeId) &&
