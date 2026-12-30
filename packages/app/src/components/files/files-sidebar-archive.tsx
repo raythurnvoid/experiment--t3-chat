@@ -46,11 +46,6 @@ type FilesOpenTrashMenuItem_Props = {
 export const FilesOpenTrashMenuItem = memo(function FilesOpenTrashMenuItem(props: FilesOpenTrashMenuItem_Props) {
 	const { folderId } = props;
 	const { membershipId } = AppTenantProvider.useContext();
-	const canRead = useQuery(app_convex_api.access_control.get_current_user_workspace_permission, {
-		membershipId,
-		permission: "content.read",
-	});
-	if (!canRead) return null;
 
 	return (
 		<MyMenuItem
@@ -113,9 +108,7 @@ const FilesSidebarArchiveRow = memo(function FilesSidebarArchiveRow(props: Files
 	// Restore keeps the item's own flag. A read_only or in_trash reason means its ACL already allows
 	// writing: every Trash item is read-only until it comes back. The server checks the parent folder.
 	const canRestore =
-		!row.locked &&
-		(row.canWrite || row.writeBlockedReason === "read_only" || row.writeBlockedReason === "in_trash") &&
-		!restoreFolder;
+		!row.locked && (row.canWrite || row.writeBlockedReason === "read_only" || row.writeBlockedReason === "in_trash");
 
 	const archivedAt = files_archive_operation_id_time(row.archiveOperationId);
 	const details = [
@@ -208,7 +201,7 @@ const FilesSidebarArchiveRow = memo(function FilesSidebarArchiveRow(props: Files
 				<MyContextMenuPopover unmountOnHide>
 					<MyMenuPopoverContent>
 						<MyMenuItemsGroup>
-							<MyMenuItem disabled={!canRestore} hideOnClick onClick={handleRestoreClick}>
+							<MyMenuItem disabled={!canRestore || !!restoreFolder} hideOnClick onClick={handleRestoreClick}>
 								<MyMenuItemContent>
 									<MyMenuItemContentIcon>
 										<ArchiveRestore />
@@ -236,7 +229,12 @@ const FilesSidebarArchiveRow = memo(function FilesSidebarArchiveRow(props: Files
 			{restoreFolder && (
 				<div className={"FilesSidebarArchiveRow-restore-folder" satisfies FilesSidebarArchiveRow_ClassNames}>
 					{restoreFolder.message}
-					<MyButton type="button" variant="ghost" onClick={() => onRestore(restoreFolder.folderId)}>
+					<MyButton
+						type="button"
+						variant="ghost"
+						disabled={!canRestore}
+						onClick={() => onRestore(restoreFolder.folderId)}
+					>
 						Restore folder
 					</MyButton>
 				</div>
@@ -300,6 +298,7 @@ type FilesSidebarArchive_ClassNames =
 	| "FilesSidebarArchive-content"
 	| "FilesSidebarArchive-state"
 	| "FilesSidebarArchive-list"
+	| "FilesSidebarArchive-space"
 	| "FilesSidebarArchive-more";
 
 type FilesSidebarArchive_Props = {
@@ -325,7 +324,9 @@ export const FilesSidebarArchive = memo(function FilesSidebarArchive(props: File
 
 	const titleId = useId();
 
-	const [all, setAll] = useState(false);
+	const [view, setView] = useState<"folder" | "all" | "spaces" | { spaceId: app_convex_Id<"files_nodes"> | null }>(
+		"folder",
+	);
 	const [purgeRequest, setPurgeRequest] = useState<FilesPurgeModal_Request | null>(null);
 	// The row ids when Show more was clicked, until its page has loaded.
 	const [loadMoreFromIds, setLoadMoreFromIds] = useState<Set<string> | null>(null);
@@ -333,23 +334,29 @@ export const FilesSidebarArchive = memo(function FilesSidebarArchive(props: File
 	const options = { initialNumItems: FilesSidebarArchive_PAGE_SIZE };
 	const entries = useFilesPaginatedQuery(
 		app_convex_api.files_tree.list_trash_entries,
-		all ? "skip" : { membershipId, folderId },
+		view === "folder" ? { membershipId, folderId } : "skip",
 		options,
 	);
-	const ownerEntries = useFilesPaginatedQuery(
-		app_convex_api.files_tree.list_all_trash_entries,
-		all ? { membershipId } : "skip",
-		options,
-	);
-	const {
-		results: entryRows,
-		status: entryPaginationStatus,
-		loadMore: loadMoreEntriesPage,
-	} = all ? ownerEntries : entries;
 	const header = entries.firstPage;
+	// Guests start with their spaces because they cannot read the workspace root.
+	const choosing = view === "spaces" || (view === "folder" && !folderId && header?.status === "not_found");
+	const spaces = useFilesPaginatedQuery(
+		app_convex_api.files_tree.list_my_spaces,
+		choosing ? { membershipId } : "skip",
+		options,
+	);
+	const acrossFolders = view === "all" || typeof view === "object";
+	const deleted = useFilesPaginatedQuery(
+		app_convex_api.files_tree.list_all_trash_entries,
+		acrossFolders ? { membershipId, spaceId: view === "all" ? undefined : view.spaceId } : "skip",
+		options,
+	);
+	const entryRows = acrossFolders ? deleted.results : entries.results;
+	const list = choosing ? spaces : acrossFolders ? deleted : entries;
+	const { results: rows, status: entryPaginationStatus, loadMore: loadMoreEntriesPage } = list;
 	useEffect(() => {
 		backButtonRef.current?.focus();
-	}, [all]);
+	}, [view]);
 	const folder = header?.folder;
 	const up = folder?.up;
 	const entryStatus =
@@ -368,9 +375,13 @@ export const FilesSidebarArchive = memo(function FilesSidebarArchive(props: File
 	});
 	const shareState = useQuery(
 		app_convex_api.files_sharing.get_node_share_state,
-		all || !folderId ? "skip" : { membershipId, nodeId: folderId },
+		view !== "folder" || !folderId ? "skip" : { membershipId, nodeId: folderId },
 	);
-	const canManageFolder = all || (folderId ? shareState?.canManage === true : canManageWorkspace === true);
+	const canManageFolder = acrossFolders
+		? deleted.firstPage?.canManage === true
+		: folderId
+			? shareState?.canManage === true
+			: canManageWorkspace === true;
 
 	const handleDelete = useFn<FilesSidebarArchiveRow_Props["onDelete"]>((row, returnFocusElement) => {
 		if (row.locked) return;
@@ -408,7 +419,7 @@ export const FilesSidebarArchive = memo(function FilesSidebarArchive(props: File
 
 	const handleLoadMoreClick = useFn(() => {
 		if (entryStatus === "loading_more") return;
-		setLoadMoreFromIds(new Set(entryRows.map((row) => row._id)));
+		setLoadMoreFromIds(new Set(rows.map((row) => row._id)));
 		loadMoreEntries();
 	});
 
@@ -432,7 +443,7 @@ export const FilesSidebarArchive = memo(function FilesSidebarArchive(props: File
 		if (
 			loadMoreFromIds === null ||
 			entryStatus === "loading_more" ||
-			(entryStatus === "more" && entryRows.length <= loadMoreFromIds.size)
+			(entryStatus === "more" && rows.length <= loadMoreFromIds.size)
 		) {
 			return;
 		}
@@ -441,7 +452,7 @@ export const FilesSidebarArchive = memo(function FilesSidebarArchive(props: File
 		if (entryStatus === "more" || (activeElement !== document.body && !rootRef.current?.contains(activeElement))) {
 			return;
 		}
-		const firstNewRow = entryRows.find((row) => !loadMoreFromIds.has(row._id)) ?? entryRows.at(-1);
+		const firstNewRow = rows.find((row) => !loadMoreFromIds.has(row._id)) ?? rows.at(-1);
 		if (firstNewRow) {
 			rootRef.current
 				?.querySelector<HTMLElement>(
@@ -449,12 +460,15 @@ export const FilesSidebarArchive = memo(function FilesSidebarArchive(props: File
 				)
 				?.focus();
 		}
-	}, [entryRows, entryStatus, loadMoreFromIds]);
+	}, [rows, entryStatus, loadMoreFromIds]);
 
-	const statusText =
-		header?.status === "folder_in_trash"
+	const statusText = choosing
+		? spaces.firstPage?.total === 0
+			? "No spaces available."
+			: null
+		: header?.status === "folder_in_trash"
 			? "This folder is in Trash. Restore it first."
-			: header?.status === "not_found"
+			: header?.status === "not_found" || deleted.refused
 				? "Permission denied"
 				: entryRows.length === 0 && entryStatus === "done"
 					? "Trash is empty."
@@ -479,8 +493,12 @@ export const FilesSidebarArchive = memo(function FilesSidebarArchive(props: File
 						Trash
 					</h2>
 				</div>
-				{all ? (
-					<strong>All deleted items</strong>
+				{choosing ? (
+					<strong>Trash by space</strong>
+				) : acrossFolders ? (
+					<strong className={"FilesSidebarArchive-folder" satisfies FilesSidebarArchive_ClassNames}>
+						{view === "all" ? "All deleted items" : deleted.firstPage?.spaceName}
+					</strong>
 				) : (
 					header?.status === "ok" && (
 						<div className={"FilesSidebarArchive-folder" satisfies FilesSidebarArchive_ClassNames}>
@@ -490,11 +508,17 @@ export const FilesSidebarArchive = memo(function FilesSidebarArchive(props: File
 					)
 				)}
 				<div className={"FilesSidebarArchive-toolbar" satisfies FilesSidebarArchive_ClassNames}>
-					{all ? (
-						<MyButton variant="outline" onClick={() => setAll(false)}>
+					{!choosing && (
+						<MyButton variant="outline" onClick={() => setView("spaces")}>
+							Trash by space
+						</MyButton>
+					)}
+					{(view === "all" || (choosing && (folderId || spaces.firstPage?.general))) && (
+						<MyButton variant="outline" onClick={() => setView("folder")}>
 							Back to folder Trash
 						</MyButton>
-					) : (
+					)}
+					{!choosing && !acrossFolders && (
 						<>
 							{up && (
 								<MyButton variant="outline" onClick={() => onFolderChange(up === files_ROOT_ID ? null : up)}>
@@ -513,7 +537,7 @@ export const FilesSidebarArchive = memo(function FilesSidebarArchive(props: File
 								</MyButton>
 							)}
 							{header?.isOwner && (
-								<MyButton variant="outline" onClick={() => setAll(true)}>
+								<MyButton variant="outline" onClick={() => setView("all")}>
 									All deleted items
 								</MyButton>
 							)}
@@ -536,6 +560,33 @@ export const FilesSidebarArchive = memo(function FilesSidebarArchive(props: File
 					<p role="status" className={"FilesSidebarArchive-state" satisfies FilesSidebarArchive_ClassNames}>
 						{statusText}
 					</p>
+				) : choosing ? (
+					<ul className={"FilesSidebarArchive-list" satisfies FilesSidebarArchive_ClassNames}>
+						{spaces.firstPage?.general && (
+							<li>
+								<MyButton
+									className={"FilesSidebarArchive-space" satisfies FilesSidebarArchive_ClassNames}
+									variant="ghost-highlightable"
+									onClick={() => setView({ spaceId: null })}
+								>
+									General
+								</MyButton>
+							</li>
+						)}
+						{spaces.results.map((space) => (
+							<li key={space._id}>
+								<MyButton
+									className={"FilesSidebarArchive-space" satisfies FilesSidebarArchive_ClassNames}
+									{...({ "data-archive-row-id": space._id } satisfies FilesSidebarArchiveRow_CustomAttributes)}
+									variant="ghost-highlightable"
+									onClick={() => setView({ spaceId: space._id })}
+								>
+									{space.name}
+									{space.archiveOperationId && " (in Trash)"}
+								</MyButton>
+							</li>
+						))}
+					</ul>
 				) : (
 					<ul className={"FilesSidebarArchive-list" satisfies FilesSidebarArchive_ClassNames}>
 						{entryRows.map((row) => (

@@ -212,6 +212,16 @@
 		list-style: none;
 	}
 
+	.FilesSidebarArchive-space {
+		width: 100%;
+		height: auto;
+		min-height: 36px;
+		justify-content: start;
+		text-align: start;
+		white-space: normal;
+		overflow-wrap: anywhere;
+	}
+
 	.FilesSidebarArchive-more {
 		width: 100%;
 	}

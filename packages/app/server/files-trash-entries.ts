@@ -2,15 +2,14 @@
 // of a folder is one index range over them.
 //
 // An entry is a fact. The step that decides "this item is in Trash on its own" inserts it. The list of
-// those steps is the Trash entries principle in `.agents/skills/files-explorer-tree/SKILL.md`. Nothing
-// derives entries from parents, so a parent change never needs a repair of its children.
+// those steps is the Trash entries principle in `.agents/skills/files-explorer-tree/SKILL.md`.
 //
 // The overlay flush (`server/files-pending-overlay.ts`) and Move cleanup keep each entry true for its
-// own node: the entry goes away when the node leaves Trash or is deleted, and its delete id follows the
-// node. A node in Trash has one delete id, so it has at most one entry.
+// own node. The entry goes away when the node leaves Trash or is deleted. Its delete id and space
+// follow the node. A node in Trash has one delete id, so it has at most one entry.
 //
 // An entry lists in the Trash of its parent folder (`parentId`). An item in Trash never changes its
-// parent, because a Move walks live children only. So no job ever moves an entry.
+// parent, because a Move walks live children only. The scope job updates the item's space later.
 //
 // Leaf module: import only `convex/_generated`, `shared/`, `common/` and other leaf modules (see
 // `server/files-visible-resolve.ts`).
@@ -21,15 +20,19 @@ import type { MutationCtx, QueryCtx } from "../convex/_generated/server.js";
 export function files_trash_entries_db_range(
 	ctx: QueryCtx,
 	scope: { organizationId: Id<"organizations">; workspaceId: Id<"organizations_workspaces"> },
-	parentId: Doc<"files_nodes">["parentId"] | "all",
+	target: Doc<"files_nodes">["parentId"] | "all" | { spaceId: Id<"files_nodes"> | null },
 ) {
 	const entries = ctx.db.query("files_trash_entries");
-	return parentId === "all"
+	if (typeof target === "object")
+		return entries.withIndex("by_org_ws_space_order_path", (q) =>
+			q.eq("organizationId", scope.organizationId).eq("workspaceId", scope.workspaceId).eq("spaceId", target.spaceId),
+		);
+	return target === "all"
 		? entries.withIndex("by_org_ws_order_path", (q) =>
 				q.eq("organizationId", scope.organizationId).eq("workspaceId", scope.workspaceId),
 			)
 		: entries.withIndex("by_org_ws_parent_order_path", (q) =>
-				q.eq("organizationId", scope.organizationId).eq("workspaceId", scope.workspaceId).eq("parentId", parentId),
+				q.eq("organizationId", scope.organizationId).eq("workspaceId", scope.workspaceId).eq("parentId", target),
 			);
 }
 
@@ -56,6 +59,7 @@ export async function files_trash_entries_db_insert(ctx: MutationCtx, node: Doc<
 		organizationId: node.organizationId,
 		workspaceId: node.workspaceId,
 		nodeId: node._id,
+		spaceId: node.restrictedScopeNodeId,
 		archiveOperationId: node.archiveOperationId,
 		parentId: node.parentId,
 		order: files_trash_entries_order(node.archiveOperationId),
@@ -78,7 +82,7 @@ export async function files_trash_entries_db_delete(ctx: MutationCtx, nodeId: Do
 
 /**
  * Keep the entry of one node true after a write. Delete it when the node is gone or no longer in
- * Trash. Follow the node's delete id. Never insert: only producers decide that.
+ * Trash. Follow the node's delete id and space. Never insert: only producers decide that.
  */
 export async function files_trash_entries_db_sync(
 	ctx: MutationCtx,
@@ -95,8 +99,9 @@ export async function files_trash_entries_db_sync(
 		return;
 	}
 
-	if (entry.archiveOperationId !== node.archiveOperationId)
+	if (entry.archiveOperationId !== node.archiveOperationId || entry.spaceId !== node.restrictedScopeNodeId)
 		await ctx.db.patch("files_trash_entries", entry._id, {
+			spaceId: node.restrictedScopeNodeId,
 			archiveOperationId: node.archiveOperationId,
 			order: files_trash_entries_order(node.archiveOperationId),
 		});

@@ -14,6 +14,7 @@ import {
 	read_node,
 	run_to_end,
 	seed_tree,
+	type Fixture,
 } from "./files_archive_runs.setup.test.ts";
 import * as trashEntries from "../server/files-trash-entries.ts";
 import { files_trash_entries_db_insert } from "../server/files-trash-entries.ts";
@@ -79,6 +80,17 @@ async function seed_archive() {
 	) => as.query(api.files_tree.list_trash_entries, { membershipId, folderId, paginationOpts });
 
 	return { ...f, owner, ids, read };
+}
+
+async function create_space(f: Fixture) {
+	const created = await f.asOwner.mutation(api.files_nodes.create_folder_node, {
+		membershipId: f.db.membershipId,
+		parentId: "root",
+		path: "Launch",
+		privateSpace: true,
+	});
+	if (created._nay) throw new Error(created._nay.message);
+	return created._yay.nodeId;
 }
 
 describe("list_trash_entries", () => {
@@ -307,22 +319,73 @@ describe("list_trash_entries", () => {
 		).toEqual([]);
 	});
 
-	test("an entry follows its active parent when the parent is restricted and opened again", async () => {
+	test("a guest pages only their space and loses both lists when removed", async () => {
 		const f = await seed_archive();
-		const child = (await f.t.run((ctx) => ctx.db.get("files_nodes", f.ids.inActive)))!;
-		const parentId = child.parentId as Id<"files_nodes">;
-		const args = { membershipId: f.db.membershipId, nodeId: parentId };
-		expect(await f.asOwner.mutation(api.files_sharing.restrict_node, args)).toEqual({ _yay: null });
+		const guest = await f.add_member("clerk_trash_guest", null);
+		const membershipId = guest.membershipId;
+		const spaceId = await create_space(f);
+		const setLevel = async (level: "read" | "manage" | null) =>
+			expect(
+				await f.asOwner.mutation(api.files_sharing.set_space_member, {
+					membershipId: f.db.membershipId,
+					nodeId: spaceId,
+					userId: guest.userId,
+					level,
+				}),
+			).toEqual({ _yay: null });
+		await setLevel("read");
+		const [a, b] = await test_run_with_flush(f.t, async (ctx) => {
+			const insert = (name: string) =>
+				insert_tree_node({
+					ctx,
+					owner: f.db,
+					parentId: spaceId,
+					path: `/Launch/${name}`,
+					kind: "file",
+					scope: spaceId,
+				});
+			return [await insert("a"), await insert("b")] as const;
+		});
+		expect(await archive(f, [a, b])).toEqual({ _yay: null });
+		const paginationOpts = { numItems: 10, cursor: null };
+		const page = (cursor: string | null) =>
+			guest.as.query(api.files_tree.list_all_trash_entries, {
+				membershipId,
+				spaceId,
+				paginationOpts: { cursor, numItems: 1 },
+			});
+		const first = await page(null);
+		expect(first).toMatchObject({
+			spaceName: "Launch",
+			canManage: false,
+			page: [{ _id: a, archivedPath: "/Launch/a", writeBlockedReason: "permission" }],
+		});
+		expect((await page(first.continueCursor)).page.map((row) => row._id)).toEqual([b]);
+		expect(await f.read(guest.as, membershipId, spaceId, paginationOpts)).toMatchObject({
+			status: "ok",
+			folder: { up: null },
+			page: [{ _id: a }, { _id: b }],
+		});
+		for (const other of [null, f.ids.locked, a, undefined]) {
+			expect(
+				await guest.as.query(api.files_tree.list_all_trash_entries, { membershipId, spaceId: other, paginationOpts }),
+			).toMatchObject({ refused: true, page: [], spaceName: null });
+		}
 		expect(
-			(await f.read(f.asOwner, f.db.membershipId, null, { numItems: 10, cursor: null })).page.map((row) => row._id),
-		).not.toContain(child._id);
-		expect(
-			(await f.read(f.asOwner, f.db.membershipId, parentId, { numItems: 10, cursor: null })).page.map((row) => row._id),
-		).toEqual([child._id]);
-		expect(await f.asOwner.mutation(api.files_sharing.unrestrict_node, args)).toEqual({ _yay: null });
-		expect(
-			(await f.read(f.asOwner, f.db.membershipId, null, { numItems: 10, cursor: null })).page.map((row) => row._id),
-		).not.toContain(child._id);
+			(await guest.as.mutation(api.files_nodes.unarchive_nodes, { membershipId, nodeIds: [a] }))._nay,
+		).toBeDefined();
+		await setLevel("manage");
+		expect((await page(null)).canManage).toBe(true);
+		expect(await guest.as.mutation(api.files_nodes.unarchive_nodes, { membershipId, nodeIds: [a] })).toEqual({
+			_yay: null,
+		});
+		expect((await page(null)).page.map((row) => row._id)).toEqual([b]);
+		await setLevel(null);
+		expect(await page(first.continueCursor)).toMatchObject({ refused: true, page: [], spaceName: null });
+		expect(await f.read(guest.as, membershipId, spaceId, paginationOpts)).toMatchObject({
+			status: "not_found",
+			page: [],
+		});
 	});
 
 	test("a scope job gives Trash items the scope of their folder and keeps their path", async () => {
@@ -332,11 +395,37 @@ describe("list_trash_entries", () => {
 		const target = await seed_tree(f, { name: "b", folderCount: 0, filesPerFolder: 0 });
 		const folderId = tree.folderIds[0]!;
 		const [earlyId, lateId] = [tree.fileIds[0]!, tree.fileIds[1]!];
-		const set_restricted = async (restricted: boolean) =>
-			expect(
-				await f.asOwner.mutation(restricted ? api.files_sharing.restrict_node : api.files_sharing.unrestrict_node, {
+		const spaceId = await create_space(f);
+		const spaceRows = async (id: Id<"files_nodes"> | null) =>
+			(
+				await f.asOwner.query(api.files_tree.list_all_trash_entries, {
 					membershipId: f.db.membershipId,
-					nodeId: folderId,
+					spaceId: id,
+					paginationOpts: { numItems: 10, cursor: null },
+				})
+			).page
+				.map((row) => row._id)
+				.toSorted();
+		let checkedOldReaders = false;
+		const move = async (targetParentId: Id<"files_nodes">) =>
+			expect(
+				await test_move_nodes(f.t, f.asOwner, {
+					membershipId: f.db.membershipId,
+					itemIds: [folderId],
+					targetParentId,
+					onStep: async () => {
+						if (targetParentId !== spaceId || checkedOldReaders) return;
+						const parent = await read_node(f, folderId);
+						if (!parent.scopeOpId || parent.moveCohortId) return;
+						const old = await member.asUser.query(api.files_tree.list_all_trash_entries, {
+							membershipId: member.membershipId,
+							spaceId: null,
+							paginationOpts: { numItems: 10, cursor: null },
+						});
+						expect(old.page.map((row) => row._id)).toEqual([earlyId]);
+						expect(await spaceRows(spaceId)).toEqual([]);
+						checkedOldReaders = true;
+					},
 				}),
 			).toEqual({ _yay: null });
 		// Rows in the saved folder. Both deletes can share a time, so sort the rows.
@@ -351,16 +440,10 @@ describe("list_trash_entries", () => {
 				.map((row) => `${row._id}:${row.locked ? "locked" : "open"}`)
 				.toSorted();
 
-		// Delete one file in the open part, then move its folder and restrict it.
+		// Delete one file in General, then move its folder within General and into Launch.
 		expect(await archive(f, [earlyId])).toEqual({ _yay: null });
 		const early = await read_node(f, earlyId);
-		expect(
-			await test_move_nodes(f.t, f.asOwner, {
-				membershipId: f.db.membershipId,
-				itemIds: [folderId],
-				targetParentId: target.topId,
-			}),
-		).toEqual({ _yay: null });
+		await move(target.topId);
 		expect(
 			await f.t.run(async (ctx) =>
 				(await ctx.db.query("activities").collect()).filter((activity) => activity.source.kind === "files_subtree_op"),
@@ -378,31 +461,39 @@ describe("list_trash_entries", () => {
 			)?.parentId,
 			"the Trash item keeps its parent by id after its folder moved",
 		).toBe(folderId);
-		await set_restricted(true);
+		expect(await spaceRows(null)).toEqual([earlyId]);
+		await move(spaceId);
+		expect(checkedOldReaders).toBe(true);
+		expect(await spaceRows(null)).toEqual([]);
+		expect(await spaceRows(spaceId)).toEqual([earlyId]);
 		expect(await read_node(f, earlyId), "the Trash item keeps its path and gets the folder's scope").toEqual({
 			...early,
-			restrictedScopeNodeId: folderId,
+			restrictedScopeNodeId: spaceId,
+			nameSpaceId: spaceId,
 		});
 		expect(await member_rows(folderId), "the member cannot open the restricted folder").toEqual([]);
 
 		// Delete the other file while the folder is restricted. It lists in the folder's Trash.
 		expect(await archive(f, [lateId])).toEqual({ _yay: null });
 		const late = await read_node(f, lateId);
-		expect(late).toMatchObject({ path: "/b/d0/f001.md", restrictedScopeNodeId: folderId });
+		expect(late).toMatchObject({ path: "/Launch/d0/f001.md", restrictedScopeNodeId: spaceId });
 		expect(await member_rows(folderId)).toEqual([]);
 
-		await set_restricted(false);
+		await move(target.topId);
+		expect(await spaceRows(spaceId)).toEqual([]);
+		expect(await spaceRows(null)).toEqual([earlyId, lateId].toSorted());
 		expect(await read_node(f, earlyId), "the Trash item is as it was at delete time").toEqual(early);
 		expect(await read_node(f, lateId), "the Trash item keeps its path and gets the scope above").toEqual({
 			...late,
 			restrictedScopeNodeId: early.restrictedScopeNodeId,
+			nameSpaceId: undefined,
 		});
-		const afterUnrestrict = [`${earlyId}:open`, `${lateId}:open`].toSorted();
-		expect(await member_rows(folderId), "the member can open the same folder again").toEqual(afterUnrestrict);
+		const backInGeneral = [`${earlyId}:open`, `${lateId}:open`].toSorted();
+		expect(await member_rows(folderId), "the member can open the same folder again").toEqual(backInGeneral);
 
 		// A later write of the Trash item, like a purge mark, keeps its entry in the folder's Trash.
 		await test_run_with_flush(f.t, (ctx) => ctx.db.patch("files_nodes", lateId, { updatedAt: late.updatedAt + 1 }));
-		expect(await member_rows(folderId), "a later write does not move the entry back").toEqual(afterUnrestrict);
+		expect(await member_rows(folderId), "a later write does not move the entry back").toEqual(backInGeneral);
 	});
 
 	test("an entry goes away when its item is restored or deleted for good", async () => {
@@ -422,21 +513,38 @@ describe("list_trash_entries", () => {
 		expect(entryNodeIds.toSorted()).toEqual([f.ids.big, f.ids.locked, f.ids.inActive].toSorted());
 	});
 
-	test("a member sees a restricted folder they cannot open as a locked row, and a guest sees nothing", async () => {
+	test("a deleted space stays in its guest's Trash and is locked at the workspace root", async () => {
 		const f = await seed_archive();
 		const member = await f.add_member("clerk_archived_member", "member");
 		const guest = await f.add_member("clerk_archived_guest", null);
-		await f.grant_read({ userId: guest.userId }, [f.ids.locked]);
+		const spaceId = await create_space(f);
+		expect(
+			await f.asOwner.mutation(api.files_sharing.set_space_member, {
+				membershipId: f.db.membershipId,
+				nodeId: spaceId,
+				userId: guest.userId,
+				level: "read",
+			}),
+		).toEqual({ _yay: null });
+		expect(await archive(f, [spaceId])).toEqual({ _yay: null });
+		expect(
+			await guest.as.query(api.files_tree.list_all_trash_entries, {
+				membershipId: guest.membershipId,
+				spaceId,
+				paginationOpts: { numItems: 10, cursor: null },
+			}),
+		).toMatchObject({ page: [{ _id: spaceId, archivedPath: "/Launch" }] });
 		expect(
 			await guest.as.query(api.files_tree.get_tree_ancestors, {
 				membershipId: guest.membershipId,
-				nodeId: f.ids.locked,
+				nodeId: spaceId,
 			}),
 			"a guest can still preview a readable deleted share by its old link",
-		).toMatchObject({ node: { _id: f.ids.locked, path: "/locked" } });
+		).toMatchObject({ node: { _id: spaceId, path: "/Launch" } });
 
 		const page = await f.read(member.as, member.membershipId, null, { numItems: 10, cursor: null });
 		expect(page.page.map((row) => [row._id, row.locked])).toEqual([
+			[spaceId, true],
 			[f.ids.big, false],
 			[f.ids.locked, true],
 			[f.ids.old, false],
@@ -457,11 +565,11 @@ describe("list_trash_entries", () => {
 				paginationOpts,
 			}),
 		).toMatchObject({ refused: true, page: [] });
-		expect(page.page[1]).not.toHaveProperty("path");
-		expect(page.page[1]).not.toHaveProperty("updatedBy");
+		expect(page.page[0]).not.toHaveProperty("path");
+		expect(page.page[0]).not.toHaveProperty("updatedBy");
 		expect(
 			await f.read(guest.as, guest.membershipId, null, { numItems: 10, cursor: null }),
-			"a readable deleted share does not give a guest a Trash list",
+			"a readable deleted space does not give a guest workspace root Trash",
 		).toMatchObject({
 			page: [],
 			isDone: true,
