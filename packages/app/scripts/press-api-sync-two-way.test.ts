@@ -1033,7 +1033,7 @@ describe("two-way sync", () => {
 	});
 
 	describe("while another person can open the workspace", () => {
-		test.each(["public_link", "restricted_folder", "shared_folder", "not_personal"])(
+		test.each(["public_link", "restricted_folder", "not_personal", "a reason this copy does not know"])(
 			"nothing is sent, and downloads go on (%s)",
 			async (reason) => {
 				const f = await synced_two_way();
