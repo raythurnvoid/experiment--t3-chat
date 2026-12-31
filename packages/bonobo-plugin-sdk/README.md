@@ -380,7 +380,7 @@ Where a run may write depends on how it started:
 
 Each person chooses saved files, folders, or **Whole workspace** in **My file
 permissions** for this installation. Whole workspace covers current and future open
-saved files. Restricted folders need separate consent. Calls use the applied
+saved files. Each private space needs separate consent. Calls use the applied
 Can view / Can edit level. Changes apply in background steps; calls keep the current
 applied level until its step finishes.
 Restore an item in Trash before selecting it. Existing selections keep working after
