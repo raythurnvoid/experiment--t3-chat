@@ -33,7 +33,7 @@ const {
 	queryCalls,
 	intakeState,
 } = vi.hoisted(() => ({
-	// `sharedRoots` holds the rows of the "Shared with you" group, `sharedRootsStatus` its pager status.
+	// `sharedRoots` holds the rows of the "My spaces" group, `sharedRootsStatus` its pager status.
 	// `sharedListeners` re-render the group after a change.
 	treeState: {
 		nodes: [] as files_VisibleTreeNode[],
@@ -146,6 +146,7 @@ vi.mock("convex/react", async (importOriginal) => {
 		useQuery: (query: FunctionReference<"query">, args: unknown) => {
 			const links = useSyncExternalStore(subscribeLinks, () => linkState.links);
 			if (args === "skip") return undefined;
+			if (getFunctionName(query) === "organizations_directory:list") return { workspaceIdsPermissionsDict: {} };
 			queryCalls.push([getFunctionName(query), args]);
 			// The share and properties dialogs stay loading.
 			if (
@@ -166,6 +167,8 @@ vi.mock("convex/react", async (importOriginal) => {
 		usePaginatedQuery: (query: FunctionReference<"query">, args: { clause?: unknown } | "skip") => {
 			useSyncExternalStore(subscribeSaved, () => savedState.revision);
 			if (args === "skip") return { results: [], status: "LoadingFirstPage", isLoading: true, loadMore: () => {} };
+			if (getFunctionName(query) === "files_tree:list_my_spaces")
+				return { firstPage: { general: true, total: 1 }, results: [], status: "Exhausted", loadMore: () => {} };
 			if (getFunctionName(query) === "files_nodes:search_saved") {
 				const key = JSON.stringify(args.clause);
 				const answer = savedState.answers.has(key) ? savedState.answers.get(key) : { rows: [], isDone: true };
@@ -273,8 +276,7 @@ vi.mock("@/lib/files-tree-context.tsx", async (importOriginal) => {
 	};
 });
 
-// These tests cover the old "Shared with you" group. The new list has its own tests.
-vi.mock("@/lib/files-invitations.ts", () => ({ files_INVITATIONS_ENABLED: false }));
+// These tests cover the old "My spaces" group. The new list has its own tests.
 vi.mock("@/lib/activities.ts", () => ({ useFileNodeActivities: () => [] }));
 vi.mock("@/lib/files-yjs-snapshot.ts", () => ({ files_yjs_preload_snapshot: preloadSnapshot }));
 

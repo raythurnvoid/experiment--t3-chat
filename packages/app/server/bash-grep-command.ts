@@ -839,7 +839,12 @@ export function bash_grep_command_create(ctx: ActionCtx, dbFilesRoots: bash_DbFi
 									].join("\n");
 								}),
 							]
-						: [`No content matches found under ${scopePath}.`, GREP_RECURSIVE_INDEX_NOTE];
+						: [
+								continuation
+									? "Nothing here yet. Search is not finished."
+									: `No content matches found under ${scopePath}.`,
+								GREP_RECURSIVE_INDEX_NOTE,
+							];
 				if (res.searchedTop) blocks.push(bash_SEARCH_TOP_MATCHES_NOTE);
 				if ("notes" in res) blocks.push(...res.notes);
 

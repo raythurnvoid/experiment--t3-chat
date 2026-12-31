@@ -22,10 +22,7 @@ type FileEditorSidebarDetails_ClassNames =
 const FILE_EDITOR_SIDEBAR_DETAILS_SKELETON_ROW_COUNT = 7;
 
 export type FileEditorSidebarDetails_Props = {
-	node: Omit<
-		app_convex_Doc<"files_nodes">,
-		"readOnlyDecisionId" | "sortName" | "isRestrictedScopeRoot"
-	>;
+	node: Omit<app_convex_Doc<"files_nodes">, "readOnlyDecisionId" | "sortName" | "isRestrictedScopeRoot">;
 };
 
 export const FileEditorSidebarDetails = memo(function FileEditorSidebarDetails(props: FileEditorSidebarDetails_Props) {

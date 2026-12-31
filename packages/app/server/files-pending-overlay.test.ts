@@ -5,6 +5,7 @@ import type { Id } from "../convex/_generated/dataModel";
 import type { ActionCtx } from "../convex/_generated/server.js";
 import {
 	test_convex,
+	test_create_space,
 	test_finish_file_index,
 	test_meta_search,
 	test_mocks,
@@ -530,15 +531,14 @@ describe("files_pending_overlay_list", () => {
 			}),
 		).toEqual({ _yay: null });
 		const dest = await f.saved("dest");
+		const space = await test_create_space(f.t, f.db, "src");
+		await space.set(other.userId, "write");
 		const secret = await f.saved("src/secret");
 		await f.move({ userId: other.userId, nodeId: secret, destId: dest, destName: "secret" });
 		const args = { userId: other.userId, folderPath: "/dest", mode: "children" as const, numItems: 10 };
 		expect((await f.list_all(args)).paths).toEqual(["/dest/secret"]);
 
-		// The place row checks access on its node, so a restrict hides the draft move too.
-		expect(
-			await f.asUser.mutation(api.files_sharing.restrict_node, { membershipId: f.db.membershipId, nodeId: secret }),
-		).toEqual({ _yay: null });
+		await space.set(other.userId, null);
 		expect((await f.list_all(args)).paths).toEqual([]);
 		expect(await f.list({ ...args, cursor: null, requireComplete: true })).toEqual({
 			_nay: { message: "Permission denied" },
@@ -618,7 +618,8 @@ describe("files_pending_overlay_search_name", () => {
 				userIdToAdd: other.userId,
 			}),
 		).toEqual({ _yay: null });
-		const secret = await f.saved("secret");
+		const space = await test_create_space(f.t, f.db, "secret");
+		await space.set(other.userId, "write");
 		const created = await f.t.mutation(internal.files_nodes.create_private_node_by_path, {
 			organizationId: f.db.organizationId,
 			workspaceId: f.db.workspaceId,
@@ -647,10 +648,7 @@ describe("files_pending_overlay_search_name", () => {
 		};
 		expect(await search_paths()).toEqual(["/secret/draftnote"]);
 
-		// The draft's place checks access on its folder per row.
-		expect(
-			await f.asUser.mutation(api.files_sharing.restrict_node, { membershipId: f.db.membershipId, nodeId: secret }),
-		).toEqual({ _yay: null });
+		await space.set(other.userId, null);
 		expect(await search_paths()).toEqual([]);
 	});
 

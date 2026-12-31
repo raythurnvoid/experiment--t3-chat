@@ -154,7 +154,6 @@ describe("ensure_plugin_folder", () => {
 					contentShapeMismatchAt: null,
 					contentYjsStateTooLargeByteSize: null,
 					restrictedScopeNodeId: null,
-					extendedScopeNodeId: null,
 					isRestrictedScopeRoot: false,
 					archiveOperationId: null,
 				});

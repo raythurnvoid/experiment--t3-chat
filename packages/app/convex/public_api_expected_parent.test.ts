@@ -6,6 +6,7 @@ import type { Id } from "./_generated/dataModel.js";
 import { quotas_db_ensure } from "./quotas.ts";
 import {
 	test_convex,
+	test_create_space,
 	test_finish_archive_jobs,
 	test_finish_file_index,
 	test_finish_transfer_run,
@@ -121,12 +122,7 @@ async function salaries_fixture() {
 		expect(made.status, made.text).toBe(200);
 		return (JSON.parse(made.text) as { items: Array<{ nodeId: Id<"files_nodes"> }> }).items[0]!.nodeId;
 	};
-	const folderId = await mkdir("/salaries");
-	const restricted = await asOwner.mutation(api.files_sharing.restrict_node, {
-		membershipId: db.membershipId,
-		nodeId: folderId,
-	});
-	expect(restricted._nay).toBeUndefined();
+	const { nodeId: folderId } = await test_create_space(t, db, "salaries");
 	const report = await call(ownerKey, "files/write", { path: "/salaries/report.md", content: "night one\n" });
 	expect(report.status, report.text).toBe(200);
 	const reportId = (JSON.parse(report.text) as { nodeId: Id<"files_nodes"> }).nodeId;
@@ -340,7 +336,7 @@ describe("expectedParentNodeId of an API key", () => {
 
 	test("a caller who cannot write there gets the same 403 for a right and a wrong ID", async () => {
 		const f = await salaries_fixture();
-		const openId = await f.mkdir("/open");
+		const { nodeId: openId } = await test_create_space(f.t, f.db, "open");
 		// An account that may write only in `/open`.
 		const account = await f.asOwner.mutation(api.access_control.create_service_account, {
 			membershipId: f.db.membershipId,
@@ -348,10 +344,10 @@ describe("expectedParentNodeId of an API key", () => {
 		});
 		if (account._nay) throw new Error(account._nay.message);
 		const { serviceAccountId } = account._yay;
-		const shared = await f.asOwner.mutation(api.files_sharing.set_node_share_grant, {
+		const shared = await f.asOwner.mutation(api.access_control.set_service_account_grant, {
 			membershipId: f.db.membershipId,
-			nodeId: openId,
-			principal: { kind: "service_account", serviceAccountId },
+			resource: { kind: "file", nodeId: openId },
+			serviceAccountId,
 			level: "write",
 		});
 		expect(shared._nay).toBeUndefined();

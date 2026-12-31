@@ -58,9 +58,8 @@ function read_directory(
 }
 
 describe("saved directory streams", () => {
-	test.each(["shared", "updates", "sources"])("%s reports only an opted-in stale Move view", async (door) => {
+	test.each(["updates", "sources"])("%s reports only an opted-in stale Move view", async (door) => {
 		const f = await fixture({ signedIn: true });
-		const member = await seed_grant_only_member({ t: f.t, db: f.db, suffix: "view" });
 		const read = (generation: string | 0, reportViewChange?: true, cursor: string | null = null) => {
 			const args = {
 				membershipId: f.db.membershipId,
@@ -68,12 +67,6 @@ describe("saved directory streams", () => {
 				reportViewChange,
 				paginationOpts: { cursor, numItems: 1 },
 			};
-			if (door === "shared")
-				return member.asMember.query(api.files_tree.list_tree_shared_roots, {
-					...args,
-					membershipId: member.membershipId,
-					principalIndex: 0,
-				});
 			if (door === "updates")
 				return f.asUser.query(api.files_pending_list.list_files_pending_updates, { ...args, listKey: "all" });
 			return f.asUser.query(api.files_pending_list.list_files_pending_sources, args);

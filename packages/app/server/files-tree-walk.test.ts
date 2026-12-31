@@ -1,13 +1,18 @@
 import { getFunctionName, type FunctionReference } from "convex/server";
 import { compareValues, type Value } from "convex/values";
 import { describe, expect, test } from "vitest";
-import { api } from "../convex/_generated/api.js";
 import type { Doc, Id } from "../convex/_generated/dataModel.js";
 import type { ActionCtx } from "../convex/_generated/server.js";
 import { access_control_db_ensure_role_assignment, type access_control_Subject } from "../convex/access_control.ts";
 import { insert_installation } from "../convex/files_share_links.setup.test.ts";
 import { grant_plugin_file_access } from "../convex/plugins.setup.test.ts";
-import { test_convex, test_db_hold_move_slot, test_mocks, test_mocks_fill_db_with } from "../convex/setup.test.ts";
+import {
+	test_convex,
+	test_create_space,
+	test_db_hold_move_slot,
+	test_mocks,
+	test_mocks_fill_db_with,
+} from "../convex/setup.test.ts";
 import { files_sort_text_key } from "../shared/files-sort.ts";
 import {
 	create_bash_runner,
@@ -37,22 +42,17 @@ type Row = { path: string; locked?: boolean };
 
 const CHAIN_DEPTH = 500;
 
-/**
- * A tree in memory. Each path is a node id. `root` is a restricted folder or file, `former` a former
- * root whose unrestrict job has not reached the items inside yet.
- */
+// Each path is a node id. A root is a private space.
 function create_tree(
-	spec: Array<{ path: string; folder?: boolean; root?: boolean; former?: boolean; createdAt?: number; id?: string }>,
+	spec: Array<{ path: string; folder?: boolean; root?: boolean; createdAt?: number; id?: string }>,
 	readable: Array<string | null>,
 ) {
 	const tree_path = (item: (typeof spec)[number]) => (item.folder ? `${item.path}/` : item.path);
-	const areas = spec.filter((item) => item.root || item.former);
-	// The closest restricted folder above a path, or null.
-	const area_above = (treePath: string) =>
-		areas
-			.filter((area) => area.folder && treePath !== tree_path(area) && treePath.startsWith(tree_path(area)))
-			.sort((a, b) => b.path.length - a.path.length)
-			.map((area) => area.id ?? area.path)[0] ?? null;
+	const areas = spec.filter((item) => item.root);
+	const area_above = (treePath: string) => {
+		const area = areas.find((item) => treePath.startsWith(tree_path(item)));
+		return area?.id ?? area?.path ?? null;
+	};
 	const nodes = spec.map((item, index) => {
 		const _id = item.id ?? item.path;
 		const treePath = tree_path(item);
@@ -63,8 +63,7 @@ function create_tree(
 			treePath,
 			kind: item.folder ? "folder" : "file",
 			restrictedScopeNodeId: item.root ? _id : above,
-			extendedScopeNodeId: null,
-			parentScopeNodeId: item.root || item.former ? above : undefined,
+			isRestrictedScopeRoot: item.root === true,
 			archiveOperationId: null,
 		} as unknown as Doc<"files_nodes">;
 	});
@@ -109,7 +108,7 @@ function create_tree(
 		boundaries: async (frame: files_tree_walk_FrameArgs, numItems: number) => {
 			calls.push({ stream: "boundaries", scopeNodeId: frame.scopeNodeId });
 			const { page, ...rest } = page_of(
-				nodes.filter((node) => node.parentScopeNodeId !== undefined && node.parentScopeNodeId === frame.scopeNodeId),
+				nodes.filter((node) => node.isRestrictedScopeRoot && frame.scopeNodeId === null),
 				frame,
 				numItems,
 			);
@@ -227,19 +226,18 @@ describe("files_tree_walk_page", () => {
 				{ path: "/a.md" },
 				{ path: "/Team", folder: true, root: true },
 				{ path: "/Team/plan.md" },
-				// Readable on its own, but the walk never gets past /Team to see it.
-				{ path: "/Team/Open", folder: true, root: true },
+				{ path: "/Team/Open", folder: true },
 				{ path: "/Team/Open/x.md" },
 				{ path: "/z.md" },
 			],
-			[null, "/Team/Open"],
+			[null],
 		);
 
 		const { listed } = await walk_all(tree, 50);
 
 		expect(tree.rowsRead).not.toContain("/Team/plan.md");
 		expect(tree.calls.map((call) => call.scopeNodeId)).not.toContain("/Team");
-		expect(tree.calls.map((call) => call.scopeNodeId)).not.toContain("/Team/Open");
+		expect(tree.rowsRead).not.toContain("/Team/Open/x.md");
 		// Uppercase letters sort first, so /Team comes before /a.md.
 		expect(listed).toEqual(["/Team (locked)", "denied /Team", "/a.md", "/z.md"]);
 	});
@@ -249,20 +247,20 @@ describe("files_tree_walk_page", () => {
 			[
 				{ path: "/a", folder: true, root: true },
 				{ path: "/a/1.md" },
-				{ path: "/a/b", folder: true, root: true },
+				{ path: "/a/b", folder: true },
 				{ path: "/a/b/2.md" },
 				{ path: "/a/b/3.md" },
 				{ path: "/a/c.md" },
 				{ path: "/d.md" },
 			],
-			[null, "/a", "/a/b"],
+			[null, "/a"],
 		);
 		const expected = ["/a", "/a/1.md", "/a/b", "/a/b/2.md", "/a/b/3.md", "/a/c.md", "/d.md"];
 
 		for (const numItems of [1, 2, 3, 50]) {
 			const { listed, cursors } = await walk_all(tree, numItems);
 			expect(listed, `${numItems} per page`).toEqual(expected);
-			if (numItems === 1) expect(cursors.some((cursor) => cursor?.top?.nodeId === "/a/b")).toBe(true);
+			if (numItems === 1) expect(cursors.some((cursor) => cursor?.top?.nodeId === "/a")).toBe(true);
 		}
 	});
 
@@ -277,15 +275,6 @@ describe("files_tree_walk_page", () => {
 		);
 
 		expect((await walk_all(tree, 1)).listed).toEqual(["c", "a", "b"]);
-	});
-
-	test("a former root during unrestrict is walked like its parent and is listed once", async () => {
-		const spec = [{ path: "/Old", folder: true, former: true }, { path: "/Old/note.md" }, { path: "/z.md" }];
-
-		// Its own row is in the open area, so it comes after its old area's rows.
-		expect((await walk_all(create_tree(spec, [null, "/Old"]), 1)).listed).toEqual(["/Old/note.md", "/Old", "/z.md"]);
-		// Its old area stays closed, with no "Permission denied" line: its own row is in the open area.
-		expect((await walk_all(create_tree(spec, [null]), 50)).listed).toEqual(["/Old", "/z.md"]);
 	});
 
 	test("a broken frame chain answers an invalid cursor", async () => {
@@ -335,10 +324,7 @@ describe("files_tree_walk_page", () => {
 });
 
 describe("the walk at 500 levels", () => {
-	/**
-	 * A chain of 500 nested restricted folders `/a/a/...`, each with a file `x` and its own user grant
-	 * for a member, so each boundary check reads grants.
-	 */
+	// One private space with a file at every level.
 	async function seed_chain() {
 		const t = test_convex();
 		const db = await t.run((ctx) => test_mocks_fill_db_with.membership(ctx));
@@ -363,6 +349,8 @@ describe("the walk at 500 levels", () => {
 			});
 			return userId;
 		});
+		const space = await test_create_space(t, db, "a");
+		await space.set(member, "read");
 		let parent: Doc<"files_nodes"> | null = null;
 		for (let start = 0; start < CHAIN_DEPTH; start += 50) {
 			parent = await t.run(async (ctx) => {
@@ -377,20 +365,20 @@ describe("the walk at 500 levels", () => {
 						createdBy: db.userId,
 						updatedBy: db.userId,
 						pathDepth: depth,
+						restrictedScopeNodeId: space.nodeId,
+						nameSpaceId: space.nodeId,
 					};
-					const folderId = await ctx.db.insert("files_nodes", {
-						...base,
-						parentId: above?._id ?? "root",
-						name: "a",
-						sortName: files_sort_text_key("a"),
-						path,
-						treePath: `${path}/`,
-					});
-					await ctx.db.patch("files_nodes", folderId, {
-						isRestrictedScopeRoot: true,
-						restrictedScopeNodeId: folderId,
-						parentScopeNodeId: above?._id ?? null,
-					});
+					const folderId =
+						depth === 1
+							? space.nodeId
+							: await ctx.db.insert("files_nodes", {
+									...base,
+									parentId: above?._id ?? "root",
+									name: "a",
+									sortName: files_sort_text_key("a"),
+									path,
+									treePath: `${path}/`,
+								});
 					await content.db.insert("files_nodes", {
 						...base,
 						parentId: folderId,
@@ -400,18 +388,6 @@ describe("the walk at 500 levels", () => {
 						path: `${path}/x`,
 						treePath: `${path}/x`,
 						pathDepth: depth + 1,
-						restrictedScopeNodeId: folderId,
-					});
-					await ctx.db.insert("access_control_permission_grants", {
-						organizationId: db.organizationId,
-						workspaceId: db.workspaceId,
-						resourceKind: "file",
-						resourceId: String(folderId),
-						principalKind: "user",
-						userId: member,
-						permission: "content.read",
-						createdAt: 1,
-						updatedAt: 1,
 					});
 					above = (await ctx.db.get("files_nodes", folderId))!;
 				}
@@ -430,7 +406,7 @@ describe("the walk at 500 levels", () => {
 		return { t, db, deepest: parent!, ctx, calls, args };
 	}
 
-	test("a walk through 500 nested restricted folders stays under the limits", async () => {
+	test("a walk through 500 levels in one space stays under the limits", async () => {
 		const { ctx, calls, args } = await seed_chain();
 
 		const paths: string[] = [];
@@ -472,7 +448,7 @@ describe("the walk at 500 levels", () => {
 		expect(Math.max(...cursorLengths) * (4 / 3) + 200).toBeLessThan(16_384);
 	}, 300_000);
 
-	test("a name search under 500 boundaries stays under the limits", async () => {
+	test("a name search at 500 levels in one space stays under the limits", async () => {
 		const { ctx, calls, args } = await seed_chain();
 
 		const items = [];
@@ -500,7 +476,7 @@ describe("the walk at 500 levels", () => {
 				...args,
 				mode: "subtree",
 				order: "asc",
-				numItems: 1_000,
+				numItems: 100,
 				cursor,
 			});
 			if (result._nay) throw new Error(result._nay.message);
@@ -615,16 +591,17 @@ describe("the walk at 500 levels", () => {
 });
 
 describe("a caller who cannot open the root", () => {
-	/**
-	 * The owner restricts `/docs`. The guest has no workspace role, so they cannot open the root, and
-	 * `share` adds them to one folder.
-	 */
+	// The guest can only open the docs space.
 	async function seed_guest() {
 		const t = test_convex();
 		const seeded = await t.run((ctx) =>
 			test_mocks_fill_db_with.membership(ctx, { organizationName: "walk-guest", workspaceName: "home" }),
 		);
-		const owner = await create_bash_runner({ shared: { t, seeded }, extraFiles: default_organization_files });
+		const space = await test_create_space(t, seeded, "docs");
+		await create_bash_runner({
+			shared: { t, seeded },
+			extraFiles: default_organization_files.filter((item) => item.path !== "/docs"),
+		});
 		const guestId = await t.run(async (ctx) => {
 			const userId = await ctx.db.insert("users", { clerkUserId: "walk-guest" });
 			await ctx.db.insert("organizations_workspaces_users", {
@@ -639,23 +616,7 @@ describe("a caller who cannot open the root", () => {
 			});
 			return userId;
 		});
-		const asOwner = t.withIdentity({ issuer: "https://clerk.test", subject: "walk-owner", external_id: seeded.userId });
-		const restricted = await asOwner.mutation(api.files_sharing.restrict_node, {
-			membershipId: seeded.membershipId,
-			nodeId: await get_seeded_node_id(owner, "/docs"),
-		});
-		expect(restricted._nay).toBeUndefined();
-		await drain_scheduled_continuations(owner);
-		const share = async (path: string) => {
-			const shared = await asOwner.mutation(api.files_sharing.set_node_share_grant, {
-				membershipId: seeded.membershipId,
-				nodeId: await get_seeded_node_id(owner, path),
-				principal: { kind: "user", userId: guestId },
-				level: "read",
-			});
-			expect(shared._nay).toBeUndefined();
-			await drain_scheduled_continuations(owner);
-		};
+		await space.set(guestId, "read");
 		const ctx = {
 			runMutation: (fn, args) => t.action((ctx) => ctx.runMutation(fn, args)),
 			runQuery: (fn, args) => t.action((ctx) => ctx.runQuery(fn, args)),
@@ -666,12 +627,11 @@ describe("a caller who cannot open the root", () => {
 			visibilityUserId: userId,
 			subject: { kind: "user" as const, userId, plugin: null },
 		});
-		return { t, seeded, ctx, guest: as_user(guestId), share };
+		return { t, seeded, ctx, guest: as_user(guestId) };
 	}
 
 	test("the API list of the root is Permission denied for a guest or an account", async () => {
-		const { t, seeded, ctx, guest, share } = await seed_guest();
-		await share("/docs");
+		const { t, seeded, ctx, guest } = await seed_guest();
 		const list = (args: Omit<Parameters<typeof files_saved_list_page>[1], "cursorScope" | "numItems" | "cursor">) =>
 			files_saved_list_page(ctx, { ...args, cursorScope: "test", numItems: 100, cursor: null, minDepth: 1 });
 		const paths = (listed: Awaited<ReturnType<typeof files_saved_list_page>>) =>
@@ -710,8 +670,7 @@ describe("a caller who cannot open the root", () => {
 	});
 
 	test("the Bash walk of the root is Permission denied for a guest", async () => {
-		const { ctx, guest, share } = await seed_guest();
-		await share("/docs");
+		const { ctx, guest } = await seed_guest();
 
 		// What `ls -R`, `find` and `tree` read: the user's own overlay.
 		const list = (folderPath: string) =>
@@ -735,9 +694,8 @@ describe("a caller who cannot open the root", () => {
 		]);
 	});
 
-	test("a name search finds a file a guest reads through Add people only from inside", async () => {
-		const { ctx, guest, share } = await seed_guest();
-		await share("/docs/nested");
+	test("a guest finds a file from inside a shared space", async () => {
+		const { ctx, guest } = await seed_guest();
 
 		const search = async (folderPath: string) => {
 			const found = await files_pending_overlay_search_name(ctx, {
@@ -752,8 +710,8 @@ describe("a caller who cannot open the root", () => {
 			return found._yay.items.map((item) => item.path);
 		};
 		expect(await search("/docs/nested")).toEqual(["/docs/nested/deep.md"]);
-		// The guest cannot open the root, so a search from it is Permission denied.
-		await expect(search("/")).rejects.toThrow("Permission denied");
+		// Global search checks each space the guest can read.
+		expect(await search("/")).toEqual(["/docs/nested/deep.md"]);
 	});
 });
 
@@ -766,9 +724,10 @@ describe("the walk on a real database", () => {
 		const seeded = await t.run((ctx) =>
 			test_mocks_fill_db_with.membership(ctx, { organizationName: "walk-db", workspaceName: "home" }),
 		);
+		const space = await test_create_space(t, seeded, "docs");
 		const ownerRunner = await create_bash_runner({
 			shared: { t, seeded },
-			extraFiles: [...default_organization_files, ...extraFiles],
+			extraFiles: [...default_organization_files.filter((item) => item.path !== "/docs"), ...extraFiles],
 		});
 		const memberId = await t.run(async (ctx) => {
 			const userId = await ctx.db.insert("users", { clerkUserId: "walk-db-member" });
@@ -791,37 +750,8 @@ describe("the walk on a real database", () => {
 			});
 			return userId;
 		});
-		const asOwner = t.withIdentity({
-			issuer: "https://clerk.test",
-			subject: "walk-db-owner",
-			external_id: seeded.userId,
-		});
-		const restricted = await asOwner.mutation(api.files_sharing.restrict_node, {
-			membershipId: seeded.membershipId,
-			nodeId: await get_seeded_node_id(ownerRunner, "/docs"),
-		});
-		expect(restricted._nay).toBeUndefined();
-		// The scope job moves every item inside /docs into its area, a batch per round.
-		for (let round = 0; round < 4; round++) await drain_scheduled_continuations(ownerRunner);
-		const share = async (path: string) => {
-			const shared = await asOwner.mutation(api.files_sharing.set_node_share_grant, {
-				membershipId: seeded.membershipId,
-				nodeId: await get_seeded_node_id(ownerRunner, path),
-				principal: { kind: "user", userId: memberId },
-				level: "read",
-			});
-			expect(shared._nay).toBeUndefined();
-			await drain_scheduled_continuations(ownerRunner);
-		};
-		const unshare = async (path: string) => {
-			const removed = await asOwner.mutation(api.files_sharing.remove_node_share_grant, {
-				membershipId: seeded.membershipId,
-				nodeId: await get_seeded_node_id(ownerRunner, path),
-				principal: { kind: "user", userId: memberId },
-			});
-			expect(removed._nay).toBeUndefined();
-			await drain_scheduled_continuations(ownerRunner);
-		};
+		const share = () => space.set(memberId, "read");
+		const unshare = () => space.set(memberId, null);
 		// Like a Move step: listings compare the workspace's Move view before and after they read.
 		const bump_move_view = () =>
 			t.run(async (ctx) => {
@@ -881,8 +811,7 @@ describe("the walk on a real database", () => {
 	}
 	test("a public recursive range checks the boundary again after its grant is lost", async () => {
 		const { t, member, share, unshare } = await seed_team();
-		await share("/docs");
-		await share("/docs/nested/deep.md");
+		await share();
 		let revoked = false;
 		const ctx: Pick<ActionCtx, "runQuery" | "runMutation"> = {
 			runMutation: (fn, args) => t.action((ctx) => ctx.runMutation(fn, args)),
@@ -890,7 +819,7 @@ describe("the walk on a real database", () => {
 				const frame = (args as { frame?: { treePath: string } }).frame;
 				if (!revoked && frame?.treePath === "/docs/") {
 					revoked = true;
-					await unshare("/docs");
+					await unshare();
 				}
 				return t.action((ctx) => ctx.runQuery(fn, args));
 			},
@@ -1027,18 +956,6 @@ describe("the walk on a real database", () => {
 		});
 	});
 
-	test("a row the scope job has not moved yet stays hidden under a locked folder", async () => {
-		const { t, ownerRunner, list, member } = await seed_team();
-		// Like a scope job that has not reached this file yet: it is still in the open area.
-		const readmeId = await get_seeded_node_id(ownerRunner, "/docs/readme.md");
-		await t.run((ctx) => ctx.db.patch("files_nodes", readmeId, { restrictedScopeNodeId: null }));
-
-		const listed = await list(member);
-
-		expect(listed.paths).toEqual(["/docs (locked)", "/reports", "/reports/summary.md", "/source.pdf", "/uploaded.md"]);
-		expect(listed.denied).toEqual(["/docs"]);
-	});
-
 	test("the owner lists every row, with no locked row and no denied line", async () => {
 		const { list, owner } = await seed_team();
 
@@ -1058,14 +975,13 @@ describe("the walk on a real database", () => {
 		});
 	});
 
-	test("a reader added to a folder inside a locked one lists it only from inside", async () => {
+	test("a member reads a shared space from its own path and from the root", async () => {
 		const { share, list, member } = await seed_team();
-		await share("/docs/nested");
-
+		await share();
 		expect(await list(member, { folderPath: "/docs/nested" })).toEqual({ paths: ["/docs/nested/deep.md"], denied: [] });
 		const fromRoot = await list(member);
-		expect(fromRoot.paths).not.toContain("/docs/nested/deep.md");
-		expect(fromRoot.denied).toEqual(["/docs"]);
+		expect(fromRoot.paths).toContain("/docs/nested/deep.md");
+		expect(fromRoot.denied).toEqual([]);
 	});
 
 	test("a plugin lists only selected folders, and the root is Permission denied", async () => {
@@ -1212,12 +1128,9 @@ describe("the walk on a real database", () => {
 			}
 			throw new Error("The walk never held /docs/nested open");
 		};
-		// The member reads `/docs/nested` through its own grant too. So only the check of `/docs`, a
-		// folder above the open one, sees that its grant is gone.
-		await share("/docs");
-		await share("/docs/nested");
+		await share();
 		const lostGrant = await open_nested(member, false);
-		await unshare("/docs");
+		await unshare();
 		expect(await lostGrant()).toEqual(changed);
 
 		const renamed = await open_nested(owner, true);

@@ -137,7 +137,6 @@ async function data_deletion_test_seed_page(
 		contentShapeMismatchAt: null,
 		contentYjsStateTooLargeByteSize: null,
 		restrictedScopeNodeId: null,
-		extendedScopeNodeId: null,
 		isRestrictedScopeRoot: false,
 		readOnly: false,
 		readOnlyDecisionId: null,
@@ -309,7 +308,6 @@ async function data_deletion_test_seed_workspace_content_bulk(
 			contentShapeMismatchAt: null,
 			contentYjsStateTooLargeByteSize: null,
 			restrictedScopeNodeId: null,
-			extendedScopeNodeId: null,
 			isRestrictedScopeRoot: false,
 			readOnly: false,
 			readOnlyDecisionId: null,
@@ -1135,16 +1133,6 @@ async function review_seed_all_workspace_content(
 			createdAt: now,
 			updatedAt: now,
 		});
-		await ctx.db.insert("access_control_permission_grants", {
-			...tenant,
-			resourceKind: "file",
-			resourceId: String(node._id),
-			principalKind: "user",
-			userId: args.userId,
-			permission: "content.read",
-			createdAt: now,
-			updatedAt: now,
-		});
 		const runId = await ctx.db.insert("plugins_event_runs", {
 			serviceAccountId: (await ctx.db.get("plugins_workspace_installations", installationId))!.serviceAccountId,
 			filePairId,
@@ -1220,7 +1208,6 @@ async function review_seed_all_workspace_content(
 			contentShapeMismatchAt: null,
 			contentYjsStateTooLargeByteSize: null,
 			restrictedScopeNodeId: null,
-			extendedScopeNodeId: null,
 			isRestrictedScopeRoot: false,
 			readOnly: false,
 			readOnlyDecisionId: null,
@@ -1262,7 +1249,6 @@ async function review_seed_all_workspace_content(
 			contentShapeMismatchAt: null,
 			contentYjsStateTooLargeByteSize: null,
 			restrictedScopeNodeId: null,
-			extendedScopeNodeId: null,
 			isRestrictedScopeRoot: false,
 			readOnly: false,
 			readOnlyDecisionId: null,

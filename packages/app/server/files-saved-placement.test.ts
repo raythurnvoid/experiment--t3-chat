@@ -738,7 +738,6 @@ describe("saved placement foundation", () => {
 		const plannedExtra = new Set([
 			"files_metadata_docs",
 			"files_updated_by_docs",
-			"files_share_rows",
 			"files_text_chunks",
 			"files_plain_text_chunks",
 			"files_yjs_updates",

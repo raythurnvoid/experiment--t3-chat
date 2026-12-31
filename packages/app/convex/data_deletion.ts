@@ -2244,7 +2244,6 @@ async function db_queue_organization_deletion_for_owner_account_deletion(
 			now: args.now,
 		});
 	}
-
 }
 
 /**

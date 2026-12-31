@@ -557,7 +557,6 @@ describe("ai_chat_context_discover_sources", () => {
 			await ctx.db.patch("files_nodes", folderId, {
 				restrictedScopeNodeId: folderId,
 				isRestrictedScopeRoot: true,
-				parentScopeNodeId: null,
 			});
 			await ctx.db.patch("files_nodes", secret, { restrictedScopeNodeId: folderId });
 		});

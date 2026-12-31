@@ -23,6 +23,7 @@ import {
 } from "./files_archive_runs.setup.test.ts";
 import { insert_installation, reset_rate_limits } from "./files_share_links.setup.test.ts";
 import {
+	test_create_space,
 	test_finish_saved_scope_jobs,
 	test_mocks,
 	test_move_nodes,
@@ -159,8 +160,6 @@ async function select(
 	f: Fixture,
 	pairId: Id<"plugins_file_pairs">,
 	rootNodeId: Id<"files_nodes"> | null,
-	// A restricted folder needs no "Add people" root for the plugin.
-	restricted = false,
 	level: "read" | "write" = "read",
 ) {
 	const consentId = await f.t.run((ctx) =>
@@ -179,20 +178,6 @@ async function select(
 			updatedAt: Date.now(),
 		}),
 	);
-	if (rootNodeId !== null && !restricted) {
-		await f.t.mutation(internal.files_subtree_ops.extend_node, {
-			organizationId: f.db.organizationId,
-			workspaceId: f.db.workspaceId,
-			nodeId: rootNodeId,
-		});
-		while (true) {
-			const walk = await f.t.run((ctx) => ctx.db.query("files_subtree_op_walks").first());
-			if (!walk) break;
-			await f.t.mutation(internal.files_subtree_ops.advance, { opId: walk.opId, step: walk.step });
-		}
-		await finish_path_jobs(f);
-		await test_finish_saved_scope_jobs(f.t);
-	}
 	return consentId;
 }
 
@@ -371,17 +356,10 @@ test.each(["token", "runToken"] as const)(
 	async (credential) => {
 		const f = await fixture();
 		const p = await plugin(f);
-		const workspaceConsent = await select(f, p.pairId, null, true);
-		const selected = await folder(f, "/selected");
-		const hidden = await folder(f, "/hidden");
-		for (const nodeId of [selected, hidden]) {
-			await reset_rate_limits(f.t, [f.db.userId]);
-			expect(
-				(await f.asOwner.mutation(api.files_sharing.restrict_node, { membershipId: f.db.membershipId, nodeId }))._nay,
-			).toBeUndefined();
-		}
-		await test_finish_saved_scope_jobs(f.t);
-		await select(f, p.pairId, selected, true);
+		const workspaceConsent = await select(f, p.pairId, null);
+		const { nodeId: selected } = await test_create_space(f.t, f.db, "selected");
+		const { nodeId: hidden } = await test_create_space(f.t, f.db, "hidden");
+		await select(f, p.pairId, selected);
 		const selectedChild = await folder(f, "/selected/child");
 		const hiddenChild = await folder(f, "/hidden/child");
 		const openChildren: Id<"files_nodes">[] = [];
@@ -531,7 +509,7 @@ test("Trash refuses guests, null-pair runs, missing capability and scheduled run
 	const guest = await plugin(f, { member: true });
 	const root = await folder(f, "/guest-folder");
 	await select(f, guest.pairId, root);
-	await select(f, guest.pairId, null, true);
+	await select(f, guest.pairId, null);
 	await f.asOwner.mutation(api.access_control.set_user_role, {
 		organizationId: f.db.organizationId,
 		workspaceId: f.db.workspaceId,
@@ -546,43 +524,17 @@ test("Trash refuses guests, null-pair runs, missing capability and scheduled run
 	await f.t.run((ctx) => ctx.db.patch("plugins_event_runs", noPair.runId, { filePairId: null }));
 	expect((await post(f, noPair.runToken, "list")).status, "a null-pair run cannot read Trash").toBe(401);
 	const scheduled = await plugin(f, { scheduled: true });
-	await select(f, scheduled.pairId, null, true);
+	await select(f, scheduled.pairId, null);
 	expect(await post(f, scheduled.runToken, "list"), "scheduled Trash gives a clear refusal").toMatchObject({
 		status: 403,
 		body: { message: "Scheduled plugin runs cannot use Trash yet." },
 	});
 	const noCapability = await plugin(f);
-	await select(f, noCapability.pairId, null, true);
+	await select(f, noCapability.pairId, null);
 	await f.t.run((ctx) =>
 		ctx.db.patch("plugins_workspace_installations", noCapability.installationId, { acceptedCapabilities: [] }),
 	);
 	expect((await post(f, noCapability.token, "list")).status, "file read capability is required").toBe(403);
-});
-
-test("a restricted child stays locked inside a selected folder", async () => {
-	const f = await fixture();
-	const p = await plugin(f);
-	const root = await folder(f, "/selected");
-	const child = await folder(f, "/selected/private");
-	expect(
-		(
-			await f.asOwner.mutation(api.files_sharing.restrict_node, {
-				membershipId: f.db.membershipId,
-				nodeId: child,
-			})
-		)._nay,
-	).toBeUndefined();
-	await select(f, p.pairId, root);
-	expect(await archive(f, [child])).toEqual({ _yay: null });
-	const listed = await post(f, p.token, "list", { folderNodeId: root });
-	expect(listed.status, "the selected parent is readable").toBe(200);
-	expect(listed.body.items, "a locked child is visible with limited fields").toEqual([
-		expect.objectContaining({ nodeId: child, path: null, locked: true, changedBy: null }),
-	]);
-	expect(
-		(await post(f, p.token, "list", { folderNodeId: child })).status,
-		"a parent selection cannot open a restricted child",
-	).toBe(403);
 });
 
 describe("files_nodes_db_restore_named_nodes", () => {
@@ -634,7 +586,7 @@ describe("files_nodes_db_restore_named_nodes", () => {
 		const f = await fixture();
 		const p = await restorer(f);
 		const chosen = await folder_with_files(f, "/chosen");
-		await select(f, p.pairId, chosen, false, "write");
+		await select(f, p.pairId, chosen, "write");
 		await to_trash(f, [chosen]);
 		await folder(f, "/chosen");
 
@@ -653,7 +605,7 @@ describe("files_nodes_db_restore_named_nodes", () => {
 		const older = await folder(f, "/notes");
 		await to_trash(f, [older]);
 		const chosen = await folder(f, "/notes");
-		await select(f, p.pairId, chosen, false, "write");
+		await select(f, p.pairId, chosen, "write");
 
 		const restored = await restore_as(f, p, [older]);
 		expect(restored.jobs).toEqual([]);
@@ -667,12 +619,12 @@ describe("files_nodes_db_restore_named_nodes", () => {
 		const f = await fixture();
 		const p = await restorer(f);
 		const big = await folder_with_files(f, "/a-big");
-		await select(f, p.pairId, big, false, "write");
+		await select(f, p.pairId, big, "write");
 		const x = await file(f, "root", "/b-x.md");
 		const y = await file(f, "root", "/b-y.md");
 		// Skip the "Add people" marks, so both files share one scope key. Only the choices tell them apart.
-		await select(f, p.pairId, x, true, "write");
-		const yConsent = await select(f, p.pairId, y, true, "write");
+		await select(f, p.pairId, x, "write");
+		const yConsent = await select(f, p.pairId, y, "write");
 		await to_trash(f, [big]);
 		await to_trash(f, [x, y]);
 
@@ -736,7 +688,7 @@ describe("files_nodes_db_restore_named_nodes", () => {
 	])("%s stops the job before its next write", async (_, change) => {
 		const f = await fixture();
 		const p = await restorer(f);
-		await select(f, p.pairId, null, true, "write");
+		await select(f, p.pairId, null, "write");
 		const top = await folder_with_files(f, "/fence");
 		await to_trash(f, [top]);
 
@@ -768,7 +720,7 @@ describe("files_nodes_db_restore_named_nodes", () => {
 	test("a forced restore into a read-only folder needs Read-only management", async () => {
 		const f = await fixture();
 		const p = await restorer(f);
-		await select(f, p.pairId, null, true, "write");
+		await select(f, p.pairId, null, "write");
 		const readOnly = await folder(f, "/ro");
 		const item = await file(f, readOnly, "/ro/item.md");
 		await to_trash(f, [item]);
@@ -803,7 +755,7 @@ describe("files_nodes_db_restore_named_nodes", () => {
 	test("a name clash never waits for an answer", async () => {
 		const f = await fixture();
 		const p = await restorer(f);
-		await select(f, p.pairId, null, true, "write");
+		await select(f, p.pairId, null, "write");
 		const kept = await file(f, "root", "/kept.md");
 		const skipped = await file(f, "root", "/skipped.md");
 		const full = await file(f, "root", "/full.md");
@@ -844,7 +796,7 @@ describe("files_nodes_db_restore_named_nodes", () => {
 	test("a small plugin restore keeps its job and pins", async () => {
 		const f = await fixture();
 		const p = await restorer(f);
-		await select(f, p.pairId, null, true, "write");
+		await select(f, p.pairId, null, "write");
 		const item = await file(f, "root", "/small.md");
 		await to_trash(f, [item]);
 
@@ -1075,7 +1027,7 @@ describe("files/restore for a plugin run", () => {
 	test("a run with Restore restores an unlabelled item and closes its call", async () => {
 		const f = await fixture();
 		const p = await restorer(f);
-		await select(f, p.pairId, null, true, "write");
+		await select(f, p.pairId, null, "write");
 		const item = await file(f, "root", "/unlabelled.md");
 		await to_trash(f, [item]);
 
@@ -1100,8 +1052,8 @@ describe("files/restore for a plugin run", () => {
 		const rootFile = await file(f, "root", "/granted.md");
 		const parent = await folder(f, "/parent");
 		const childFile = await file(f, parent, "/parent/granted.md");
-		await select(f, p.pairId, rootFile, false, "write");
-		await select(f, p.pairId, childFile, false, "write");
+		await select(f, p.pairId, rootFile, "write");
+		await select(f, p.pairId, childFile, "write");
 		await to_trash(f, [rootFile]);
 		await to_trash(f, [childFile]);
 
@@ -1124,7 +1076,7 @@ describe("files/restore for a plugin run", () => {
 	test("a guest's run cannot restore", async () => {
 		const f = await fixture();
 		const p = await restorer(f, { member: true });
-		await select(f, p.pairId, null, true, "write");
+		await select(f, p.pairId, null, "write");
 		const item = await file(f, "root", "/guest.md");
 		await to_trash(f, [item]);
 		await f.asOwner.mutation(api.access_control.set_user_role, {
@@ -1145,7 +1097,7 @@ describe("files/restore for a plugin run", () => {
 		const f = await fixture();
 		const p = await restorer(f);
 		const chosen = await folder(f, "/chosen");
-		await select(f, p.pairId, chosen, false, "write");
+		await select(f, p.pairId, chosen, "write");
 		const big = await folder_with_files(f, "/chosen/big");
 		await to_trash(f, [big]);
 
@@ -1162,7 +1114,7 @@ describe("files/restore for a plugin run", () => {
 		const p = await restorer(f);
 		const chosen = await folder(f, "/chosen");
 		await folder_with_files(f, "/chosen/sub");
-		await select(f, p.pairId, chosen, false, "write");
+		await select(f, p.pairId, chosen, "write");
 		await to_trash(f, [chosen]);
 
 		const restored = await post(f, p.runToken, "restore", { paths: ["/chosen"], requestId: "nested" });
@@ -1177,7 +1129,7 @@ describe("files/restore for a plugin run", () => {
 		const p = await restorer(f);
 		const chosen = await folder(f, "/chosen");
 		const child = await file(f, chosen, "/chosen/a.md");
-		await select(f, p.pairId, chosen, false, "write");
+		await select(f, p.pairId, chosen, "write");
 		await to_trash(f, [chosen]);
 
 		// Send the child first, so the answer does not depend on the order.
@@ -1189,40 +1141,12 @@ describe("files/restore for a plugin run", () => {
 		expect((await read_node(f, child)).archiveOperationId, "the child is back").toBeNull();
 	});
 
-	test("a restricted child sent with its chosen folder stays locked", async () => {
-		const f = await fixture();
-		const p = await restorer(f);
-		const chosen = await folder(f, "/a");
-		const secret = await folder(f, "/a/secret");
-		expect(
-			(await f.asOwner.mutation(api.files_sharing.restrict_node, { membershipId: f.db.membershipId, nodeId: secret }))
-				._nay,
-		).toBeUndefined();
-		await select(f, p.pairId, chosen, false, "write");
-		await to_trash(f, [chosen]);
-
-		// The job checks every item before it writes, so the locked folder inside stops the whole job.
-		const restored = await post(f, p.runToken, "restore", { paths: ["/a/secret", "/a"], requestId: "other-scope" });
-		expect(restored, "the restricted folder keeps its own refusal, with no node id").toEqual({
-			status: 200,
-			body: {
-				jobIds: [],
-				isDone: true,
-				refused: [
-					{ path: "/a/secret", message: "Permission denied", errorCode: "permission_denied" },
-					{ nodeId: chosen, path: "/a", message: "Permission denied", errorCode: "permission_denied" },
-				],
-			},
-		});
-		expect((await read_node(f, secret)).archiveOperationId, "the restricted folder stays in Trash").not.toBeNull();
-	});
-
 	test("a child from an older delete is refused while its chosen folder comes back", async () => {
 		const f = await fixture();
 		const p = await restorer(f);
 		const chosen = await folder(f, "/a");
 		const older = await file(f, chosen, "/a/older.md");
-		await select(f, p.pairId, chosen, false, "write");
+		await select(f, p.pairId, chosen, "write");
 		await to_trash(f, [older]);
 		await to_trash(f, [chosen]);
 
@@ -1241,7 +1165,7 @@ describe("files/restore for a plugin run", () => {
 	test("an upload run needs its source when the restore is accepted, not later", async () => {
 		const f = await fixture();
 		const p = await restorer(f);
-		await select(f, p.pairId, null, true, "write");
+		await select(f, p.pairId, null, "write");
 		const source = await file(f, "root", "/source.md");
 		await f.t.run((ctx) =>
 			ctx.db.patch("plugins_event_runs", p.runId, { event: "files.upload.completed", fileNodeId: source }),
@@ -1269,7 +1193,7 @@ describe("files/restore for a plugin run", () => {
 	test("the restore checks the token hash, the claimed call and Restore consent again", async () => {
 		const f = await fixture();
 		const p = await restorer(f);
-		await select(f, p.pairId, null, true, "write");
+		await select(f, p.pairId, null, "write");
 		const item = await file(f, "root", "/item.md");
 		await to_trash(f, [item]);
 		const withoutRestore: plugins_Capability[] = ["workspace.files.read", "workspace.files.write"];
@@ -1315,7 +1239,7 @@ describe("files/restore for a plugin run", () => {
 	test("a later run gets the same jobs for the same requestId", async () => {
 		const f = await fixture();
 		const p = await restorer(f);
-		await select(f, p.pairId, null, true, "write");
+		await select(f, p.pairId, null, "write");
 		const item = await file(f, "root", "/item.md");
 		await to_trash(f, [item]);
 		const body = { paths: ["/item.md"], requestId: "again" };
@@ -1330,7 +1254,7 @@ describe("files/restore for a plugin run", () => {
 	test("a changed body with the same requestId gets 409", async () => {
 		const f = await fixture();
 		const p = await restorer(f);
-		await select(f, p.pairId, null, true, "write");
+		await select(f, p.pairId, null, "write");
 		const item = await file(f, "root", "/item.md");
 		await to_trash(f, [item]);
 
@@ -1344,7 +1268,7 @@ describe("files/restore for a plugin run", () => {
 	test("a retry after a new delete does not restore again", async () => {
 		const f = await fixture();
 		const p = await restorer(f);
-		await select(f, p.pairId, null, true, "write");
+		await select(f, p.pairId, null, "write");
 		const item = await file(f, "root", "/item.md");
 		await to_trash(f, [item]);
 		const body = { paths: ["/item.md"], requestId: "once" };
@@ -1359,7 +1283,7 @@ describe("files/restore for a plugin run", () => {
 	test("a request that refused every item saves nothing to retry", async () => {
 		const f = await fixture();
 		const p = await restorer(f);
-		await select(f, p.pairId, null, true, "write");
+		await select(f, p.pairId, null, "write");
 		const body = { paths: ["/later.md"], requestId: "all-refused" };
 
 		expect(await post(f, p.runToken, "restore", body), "a plugin hears that nothing is in the Trash").toEqual({
@@ -1387,7 +1311,7 @@ describe("files/restore for a plugin run", () => {
 	test("after an upgrade drops Read-only management, an old forced request still answers", async () => {
 		const f = await fixture();
 		const p = await restorer(f, { capabilities: [...RESTORE, "workspace.files.manage-read-only"] });
-		await select(f, p.pairId, null, true, "write");
+		await select(f, p.pairId, null, "write");
 		const readOnly = await folder(f, "/ro");
 		const item = await file(f, readOnly, "/ro/item.md");
 		await to_trash(f, [item]);
@@ -1419,13 +1343,13 @@ describe("files/restore for a plugin run", () => {
 		const f = await fixture();
 		const p = await restorer(f);
 		const chosen = await folder(f, "/chosen");
-		const consentId = await select(f, p.pairId, chosen, false, "write");
+		const consentId = await select(f, p.pairId, chosen, "write");
 		const parent = await folder(f, "/chosen/parent");
 		const early = await file(f, parent, "/chosen/parent/early.md");
 		const good = await file(f, chosen, "/chosen/good.md");
 		for (const id of [early, parent, good]) await to_trash(f, [id]);
 		// An item whose folder is in Trash follows no folder choice. Only its own choice opens it.
-		await select(f, p.pairId, early, true, "write");
+		await select(f, p.pairId, early, "write");
 		const body = { paths: ["/chosen/parent/early.md", "/chosen/good.md"], requestId: "parent" };
 		const first = await post(f, p.runToken, "restore", body);
 		const jobId = first.body.jobIds![0]!;
@@ -1450,7 +1374,7 @@ describe("files/restore for a plugin run", () => {
 		const f = await fixture();
 		const p = await restorer(f);
 		const chosen = await folder(f, "/chosen");
-		const consentId = await select(f, p.pairId, chosen, false, "write");
+		const consentId = await select(f, p.pairId, chosen, "write");
 		const readOnly = await folder(f, "/chosen/ro");
 		const blocked = await file(f, readOnly, "/chosen/ro/blocked.md");
 		const kept = await file(f, chosen, "/chosen/kept.md");
@@ -1525,7 +1449,7 @@ describe("files/restore for a plugin run", () => {
 		const f = await fixture();
 		const p = await restorer(f);
 		const area = await folder(f, "/area");
-		await select(f, p.pairId, area, false, "write");
+		await select(f, p.pairId, area, "write");
 		const big = await folder_with_files(f, "/area/big");
 		const other = await file(f, "root", "/other.md");
 		// One delete, so both items wait for the same restore job.
@@ -1570,7 +1494,7 @@ describe("files/restore for a plugin run", () => {
 	test("a dry run undoes everything and needs no file read capability", async () => {
 		const f = await fixture();
 		const p = await restorer(f, { capabilities: ["workspace.files.write", "workspace.files.restore"] });
-		await select(f, p.pairId, null, true, "write");
+		await select(f, p.pairId, null, "write");
 		const clash = await file(f, "root", "/clash.md");
 		const big = await folder_with_files(f, "/big");
 		await to_trash(f, [clash]);
@@ -1616,7 +1540,7 @@ describe("files/restore for a plugin run", () => {
 	test("every claimed call is closed, also on early answers and errors", async () => {
 		const f = await fixture();
 		const p = await restorer(f);
-		await select(f, p.pairId, null, true, "write");
+		await select(f, p.pairId, null, "write");
 
 		expect((await post(f, p.runToken, "restore", { requestId: "no-items" })).status).toBe(400);
 		await f.t.run(async (ctx) => {
@@ -1645,7 +1569,7 @@ describe("files/restore for a plugin run", () => {
 	test("100 items for a member's pair fit in one answer", async () => {
 		const f = await fixture();
 		const p = await restorer(f, { member: true });
-		await select(f, p.pairId, null, true, "write");
+		await select(f, p.pairId, null, "write");
 		// Each path comes from its own delete, so each one starts its own job.
 		const paths = [];
 		for (let index = 0; index < 100; index++) {
@@ -1705,7 +1629,7 @@ describe("files/restore for a plugin run", () => {
 		test("a page and a later run read the job, and a foreign job looks not found", async () => {
 			const f = await fixture();
 			const p = await restorer(f);
-			await select(f, p.pairId, null, true, "write");
+			await select(f, p.pairId, null, "write");
 			const jobId = await restored_job(f, p, "root", "/mine.md");
 			const later = await second_run(f, p);
 			for (const token of [p.token, later.runToken]) {
@@ -1767,7 +1691,7 @@ describe("files/restore for a plugin run", () => {
 		test("a stopped job of an older version stays readable with a fixed message", async () => {
 			const f = await fixture();
 			const p = await restorer(f);
-			await select(f, p.pairId, null, true, "write");
+			await select(f, p.pairId, null, "write");
 			const big = await folder_with_files(f, "/big");
 			await to_trash(f, [big]);
 			const restored = await post(f, p.runToken, "restore", { paths: ["/big"], requestId: "big" });
@@ -1812,7 +1736,7 @@ describe("files/restore for a plugin run", () => {
 			const f = await fixture();
 			const p = await restorer(f);
 			const chosen = await folder(f, "/chosen");
-			await select(f, p.pairId, chosen, false, "write");
+			await select(f, p.pairId, chosen, "write");
 			const seen = await file(f, chosen, "/chosen/seen.md");
 			const hidden = await file(f, "root", "/hidden.md");
 			const jobId = await restored_job(f, p, chosen, "/chosen/item.md");
@@ -1880,7 +1804,7 @@ describe("files/restore for a plugin run", () => {
 		test("the job read checks the caller again in its own snapshot", async () => {
 			const f = await fixture();
 			const p = await restorer(f);
-			await select(f, p.pairId, null, true, "write");
+			await select(f, p.pairId, null, "write");
 			const jobId = await restored_job(f, p, "root", "/item.md");
 			const read = async (
 				principal: FunctionArgs<typeof internal.public_api_files_organize.get_plugin_restore_job>["principal"],
@@ -1959,7 +1883,7 @@ describe("files/restore for a plugin run", () => {
 		test("a guest's page cannot read Trash jobs", async () => {
 			const f = await fixture();
 			const p = await restorer(f, { member: true });
-			await select(f, p.pairId, null, true, "write");
+			await select(f, p.pairId, null, "write");
 			const jobId = await restored_job(f, p, "root", "/guest.md");
 			await f.asOwner.mutation(api.access_control.set_user_role, {
 				organizationId: f.db.organizationId,
@@ -1977,7 +1901,7 @@ describe("files/restore for a plugin run", () => {
 		test("every claimed call is closed, also on early answers and errors", async () => {
 			const f = await fixture();
 			const p = await restorer(f);
-			await select(f, p.pairId, null, true, "write");
+			await select(f, p.pairId, null, "write");
 			const jobId = await restored_job(f, p, "root", "/item.md");
 			const reader = await second_run(f, p);
 
@@ -2010,7 +1934,7 @@ describe("files/restore for a plugin run", () => {
 			const f = await fixture();
 			const p = await restorer(f, { member: true });
 			const seed = await folder(f, "/seed");
-			await select(f, p.pairId, seed, false, "write");
+			await select(f, p.pairId, seed, "write");
 			const jobId = await restored_job(f, p, seed, "/seed/item.md");
 
 			const chains: Array<{

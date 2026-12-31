@@ -146,7 +146,7 @@ describe("personal plugin authority capture", () => {
 		);
 	});
 
-	test("captures restriction, Add people, Trash and Restore", async () => {
+	test("captures a change of space, Trash and Restore", async () => {
 		const f = await fixture();
 		const nodeId = await f.t.run((ctx) =>
 			ctx.db.insert("files_nodes", {
@@ -159,7 +159,6 @@ describe("personal plugin authority capture", () => {
 		);
 		const patches = [
 			{ restrictedScopeNodeId: nodeId, isRestrictedScopeRoot: true },
-			{ extendedScopeNodeId: nodeId, parentExtendedScopeNodeId: null },
 			{ archiveOperationId: nodeId },
 			{ archiveOperationId: null },
 		];

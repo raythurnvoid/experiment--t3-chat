@@ -513,7 +513,8 @@ describe("files/restore", () => {
 		expect(await post(f, "/api/v1/files/restore", ownerKey.credential, { ...body, force: true })).toEqual({
 			status: 409,
 			body: {
-				message: "This requestId was already used for another request. Send a new requestId.",
+				message:
+					"This requestId belongs to another request. Check the original job, files and Trash before starting a new one.",
 				errorCode: "request_id_reused",
 			},
 		});
@@ -521,7 +522,8 @@ describe("files/restore", () => {
 		expect(await post(f, "/api/v1/files/restore", ownerKey.credential, { ...body, onConflict: "skip" })).toEqual({
 			status: 409,
 			body: {
-				message: "This requestId was already used for another request. Send a new requestId.",
+				message:
+					"This requestId belongs to another request. Check the original job, files and Trash before starting a new one.",
 				errorCode: "request_id_reused",
 			},
 		});

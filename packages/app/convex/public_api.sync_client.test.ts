@@ -7,18 +7,17 @@ import { Workpool } from "@convex-dev/workpool";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
-import { files_nodes_db_set_extended_scope } from "./files_sharing_db.ts";
 import { quotas_db_ensure } from "./quotas.ts";
 import {
-	test_add_people_before_scope_job,
 	test_convex,
+	test_create_space,
 	test_finish_archive_jobs,
 	test_finish_file_index,
 	test_finish_index_queue,
 	test_finish_transfer_run,
 	test_mocks_fill_db_with,
+	test_move_nodes,
 	test_rename_node,
-	test_run_with_flush,
 } from "./setup.test.ts";
 import { fixture as sync_fixture, listen } from "../scripts/press-api-sync.test-fixtures.ts";
 
@@ -155,13 +154,7 @@ async function personal_fixture(files: Record<string, string> = {}) {
 	return { t, db, asOwner, origin, key, downloads, hooks, local, sync, sync2, disk2, live };
 }
 
-/**
- * The folder `/notes` in the real app. A guest reads it through Add people:
- *
- * - `a.md`, `d/b.md`, `d.md` and the empty `empty.md` are open.
- * - `team` is a restricted folder that is shared with the guest. `private` is one that is not.
- * - The job of Add people has not reached `late.md` yet, so it is a locked file.
- */
+// The guest can read the notes space and cannot open the private space.
 async function notes_fixture() {
 	const t = test_convex();
 	const { origin, downloads } = await serve_routes(t);
@@ -220,51 +213,19 @@ async function notes_fixture() {
 		return nodeId;
 	};
 
-	await post("files/mkdir", { paths: ["/notes/d", "/notes/team", "/notes/private"] });
-	const ids = {
-		"a.md": await write("/notes/a.md", "a one\n"),
-		"d/b.md": await write("/notes/d/b.md", "b one\n"),
-		"d.md": await write("/notes/d.md", "d one\n"),
-		"late.md": await write("/notes/late.md", "late one\n"),
-		"team/t.md": await write("/notes/team/t.md", "t one\n"),
-		"private/p.md": await write("/notes/private/p.md", "p one\n"),
-	};
+	const notes = await test_create_space(t, db, "notes");
+	const locked = await test_create_space(t, db, "private");
+	await post("files/mkdir", { paths: ["/notes/d", "/notes/team"] });
+	await write("/notes/a.md", "a one\n");
+	await write("/notes/d/b.md", "b one\n");
+	await write("/notes/d.md", "d one\n");
+	await write("/notes/team/t.md", "t one\n");
 	await post("files/touch", { paths: ["/notes/empty.md"] });
 	const nodes = await t.run((ctx) => ctx.db.query("files_nodes").collect());
 	const id_of = (path: string) => nodes.find((node) => node.path === `/notes${path}`)!._id;
 
-	await t.run(async (ctx) => {
-		// Each item in a restricted folder carries the scope, the way `restrict_node` stamps it.
-		for (const [folder, file] of [
-			[id_of("/team"), ids["team/t.md"]],
-			[id_of("/private"), ids["private/p.md"]],
-		] as const) {
-			await ctx.db.patch("files_nodes", folder, {
-				restrictedScopeNodeId: folder,
-				isRestrictedScopeRoot: true,
-				parentScopeNodeId: null,
-			});
-			await ctx.db.patch("files_nodes", file, { restrictedScopeNodeId: folder });
-		}
-		await ctx.db.insert("access_control_permission_grants", {
-			organizationId: db.organizationId,
-			workspaceId: db.workspaceId,
-			resourceKind: "file",
-			resourceId: String(id_of("/team")),
-			principalKind: "user",
-			userId: guest.userId,
-			permission: "content.read",
-			createdAt: Date.now(),
-			updatedAt: Date.now(),
-		});
-	});
-	await test_add_people_before_scope_job(t, {
-		folderId: id_of(""),
-		principal: { principalKind: "user", userId: guest.userId },
-		level: "read",
-		reachedIds: ["/a.md", "/d", "/d/b.md", "/d.md", "/empty.md"].map(id_of),
-	});
-	return { t, db, asOwner, origin, downloads, ownerKey, guestKey, post, write, id_of };
+	await notes.set(guest.userId, "read");
+	return { t, db, asOwner, origin, downloads, ownerKey, guestKey, post, write, id_of, guest, notes, locked };
 }
 
 /**
@@ -365,7 +326,6 @@ describe("sync with the real routes", () => {
 			expect(code, stderr).toBe(0);
 			return report;
 		};
-		const locked = { why: "locked", path: "private" };
 
 		const first = await sync();
 		expect(local.disk()).toEqual([
@@ -377,17 +337,14 @@ describe("sync with the real routes", () => {
 			"team/",
 			"team/t.md=t one\n",
 		]);
-		expect(first.notes).toEqual([{ why: "locked", path: "late.md" }, locked]);
+		expect(first.notes).toEqual([]);
 
 		expect((await sync()).actions, "nothing changed").toEqual({});
 		expect(f.downloads).toEqual([]);
 
-		// The job of Add people reaches the locked file.
-		await test_run_with_flush(f.t, (ctx) =>
-			files_nodes_db_set_extended_scope(ctx, { nodeId: f.id_of("/late.md"), extended: false }),
-		);
+		await f.write("/notes/late.md", "late one\n");
 		await f.write("/notes/a.md", "a two\n");
-		expect((await sync()).notes).toEqual([locked]);
+		expect((await sync()).notes).toEqual([]);
 		expect(f.downloads, "only the new file and the changed file").toHaveLength(2);
 		expect(local.disk()).toEqual(expect.arrayContaining(["a.md=a two\n", "late.md=late one\n"]));
 
@@ -403,10 +360,10 @@ describe("sync with the real routes", () => {
 		expect(local.disk()).not.toContain("d/");
 
 		// The file goes into the folder that the guest cannot open.
-		const moved = await test_rename_node(f.t, f.asOwner, {
+		const moved = await test_move_nodes(f.t, f.asOwner, {
 			membershipId: f.db.membershipId,
-			nodeId: f.id_of("/a.md"),
-			path: "private/a.md",
+			itemIds: [f.id_of("/a.md")],
+			targetParentId: f.locked.nodeId,
 		});
 		expect(moved._nay).toBeUndefined();
 		await sync();
@@ -422,12 +379,7 @@ describe("sync with the real routes", () => {
 		expect(local.kept(), "no copy of the locked file stays").toEqual([]);
 
 		// The guest loses the synced folder itself. By its path and by its id, the server says "locked" and not "missing".
-		await f.t.run(async (ctx) => {
-			for (const grant of await ctx.db.query("access_control_permission_grants").collect()) {
-				if (grant.resourceId === String(f.id_of("")))
-					await ctx.db.delete("access_control_permission_grants", grant._id);
-			}
-		});
+		await f.notes.set(f.guest.userId, null);
 		const env = { T3_API_ORIGIN: f.origin, T3_API_KEY: f.guestKey };
 		const files = local.disk();
 		expect((await local.sync([], env)).report.message).toContain("Nothing was changed.");
@@ -915,7 +867,6 @@ describe("sync with the real routes", () => {
 		const local = await sync_fixture();
 		const d = local.add("root", "d");
 		const team = local.add("root", "team");
-		const locked = local.add("root", "private");
 		const fakeIds: Record<string, string> = {
 			"/notes": local.remote.root.nodeId,
 			"/notes/a.md": local.add("root", "a.md", "a one\n"),
@@ -924,16 +875,10 @@ describe("sync with the real routes", () => {
 			"/notes/d.md": local.add("root", "d.md", "d one\n"),
 			"/notes/empty.md": local.add("root", "empty.md", ""),
 			"/notes/gone.md": local.add("root", "gone.md", "gone\n"),
-			"/notes/late.md": local.add("root", "late.md", "late one\n"),
 			"/notes/pending.md": local.add("root", "pending.md", "not yet\n"),
-			"/notes/private": locked,
-			"/notes/private/p.md": local.add(locked, "p.md", "p one\n"),
 			"/notes/team": team,
 			"/notes/team/t.md": local.add(team, "t.md", "t one\n"),
 		};
-		local.change(team, { restricted: true });
-		local.change(locked, { locked: true });
-		local.change(fakeIds["/notes/late.md"]!, { locked: true });
 		local.change(fakeIds["/notes/pending.md"]!, { pending: true });
 		local.change(fakeIds["/notes/gone.md"]!, { gone: true });
 
@@ -957,7 +902,7 @@ describe("sync with the real routes", () => {
 				({ cursor } = page);
 				isDone = page.isDone as boolean;
 			}
-			const paths = [...Object.keys(fakeIds).slice(1), "/notes/nope", "/notes/private/nope"];
+			const paths = [...Object.keys(fakeIds).slice(1), "/notes/nope"];
 			return {
 				list: plain(rows),
 				stat: plain((await call(origin, key, "files/stat", { paths })).items),

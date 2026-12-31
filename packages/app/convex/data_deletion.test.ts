@@ -37,7 +37,6 @@ import { files_content_heads_db_insert_text_page, files_content_heads_db_wrap } 
 import { files_sort_text_key } from "../shared/files-sort.ts";
 import { files_subtree_ops_db_start_rebuild } from "./files_subtree_ops_rebuild.ts";
 import { files_pending_review_facts_db_get_state } from "../server/files-pending-review-facts.ts";
-import { files_share_rows_db_sync_grant } from "../server/files-share-rows.ts";
 import { ai_chat_DEFAULT_MODEL_ID } from "../shared/ai-chat.ts";
 import { channels_notifications_db_advance_authority } from "../server/channels-notifications.ts";
 
@@ -143,7 +142,6 @@ async function data_deletion_test_seed_page(
 		contentShapeMismatchAt: null,
 		contentYjsStateTooLargeByteSize: null,
 		restrictedScopeNodeId: null,
-		extendedScopeNodeId: null,
 		isRestrictedScopeRoot: false,
 		readOnly: false,
 		readOnlyDecisionId: null,
@@ -170,52 +168,6 @@ async function data_deletion_test_seed_page(
 	return {
 		nodeId,
 	} as const;
-}
-
-/**
- * A restricted folder shared with each reader (`content.read`), written with the flush so its share
- * rows exist.
- */
-async function data_deletion_test_seed_shared_folder(
-	t: ReturnType<typeof test_convex>,
-	args: {
-		userId: Id<"users">;
-		organizationId: Id<"organizations">;
-		workspaceId: Id<"organizations_workspaces">;
-		readerIds: Id<"users">[];
-		name: string;
-	},
-) {
-	return await test_run_with_flush(t, async (ctx) => {
-		const nodeId = await ctx.db.insert("files_nodes", {
-			...test_mocks.files.base(),
-			organizationId: args.organizationId,
-			workspaceId: args.workspaceId,
-			createdBy: args.userId,
-			updatedBy: args.userId,
-			parentId: files_ROOT_ID,
-			name: args.name,
-			sortName: files_sort_text_key(args.name),
-			kind: "folder",
-			path: `/${args.name}`,
-			treePath: `/${args.name}/`,
-			pathDepth: 1,
-		});
-		await ctx.db.patch("files_nodes", nodeId, { restrictedScopeNodeId: nodeId, isRestrictedScopeRoot: true });
-		for (const readerId of args.readerIds)
-			await ctx.db.insert("access_control_permission_grants", {
-				organizationId: args.organizationId,
-				workspaceId: args.workspaceId,
-				resourceKind: "file",
-				resourceId: String(nodeId),
-				principalKind: "user",
-				userId: readerId,
-				permission: "content.read",
-				createdAt: Date.now(),
-				updatedAt: Date.now(),
-			});
-		return nodeId;
-	});
 }
 
 async function data_deletion_test_seed_private_chat(
@@ -718,7 +670,6 @@ async function data_deletion_test_seed_workspace_content_bulk(
 			contentShapeMismatchAt: null,
 			contentYjsStateTooLargeByteSize: null,
 			restrictedScopeNodeId: null,
-			extendedScopeNodeId: null,
 			isRestrictedScopeRoot: false,
 			readOnly: false,
 			readOnlyDecisionId: null,
@@ -2155,138 +2106,6 @@ describe("init_user_deletion", () => {
 		expect(restoredWorkspace?._id).not.toBe(collaborator.defaultWorkspaceId);
 		expect(restoredWorkspace?.pluginInstallAccess).toBe("owner");
 	});
-
-	test("shares one file grant batch across all owned organizations within the Convex limits, and leaves the rest and their share rows to the purge", async () => {
-		const t = test_convex({ transactionLimits: true });
-		const owner = await t.run((ctx) =>
-			data_deletion_test_bootstrap_user(ctx, {
-				clerkUserId: "clerk-user-owned-share-rows-limits",
-				displayName: "Owned Share Rows Limits",
-			}),
-		);
-		// Two owned organizations, each with 1,050 direct user grants.
-		const shared: {
-			organizationId: Id<"organizations">;
-			workspaceId: Id<"organizations_workspaces">;
-			nodeId: Id<"files_nodes">;
-			readerId: Id<"users">;
-		}[] = [];
-		for (const name of ["owned-share-rows-a", "owned-share-rows-b"]) {
-			const organization = await t.run(async (ctx) => {
-				const created = await organizations_db_create(ctx, {
-					userId: owner.userId,
-					name,
-					description: "",
-					now: Date.now(),
-					default: false,
-				});
-				if (created._nay) {
-					throw new Error(created._nay.message);
-				}
-				return created._yay;
-			});
-			const readerIds = await t.run(async (ctx) => {
-				const ids: Id<"users">[] = [];
-				for (let index = 0; index < 1050; index += 1) ids.push(await ctx.db.insert("users", { clerkUserId: null }));
-				return ids;
-			});
-			// Keep one share slot for the public grant below. Seed one folder per transaction.
-			for (let start = 0; start < readerIds.length; start += 49) {
-				const nodeId = await data_deletion_test_seed_shared_folder(t, {
-					userId: owner.userId,
-					organizationId: organization.organizationId,
-					workspaceId: organization.defaultWorkspaceId,
-					readerIds: readerIds.slice(start, start + 49),
-					name: `shared-${start}`,
-				});
-				if (start === 0)
-					shared.push({
-						organizationId: organization.organizationId,
-						workspaceId: organization.defaultWorkspaceId,
-						nodeId,
-						readerId: readerIds[0]!,
-					});
-			}
-		}
-		const organizationIds = shared.map((item) => item.organizationId);
-		const first = shared[0]!;
-		// A public file grant and a workspace grant need no membership, so they must go at once.
-		await test_run_with_flush(t, async (ctx) => {
-			const grant = {
-				organizationId: first.organizationId,
-				workspaceId: first.workspaceId,
-				permission: "content.read",
-				createdAt: Date.now(),
-				updatedAt: Date.now(),
-			} as const;
-			await ctx.db.insert("access_control_permission_grants", {
-				...grant,
-				resourceKind: "file",
-				resourceId: String(first.nodeId),
-				principalKind: "public",
-			});
-			await ctx.db.insert("access_control_permission_grants", {
-				...grant,
-				resourceKind: "workspace",
-				resourceId: String(first.workspaceId),
-				principalKind: "user",
-				userId: first.readerId,
-			});
-		});
-		const read = (organizationIds: Id<"organizations">[]) =>
-			t.run(async (ctx) => {
-				const grants = (await ctx.db.query("access_control_permission_grants").collect()).filter((grant) =>
-					organizationIds.includes(grant.organizationId),
-				);
-				return {
-					otherGrantCount: grants.filter((grant) => grant.resourceKind !== "file" || grant.principalKind !== "user")
-						.length,
-					grantIds: grants
-						.filter((grant) => grant.resourceKind === "file" && grant.principalKind === "user")
-						.map((grant) => grant._id)
-						.sort(),
-					rowGrantIds: (await ctx.db.query("files_share_rows").collect())
-						.filter((row) => organizationIds.includes(row.organizationId))
-						.map((row) => row.grantId)
-						.sort(),
-				};
-			});
-		const beforeInit = await read([first.organizationId]);
-		expect(beforeInit.otherGrantCount).toBe(2);
-		expect(beforeInit.rowGrantIds).toHaveLength(1050);
-
-		const ranges = await t.run(async (ctx) => {
-			const before = await ctx.meta.getTransactionMetrics();
-			await ctx.runMutation(internal.data_deletion.init_user_deletion, { userId: owner.userId, nowTs: 42_005 });
-			const after = await ctx.meta.getTransactionMetrics();
-			return after.databaseQueries.used - before.databaseQueries.used;
-		});
-		console.info("init_user_deletion, 2 organizations x 1,050 file grants", { ranges });
-		// These grants are deleted at once. Without a count before each read, the Messages capture reads
-		// one node per grant, and this mutation ends near the limit of 4,096.
-		expect(ranges, "the Messages capture must stop its node reads at its own limit").toBeLessThan(3_500);
-
-		// One batch of 1,000 file grants went in total: the public grant and 999 user grants of the first
-		// organization. The public and workspace grants went at once. The other 51 + 1,050 user grants
-		// stay true with their share rows.
-		const after = await read(organizationIds);
-		expect(await t.run((ctx) => ctx.db.get("users", owner.userId))).toMatchObject({ deletedAt: 42_005 });
-		expect(after.otherGrantCount).toBe(0);
-		expect(after.grantIds).toHaveLength(1101);
-		expect(after.rowGrantIds).toEqual(after.grantIds);
-
-		// The organization purge removes the grants that were left, with their rows.
-		const organizationRequest = await t.run((ctx) =>
-			ctx.db
-				.query("data_deletion_requests")
-				.withIndex("by_organization_scope", (q) =>
-					q.eq("organizationId", first.organizationId).eq("scope", "organization"),
-				)
-				.unique(),
-		);
-		await data_deletion_test_process_organization_request_until_done(t, { requestId: organizationRequest!._id });
-		expect(await read([first.organizationId])).toEqual({ otherGrantCount: 0, grantIds: [], rowGrantIds: [] });
-	}, 120_000);
 });
 
 describe("creator-owned private chat deletion", () => {
@@ -3373,8 +3192,8 @@ describe("process_user_deletion_request", () => {
 				await ctx.db.insert("access_control_permission_grants", {
 					organizationId,
 					workspaceId,
-					resourceKind: "file",
-					resourceId: `file-${index}`,
+					resourceKind: "workspace",
+					resourceId: workspaceId,
 					principalKind: "user",
 					userId: deletedUser.userId,
 					permission: "content.read",
@@ -3386,8 +3205,8 @@ describe("process_user_deletion_request", () => {
 					survivingGrantId = await ctx.db.insert("access_control_permission_grants", {
 						organizationId,
 						workspaceId,
-						resourceKind: "file",
-						resourceId: "surviving-file",
+						resourceKind: "workspace",
+						resourceId: workspaceId,
 						principalKind: "user",
 						userId: survivingUser.userId,
 						permission: "content.read",
@@ -3559,8 +3378,8 @@ describe("process_user_deletion_request", () => {
 				ctx.db.insert("access_control_permission_grants", {
 					organizationId: deletedUser.defaultOrganizationId,
 					workspaceId: deletedUser.defaultWorkspaceId,
-					resourceKind: "file",
-					resourceId: "missing-user-file",
+					resourceKind: "workspace",
+					resourceId: deletedUser.defaultWorkspaceId,
 					principalKind: "user",
 					userId: deletedUser.userId,
 					permission: "content.read",
@@ -3890,53 +3709,6 @@ describe("process_user_deletion_request", () => {
 		expect(after.sharedExtraWorkspace?._id).toBe(sharedOrganization.extraWorkspaceId);
 		expect(after.sharedExtraPages).toHaveLength(1);
 		expect(after.memberships).toHaveLength(0);
-	});
-
-	test("a deleted user's share rows go with the user's grants", async () => {
-		const t = test_convex();
-		const owner = await t.run((ctx) =>
-			data_deletion_test_bootstrap_user(ctx, {
-				clerkUserId: "clerk-user-share-rows-owner",
-				displayName: "Share Rows Owner",
-			}),
-		);
-		const deletedUser = await t.run((ctx) =>
-			data_deletion_test_bootstrap_user(ctx, {
-				clerkUserId: "clerk-user-share-rows-deleted",
-				displayName: "Share Rows Deleted",
-			}),
-		);
-		await data_deletion_test_seed_shared_folder(t, {
-			userId: owner.userId,
-			organizationId: owner.defaultOrganizationId,
-			workspaceId: owner.defaultWorkspaceId,
-			readerIds: [owner.userId, deletedUser.userId],
-			name: "shared",
-		});
-
-		const requestId = await t.run((ctx) =>
-			ctx.runMutation(internal.data_deletion.init_user_deletion, {
-				userId: deletedUser.userId,
-				nowTs: 10_002,
-			}),
-		);
-		if (!requestId) {
-			throw new Error("Expected a queued user deletion request");
-		}
-		const request = await t.run((ctx) => ctx.db.get("data_deletion_requests", requestId));
-		for (let pass = 0; ; pass += 1) {
-			if (pass === 100) throw new Error("User deletion did not finish");
-			const result = await t.run((ctx) =>
-				ctx.runMutation(internal.data_deletion.process_user_deletion_request, {
-					requestId,
-					_test_now: request!.eligibleAt + 1,
-				}),
-			);
-			if (result.done) break;
-		}
-
-		const rows = await t.run((ctx) => ctx.db.query("files_share_rows").collect());
-		expect(rows.map((row) => row.principalKey)).toEqual([`user:${owner.userId}`]);
 	});
 });
 
@@ -4774,7 +4546,6 @@ describe("process_workspace_deletion_request", () => {
 				contentShapeMismatchAt: null,
 				contentYjsStateTooLargeByteSize: null,
 				restrictedScopeNodeId: null,
-				extendedScopeNodeId: null,
 				isRestrictedScopeRoot: false,
 				readOnly: false,
 				readOnlyDecisionId: null,
@@ -4940,7 +4711,6 @@ describe("process_workspace_deletion_request", () => {
 				contentShapeMismatchAt: null,
 				contentYjsStateTooLargeByteSize: null,
 				restrictedScopeNodeId: null,
-				extendedScopeNodeId: null,
 				isRestrictedScopeRoot: false,
 				readOnly: false,
 				readOnlyDecisionId: null,
@@ -5275,7 +5045,6 @@ describe("process_workspace_deletion_request", () => {
 				contentShapeMismatchAt: null,
 				contentYjsStateTooLargeByteSize: null,
 				restrictedScopeNodeId: null,
-				extendedScopeNodeId: null,
 				isRestrictedScopeRoot: false,
 				readOnly: false,
 				readOnlyDecisionId: null,
@@ -5870,7 +5639,6 @@ describe("process_workspace_deletion_request", () => {
 				contentShapeMismatchAt: null,
 				contentYjsStateTooLargeByteSize: null,
 				restrictedScopeNodeId: null,
-				extendedScopeNodeId: null,
 				isRestrictedScopeRoot: false,
 				readOnly: false,
 				readOnlyDecisionId: null,
@@ -5967,7 +5735,6 @@ describe("process_workspace_deletion_request", () => {
 				contentShapeMismatchAt: null,
 				contentYjsStateTooLargeByteSize: null,
 				restrictedScopeNodeId: null,
-				extendedScopeNodeId: null,
 				isRestrictedScopeRoot: false,
 				readOnly: false,
 				readOnlyDecisionId: null,
@@ -6163,7 +5930,6 @@ describe("process_workspace_deletion_request", () => {
 				contentShapeMismatchAt: null,
 				contentYjsStateTooLargeByteSize: null,
 				restrictedScopeNodeId: null,
-				extendedScopeNodeId: null,
 				isRestrictedScopeRoot: false,
 				readOnly: false,
 				readOnlyDecisionId: null,
@@ -6213,7 +5979,6 @@ describe("process_workspace_deletion_request", () => {
 				contentShapeMismatchAt: null,
 				contentYjsStateTooLargeByteSize: null,
 				restrictedScopeNodeId: null,
-				extendedScopeNodeId: null,
 				isRestrictedScopeRoot: false,
 
 				archiveOperationId: null,
@@ -6346,125 +6111,6 @@ describe("process_workspace_deletion_request", () => {
 		expect(await count_overlay_docs()).toBe(0);
 		const factState = await t.run((ctx) => files_pending_review_facts_db_get_state(ctx.db, scope));
 		expect(factState, "review fact state of the purged workspace").toBeNull();
-	});
-
-	test("deletes the share rows, also a row whose grant and node are gone", async () => {
-		const t = test_convex();
-		const user = await t.run((ctx) =>
-			data_deletion_test_bootstrap_user(ctx, {
-				clerkUserId: "clerk-user-delete-share-rows-workspace",
-				displayName: "Share Rows Workspace",
-			}),
-		);
-		const scope = {
-			organizationId: user.defaultOrganizationId,
-			workspaceId: user.defaultWorkspaceId,
-			userId: user.userId,
-		};
-		const nodeId = await data_deletion_test_seed_shared_folder(t, {
-			...scope,
-			readerIds: [user.userId],
-			name: "shared",
-		});
-		// A stray row, like one a dashboard edit leaves behind: no flush ever reaches it again.
-		await t.run(async (ctx) => {
-			const { _id, _creationTime, ...row } = (await ctx.db
-				.query("files_share_rows")
-				.withIndex("by_node", (q) => q.eq("nodeId", nodeId))
-				.unique())!;
-			const grantId = await ctx.db.insert("access_control_permission_grants", {
-				organizationId: scope.organizationId,
-				workspaceId: scope.workspaceId,
-				resourceKind: "file",
-				resourceId: "gone",
-				principalKind: "user",
-				userId: user.userId,
-				permission: "content.read",
-				createdAt: Date.now(),
-				updatedAt: Date.now(),
-			});
-			await ctx.db.delete("access_control_permission_grants", grantId);
-			const goneNodeId = await ctx.db.insert("files_nodes", {
-				...test_mocks.files.base(),
-				organizationId: scope.organizationId,
-				workspaceId: scope.workspaceId,
-				createdBy: user.userId,
-				updatedBy: user.userId,
-			});
-			await ctx.db.delete("files_nodes", goneNodeId);
-			await ctx.db.insert("files_share_rows", { ...row, grantId, nodeId: goneNodeId });
-		});
-		const count_rows = () =>
-			t.run(
-				async (ctx) =>
-					(await ctx.db.query("files_share_rows").collect()).filter((row) => row.workspaceId === scope.workspaceId)
-						.length,
-			);
-		expect(await count_rows()).toBe(2);
-
-		const requestId = await t.run((ctx) =>
-			data_deletion_db_request(ctx, { ...scope, scope: "workspace", eligibleAt: 0 }),
-		);
-		await data_deletion_test_process_workspace_request_until_done(t, { requestId });
-		expect(await count_rows()).toBe(0);
-	});
-
-	test("purging a workspace with an extended folder leaves no grants, share rows or nodes", async () => {
-		const t = test_convex();
-		const user = await t.run((ctx) =>
-			data_deletion_test_bootstrap_user(ctx, {
-				clerkUserId: "clerk-user-delete-extended-folder",
-				displayName: "Extended Folder Workspace",
-			}),
-		);
-		const scope = {
-			organizationId: user.defaultOrganizationId,
-			workspaceId: user.defaultWorkspaceId,
-			userId: user.userId,
-		};
-		const folder = await t.mutation(internal.files_nodes.create_folder_node_by_path, { ...scope, path: "/added" });
-		if (folder._nay) throw new Error(folder._nay.message);
-		// An item with added people: an extended root with one user grant and its share row.
-		await t.run(async (ctx) => {
-			const nodeId = (await ctx.db
-				.query("files_nodes")
-				.filter((q) => q.eq(q.field("path"), "/added"))
-				.unique())!._id;
-			await ctx.db.patch("files_nodes", nodeId, { extendedScopeNodeId: nodeId, parentExtendedScopeNodeId: null });
-			const grantId = await ctx.db.insert("access_control_permission_grants", {
-				organizationId: scope.organizationId,
-				workspaceId: scope.workspaceId,
-				resourceKind: "file",
-				resourceId: String(nodeId),
-				principalKind: "user",
-				userId: user.userId,
-				permission: "content.read",
-				createdAt: Date.now(),
-				updatedAt: Date.now(),
-			});
-			await files_share_rows_db_sync_grant(ctx.db, grantId);
-		});
-		const count_docs = () =>
-			t.run(async (ctx) =>
-				Promise.all(
-					(["access_control_permission_grants", "files_share_rows", "files_nodes"] as const).map(
-						async (table) =>
-							(await ctx.db.query(table).collect()).filter(
-								(doc) =>
-									doc.workspaceId === scope.workspaceId &&
-									(table !== "access_control_permission_grants" ||
-										("resourceKind" in doc && doc.resourceKind === "file")),
-							).length,
-					),
-				),
-			);
-		expect(await count_docs()).toEqual([1, 1, 1]);
-
-		const requestId = await t.run((ctx) =>
-			data_deletion_db_request(ctx, { ...scope, scope: "workspace", eligibleAt: 0 }),
-		);
-		await data_deletion_test_process_workspace_request_until_done(t, { requestId });
-		expect(await count_docs()).toEqual([0, 0, 0]);
 	});
 
 	test("deletes the metadata catalog, and a compactor run of its old marker does nothing", async () => {
@@ -7313,7 +6959,7 @@ describe("hard_delete_user_data", () => {
 		);
 
 		const seeded = await t.run(async (ctx) => {
-			const defaultPage = await data_deletion_test_seed_page(ctx, {
+			await data_deletion_test_seed_page(ctx, {
 				userId: user.userId,
 				organizationId: user.defaultOrganizationId,
 				workspaceId: user.defaultWorkspaceId,
@@ -7340,8 +6986,8 @@ describe("hard_delete_user_data", () => {
 			await ctx.db.insert("access_control_permission_grants", {
 				organizationId: user.defaultOrganizationId,
 				workspaceId: user.defaultWorkspaceId,
-				resourceKind: "file",
-				resourceId: String(defaultPage.nodeId),
+				resourceKind: "workspace",
+				resourceId: user.defaultWorkspaceId,
 				principalKind: "role",
 				role: defaultCustomRoleId,
 				permission: "content.read",
@@ -7359,7 +7005,7 @@ describe("hard_delete_user_data", () => {
 			if (extraWorkspace._nay) {
 				throw new Error(extraWorkspace._nay.message);
 			}
-			const extraPage = await data_deletion_test_seed_page(ctx, {
+			await data_deletion_test_seed_page(ctx, {
 				userId: user.userId,
 				organizationId: user.defaultOrganizationId,
 				workspaceId: extraWorkspace._yay.workspaceId,
@@ -7368,8 +7014,8 @@ describe("hard_delete_user_data", () => {
 			await ctx.db.insert("access_control_permission_grants", {
 				organizationId: user.defaultOrganizationId,
 				workspaceId: extraWorkspace._yay.workspaceId,
-				resourceKind: "file",
-				resourceId: String(extraPage.nodeId),
+				resourceKind: "workspace",
+				resourceId: extraWorkspace._yay.workspaceId,
 				principalKind: "role",
 				role: defaultCustomRoleId,
 				permission: "content.read",
@@ -8787,7 +8433,6 @@ describe("finalize_user_deletion_data", () => {
 					contentShapeMismatchAt: null,
 					contentYjsStateTooLargeByteSize: null,
 					restrictedScopeNodeId: null,
-					extendedScopeNodeId: null,
 					isRestrictedScopeRoot: false,
 					readOnly: false,
 					readOnlyDecisionId: null,
@@ -11481,11 +11126,18 @@ describe("prepare_user_for_hard_deletion", () => {
 		const members = () => t.run((ctx) => ctx.db.query("files_space_members").collect());
 		expect(await members()).toHaveLength(2);
 		for (let i = 0; i < 10; i++) {
-			if (await t.mutation(internal.data_deletion.prepare_user_for_hard_deletion, { userId, _test_batchSize: 1 })) break;
+			if (await t.mutation(internal.data_deletion.prepare_user_for_hard_deletion, { userId, _test_batchSize: 1 }))
+				break;
 		}
 		expect(await members()).toMatchObject([{ principal: { id: db.userId } }]);
 		const requestId = await t.run((ctx) =>
-			data_deletion_db_request(ctx, { userId: db.userId, organizationId, workspaceId, scope: "workspace", eligibleAt: 0 }),
+			data_deletion_db_request(ctx, {
+				userId: db.userId,
+				organizationId,
+				workspaceId,
+				scope: "workspace",
+				eligibleAt: 0,
+			}),
 		);
 		await data_deletion_test_process_workspace_request_until_done(t, { requestId, batchSize: 1 });
 		expect(await members()).toEqual([]);

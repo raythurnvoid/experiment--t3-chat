@@ -7,6 +7,7 @@ import { api, components, internal } from "./_generated/api.js";
 import type { Doc, Id } from "./_generated/dataModel.js";
 import {
 	test_convex,
+	test_create_space,
 	test_drain_billing_usage_event_outbox,
 	test_finish_file_index,
 	test_mocks_fill_db_with,
@@ -1176,9 +1177,10 @@ describe("scheduled public API authority", () => {
 });
 
 describe("scheduled Files response authority", () => {
-	test("a file-only reader can consent and read without workspace read permission", async () => {
+	test("a space-only reader can consent and read without workspace read permission", async () => {
 		const f = await fixture({ scheduled: true });
-		const file = await readable_file(f);
+		const space = await test_create_space(f.t, f.owner, "reports");
+		const file = await readable_file(f, "/reports/note.txt");
 		await readable_file(f, "/private.txt");
 		const member = await invited_member(f);
 		const role = await f.asOwner.mutation(api.access_control.create_role, {
@@ -1200,14 +1202,7 @@ describe("scheduled Files response authority", () => {
 				}),
 			).toEqual({ _yay: null });
 		}
-		expect(
-			await f.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-				membershipId: f.owner.membershipId,
-				nodeId: file.nodeId,
-				principal: { kind: "user", userId: member.userId },
-				level: "read",
-			}),
-		).toEqual({ _yay: null });
+		await space.set(member.userId, "read");
 		await grant_plugin_file_access({
 			t: f.t,
 			userId: member.userId,

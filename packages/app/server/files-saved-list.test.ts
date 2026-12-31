@@ -361,7 +361,6 @@ describe("saved list action", () => {
 			await ctx.db.patch("files_nodes", folderId, {
 				isRestrictedScopeRoot: true,
 				restrictedScopeNodeId: folderId,
-				parentScopeNodeId: null,
 			});
 			await ctx.db.patch("files_nodes", file._id, { restrictedScopeNodeId: folderId });
 		});
@@ -478,7 +477,6 @@ describe("saved list action", () => {
 			await ctx.db.patch("files_nodes", lockedId, {
 				isRestrictedScopeRoot: true,
 				restrictedScopeNodeId: lockedId,
-				parentScopeNodeId: null,
 			});
 			for (let index = 0; index < 150; index++) {
 				const fileId = await node({ parentId: lockedId, path: `/b-locked/${index}.txt`, kind: "file" });

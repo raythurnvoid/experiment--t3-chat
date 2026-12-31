@@ -389,7 +389,11 @@ export const set_space_member = mutation({
 			const lifetime = await organizations_membership_lifetimes_db_ensure(ctx, person);
 			if (args.addOnly && existing?.principal.kind === "user" && existing.principal.lifetime === lifetime)
 				return Result({ _nay: { message: "This person already has access. Change their level in the member list." } });
-			if (existing?.principal.kind === "user" && existing.principal.lifetime === lifetime && existing.level === args.level)
+			if (
+				existing?.principal.kind === "user" &&
+				existing.principal.lifetime === lifetime &&
+				existing.level === args.level
+			)
 				return Result({ _yay: null });
 			const row = {
 				...tenant,

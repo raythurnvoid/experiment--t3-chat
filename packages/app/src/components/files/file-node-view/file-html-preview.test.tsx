@@ -108,7 +108,6 @@ const NODE = {
 	contentYjsStateTooLargeByteSize: null,
 	restrictedScopeNodeId: null,
 	isRestrictedScopeRoot: false,
-	extendedScopeNodeId: null,
 	readOnlyDecisionId: "decision",
 	canWrite: true,
 	writeBlockedReason: null,

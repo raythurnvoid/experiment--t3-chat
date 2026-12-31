@@ -2,7 +2,6 @@
 
 import type { QueryCtx, MutationCtx } from "./_generated/server.js";
 import type { Doc, Id } from "./_generated/dataModel";
-import { files_ROOT_ID } from "../server/files.ts";
 import { Result } from "common/errors-as-values-utils.ts";
 import { organizations_db_get_membership } from "./organizations_memberships_db.ts";
 import {
@@ -16,27 +15,6 @@ import {
 	type files_write_policy_WriteTarget,
 	files_write_policy_db_is_within_scope,
 } from "../server/files-write-policy.ts";
-
-/**
- * The restricted scope a new or moved child inherits from where it sits: the nearest restricted
- * folder at or above `parentId`, or `null` when that chain has none.
- *
- * The parent already carries the answer, because every node stores its nearest restricted ancestor.
- * So this is one read and never a walk up the tree.
- */
-export async function files_nodes_db_resolve_parent_restricted_scope(
-	ctx: QueryCtx | MutationCtx,
-	args: {
-		parentId: Doc<"files_nodes">["parentId"];
-	},
-) {
-	if (args.parentId === files_ROOT_ID) {
-		return null;
-	}
-
-	const parent = await ctx.db.get("files_nodes", args.parentId);
-	return parent?.restrictedScopeNodeId ?? null;
-}
 
 /**
  * Load the membership and node. Check Can edit, even while Read-only blocks content.

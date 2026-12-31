@@ -20,8 +20,8 @@ Membership says where you are. Access control says what you may do there.
      write is not, so inviting the owner into a workspace they are not in would otherwise leave a
      stray `member` row on the default workspace and quietly falsify this invariant.
   2. **Role** — one `access_control_role_assignments` doc per `(organizationId, workspaceId, userId)`.
-  3. **Direct grant** — an `access_control_permission_grants` doc for file sharing, private plugin
-     scopes, or an exact plugin setup/management list.
+  3. **Direct access** comes from `files_space_members` for private spaces and
+     `access_control_permission_grants` for General service accounts and plugin permissions.
 - **One rule for every caller.** Each Files rule (restore, Trash, access, moves, limits) is defined
   once and works the same for people in the app, the public API, plugins, service accounts and the
   agent. A caller's own permissions may differ: a plugin reaches only what it was given. The rule
@@ -33,10 +33,8 @@ Membership says where you are. Access control says what you may do there.
   still checks ACL and resource scope. See `../files-read-only/SKILL.md`.
 - Setting or clearing Read-only needs `content.write` on the target only. Sharing still needs
   `content.permissions.manage`. A folder's flag guards its direct child list, not deeper content.
-- Unrestricting keeps every grant, lowered to view or edit (see "Add people"). Editable metadata
-  and plugin names never grant authority. Plugins get no special file grants (see "Service accounts").
-- A role change that removes workspace content access does not remove a separate Files grant while
-  workspace membership remains active and the file grant still exists. Files grants are allow-only.
+- A role change can remove General access while a private space membership remains active.
+  Leaving the workspace ends that membership. Rejoining starts a new lifetime.
 
 ## Access changes for external services
 
@@ -83,9 +81,8 @@ The clocks have no per-user file copies and do not depend on an external service
 A resumed Files resolver pins both clock identity and revision. It also pins the saved view, saved
 structure, and the owner's pending revision. The caller checks live user, membership, chat, source,
 and installation authority on each step and before returning a page. A changed pin invalidates old
-permission answers. The canonical permission check still owns the rule for dead restricted scopes;
-the resolver does not add another permission model. Workspace and organization purge remove these
-clocks, and the wrapper never recreates them after the tenant is gone.
+permission answers. Workspace and organization purge remove these clocks. The wrapper
+never recreates them after the tenant is gone.
 
 `files_media_validation.ts` keeps small organization and workspace version docs. Copy and Save
 pin both doc identity and revision, plus the owner's pending version. These are validation tokens,
@@ -93,15 +90,12 @@ not permission caches. Final publication still checks current access.
 
 - Organization role assignments, custom permission changes, role deletion, and ownership changes
   advance the organization version in the same transaction.
-- Human/role file grants, root restriction, membership lifetime, saved media, placement, and write
+- Space membership, workspace membership lifetime, saved media, placement and write
   policy changes advance the workspace version. Unchanged or refused writes do not advance it.
 - Plugin data store changes do not advance it. They change no file access.
-- A service-account grant that is removed or lowered, and a changed account role that had one
-  before, advance the workspace version. A Move that a key bound to the account started pins this
-  workspace version, so the change makes the Move ask for review.
-  A new or raised account grant, a first role, and revoke do not. Each Move step checks that the
-  account is still active. A plugin scope teardown that removes a live account's grant advances it
-  too; a revoked account's grant does not, because it has no live key.
+- Removing or lowering a live account's space level or General access advances the
+  workspace version. A Move started by its key then needs review. Adding or raising access
+  does not advance this version. Every Move step checks that the account is still active.
 - Replaced content advances a separate content version (`files_content_versions`), not the
   workspace version. Copy and Save pin it too. A Move group pins only the organization, workspace
   and review versions. Data deletion removes it with the workspace.
@@ -178,7 +172,8 @@ offer the same wider choice.
 The personal doors in `plugins_access.ts` resolve the signed-in person; managers
 cannot select files for somebody else. Lists use `by_pair` pages, including ended
 and unreadable selections, so a person can still remove them.
-Ended saved-item consent keeps its history but returns no current file path or kind.
+Ended choices and choices a person can no longer open return no current path or kind.
+The row stays removable. Show the lower of the applied level and the person's current access.
 `rootNodeId: null` means Whole workspace; an ID means one saved file or folder.
 The target never changes on an existing consent. Whole workspace includes the root
 and current and future saved items in the open area. Restricted folders need their
@@ -227,8 +222,7 @@ An item in Trash follows its live folder by id, not its path (`pair_trash_allows
 1. A choice of the item itself gives its own level.
 2. Otherwise the item takes the pair's answer for its live parent, or for the workspace root at
    the top. That answer can come from a choice of the parent or of any folder above it.
-3. A parent in Trash gives nothing. An item whose restricted area differs from its parent's (a
-   restricted folder, or an item a scope job has not reached yet) needs its own choice.
+3. A parent in Trash gives nothing. An item in another space needs its own choice.
 
 So a rename or a Move of the chosen folder keeps its Trash items with it. An older folder in
 Trash with the same name, and its items, stay locked: a top folder choice cannot restore that
@@ -304,7 +298,7 @@ owner rights, billing rights, public fallback, or private plugin-data scope righ
   Added `bonobo-file://` references need applied Read, including on accepted writes.
 - Credentials, capabilities, source limits, and write policies remain separate limits. Do not
   require workspace-wide account access before a file check: an account may have only one
-  restricted-folder grant.
+  private space.
 - `access_control_db_filter_readable_file_nodes` and `access_control_db_can_act_on_file_node` take
   `subject`. Their loaded node inputs include `_id`; a plugin subject reads `treePath` when it is
   missing. Internal read queries also keep `visibilityUserId`: it picks personal rows, pins, and
@@ -317,8 +311,8 @@ owner rights, billing rights, public fallback, or private plugin-data scope righ
   Creating an account gives no grants or credentials.
 - Accounts have no role. Only their own grants and space memberships apply.
 - Grant edits also require the actor's `content.permissions.manage` on the actual resource.
-  Every added level permission must already be held by that actor there. File-only managers
-  do not need workspace content management. Removal checks management but gives no new level.
+  The actor must hold every permission they give. Can manage on a private space is enough
+  for that space. A space in Trash is read-only here until Restore.
 - Account controls, the service-account sharing branch, and explicit plugin setup reuse
   `access_control_db_authorize_service_account_grant` and
   `access_control_db_set_service_account_grant`. These edit the account's workspace
@@ -407,23 +401,13 @@ Indexes:
 
 ## `access_control_permission_grants`
 
-Fields: `organizationId`, `workspaceId`, `resourceKind` (`organization` | `workspace` | `file` |
-`thread` | `plugin_scope` | `plugin_installation`), `resourceId` (stringified id), `principalKind`
-(`role` | `user` | `public` | `service_account` | `workspace`), optional `userId`, optional `role`, optional
+Fields include `organizationId`, `workspaceId`, `resourceKind`, `resourceId`,
+`principalKind`, optional `userId`, optional `role`, optional
 `serviceAccountId`, `permission`, `createdAt`, `updatedAt`. A run-as grant also pins the user's
 membership id, lifetime and API scopes in `runAs`.
 
-A new file `content.read` grant for a user or role also stores `invitedAt`, `invitationLabel` and
-`invitationKey` together. Older grants can have none. Never return these through general permission
-or share responses. See "File invitations" below.
-
-`files_sharing.ts`, `plugins_data.ts`, service account doors, and `plugins_access.ts` write grants.
-System role permissions live in code. File shares use one doc per permission per principal, with
-the **restricted scope node** as `resourceId`. Plugin setup uses the exact workspace; plugin
-management uses the exact installation. Nothing writes a `public` grant, and the share validator
-has no `public` arm. A `workspace` grant has no id field and is only `content.read` on a restricted
-root (see "Everyone in this workspace can view" under "File sharing"). A file share also has a share
-row (see "Share rows" under "File sharing").
+Private file access lives in `files_space_members`. The workspace grant for a service
+account covers General. Plugin management uses its exact workspace or installation.
 
 Plugin private scopes (`plugin_scope` grants) cover plugin-store records only, never files. Plugins
 never name users — the only principal input is a scope id.
@@ -446,8 +430,7 @@ but an owner who holds no grant is listed nothing.
 
 **Private plugin-scope grants name users, never roles.** A role would give its private data to
 everyone holding that role. Plugin management lists may name roles. Role deletion refuses while
-any grant still names the role and tells the user whether it is used by Files or a plugin list.
-Role assignment, editing and invitations check both kinds of grant before giving new access.
+a plugin management grant names the role. Check plugin lists when editing or assigning roles.
 
 Pick the index that matches the principal kind:
 
@@ -475,10 +458,8 @@ installation's management list. Both doors prove a live user, owned membership, 
 no workspace purge fence. Validate the whole list before writes. Cap each list at 50 principals
 and each role at 50 distinct plugin lists in the organization.
 
-Adding or assigning a role cannot give more file or plugin access than the caller has. Everybody
-lists add no extra authority to a current member. Files counts filter file grants before applying
-their read bound, so plugin grants do not use file-sharing slots. Management edits preserve
-independent run-as grants.
+Adding or assigning a role must respect plugin management limits. Everybody lists
+add no extra authority to a current member. Management edits preserve run-as grants.
 
 The public catalog returns safe version facts to active members and separate `canInstall` and
 `canManage` flags. `canInstall` means a fresh install is allowed. `list_installations` returns only
@@ -601,27 +582,10 @@ handler should copy whichever fits:
 
 Rules that are easy to miss, all of which were real holes:
 
-- **A write has three legs when it moves something.** The `files_transfer` Move worker, path-like `rename_node`, and reviewed pending Save
-  check the destination *and* the node. Checking only one lets a grant on a single folder push files
-  into a restricted folder. The third leg is `authorize_leaving_restricted_scope` in `files_nodes.ts`:
-  taking a node out of the restricted folder it sits in changes who can read it, so it takes
-  `content.permissions.manage` on that folder, not `content.write`. A folder that is the restricted
-  scope itself carries its scope along and is not asked. Rename resolves paths from the node's own
-  parent, then queues the shared `files_move_cohorts` worker. It checks the current and final scopes
-  before publication. A name-only rename in the same saved parent
-  needs the source grant. Reparenting or creating missing folders also needs destination write.
-  `unarchive_nodes` restores a node to a new parent when its own parent is still in Trash, or was
-  renamed or moved after the delete: it lands at its Trash path, in open folders the restore creates.
-  So it is a move and asks the same questions. It skips both of them for a node that is its own
-  restricted scope, and that skip is deliberate — reviewers keep reporting it. The new folders still
-  need write access where they are made. The destination there is picked by this code, not by the
-  caller, and a node carrying its own scope stays closed wherever it lands, so the move opens it to
-  nobody; refusing would strand the folder where only its share list can see it. A node that only
-  *inherits* a restriction does lose it where it lands, so that one is asked both questions: the
-  destination write and the leaving check. Asking only the first was a real hole — a
-  write grant on a folder was enough to move it to Trash and then restore one file out of it, which handed
-  that file to the whole workspace while the shared Move core refused the identical move. Every case here has
-  a test in `access_control.test.ts`.
+- **Moving out of a private space changes the audience.** Check the source and destination,
+  and require Manage to take a saved item out of a private space. This includes Move, a rename
+  that changes parent, and restoring an item into another space. A private root stays at the
+  top. Use the published Move placement in the fast checks and recheck at publication.
 - **A mutation an action calls proves its own permission.** Only a check inside the writing mutation
   runs in the same transaction as the write; a check in the action is advisory, because a role taken
   away in between still lands the write. So an internal mutation reached from an action asks again,
@@ -630,21 +594,16 @@ Rules that are easy to miss, all of which were real holes:
   path in particular: the node walk only checks nodes that already exist, so when nothing is there
   yet the workspace is the only thing left to ask.
 - **A cascade is not covered by the node you named.** Move to Trash checks every removed descendant.
-  A Move group walks exact saved child ranges in background transactions. A nested restricted
-  root moves along with its own people, even when the mover cannot open it, like a folder on Linux
-  or Windows (decided 2026-10-18). Ordinary protected descendants travel with their rules
-  unchanged.
-  Replacement checks every descendant it hides. Existing Move and scope repairs finish before
-  new planning uses stored scopes. Access changes advance the clocks that each group checks.
-  Restrict, folder protection and Move to Trash wait while any Move holds the workspace. Their walk reads
+  Move checks saved child ranges in background transactions. A private space cannot move
+  inside another folder. Ordinary children keep their write policies and take the new space.
+  Replacement checks every descendant it hides. Access changes advance the clocks checked
+  by each group. Folder protection and Move to Trash wait while a Move holds the workspace. Their walk reads
   only nodes no Move holds, so waiting is how it reaches every node. They do not poll: the Move's
   release wakes them. The Move to Trash fast check runs before that wait. The node doc keeps its old
   parent until the Move's physical cleanup, so that check does not use the node doc. It reads the
   item and its folder from their saved place, which already shows the new folder. So people added
   to the new folder are not refused.
-  A move that keeps the same parent and path does not change descendants. A
-  name-only rename in the same saved parent carries nested shares without asking for write access to
-  each one. Reparenting through Rename carries them the same way.
+  A rename in the same parent keeps the space. A change of parent uses the Move rules above.
 - **Preparation grants no later access.** Every unpublished cohort transaction checks the active
   membership and its original lifetime, current run, purge state and access clocks. Final publication
   uses the same proof. Reserved sources and names reject competing content writes. Security writes
@@ -736,11 +695,8 @@ the exact workspace/installation mode and live membership. Run-as consent uses t
 grant and its membership pin. These branches never fall through to ordinary role permissions.
 
 1. owner
-2. restricted-file branch — for a `file` resource with a live restricted scope, and it **never falls
-   through** to workspace access
-2a. plugin-scope branch — for a `plugin_scope` resource. Grant only, and it **never falls through**
-   either: the answer is whether this user holds that exact grant on that exact scope, and a role's own
-   permissions give nothing. Without this branch the check would fall through to step 5, where both
+2. A private space checks its own membership. A plugin scope also requires its exact user
+   grant. For example, without the plugin scope check both
    `member` and `viewer` hold `content.read` — so it would answer `true` for every member and a
    "private" channel would be readable by the whole workspace. Adding the resource kind without the
    branch is worse than adding nothing, because it looks like a check.
@@ -751,33 +707,17 @@ grant and its membership pin. These branches never fall through to ordinary role
 6. role from the default workspace — an `organization`-scoped permission binds outright; a
    `workspace`-scoped one only if the user is an active member of the target workspace
 
-A grant that governs a restricted subtree carries the **restricted scope node** as its `resourceId`,
-never the accessed node. When a node has no scope the check still looks for a grant on the node itself
-before falling back to the caller's role; no `workspace`-resource grant is ever consulted for a file,
-and sharing only ever writes grants on a restricted node, so that lookup misses for everything else.
+Use `access_control_create_file_checker` for Files. It reads General access on an open item.
+In a private space the owner has Manage. Otherwise check the exact space member and, for
+a person, their current workspace lifetime. No role or General grant opens a private space.
 
-**Step 1 comes before every grant lookup, and a plugin scope inherits that.** The organization owner
-reads every private channel and every private direct message in the workspace, with no grant and no
-audit trail, and no revocation can take it away. That is deliberate — it mirrors the file rule rather
-than inventing a second one — but a plugin whose UI says "private" has to say this too, or the feature
-is a disclosure. This rule concerns Bonobo Senate plugin-store scopes. A plugin's separate database owns
-its own group rules and must document them in that plugin's repository.
-
-The consequence that matters most: **inside a restricted subtree a role's permissions grant
-nothing.** `has_restricted_file_permission` consults user grants, public
-grants, and grant docs that name a role — never the role's own permission set. So a non-owner admin is
-locked out of a restricted file unless a grant names them or a role they hold. Only the owner bypasses
-it.
 
 ## Effective permissions
 
 `access_control_db_resolve_effective_permissions` returns the whole set (or `"all"` for the owner).
 Use it when one handler needs several answers, such as comparing what a caller may hand out.
 
-It reads roles only and **ignores direct grants** on purpose. Every ceiling in the subsystem compares
-through it, so a grant can never widen what a caller may hand out. Keep it that way. File sharing has
-its own ceiling, `caller_can_hand_out_level`, which asks against the node instead, because a manager
-of a restricted folder has to be able to share what the grant gave them and nothing more.
+This reads roles only. Use the actual space permission when checking a change to the member list.
 
 ## Conventions
 
@@ -813,10 +753,8 @@ of a restricted folder has to be able to share what the grant gave them and noth
   contradiction: `delete_role`'s ceiling protects the role **definition**, which nobody can restore
   once it is gone, while a demotion or removal is undone by the owner in a click. Do not read the
   `delete_role` refusal as "this authority cannot be taken away".
-  For a default-workspace assignment, the file-grant half of this ceiling scans only the target's
-  current active workspaces. The organization role reaches files only where that target is also a
-  member; a share in an unrelated workspace must not block the assignment. Role edit/delete checks
-  still scan the whole organization because they can affect current holders in every workspace.
+  Check the relevant plugin management lists when giving a role. No role admits a person
+  to a private space.
   Only `set_user_role` reads its ceiling at the target workspace, which the caller need not belong to;
   the other four read it at the default workspace. Note the ceiling is the caller's organization-wide
   role's *full* permission list, so at a workspace they do not belong to it can be slightly wider than
@@ -854,10 +792,8 @@ product decision, so record the answer here before changing the behaviour. An en
   `REQUIRED_APP_PERMISSION_BY_SCOPE`. Every file read and write checks the node for the person, so a
   guest's key uses the grants the UI honours. A person's write checks the target, or the deepest
   folder that exists on the way.
-- **An outgoing owner keeps nothing.** The owner holds no grant docs anywhere — `restrict_node` skips
-  the self-grant for them on purpose — and `transfer_organization_ownership` gives them the `member`
-  role. A role gives nothing inside a restricted scope, so the moment they hand the organization over
-  they lose every folder they restricted, and only the new owner can let them back in.
+- A change of owner changes who has automatic Manage. The outgoing owner needs a current
+  private space membership for continued access to that space.
 - **Decided: moving a restricted folder to Trash stays at `content.write`.** A `write` grantee can move
   the restricted folder itself to Trash, not only what is inside it, and that is intentional. They could
   already move every child to Trash one by one — `archive_nodes` checks `content.write` per node on purpose
@@ -898,16 +834,8 @@ product decision, so record the answer here before changing the behaviour. An en
   token happens to be scoped. `upsert_mount` is an internal mutation reached by `convex run`, so no
   user can trigger it and this is not a user-reachable hole. Whether to refuse a `private` repo
   outright is undecided.
-- **Decided: the search box pages can tell that a file you cannot open matches.**
-  `files_nodes.search_saved` drops rows the caller cannot read after the search reads its page. A
-  name or path hit whose folder the caller can open stays, as a locked row. So a member who calls it
-  with a small page size and gets an empty page with `isDone: false` learns that some file they
-  cannot open matches a content word, a public link, or a name word inside a locked folder. They
-  never learn which file, its path, or its text. This is accepted: a full answer would need access
-  filters inside the search index. Custom-field search (`search_saved_metadata`, through the walk)
-  and the tree pages do not give this signal (see "Files tree reads"). This is accepted for a
-  caller who can open the workspace root, and inside a folder shared with a guest. A guest's name
-  search of the whole workspace is refused (see "Guest search limits").
+- **Search checks the space first.** Name and content searches use one stream per readable space.
+  A locked top-level space can appear by name in General. Its contents stay in its own stream.
 - **Closed 2026-11-20: the agent's `meta search` with `prefix` or `range` gave a guest the same
   signal.** Bash `meta search` (`server/bash-meta-command.ts`) did not pass `requireRoot`, so a
   guest's agent read the open area by value and dropped the rows. With 280 hidden matches and a page
@@ -1020,17 +948,10 @@ query `get_path_access_for_membership`) or, by id, `files_tree.get_file_node_acc
 cannot open (a missing name there is locked too). `missing` means nothing is there and the nearest
 folder is readable. The path helper sends the node only when its parent is readable.
 
-**The search rule.** Search returns a locked item only for a name or path match, and a name match
-only where a recursive read would reach it. Custom-field searches read by restricted area (see "The
-walk"). Accepted exception: content (text) search filters after the search
-index; its page shape can show only that some unreadable file matches, never which one.
-
-The public field query (`/api/v1/files/query`, see "Field queries" in the `public-api` skill)
-follows the same rule and never returns a locked item. Its folder mode reads only the area of the
-folder itself, so a page never depends on a row of another area. A full page ends at the last item
-it returns, so a row it drops (one a background scope job has not reached yet) cannot move where
-the next page starts. A page that stops short can still show that some rows were dropped, not
-which ones (the accepted scope-job window in "Field queries").
+**The search rule.** A private root name can match in General as a locked row.
+Read file names and text by space. Only search content when the caller can read the space.
+See the Files Explorer skill for search limits and continuation rules. Public field queries
+never return a locked item.
 
 The same rule holds for every caller: a list ordered or filtered by a custom field (the folder
 table's field sort and filter, and `files/query` in both modes) leaves out a row the caller cannot
@@ -1060,17 +981,14 @@ workspace root, also when the search starts in a folder. A guest's key, a
 service-bound key without root access, and a plugin without Whole workspace consent get 403
 `Permission denied: /`.
 
-**Guest search limits.** Decided 2026-11-20: guests are not a priority, so the search box limits
-what a guest can search instead of adding a complex fix. A guest cannot open the workspace root, so
-the UI search box refuses these searches of the whole workspace:
+**Guest search limits.** A guest cannot search General. These guards apply to a direct root query.
 
 - Custom fields (`files_nodes.search_saved_metadata`): all four operations (`eq`, `exists`,
   `prefix`, `range`). The start query (`get_search_saved_metadata_start`) answers a problem row.
   The read checks again in its own transaction: the walk's start refuses a locked root for `eq`
   and `exists`, and `requireRoot` does for `prefix` and `range`.
-- Names (`files_nodes.search_saved`, `name` clause with no folder): a problem row. This also
-  empties a guest's `file.path` folder suggestions and the whole-workspace search of the file
-  pickers.
+- A name query without a folder asks for General. The UI and file picker use separate queries
+  for the guest’s spaces and skip General.
 
 Reason: a search from a root the caller cannot open reads rows of files they cannot see and drops
 them. The page size and the cursor then leak hidden names and values (an empty page that still
@@ -1089,29 +1007,19 @@ It passes `requireRoot` there, so a guest gets "Permission denied" and a hint to
 the root, with a hint to pass `--path`. Test: "a guest's meta search with prefix or range is
 refused" in `server/bash.files.test.ts`.
 
-To lift the limit: `eq`, `exists` and names need an index of the items shared with each guest, so
-the read touches only their shares. `prefix` and `range` need a search engine that filters by
-access inside the engine.
-
-The texts are `files_search_query_GUEST_NAME_PROBLEM` and `files_search_query_GUEST_FIELD_PROBLEM`
-in `shared/files-search-query.ts`. Test: `convex/files_nodes.search_box.test.ts`.
-
-**Guests.** A guest is an active member without workspace `content.read`. They open only what is
-shared with them. The workspace root is locked for them: Bash `ls /`, `ls -R /`, `find /` (also with
-`-name`), `tree /` and API `files/list` of `/` (also `recursive`) say "Permission denied" (403), so
-they reach a shared item by its exact path. The UI root page shows nothing for them, including with
-a custom-field filter; they use "Shared with you". Deleted shares leave that list. Guests get no
-Trash in the app or API; a readable old link still opens a preview. The UI search box refuses their name
-and custom-field searches of the whole workspace; they search inside a folder shared with them
-(see "Guest search limits"). Their agent's `meta search` refuses `prefix` and `range` everywhere,
+**Guests.** A guest is an active member without General Read. My spaces shows their
+private spaces. They can open those spaces and use their Trash. A name or content search
+across spaces skips General for a guest. Directly asking the saved query to search General
+still returns the guest problem. The agent checks saved and draft hits in the same spaces.
+See `server/bash.spaces.test.ts` and `convex/files_nodes.search_box.test.ts`.
+Their agent's `meta search` refuses `prefix` and `range` everywhere,
 and `eq` and `exists` at the root. Their
 agent can `cp` and `mv`: each item checks read on its source and write on its destination. Chat, the agent's file tools
 and the public API file routes need only the active membership; each file door checks the node.
 Plugins stay closed to guests: MCP tools, volume mounts (`list_bash_volume_mounts`,
 `files_db_authorize_volume_read`), `/.plugins` source mounts (`list_bash_source_mounts`), plugin
 skills in chat, plugin pages, plugin data and backend invoke still need workspace read or write.
-`/.mounts/t3-chat` stays open. For a guest, the content search exception above covers the whole open workspace, since
-they cannot open any open file. It still never names the file.
+`/.mounts/t3-chat` stays open.
 
 Sources:
 
@@ -1152,14 +1060,8 @@ them resolve the reader with `files_nodes_db_get_tree_reader`. A node the caller
   403 `Permission denied: <path>` (see the public-api skill). A member who can read only
   `/Clients/Acme` gets that 403 for `/Clients`.
 - `get_tree_ancestors` takes a raw id string, so a bad `?nodeId=` returns `null` instead of an argument
-  error. It walks up from the node and stops at the first folder the caller cannot read, because the
-  tree cannot open a locked folder. This hides no names: every tree row carries its
-  `path`, `parentId`, and `restrictedScopeNodeId`, the same as `list_tree_children` rows, so a shared node's
-  path still names the locked folders above it.
-- `list_tree_shared_roots` pages every share of the member for the "Shared with you" group, one
-  principal at a time (see "Share rows" under "File sharing"). It has no cap: it reads the share
-  rows with one index range per page and checks each row again (its node must still be a readable
-  scope root of this workspace). The owner gets nothing, because the owner reads the whole tree.
+  error. It returns ancestors of a readable node. A guest without General access can
+  enter a shared space through `list_my_spaces`.
 - `list_tree_children_sorted` (the sorted Files table) uses the same folder gate, and a grant-only
   member gets nothing for the root. It reads saved rows only (see the `files-explorer-tree` skill,
   "Saved-only lists"). Each stream is one kind and either the open or the restricted children:
@@ -1168,12 +1070,8 @@ them resolve the reader with `files_nodes_db_get_tree_reader`. A node the caller
     only its name, path, parent, kind, type, size and dates (`files_tree_locked_row_fields`). No
     metadata, updater or members. An open row has `locked: false`. `files_tree_db_get_list_rows`
     builds both, for `list_tree_children` and `list_tree_children_sorted`.
-  - The open stream reads only rows with `isRestrictedScopeRoot: false`. A row whose scope pair
-    (`restrictedScopeNodeId`, `extendedScopeNodeId`) equals the folder's, or that is its own
-    extended root on top of the folder's pair, is readable by anybody who can read the folder, so it
-    needs no check. Any other row (a scope or move job has not reached it yet) gets a full check
-    (`files_tree_db_get_locked_node_ids`). The checker caches each scope, so each pair costs reads
-    once.
+  - The open stream reads rows with `isRestrictedScopeRoot: false`. Inside a private
+    space they have the same audience as their folder.
   - The restricted twin reads the rows with `isRestrictedScopeRoot: true`, for every reader, and
     checks each row. The tree queries always check as a person, never as a plugin.
   - Every returned row must match its stream: the reader's organization and workspace, right
@@ -1199,17 +1097,13 @@ them resolve the reader with `files_nodes_db_get_tree_reader`. A node the caller
 - A folder that the caller can read but that is in Trash gets empty pages, not a refusal, so the
   table shows no error there.
 - `isRestrictedScopeRoot` on `files_nodes` is a stored copy of `restrictedScopeNodeId === _id`, and
-  committed metadata field docs carry the same copy. `files_nodes_db_set_restricted_scope` writes
-  both whenever a node is restricted or unrestricted. The node streams of `list_tree_children` and
-  `list_tree_children_sorted` throw `should_never_happen` when a node's flag does not match the range
-  it came from. The metadata stream leaves out a field doc whose node is in Trash, has another
-  parent, or has another flag: a background job copies the node's scope onto its docs later, so the
-  page can be short. A node of another workspace still throws.
+  committed metadata field docs carry the same flag. Create a private space at the top level.
+  Move publishes ordinary descendants with the space of the destination. Check the tenant,
+  parent and current placement before returning a row.
 - **Metadata suggestions are owner-only (decided 2026-12-13).** `list_search_fields`,
   `get_search_field`, `list_search_values` and `list_folder_fields` read the metadata catalog, which
-  counts saved keys and values with no access data. Its counts follow a restrict late: the scope job
-  patches each item's docs when it reaches the item, then the compactor applies the counts. So only
-  the organization owner, who opens every file, gets rows. Everyone else, admins included, gets the
+  counts saved keys and values without access data. Only the organization owner can
+  open every file. Everyone else, admins included, gets the
   same empty answer whatever the workspace holds, and types field names by hand. A grant change
   writes no catalog row. See the `file-metadata` skill, "Suggestions".
 - `files_metadata.list_node_fields` and `get_field_values` check the node on every call: they load
@@ -1269,409 +1163,18 @@ Names and text use one query per space and stream. The name index uses the paren
 file's own space. Check access again on every page. See the Files Explorer skill for search
 rounds, text limits and the exact filename index.
 
-### Earlier sharing model
-
-The remaining notes below describe the earlier model and entry points still awaiting conversion.
-Do not use the former Share mutations for Spaces.
-
-`convex/files_sharing.ts` owns member sharing. Six mutations plus one query:
-`get_node_share_state`, `restrict_node`, `unrestrict_node`, `set_node_workspace_view`,
-`set_node_share_grant`, `remove_node_share_grant`, `set_node_public`. The first five writes take
-`content.permissions.manage` **on the node**, and the `files_sharing_write` bucket first.
-`set_node_public` takes `content.write` instead. `get_node_share_state` only takes
-`content.read` on the node: the dialog opens for anybody who can see the file, and `canManage` in its
-answer is what hides the controls from a reader.
-`set_node_share_link` in `convex/files_share_links.ts` turns a file's public link on and off. It
-takes the same permission and bucket. The public doors that serve the link live in the same module.
-`set_node_public` turns the public flag of one file on and off. The database writes behind these
-doors live in `convex/files_sharing_db.ts`. See "Public file links" below.
-
-The model:
-
-- **Only folders start a restriction.** `restrict_node` and `set_node_workspace_view(true)` refuse a
-  file before any write: "Only folders can have their own access limits. Move the file to a private
-  folder." and "You can no longer turn on workspace view for one file. Share it with people or roles
-  instead." A file with its own restriction would drop out of filtered folder lists, so none are
-  made. `get_node_share_state` answers `canRestrict: false` for every file. Added people on a
-  plain file are still allowed. Decided 2026-12-13 (sharing release 1). Release 3 retired the old
-  ones (see "Old restricted files" below), so no file has its own restriction.
-- A node is restricted exactly when `restrictedScopeNodeId === _id`. Everything under it points at
-  the same id. `restrict_node` and `unrestrict_node` refuse an item in Trash, like every sharing change (see
-  [Trash and Restore](../files-read-only/SKILL.md#trash-and-restore)). They set the node's own scope
-  now, then start a scope job with `files_subtree_ops_db_start_rebuild` (kind `scope`). Plugins never
-  restrict a node: a folder a plugin creates gets its parent's access. The job walks all children by
-  `parentId`, live and in Trash, and writes each child's `restrictedScopeNodeId` from its parent. A
-  child that is its own
-  restricted folder keeps its own scope. The first step runs inside the request, so a small folder
-  is done at once, unless a Move holds the workspace: then every step, the first one too, waits for
-  the Move. A bigger one leaves a hidden Activity ("Restrict files", `feedVisible: false`) only so
-  the recover cron finds the op. A Move does not use this walk for its items: it publishes them with
-  their new scope (see below). Only a selected folder whose scope changed starts a deferred scope
-  job, for its Trash items (see [Trash and Restore](../files-read-only/SKILL.md#trash-and-restore)).
-- Until a scope job writes a child, the child keeps its stored scope. Every permission check, for
-  reads and writes, trusts that stored scope. So a child of a newly restricted folder keeps its old
-  access until the job rewrites it. This per-file timing is the chosen design: each file follows its
-  own saved state, and a folder change reaches a file when the job write for that file commits. The
-  window grows with the folder size and lasts longer while Moves hold the workspace. Do not patch it
-  by reading the parent folders: that does not scale, and it breaks the simple rule that a node's access
-  comes from the scope stored on it. A Move publishes its nodes and inherited scopes together through
-  the selected saved view.
-- A child of an unrestricted folder is different: it still points at that folder, which is not its
-  own scope any more (a **dead pointer**). `unrestrict_node` gives the folder the scope stored on its
-  parent, so `access_control_db_resolve_live_restricted_scope` follows the dead folder's own pointer
-  to the next restricted folder above. So during the job a child of `/outer/closed` still answers to
-  `/outer`'s grants, not to workspace read. A folder above can be unrestricted too before its own
-  job reaches the dead folder, so the reader follows up to 8 dead folders. Past that it keeps the
-  stored scope. Its list was kept at view or edit, so it lets in the people it will let in after the
-  job. A pointer chain that ends at `null` means open. A chain that reaches a deleted node or a node
-  of another workspace keeps the stored scope, so it stays closed. Only a Trash item can point at a
-  deleted node: a restricted folder is deleted for good only from Trash, when no live item is inside
-  it ([Trash and Restore](../files-read-only/SKILL.md#trash-and-restore)). Every reader of
-  the stored pointer uses this one helper: the permission check, the list filter,
-  `access_control_db_can_act_on_file_node`, the service account grant state, and
-  `get_node_share_state`.
-- The share dialog names a deleted restricted folder instead of saying the item is open to the
-  workspace. That missing folder gives no base access through workspace roles. The owner still
-  gets in, and existing added people may still get in through the item's saved extended chain.
-  Trash shows the sharing as read-only, with a Restore-first explanation: every sharing change on an
-  item in Trash is refused.
-- Grants are always written on a **scope root**: a restricted root, or an extended root (see "Add
-  people" below). A grant on any other item makes that item an extended root first.
-- Three levels — `read`, `write`, `manage` — each a superset of the last, saved as one grant doc per
-  permission. `access_control_FILE_SHARE_LEVELS` is the source of truth.
-
-### Old restricted files
-
-Release 3 moved every old file with its own restriction into a private folder and ended the
-file's own restriction. The cleanup is done and its code is gone. No file has its own restriction now.
-
-### Everyone in this workspace can view
-
-A restricted root can let every workspace member view it, like Google Drive's "Anyone in this
-organization" and Notion's workspace access. It is one grant doc with `principalKind: "workspace"`,
-no id field, and only `content.read`. Decided 2026-10-27.
-
-- **Who it lets in.** A user passes `content.read` in that restricted area when the grant exists and
-  their own workspace access gives `content.read`: the same check an open item uses (the owner, or a
-  workspace or organization role with `content.read`). So a guest (a role without `content.read`)
-  gets nothing. `has_restricted_file_permission` reads the grant last, through `workspace_allows`,
-  and only for `content.read`. A user with their own grant or a role grant pays nothing for it.
-- **View only, never more.** It never gives `content.write` or `content.permissions.manage`. People
-  added on the list keep their own level, so "everyone can view, these people can edit" is the list
-  plus this grant.
-- **Users only.** Service accounts and personal plugin pairs get nothing from this grant.
-  A person can select a readable item in **My file permissions** for a personal plugin.
-  The extended chain (added people) and the public-link checks never read this grant.
-- **Only folders turn it on.** A file cannot, because that would restrict the file (see "Only
-  folders start a restriction" above).
-- **Only where the workspace has access above.** `set_node_workspace_view` turns it on only when
-  the item's parent area is open, or is a restricted folder that has this grant too. Inside any
-  other restricted folder it refuses: it would open the item past that folder's list, and members
-  could not reach it through the locked folder. Add people or roles there instead.
-- **The door.** `set_node_workspace_view({ membershipId, nodeId, enabled })` takes
-  `content.permissions.manage` and the `files_sharing_write` bucket. On an item that is not
-  restricted, turning it on restricts the item first, in the same transaction, through the same
-  helper as `restrict_node` (`db_restrict_node`): every refusal comes before the first write,
-  including the manage ceiling. Turning it off deletes the doc and keeps the item restricted. Asking
-  for the state it already has answers yes. `unrestrict_node` deletes the grant, so the next restrict
-  does not bring it back. A grant-only change keeps public links. A restrict or an unrestrict ends
-  them, as always.
-- **Not a name on the list.** It does not count toward `MAX_FILE_SHARE_PRINCIPALS` or the account
-  writer's cap, and the dialog shows it in General access, not as a row. It takes the last doc of
-  `MAX_FILE_SHARE_GRANT_DOCS`: it sorts after every other grant, so a smaller cap would hide it.
-- **Known limits, accepted.** Every member who can view the item can open the Share dialog and see
-  its people list, like any reader of a restricted root. A view-only root stays open to the workspace
-  when the folder above stops letting the workspace in later: the folder is restricted later, turns
-  this setting off, or is unrestricted into a locked folder, or the item is moved into a locked folder. Members cannot browse to it through the
-  locked folder then. The rule above is a product guard, not a security boundary: a manager could
-  name every role on the item instead. Past 8 dead folders (see the dead pointer bullet above) the reader keeps the stored
-  scope, like every other grant.
-
-### Add people
-
-Any file or folder can get added people, open or inside a restricted folder. The item becomes an
-**extended root**. Its added people get the item and everything inside it, except restricted items
-inside it. Everybody who had access before keeps it: added people only add access.
-
-- Fields on `files_nodes` (and on Move places): `extendedScopeNodeId` is the nearest extended root at
-  or above the node, below its restricted root, or `null`. A restricted root has `null`. An extended
-  root points at itself and also stores `parentExtendedScopeNodeId`, its parent's
-  `extendedScopeNodeId`. The field exists only on extended roots, so "is an extended root" is
-  `parentExtendedScopeNodeId !== undefined`. Every writer uses one rule: `extended = restricted ===
-  self ? null : isExtendedRoot ? self : parent.extendedScopeNodeId`.
-- Writers: `set_node_share_grant` (people and roles) and `access_control_db_set_service_account_grant`
-  (accounts) make the item an extended root, then start a scope job (`files_subtree_ops_db_start_rebuild`,
-  kind `scope`) for the items inside. Both check every refusal before any write, so a refused share
-  leaves no extended root. Both refuse every change on an item in Trash (see
-  [Trash and Restore](../files-read-only/SKILL.md#trash-and-restore)). `remove_node_share_grant` makes the item plain again when its last grant
-  goes, and starts the job. The account writer is used inside `access_control.ts`, a light module, so
-  it extends through `ctx.runMutation(internal.files_subtree_ops.extend_node)` (same transaction).
-- The check (`access_control_db_extended_chain_allows`): when the restricted or workspace check
-  fails, follow `extendedScopeNodeId`, then each root's `parentExtendedScopeNodeId`, and ask each
-  root for a grant. A pointer at a node that is no longer an extended root (its job still runs)
-  follows that node's own pointer, at most 8 dead hops in a row. The chain stops closed at a missing
-  node, another tenant, a root not above the node, or a root in another restricted area. There is
-  no depth cap. The checker caches each root's answer per request. Cost tests in
-  `files_sharing.extended.test.ts` use 64 nested folders, following the
-  [Files depth test rule](../../../AGENTS.md#reads-must-scale-no-scans).
-- Restore writes only in the same live parent by id. A name match in another folder
-  grants nothing. The caller needs Can edit on the item and its parent. If the
-  parent is in Trash, show its path only after a current read check, including on retries.
-- A Trash item follows the access of its folder: scope jobs give it the pointers its parent implies,
-  and it keeps its delete-time path
-  ([Trash and Restore](../files-read-only/SKILL.md#trash-and-restore)). Its path can differ from its
-  folder's path, so the chain trusts its first root without the path check. Until a scope job reaches
-  it, its pointers can be old. So the chain compares live areas
-  (`access_control_db_resolve_live_restricted_scope`) instead of raw pointers. A plugin pair follows
-  the Trash item's live parent instead (see "Personal plugin file grants").
-- Known limit: a list whose rows sit under many separate deep chains of shared folders pays a
-  few reads per root for each row. 100 rows under 100 separate 64-root chains cost about 13,000
-  queries, over the 4,096 limit. Plugin pairs avoid this for live items with their bounded
-  selections (see "Personal plugin file grants"), and check a Trash item through its live parent.
-  People and service accounts have no per-subject grant limit, so they still walk the chain.
-  Not fixed yet.
-- Deep chains cost index reads per level. See "Known limit: access check cost per level" below.
-- Levels: added people get **Can view** or **Can edit** only. `manage` is only on a restricted root
-  or from the workspace, so `content.permissions.manage` never comes from the chain. Message:
-  `access_control_ADDED_PEOPLE_LEVEL_MESSAGE`.
-- **Restrict keeps the list.** `restrict_node` on an extended root keeps its people, roles, and
-  apps: the person restricting chose that list, and the dialog shows it. Then it gives the caller
-  `manage`, without a second copy of a permission they already hold. Before any write it refuses a
-  non-owner caller who is not listed when the list already has `MAX_FILE_SHARE_PRINCIPALS` entries.
-- **Unrestrict keeps the list too.** `unrestrict_node` keeps every grant, so an item with any grant
-  becomes an extended root. Added people hold only view or edit, so each kept `manage` drops to
-  `write` (an account through the account writer, a user or role by deleting its manage doc). The
-  one exception is the `workspace` grant, which it deletes: an open item lets the workspace in anyway.
-- A Move keeps an item's added people: an extended root moved into a restricted folder still gives
-  its people that item. Items inside it take the chain of their new place.
-- `get_node_share_state` returns `access` (`restricted_root`, `extended_root` or `inherits`),
-  `canAddPeople` (false for an item in Trash, see "Trash and Restore" in the `files-read-only` skill), `entries` (the grants on this node only), and `inheritedFrom`: the restricted root
-  (`null` means everyone in the workspace) and the extended roots above, nearest first. Inherited
-  names are sent only to a caller who manages the node or reads the whole area (its restricted root,
-  or the workspace when it is open). A person who gets in only through added people must not learn
-  who reads the folders above.
-- For the dialog it also returns `baseScope` (the restricted folder whose people reach this item, or
-  `null` for the workspace; its `workspaceView` says that folder has "Everyone in this
-  workspace can view", which a restricted item gets nowhere else; null unless the caller may read
-  that folder's list: `seesBaseLevels` for a restricted root, `seesInheritedNames` otherwise), `callerUserId`, and, only for a manager, `callerRoles`, `callerCoverage`,
-  and a `coverage` per entry: the level the person already gets from the base (`base`), from an
-  added-people folder above (`folder`), from a role row in the same list (`role`), or from
-  "Everyone in this workspace can view" (`workspace`, only while it is on). `workspaceView` says the
-  node has that grant, and `inheritedFrom.restricted.workspaceView` says the folder above has it
-  (null when the caller may not see that folder's names). `linksInside` says a restricted folder
-  holds public links (one `.first()` read), and `pluginArea` names the plugin that owns the folder's
-  list.
-- **The add field.** The dialog picks who to add with a search field, not a full list. People come
-  from `organizations_member_names.search_workspace_members` and apps from
-  `access_control.search_service_accounts` (search index `search_name`, live accounts only), 20 per
-  page with "Show more". Roles are filtered in the browser, because the list is bounded: the system
-  roles plus at most 20 custom roles. `people:`, `role:` and `app:` narrow the search to one kind.
-  The owner and anybody already on the list stay in the menu as disabled rows marked "Owner" or
-  "Added", so a search for them explains why they cannot be added. The dialog reads profiles only
-  for the people it names: the owner, the list rows, and the link's creator. The field is the shared
-  `PrincipalPicker` (`src/components/principal-picker.tsx`). Plugin access uses the same picker, without apps.
-- The dialog has two parts, like Google Drive and Notion. "People with access" is the list: the
-  folders above with added people, the owner as a fixed row (always, so the list is never empty),
-  then the people, roles, and apps added here. Roles read "Everyone with this workspace
-  role". "Can manage" shows only on a restricted root. Below it, "General access" is one select,
-  "Who can open this":
-  - "Everyone in this workspace" (view and edit follow each person's workspace role), or "People
-    with access to <folder>" inside a restricted folder. Picking it unrestricts the item.
-  - "Everyone in this workspace can view": `set_node_workspace_view(true)`. Offered only when the
-    parent area is open or a restricted folder above has it on too, or while it is already on (an
-    ancestor was restricted later).
-  - "Only people added": `restrict_node` from the base, `set_node_workspace_view(false)` from view.
-  While the item itself has "can view" on, the add level starts at "Can edit": everyone can already
-  view. An item that only takes "can view" from a folder above starts at "Can view": that still
-  gives something to a guest, who gets nothing from "can view".
-- Confirm rules. Restricting asks only when a public link of the file turns off; otherwise it is a
-  clear choice, the caller keeps access, and the list shows the result at once (product decision,
-  2026-10-26; the link question was added 2026-10-27). Turning on "can view" from the base restricts
-  too, so it asks the same (title `Change to "Everyone in this workspace can view"?`). Turning "can view" on or off on a restricted root asks only for a plugin
-  folder. Another change asks first only when it costs something: someone who stops managing,
-  workspace members who lose view when unrestricting inside a restricted folder without it,
-  public links that turn off (any restrict or unrestrict turns them off), the caller lowering their
-  own access, or a plugin folder. The confirm box shows in the section whose control started the
-  change, and a change that runs at once closes any other open box. Inside a plugin folder General access is plain text with the note "<plugin> decides who
-  can open this folder.", and a caller without edit cannot restrict (note "You need Can edit here to
-  restrict this.").
-- Files. A file that follows its folder shows General access as plain text, with the note "To limit
-  who can open this file, move it to a private folder. Check who already has access first." Inside a
-  restricted folder the first sentence is "To limit who can open this file further, move it to another
-  private folder."
-- History: one-time migrations moved every old file grant onto a scope root. A
-  grant on an open item made it an extended root; a grant on a plain item inside a restricted folder
-  gave nothing (a dormant grant) and was deleted; a `manage` grant on an extended root was lowered to
-  `write`.
-
-Five rules that look like details and are not:
-
-- **The owner holds no grant doc** and never appears in the list. They pass every check anyway, so a
-  row for them would be a switch that changes nothing. `set_node_share_grant` refuses them as a
-  principal, and the dialog shows them as a fixed row instead.
-- **`restrict_node` writes the caller their own `manage` grant**, unless they are the owner. Without
-  it an admin would restrict a folder and lose it in the same click, because a role gives nothing
-  inside a restricted scope.
-- **`would_leave_no_manager`** stops the last manager taking themselves off, so the list stays
-  repairable. It only triggers for somebody who manages it *today* — a list with no manager at all is
-  normal, and is what an owner-restricted folder looks like. The owner is exempt: they are the repair.
-- **Deleting a role is blocked while it is shared.** `delete_role` refuses when any grant names the
-  role. Remove the role from the share list, or unrestrict the node, first.
-- **A role may be on at most `MAX_FILE_SHARES_PER_ROLE` (50) share lists.** Giving somebody a role,
-  or inviting them, has to walk every share that names it, because the role hands its shares out
-  along with itself. That walk has no page limit and does not need one: `set_node_share_grant`
-  refuses the share that would go past 50. The bound sits where the count grows, so the refusal
-  reaches somebody who can act on it — share with the people instead — rather than an inviter who
-  can fix nothing. Changing a level the role already has on a node writes no new share and is not
-  counted.
-
-### Known limit: access check cost per level
-
-The check of one item walks its chain of shared folders and reads each level. Measured on 10 items,
-each under its own chain of 62 shared folders (depth 64, the agreed test maximum), in
-`convex/files_visible.test.ts`. One query checks the 10 items: `files_metadata.recheck_query_page`
-(the `files/query` final check), and `get_query_items` (the detail read) with 12 fields, the most a
-page allows. Index reads per query (limit 4,096), final check / detail read:
-
-| Caller | No Move | During a Move that holds every folder |
-| --- | --- | --- |
-| Person | 2,483 / 2,601 | 3,747 / 3,981 |
-| Service account | 1,260 / 1,378 | 2,526 / 2,760 |
-| Plugin pair | 96 / 215 | 242 / 479 |
-
-- A person reads about 4 index ranges per item per level, and about 6 during a Move. A service
-  account reads about 2, and about 4 during a Move. A plugin pair has no cost per level, because its
-  selections are bounded.
-- Each asked field adds about 1 read per item, and about 2 during a Move (the normal doc and the
-  view doc). The detail read reads the workspace index view once and reuses it for every field.
-- The worst case, a person's detail read during a Move at depth 64, uses 97% of the limit. So the
-  10-item queries fit. Folders deeper than 64 can pass the limit for a person during a Move. A
-  cheaper chain walk for people during a Move is the fix. Not fixed yet.
-
-### File invitations
-
-The invitation ID is the Read grant ID. Creating a personal Read can keep the published name only
-when the sharer acknowledges that it will stay. Send `acknowledgedInvitationName` with the displayed
-`name` and `updatedAt` from `get_node_share_state` (`nodeName`, `nodeUpdatedAt`). The writer compares
-both and uses the authorized node's own name. Missing or stale confirmation, role grants and
-automatic self-Manage use "Shared item". Level changes and renames leave the invitation alone.
-Revocation deletes it. A later Read gets its own ID. No service, workspace or plugin invitation.
-
-`files_tree.list_invitations` returns only ID, label and date. Request up to 50 at a time. A saved
-range can grow. When Convex provides a split cursor for an oversized page, the query returns
-`SplitRequired`. Read both halves before replacing the old page. Use `role: null` for the
-signed-in person or a current role reference for that role. Recheck membership, owner exclusion
-and role on every call. Refused continuations raise InvalidCursor. Follow the native cursor until
-`isDone`, even when the last full page needs one more request. Use `by_invitation_date` newest first
-for an empty folded prefix. Otherwise use `by_invitation_label` and the exclusive Unicode successor.
-`files_sort_invitation_key` folds accents and case per character. It preserves digits and the full key.
-
-A list entry gives no authority. `files_tree.open_invitation` checks the same subject and the exact
-stamped Read, tenant, published placement, current direct root and access. A retired extended root,
-Trash, purge, missing node or stale grant gives null. Success returns only node ID and kind.
-`files_INVITATIONS_ENABLED` is on. A site with it on hides every old Read grant without a date, so
-reissue and audit the deployment first. With it off, Share sends the old request and the sidebar
-uses the share rows below. Keep their sync while the picker or other readers use them.
-With the switch on, Share warns before Add that a personal invitation keeps the displayed name
-after a rename. Send that name and its `nodeUpdatedAt` together from the same view. Role shares,
-app grants and level edits send no name. The new sidebar checks the grant for every open and
-subscribes to both the grant and current readable node for menu actions.
-
-### Share rows
-
-`files_share_rows` holds one row per share, so a member's shared items can be paged with indexes like
-the folder table. Code: `packages/app/server/files-share-rows.ts`.
-
-- A share is a file `content.read` grant to a user, a role, a service account or the workspace. Its
-  row lives while the grant lives and its node is a scope root (restricted or extended) in the
-  grant's organization and workspace, active or trashed. A public grant has no row. "Shared with
-  you" (`list_tree_shared_roots`) lists both kinds, but not workspace rows.
-- A row also stores `isRestrictedScopeRoot`. The Trash view's area picker
-  (`list_archive_areas`) pages a member's restricted folders by it
-  (`by_org_ws_principal_restricted_archive_treePath`). The owner reads the restricted folders from
-  `files_nodes` instead.
-- `principalKey` is `user:<userId>`, `role:<role>`, `service_account:<serviceAccountId>` or
-  `workspace:<workspaceId>`. A role share is one row, not one row per member, and so is a workspace
-  share.
-- A row copies the node's list fields (parent, kind, Trash state, names, `treePath`, `updatedAt`,
-  extension, size, creation time).
-- Nothing writes rows by hand. The pending overlay flush keeps them true in the writer's transaction
-  (grants are one of its source tables): a file grant insert, patch or delete syncs that grant's row,
-  and a write to a node that is or was a scope root syncs the node's rows. Outside a Move another
-  node has no rows. A node a Move holds can be a root in one view only, so it syncs when it has rows
-  and a copied field changed (one `by_node` range). A restore or scope job
-  writes a new `treePath` through the flush. A move or rename of an ancestor changes `treePath`, and its Move cohort syncs each node it writes.
-- A node sync reads the node's `content.read` grants in the node's own workspace with one range
-  (`by_resource_permission`). The share caps (`MAX_FILE_SHARE_PRINCIPALS`, 50 people and roles, in
-  `files_sharing.ts`, the same 50 with service accounts in
-  `access_control_db_set_service_account_grant`) bound it to about 100 rows.
-- Move stages share docs in pages before the group switch. Ordinary selections and connected
-  Pending Save groups use the same worker. Share docs count in each transaction's measured
-  budget. They do not create a total selection cap.
-- After a dashboard edit or `convex import`, run `files_pending_overlay:check_share_rows`
-  (organization, workspace, `cursor: null`; call again with the returned cursor until it is null).
-  There is no repair door. To fix drift, write a one-time mutation that calls
-  `files_share_rows_db_sync_grant` (`server/files-share-rows.ts`) for each reported grant.
-- Data deletion: see `../data-deletion/SKILL.md`.
-
 ### The walk
 
-Recursive reads (`ls -R`, `find`, `tree`, `meta search` `eq` / `exists`, the API's `recursive: true`
-and the search box's custom-field search) walk the tree one restricted area at a time, so they never
-read a row under a folder the caller cannot open. Code: `server/files-tree-walk.ts`, run by
-`files_pending_overlay_list` (Bash, search box) and `files_saved_list_page` (API).
+A recursive saved list merges rows in General with private roots in path order.
+Read a private space only after checking its root. A locked root can produce one locked row
+and a permission error. Never read its children. Inside a space there is no second boundary.
+On each page check the starting folder and any saved space in the cursor again. A lost
+membership, rename or Move can invalidate the cursor. Keep Move read views separate.
+See `server/files-tree-walk.ts`, `server/files-saved-list.ts` and `convex/files_nodes.ts`.
 
-- An **area** is all nodes with the same stored `restrictedScopeNodeId` (`null` for open content).
-  Whoever can open an area's root can open every row of it, so a frame reads its rows with no check
-  per row. A row a scope job has not reached yet still points at its old area; it gets its own check
-  (locked in `ls` and the API, dropped from `meta search`).
-- A **boundary** is a node with `parentScopeNodeId` set: a live restricted root, or a former root
-  while its unrestrict op runs. `parentScopeNodeId` is the scope of its parent (`null` for an open
-  parent), on the node and on Move places. Index: `files_nodes.by_org_ws_parentScope_archive_treePath`
-  (`files_saved_places.by_parent_scope_archive_tree` for a Move view). A root's `scopeOpId` names its
-  newest scope op, and that op's end clears `parentScopeNodeId` from a former root. A file has no op,
-  so it loses the field at once. A Move of a former root drops it at the new place.
-- Each frame reads two kinds of streams, each one internal query with one `.paginate()`: the rows of
-  its area (`by_org_ws_scope_archive_*` on `files_nodes`, `by_view_scope_archive_*` on Move places,
-  the metadata index scoped to that area) and its boundaries. Only the top frame is read (depth first).
-  At a readable boundary the walk enters a new frame. At a locked one it lists the locked row and a
-  "Permission denied" path, and reads nothing under it. A locked former root's old area stays closed,
-  with no line.
-- Locked items show only when the folder that holds them is readable. Every frame root is. Only
-  the workspace root can be closed to a caller (a guest with one shared folder, or an account with
-  no grant), and no walk starts there: `internal_get_walk_start` answers "Permission denied", for
-  the search box too. The root check of a frame (`db_stream_frame_lists_locked`) stays as a guard.
-- Rows under a folder the user's drafts hide are skipped as a range: the rows stream answers the
-  folder's end as its frontier (a key of only a path), so the walk does not read the rest of it.
-- The cursor holds the start folder's `treePath`, the top frame's root (`nodeId`, `treePath`) and one
-  key. `files_nodes.resolve_walk_stack` / `files_visible.internal_resolve_walk_stack` rebuild the
-  frames above by following `parentScopeNodeId`, once per page, in the view the frames came from. It
-  is its own query, apart from the start folder's check (`internal_get_walk_start`), so the two read
-  budgets do not add up. A rename or a lost grant on the way answers "The folder changed since the
-  last page. Run the command again." (Bash: rerun without `--cursor`).
-- A page stops at its row count or at 64 stream calls (`files_tree_walk_MAX_CALLS`). The Bash merge
-  can run the walk once per round; its walk streams share that one budget and keep the frames in
-  memory between rounds. Each call moves forward, so a page over many small restricted folders can
-  be short; the next page goes on.
-- A name search hit shows only when the walk from the search folder would reach it: every restricted
-  folder between them is readable (`internal_search_name_saved`, one check per area per page). A guest
-  added inside a locked folder finds names by searching from that folder.
-- `server/files-tree-walk.test.ts` checks the read cost and the cursor size at 500 nested restricted
-  folders against the Convex limits, without drafts (the API view).
-- Known limit with drafts (the Bash view): the draft reader resolves every folder on the path. A list
-  that starts a few dozen restricted levels deep answers "Listing is too broad", and a name search
-  through a few hundred levels runs out of reads.
-- Custom-field `prefix` / `range` keep value order, so they cannot walk. A member reads the open area
-  only, and a folder is refused. The owner, plugin volumes and GLOBAL workspaces read every area.
-  The search box, the public route and Bash `meta search` refuse a caller who cannot open the
-  workspace root (`requireRoot`). Bash is the only one that runs them with a folder, and the check
-  is on the root there too.
-- `find --content-type` reads type indexes only up to the next restricted root in path order.
-  It skips locked subtrees before reading their files. This keeps results complete and sorted
-  while a scope job leaves children in both old and new areas. It stops at locked
-  folders and reports each reached folder once, even when the type has no matches. Each error
-  uses one page slot. Draft and moved paths check each folder from the exact search start;
-  starting inside a deep share does not require access to folders above it.
+A plugin still needs a current choice and the person's own access. A choice of a
+subfolder narrows the plugin only. It never gives a person a separate share.
+
 
 ## Public file links
 
@@ -1695,10 +1198,7 @@ content). The share page is `/share/<token>`; the auth skill describes its publi
   works again. Turning it on while a link exists keeps the first token.
 - The token is stored as plain text, so a manager can copy the link again. Never log it. The
   signer's rate limit key is the doc `_id`, never the token.
-- A link is not a `public` grant. It does not use `principalKind: "public"` or `allowPublic`. A
-  grant would not work here: the checker reads grants on the restricted scope node, so a grant on
-  one file inside a restricted folder would never match, and a grant on the folder would open
-  every file in it.
+- A link grants public View of one file. It creates no space membership.
 - The doc also stores `restrictedScopeNodeId`, the file's stored scope when the link was turned on.
   `by_organization_workspace_scope` finds every link of one area. The field never leaves the server.
 - `createdBy` and `createdAt` are display data. The link does not depend on the creator's
@@ -1712,9 +1212,7 @@ content). The share page is `/share/<token>`; the auth skill describes its publi
 
 - It charges `files_sharing_write` first.
 - Both On and Off need an active membership and `content.permissions.manage` on the file's
-  **stored** scope. No check walks the folders above. While a scope job runs, a file it has not
-  reached keeps its old scope, so a manager of the old area can still turn its link on. The job
-  ends that link when it writes the file (see "Lifecycle" below).
+  current space. Use the published placement while a Move is being cleaned up.
 - On also needs all of these:
   - a signed-in user, not an anonymous one ("Sign in to create a public link"). So an anonymous
     upgrade never has to find and secure links;
@@ -1759,13 +1257,8 @@ scope node changes.** So every read checks:
 6. The whole view stays inside a read budget (1,500 calls, 16,000 docs, 8 MiB) and returns at most
    1,000,000 bytes. Past a budget the view refuses, or the rest of the embeds show as unavailable.
 
-A folder above that is in Trash or restricted while its job runs does not hide the file at
-once. This is the per-file timing rule (see the scope job above): the file shows until the job
-writes it, and that write ends the link. Until then a manager of the old area can still turn its
-link on, and the job ends that link too. The window grows with the folder size, and lasts longer
-while Moves hold the workspace, because scope and Trash jobs wait at every step while a Move
-runs. An image URL signed before the end keeps working for its 15 minutes. The one exception is the
-scope node itself: a change to it ends every link of its area in the same transaction.
+Trash ends each file's link when it stamps that file. A published Move switches placement
+and link visibility together. An image URL signed earlier lasts up to 15 minutes.
 
 The query is reactive. A change to the doc, the file, its scope node, an embed, or an embed's public
 root runs it again, and an open page clears when the answer turns `null`.
@@ -1897,13 +1390,8 @@ flag. Folders never do, so nothing is public by inheritance.
   video. Otherwise it returns `{ isPublic, canChange, mediaKind }`, where `canChange` is the edit
   check above.
 
-**Writers.** Every writer uses one rule: a file keeps its flag only while its restricted area does
-not change. New nodes start not public, copies included. Writers: `files_nodes_db_set_restricted_scope`,
-`files_nodes_db_rebuild_node`, the Move placement in `files_move_cohorts.ts`, and
-`files_nodes_db_restore_node`. So:
-
-- Restricting or unrestricting a folder clears the flag of every file inside when its job writes
-  that file.
+**Writers.** A new node starts private to its audience, including a copy. The public media
+flag follows the stored space. See the Move worker and the Restore path.
 - A Move keeps the flag only when the area stays the same.
 - Restore uses the same rule. Restore to the same place, or into the same area, keeps the flag.
 - Ending a link changes no public flag. The flag belongs to the file, not to a link, so other linked
@@ -1918,11 +1406,6 @@ adds about two reads and one permission check.
 
 - A version restore of a public image changes the bytes visitors see.
 - Restore to the same place keeps a file public.
-- Losing an exact service-account `content.write` grant still ends the document's link (see the
-  table below), although media no longer depend on it.
-- If a folder is unrestricted and then restricted again before the unrestrict job reaches a file
-  inside, that file keeps its flag. Its stored area never changed, the same as before the
-  unrestrict.
 
 The old media approval table `files_share_link_media` was removed on 2026-10-21. It was empty.
 
@@ -1930,32 +1413,17 @@ The old media approval table `files_share_link_media` was removed on 2026-10-21.
 
 A link publishes one file in its current place. When the file's access situation changes, the
 lifecycle helper deletes the link doc for good. Turning it on again is a new decision with a new
-token. There are two helpers in `files_share_links_db.ts`:
-
-- `files_share_links_db_delete_for_node` deletes the link of one exact file.
-- `files_share_links_db_delete_for_scope` deletes every link whose stored scope is one node, on
-  `by_organization_workspace_scope`. It reads at most 501 docs and throws past 500, which the
-  workspace cap makes unreachable. Call it when the node becomes or stops being a restricted root:
-  the files inside keep the same scope id then, so no job deletes their links.
-
-A link inside a folder never needs a walk to end. Each job that changes the files below a folder
-ends each file's link when it writes that file. Only the scope node's own change needs the area
-delete.
-
-Both skip global, plugin-volume, and reserved scopes, which never hold links. The module imports no
-lifecycle or access-control module, so every caller can import it without a cycle.
+token. `files_share_links_db_delete_for_node` in `files_share_links_db.ts` removes one
+file's link. A Move publishes its link changes with its placement.
 
 | Event | Where the delete runs |
 | --- | --- |
 | Turn the link off | `set_node_share_link` with `enabled: false` |
-| Restrict or unrestrict the file or a folder above it | `files_nodes_db_set_restricted_scope`, only when the scope really changes, before the patch: the node's own link and every link of its area (`delete_for_scope`). This covers `restrict_node` and `unrestrict_node`. The folder itself and links stored with its scope end at once. A file below that the job has not reached yet keeps its link: if the folder is unrestricted before the job gets there, that file never changed scope, so its link stays |
-| A scope job gives the file a new scope | `files_nodes_db_rebuild_node`, only when the scope changes. A new path alone (a folder above was renamed) keeps the link |
 | Move to another folder, including replacement and a new parent created by the same Move | The cohort worker stages link revocation for reparented roots and replaced occupants in pages. The group switch ends their links, including a link turned on before the Move reached the file. Rename in the same folder keeps links. Move ends a link even when the new folder has the same audience |
 | Move to Trash | `files_nodes_db_archive_node`, once per stamped node. `files_nodes_db_archive_nodes` stamps only the nodes it is given, so a caller names a folder with all its active descendants, or uses the Trash job. The Trash job ends each file's link in the apply step that stamps it, and the apply has no stop: user deletion leaves it running to its end (`db_drain_user_archive_runs_batch`). A queued, refused, or stopped check keeps the links |
 | Restore from Trash | `files_nodes_db_restore_node`. A restored file comes back with no link |
 | Move to Trash and create replacement | The Trash helpers above. This covers a replacing upload (`create_upload_node`, `create_upload_nodes`, `/api/v1/files/upload-urls`, `data_import`), `/api/v1/files/write` over a stored file, and plugin and service paths that move to Trash and recreate. The new file has no link |
 | Remove a failed file creation | `files_nodes_db_hard_delete_node` |
-| An exact service-account `content.write` grant on the file is removed or lowered to View | `access_control_db_set_service_account_grant`, before it deletes the grant. This existing link-lifetime rule still applies |
 | Workspace or organization purge | The `data_deletion.ts` content purge drains `files_share_links` in batches, before grants and file nodes. The deletion request, or `pluginDataPurgeStartedAt` for a preserved-home data reset, already hides every link before the purge starts |
 
 Every manual move in Files asks first. The "Move items?" box says that a move to another folder ends
@@ -1971,10 +1439,7 @@ What keeps a link:
   keeps the new token.
 - A rename that keeps the parent, and a rename of a folder above.
 - Metadata and write-policy edits.
-- Human or role share grant changes that do not restrict or unrestrict anything, and role or
-  membership changes. These change who can read the file in Files, not the public link.
-- Service-account grant changes other than losing an exact `content.write` grant on the file.
-  Revoking an account keeps its grants and the link.
+- Changes to membership, roles and service-account access. These affect signed-in access.
 - The creator leaving, losing rights, or deleting their account.
 - Copies. A copy is a new file with no link.
 
@@ -1998,8 +1463,8 @@ mark in the Files tree and the `file.link:public` search filter.
 
 # Write paths that create an assignment
 
-An assignment supplies a non-owner's role permissions. Direct file and plugin grants can add
-exact access too. Assignment writers are few on purpose:
+An assignment supplies role permissions. Space membership and plugin grants can add
+specific access. These are the assignment writers.
 
 - `organizations.invite_user_to_organization_workspace` — one `member` assignment on the default
   workspace. That one doc is the organization role, so no second doc for the invited workspace.

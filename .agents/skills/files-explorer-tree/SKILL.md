@@ -492,11 +492,8 @@ and `find` also keep raw name order.
     or a bad page size throws "Invalid table filter or page limit."
   - Both streams read only when the caller can read the folder (the root needs workspace read).
     No row is dropped after paging (except the custom-field case below), so a page is full.
-  - The open stream (`restricted: false`) reads the rows with `isRestrictedScopeRoot: false`. A row
-    whose scope pair (`restrictedScopeNodeId`, `extendedScopeNodeId`) equals the folder's, or that is
-    its own extended root on top of the folder's pair, needs no check. Any other row (a scope job
-    that has not reached it yet) is checked; the checker caches each scope, so each pair costs reads
-    once.
+  - The open stream (`restricted: false`) reads ordinary children. They belong to the folder's space.
+    Only the workspace root can contain private space roots.
   - The restricted twin (`restricted: true`) reads the children that are their own restricted root,
     for every reader. Each row is checked.
   - Locked rows. A row the caller cannot open comes back with `locked: true` and only `_id`,
@@ -893,8 +890,8 @@ and `find` also keep raw name order.
   editable controls keep normal text shortcuts. Copy and Cut also leave selected text alone.
 - Cut requires source move access, including visible protected descendants. Copy only needs read
   access. Paste requires destination write access. The backend checks the full operation again.
-  Nested restricted folders move along, active or trashed, and keep their own people. Moving an
-  item out of a restricted folder still needs Can manage on that folder.
+  A private space stays at the top level. Moving an item out requires Manage there.
+  Older Trash items follow a moved folder, including when it moves to General.
   Cut rows are muted and their accessible names say `ready to move`. Escape clears only an idle
   cut while file navigation has focus. Copy stays until the next Cut or Copy, or until the
   workspace changes. There is no Clear button.
@@ -904,8 +901,8 @@ and `find` also keep raw name order.
   comes from `get` and `list_current`. Tree changes come from the live `list_tree_children` pages
   of the open folders.
 - Every manual move asks first: a drag, a Paste after Cut, and a rename to a path with `/` open the
-  "Move items?" box (`FilesMoveConfirmModal` in `files-clipboard.tsx`). It says that direct
-  invitations stay, that other people may gain or lose access, and that public links end. Nothing starts before Move. Cancel or Escape keeps the Cut. While the box is
+  "Move items?" box (`FilesMoveConfirmModal` in `files-clipboard.tsx`). It explains that access may change,
+  older Trash items follow moved folders, and moving to another folder ends public links. Nothing starts before Move. Cancel or Escape keeps the Cut. While the box is
   open, `isPasting` is true, so a second Paste or drag waits. A double click on Move starts one
   move. Copy never asks. Focus starts on the box, not on a button: a path rename opens it from the
   Enter key, and that same key press would click a focused button. Before it starts, Move checks again that the membership, the busy state
@@ -1112,8 +1109,7 @@ Backend rules, limits, billing, cleanup, and Activity privacy are in
 - Rename, Move and reviewed Save use `files_move_cohorts`. The worker stages descendants, search
   chunks, metadata, owner overlays and public-link changes in indexed pages. Old saved IDs and
   content stay visible until one group switch. Each step checks current access and local policy.
-  Renaming an item in Trash keeps its Trash identity and can share an active path. A child that is its
-  own restricted folder keeps its scope. Required physical repair finishes before holds release.
+  Private roots stay at the top. Required physical repair finishes before holds release.
   Activity Stop keeps completed groups and cancels an unpublished group. Recovery resumes lost work.
   Unchanged saved plain-text chunks stay keyed by file ID. Text search resolves the selected
   node for its path and access. Their stored path is a cache, repaired after publication.

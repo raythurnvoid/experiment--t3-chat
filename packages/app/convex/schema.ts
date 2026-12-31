@@ -5701,8 +5701,7 @@ const app_convex_schema = defineSchema({
 		token: v.string(),
 		/**
 		 * The file's stored restricted scope when the link was turned on. The view refuses when it differs.
-		 * When this node stops being a live restricted root, or gets a plugin binding, every link that
-		 * names it is deleted (`files_share_links_db_delete_for_scope`).
+		 * A Move publishes link changes with the new placement.
 		 */
 		restrictedScopeNodeId: v.union(v.id("files_nodes"), v.null()),
 		/**
@@ -10356,12 +10355,7 @@ const app_convex_schema = defineSchema({
 			v.literal("plugin_installation"),
 		),
 		resourceId: v.string(),
-		principalKind: v.union(
-			v.literal("role"),
-			v.literal("user"),
-			v.literal("public"),
-			v.literal("service_account"),
-		),
+		principalKind: v.union(v.literal("role"), v.literal("user"), v.literal("public"), v.literal("service_account")),
 		userId: v.optional(v.id("users")),
 		role: v.optional(access_control_role_ref_validator),
 		serviceAccountId: v.optional(v.id("access_control_service_accounts")),

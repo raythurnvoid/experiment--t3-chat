@@ -305,33 +305,15 @@ delete-time path. This keeps Move, Rename and Restore simple. Its access follows
 deleted files in Dropbox and in Google shared drives. The folder of a Trash item is its parent by
 id, not by path.
 
-Why access follows the folder: before 2026-11-15 a Trash item kept its delete-time access pointers.
-But the access check still read live folders through them. So an unrestrict opened a folder's Trash
-items, a restrict did not lock them, and nothing updated the Messages totals.
-
 - A Move or a Rename reads live children only (archive operation `null`), so it never takes Trash
   items along. They keep their path and `treePath` of delete time, and their parent id.
-- When a Move gives a selected folder another restricted area or another "Add people" chain, its
-  cleanup starts a scope job on that folder (`db_cleanup_nodes` in `files_move_cohorts.ts`). The job
-  gives the folder's older Trash items the new scope. The job waits until the Move lets go of the
-  workspace, so the Trash items keep the old access for that short time.
+- When a Move changes a folder's space, cleanup queues a scope job for its older Trash items.
+  They keep their old readers until the job reaches them.
 - A Rename of an item in Trash is refused: `This item is in Trash. Restore it before you rename it.`
   The Trash view does not offer Rename. Normal Files lists do not show Trash items.
 - A Restore reads only the items of its own delete. Trash items of other deletes inside a restored
-  folder stay in Trash with their path. When a top folder lands with another restricted area or
-  "Add people" chain than it had in Trash, the Restore starts a scope job on it (`db_restore_top` in
-  `files_archive_runs.ts`), so those older Trash items follow the folder. They keep the old access
-  until the job reaches them.
-- A Trash item's path can differ from its folder's path. So the "Add people" chain trusts the item's
-  first root without the path check. The chain and a plugin choice of a restricted folder compare the
-  live areas of the pointers (`access_control_db_resolve_live_restricted_scope`), not the raw
-  pointers. This keeps the added people and plugin choices of a Trash item right until the scope job
-  reaches it (see the `access-control` skill). A plugin's choice of an open folder still matches by
-  path.
-- A pointer at a node that was deleted for good gives no access through that restricted folder or
-  workspace roles. The owner still gets in. Existing added people may still get in through the
-  item's saved extended chain. Only a Trash item can hold such a pointer, because a restricted
-  folder is deleted for good only from Trash, when no live item is inside it.
+  folder stay in Trash with their path. Restore checks the current destination space. A plugin
+  also needs the person's access and its applied choice. See the `access-control` skill.
 - Delete permanently checks the items inside a named folder by parent id, not by path. A Restore
   refuses an item that a Delete permanently queued or started to delete (`This item is being
   deleted.`), because that job holds only the folder's path, not the item's delete-time path. The
@@ -339,12 +321,9 @@ items, a restrict did not lock them, and nothing updated the Messages totals.
   Restore of that folder would come back without them (index `by_node` of `files_subtree_op_nodes`).
   Two purges can reach the same older Trash item. One deletes it, the other finds it gone, and both
   end.
-- Scope jobs (restrict, unrestrict, Add people, plugin anchors and their cleanup) read all children,
-  live and in Trash, and go into folders in Trash (`files_subtree_ops_db_rebuild_walk`). A Trash
-  item gets the area and "Add people" pointers that its parent implies, and keeps its path
-  (`keepPath` in `files_nodes_db_rebuild_node`). So a restrict locks the Trash items inside the
-  folder, an unrestrict opens them, and added people reach them. Like a live item, a Trash item
-  changes when the job reaches it.
+- After a folder changes spaces, the scope job follows children by parent ID, including children
+  in Trash. It updates their space and keeps their delete-time paths. Access changes as the job
+  reaches each item. A move to General can therefore open older Trash items to General.
 - Cost: a scope job reads the folder's Trash items too, in each pass. Its time grows with the Trash
   history of the folder. A Restore, a Delete permanently and a Copy on the same paths wait for it.
 - Cost of the Move job, accepted 2026-11-15: no index says whether a folder has Trash items inside.
@@ -375,9 +354,6 @@ Accepted as designed (reviewed 2026-11-10):
   2026-12-15). After a Move of the chosen folder, its Trash items move with it. A new folder at the
   old path reaches nothing. Path-limited API keys and grants never reach Trash: the Trash list and
   restore routes accept only user API keys and plugins.
-- Only the first "Add people" root of a Trash item skips the path check. Later roots follow the live
-  chain: if that root moves under another shared folder in the same area, the people of that folder
-  reach the Trash item too.
 
 A restore that ends early (Stop, a refusal, a lost key, plugin or membership, a timeout) first finishes the
 path repair it owes, then gives the Trash entries above (`db_end_restore`). The apply gives a folder
@@ -444,9 +420,8 @@ tree, so when the person's drafts moved the blocker out of the folder or hid it,
 Accept may pass then. It also says when the person may read another Read-only
 item inside. It names an item only in an area the person can read.
 
-When the check cannot decide, the proposal is made and Accept checks every item. That happens for a
-non-owner with a restricted folder inside, while any subtree job runs, or while a Move holds the
-workspace. Accept's refusal of an item inside uses the general wording "An item inside it is
+When a subtree job or Move prevents an early decision, Accept checks every item. Its refusal
+of an item inside uses the general wording "An item inside it is
 read-only." with no path. This wording is specific to the review; other saved errors may include paths.
 
 A Move, Rename or reviewed delete refused because of a Read-only folder talks about that folder, not

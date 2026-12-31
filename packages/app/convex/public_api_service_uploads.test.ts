@@ -81,12 +81,10 @@ test("forced archive keeps blocked branches, replays its receipt, and pins a par
 	const destination = await t.run(async (ctx) =>
 		(await ctx.db.query("files_nodes").collect()).find((node) => node.path === "/meetings/meeting-1")!,
 	);
-	const blocked = await asUser.mutation(api.files_nodes.create_folder_node, {
-		membershipId: fixture.membershipId,
-		parentId: destination._id,
-		path: "member-folder",
-	});
-	if (blocked._nay) throw new Error(blocked._nay.message);
+	// A target moved out and back keeps its old path, but the service no longer owns it.
+	expect((await call({ t, path: CREATE_TARGET_PATH, bearer: sealed, body: target_body() })).status).toBe(200);
+	const blocked = (await read_targets(t))[0]!;
+	await t.run((ctx) => ctx.db.patch("plugin_service_storage_targets", blocked._id, { movedOutAt: Date.now() }));
 	const actorUserId = await t.run(async (ctx) => {
 		const userId = await ctx.db.insert("users", { clerkUserId: null });
 		await ctx.db.insert("organizations_workspaces_users", {
@@ -100,10 +98,6 @@ test("forced archive keeps blocked branches, replays its receipt, and pins a par
 			sortDisplayName: "",
 		});
 		await access_control_db_ensure_role_assignment(ctx, { ...fixture, userId, role: "member", now: Date.now() });
-		await ctx.db.patch("files_nodes", blocked._yay.nodeId, {
-			restrictedScopeNodeId: blocked._yay.nodeId,
-			isRestrictedScopeRoot: true,
-		});
 		return userId;
 	});
 	const memberGrant = await seal_token({ t, fixture, destinationPathPrefix: "/meetings/meeting-1", actorUserId });
@@ -114,7 +108,7 @@ test("forced archive keeps blocked branches, replays its receipt, and pins a par
 	expect(result).toMatchObject({ requestId: "partial-1", archivedNodes: 1, complete: false });
 	expect(result.refused).toHaveLength(2);
 	expect((await t.run((ctx) => ctx.db.get("files_nodes", destination._id)))?.archiveOperationId).toBeNull();
-	expect((await t.run((ctx) => ctx.db.get("files_nodes", blocked._yay.nodeId)))?.archiveOperationId).toBeNull();
+	expect((await t.run((ctx) => ctx.db.get("files_nodes", blocked.nodeId)))?.archiveOperationId).toBeNull();
 	// Its folder stays, so the note is in Trash on its own and the Trash list shows it.
 	expect(
 		await t.run(async (ctx) => {
@@ -126,7 +120,12 @@ test("forced archive keeps blocked branches, replays its receipt, and pins a par
 	expect(await (await call({ t, path: ARCHIVE_PATH, bearer: memberGrant, body })).json()).toEqual(result);
 
 	// A partial retry cannot follow a different folder that now occupies the sealed path.
-	await test_rename_node(t, asUser, { membershipId: fixture.membershipId, nodeId: destination._id, path: "moved" });
+	const renamed = await test_rename_node(t, asUser, {
+		membershipId: fixture.membershipId,
+		nodeId: destination._id,
+		path: "moved",
+	});
+	expect(renamed._nay).toBeUndefined();
 	const movedReplay = await call({ t, path: ARCHIVE_PATH, bearer: memberGrant, body });
 	expect(movedReplay.status).toBe(200);
 	expect((await movedReplay.json()).refused).toEqual([
@@ -693,18 +692,13 @@ describe("service upload authorization", () => {
 			if (created._nay) throw new Error(created._nay.message);
 			const rootNodeId = created._yay;
 			await ctx.db.patch("files_nodes", rootNodeId, { isRestrictedScopeRoot: true, restrictedScopeNodeId: rootNodeId });
-			for (const permission of ["content.read", "content.write"] as const)
-				await ctx.db.insert("access_control_permission_grants", {
-					organizationId: fixture.organizationId,
-					workspaceId: fixture.workspaceId,
-					principalKind: "user",
-					userId,
-					resourceKind: "file",
-					resourceId: rootNodeId,
-					permission,
-					createdAt: Date.now(),
-					updatedAt: Date.now(),
-				});
+			await ctx.db.insert("files_space_members", {
+				organizationId: fixture.organizationId,
+				workspaceId: fixture.workspaceId,
+				spaceId: rootNodeId,
+				principal: { kind: "user", id: userId, lifetime: membershipLifetime },
+				level: "write",
+			});
 			const consentId = await ctx.db.insert("plugins_file_consents", {
 				organizationId: fixture.organizationId,
 				workspaceId: fixture.workspaceId,
@@ -4301,7 +4295,6 @@ describe("service upload delete", () => {
 			await ctx.db.patch("files_nodes", parentId, {
 				restrictedScopeNodeId: parentId,
 				isRestrictedScopeRoot: true,
-				parentScopeNodeId: null,
 			});
 			await ctx.db.patch("files_nodes", target.nodeId, { restrictedScopeNodeId: parentId });
 			return userId;
@@ -5508,7 +5501,6 @@ describe("service upload archive", () => {
 					contentShapeMismatchAt: null,
 					contentYjsStateTooLargeByteSize: null,
 					restrictedScopeNodeId: null,
-					extendedScopeNodeId: null,
 					isRestrictedScopeRoot: false,
 					readOnly: false,
 					readOnlyDecisionId: null,

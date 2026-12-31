@@ -9,10 +9,7 @@ import {
 	type PaginationResult,
 	type RegisteredQuery,
 } from "convex/server";
-import {
-	server_convex_get_user_fallback_to_anonymous,
-	string_prefix_upper_bound,
-} from "../server/server-utils.ts";
+import { server_convex_get_user_fallback_to_anonymous, string_prefix_upper_bound } from "../server/server-utils.ts";
 import { v, type Infer, type Value } from "convex/values";
 import { files_ROOT_ID, type files_IndexDirectoryView } from "../shared/files.ts";
 import {

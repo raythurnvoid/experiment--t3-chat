@@ -1129,7 +1129,6 @@ describe("FileNodeView private targets", () => {
 					pendingContentVersion: 1,
 					contentByteSize: null,
 					isRestrictedScopeRoot: false,
-					extendedScopeNodeId: null,
 					textKind: "plain_text",
 					treePath: `/${NODE._id}`,
 					pathDepth: 1,

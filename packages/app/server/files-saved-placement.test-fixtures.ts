@@ -15,7 +15,6 @@ function placement_header(node: Doc<"files_nodes">) {
 		readOnly: _readOnly,
 		readOnlyDecisionId: _readOnlyDecisionId,
 		moveCohortId: _marker,
-		scopeOpId: _scopeOp,
 		...header
 	} = node;
 	return header;

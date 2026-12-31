@@ -751,13 +751,7 @@ export function files_move_reservations_db_wrap(ctx: MutationCtx) {
 			if (patch && state.securityNodes.has(nodeId as Id<"files_nodes">)) {
 				const fields =
 					table === "files_nodes"
-						? [
-								"readOnly",
-								"readOnlyDecisionId",
-								"restrictedScopeNodeId",
-								"isRestrictedScopeRoot",
-								"isPublic",
-							]
+						? ["readOnly", "readOnlyDecisionId", "restrictedScopeNodeId", "isRestrictedScopeRoot", "isPublic"]
 						: table === "files_metadata_docs"
 							? ["isRestrictedScopeRoot", "restrictedScopeNodeId"]
 							: [];

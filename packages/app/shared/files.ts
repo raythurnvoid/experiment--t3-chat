@@ -159,13 +159,7 @@ export function files_archive_operation_id_time(archiveOperationId: string) {
 	return Number(archiveOperationId.slice(1, 16));
 }
 
-/**
- * Require Can manage when a child leaves its restricted scope.
- * Moving the scope folder itself keeps the restriction with it.
- *
- * Frontend mirror of `authorize_leaving_restricted_scope` in `convex/files_nodes.ts`. The backend
- * check is the authority; keep the two rules identical.
- */
+/** Match the Manage check in the Move worker when leaving a private space. */
 export function files_can_move_node_between_restricted_scopes(args: {
 	nodeId: app_convex_Id<"files_nodes">;
 	sourceRestrictedScopeNodeId: app_convex_Id<"files_nodes"> | null;

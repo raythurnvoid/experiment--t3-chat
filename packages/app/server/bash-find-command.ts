@@ -1019,7 +1019,7 @@ export function bash_find_command_create(ctx: ActionCtx, dbFilesRoots: bash_DbFi
 				prefix: options.prefix ?? null,
 				cursor: await bash_cursor_id_create(ctx, dbFilesRoots.app.fs.ctxData.userId, cursor),
 			});
-			return [...notes, next];
+			return matches === 0 ? [...notes, "Nothing here yet. Search is not finished.", next] : [...notes, next];
 		}
 
 		// The `/.plugins` root spans one indexed tree per installed plugin. Fan out one

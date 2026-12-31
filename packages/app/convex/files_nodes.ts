@@ -11,7 +11,6 @@ import {
 	files_nodes_db_get_content_version,
 } from "./files_nodes_db.ts";
 import {
-	files_nodes_db_resolve_parent_restricted_scope,
 	files_nodes_db_authorize_read_only_management,
 	files_write_policy_db_has_write_context_permission as db_has_write_context_permission,
 	files_nodes_db_require_read_only_management,
@@ -807,62 +806,6 @@ export const read_only_set = mutation({
 });
 
 // #endregion write-policy
-
-/**
- * Check the third permission leg of a move: leaving a restricted folder.
- *
- * A move already asks two questions. May the caller write this node, and may they write where it
- * lands. There is a third. When a node sits inside a restricted folder and lands somewhere that
- * folder does not cover, everybody who can read the destination can now read the file, its history
- * and its comments. That is a change to who can see it, so it needs the permission that owns
- * sharing. `content.write` means "change what is inside", never "change who can see it".
- *
- * Moving a folder does this to every file under it in one action, so the cost of getting it wrong
- * is a whole subtree, not one file. "They could copy the text out anyway" is a different thing:
- * copying gives one person a copy, this hands everyone the real file.
- *
- * A folder that is the restricted scope itself carries that scope wherever it goes, so it changes
- * nobody's access and is not asked about.
- *
- * Restore asks it as the job's write context: the person, or the service account of the API key.
- */
-export async function authorize_leaving_restricted_scope(
-	ctx: MutationCtx,
-	args: {
-		membership: Doc<"organizations_workspaces_users">;
-		writeContext: files_nodes_WriteContext;
-		fileNode: Doc<"files_nodes">;
-		destParentId: Doc<"files_nodes">["parentId"];
-	},
-) {
-	if (!args.fileNode.restrictedScopeNodeId || args.fileNode.restrictedScopeNodeId === args.fileNode._id) {
-		return Result({ _yay: null });
-	}
-
-	const destScopeNodeId = await files_nodes_db_resolve_parent_restricted_scope(ctx, {
-		parentId: args.destParentId,
-	});
-	if (destScopeNodeId === args.fileNode.restrictedScopeNodeId) {
-		return Result({ _yay: null });
-	}
-
-	const authorized = await db_has_write_context_permission(ctx, {
-		organizationId: args.membership.organizationId,
-		workspaceId: args.membership.workspaceId,
-		writeContext: args.writeContext,
-		membership: args.membership,
-		node: args.fileNode,
-		permission: "content.permissions.manage",
-	});
-	if (!authorized) {
-		// Name the level the Share dialog shows, so the message says what to ask a manager for.
-		return Result({
-			_nay: { name: "nay", message: "You need Can manage on the shared folder to move this out of it." },
-		});
-	}
-
-	return Result({ _yay: null });
-}
 
 export const create_folder_node = mutation({
 	args: {

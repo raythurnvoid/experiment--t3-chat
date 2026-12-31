@@ -58,6 +58,7 @@ vi.mock(import("convex/react"), async (importOriginal) => ({
 					loadMore: mocks.moreChannels,
 				}
 			: {
+					firstPage: getFunctionName(query) === "files_tree:list_my_spaces" ? { general: true, total: 1 } : undefined,
 					results:
 						typeof args !== "object" || args === null
 							? []

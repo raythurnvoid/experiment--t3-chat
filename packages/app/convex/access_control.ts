@@ -2801,8 +2801,7 @@ export const update_role = mutation({
 			if (blockingGrant) {
 				return Result({
 					_nay: {
-						message:
-							"You cannot edit this role: it is on a plugin access list you cannot manage",
+						message: "You cannot edit this role: it is on a plugin access list you cannot manage",
 					},
 				});
 			}
@@ -3005,8 +3004,7 @@ export const delete_role = mutation({
 			if (blockingGrant) {
 				return Result({
 					_nay: {
-						message:
-							`You cannot delete this role: its members would fall back to ${access_control_SYSTEM_ROLE_MATRIX.viewer.label}, which is on a plugin access list you cannot manage`,
+						message: `You cannot delete this role: its members would fall back to ${access_control_SYSTEM_ROLE_MATRIX.viewer.label}, which is on a plugin access list you cannot manage`,
 					},
 				});
 			}
@@ -3097,8 +3095,7 @@ async function db_caller_cannot_assign_role(
 	});
 	if (blockingGrant) {
 		return {
-			message:
-				"You cannot assign this role: it is on a plugin access list you cannot manage",
+			message: "You cannot assign this role: it is on a plugin access list you cannot manage",
 		};
 	}
 	return null;

@@ -3,12 +3,12 @@ import { RateLimiter } from "@convex-dev/rate-limiter";
 import { Workpool } from "@convex-dev/workpool";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api.js";
-import type { Id } from "./_generated/dataModel.js";
 import { getFunctionName } from "convex/server";
 import { public_api_http_read_file } from "./public_api.ts";
 import * as publicApiHttpAuth from "./public_api_http_auth.ts";
 import {
 	test_convex,
+	test_create_space,
 	test_create_saved_text_file,
 	test_mocks_fill_db_with,
 	test_run_with_flush,
@@ -274,18 +274,12 @@ describe("two-root code grants", () => {
 
 	test("says permission denied for a locked saved file and not found for a missing one", async () => {
 		const f = await fixture();
-		const nodeId = await test_create_saved_text_file(f.t, {
-			membershipId: f.roots.current.membershipId,
+		await test_create_space(f.t, f.owner, "locked");
+		await test_create_saved_text_file(f.t, {
+			membershipId: f.owner.membershipId,
 			path: "/locked/data.txt",
 			textContent: "hidden content",
 		});
-		const folderId = (await f.t.run((ctx) => ctx.db.get("files_nodes", nodeId)))!.parentId as Id<"files_nodes">;
-		expect(
-			await f.asOwner.mutation(api.files_sharing.restrict_node, {
-				membershipId: f.owner.membershipId,
-				nodeId: folderId,
-			}),
-		).toEqual({ _yay: null });
 		await f.mint();
 		const responses = [];
 		for (const path of ["/locked/data.txt", "/missing.txt"]) {

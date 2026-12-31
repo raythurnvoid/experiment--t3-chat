@@ -2709,7 +2709,8 @@ export async function files_pending_overlay_db_copy_saved_scope(
 
 	for (const chunk of args.chunks) {
 		const restrictedScopeNodeId = node.restrictedScopeNodeId ?? undefined;
-		if (chunk.archiveOperationId === archiveOperationId && chunk.restrictedScopeNodeId === restrictedScopeNodeId) continue;
+		if (chunk.archiveOperationId === archiveOperationId && chunk.restrictedScopeNodeId === restrictedScopeNodeId)
+			continue;
 		// The caller read the chunk, so the Move guard needs no second read before the patch.
 		files_move_reservations_db_note_source(ctx.db, { table: "files_plain_text_chunks", id: chunk._id, old: chunk });
 		await ctx.db.patch("files_plain_text_chunks", chunk._id, { archiveOperationId, restrictedScopeNodeId });
@@ -3241,7 +3242,6 @@ export async function files_pending_overlay_db_flush(ctx: MutationCtx) {
 		state.unknownProposalIds = new Set();
 		state.unknownMetadataIds = new Set();
 		state.committedMetadataNodeIds = new Set();
-
 
 		// Owners of written docs the wrapper did not know.
 		for (const id of unknownProposalIds) {
@@ -4938,8 +4938,7 @@ async function search_name_page(
 			streams.shift();
 			numItems = Math.min(100, pageSize);
 		}
-		if (stream.read >= files_TEXT_SEARCH_MAX_RESULTS)
-			notes.add(files_SEARCH_TOP_MATCHES_NOTE);
+		if (stream.read >= files_TEXT_SEARCH_MAX_RESULTS) notes.add(files_SEARCH_TOP_MATCHES_NOTE);
 	}
 
 	const finalView = await ctx.runQuery(internal.files_visible.internal_get_move_view, streamArgs);

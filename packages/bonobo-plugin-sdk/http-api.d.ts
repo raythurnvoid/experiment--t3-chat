@@ -1662,7 +1662,7 @@ export type BonoboHttpApi = {
 							sequence: number;
 							contentRevision: string | null;
 							nodeId: import("convex/values").GenericId<"files_nodes">;
-							operation: "fence" | "archive" | "read_only" | "write";
+							operation: "fence" | "archive" | "write" | "read_only";
 							fingerprint: string;
 						};
 						message?: undefined;
@@ -2285,7 +2285,7 @@ export type BonoboHttpApi = {
 							sequence: number;
 							contentRevision: string | null;
 							nodeId: import("convex/values").GenericId<"files_nodes">;
-							operation: "fence" | "archive" | "read_only" | "write";
+							operation: "fence" | "archive" | "write" | "read_only";
 							fingerprint: string;
 						};
 					};
@@ -2417,7 +2417,7 @@ export type BonoboHttpApi = {
 							sequence: number;
 							contentRevision: string | null;
 							nodeId: import("convex/values").GenericId<"files_nodes">;
-							operation: "fence" | "archive" | "read_only" | "write";
+							operation: "fence" | "archive" | "write" | "read_only";
 							fingerprint: string;
 						};
 					} | {
@@ -2690,7 +2690,7 @@ export type BonoboHttpApi = {
 						sequence: number;
 						contentRevision: string | null;
 						nodeId: import("convex/values").GenericId<"files_nodes">;
-						operation: "fence" | "archive" | "read_only" | "write";
+						operation: "fence" | "archive" | "write" | "read_only";
 						fingerprint: string;
 					};
 				};

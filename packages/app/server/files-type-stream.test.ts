@@ -1,9 +1,10 @@
 import { R2 } from "@convex-dev/r2";
 import { Workpool } from "@convex-dev/workpool";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { api, internal } from "../convex/_generated/api.js";
+import { internal } from "../convex/_generated/api.js";
 import { access_control_db_ensure_role_assignment } from "../convex/access_control.ts";
-import { create_bash_runner, get_seeded_node_id, runner_as_user } from "./bash.setup.test.ts";
+import { test_convex, test_create_space, test_mocks_fill_db_with } from "../convex/setup.test.ts";
+import { create_bash_runner } from "./bash.setup.test.ts";
 import { test_create_saved_placement_fixture } from "./files-saved-placement.test-fixtures.ts";
 import { files_saved_placement_db_get_view } from "./files-saved-placement.ts";
 import * as typeStream from "./files-type-stream.ts";
@@ -35,39 +36,15 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 });
 
-test.each([
-	{ rootPath: "/", operation: "Restrict" },
-	{ rootPath: "/typed", operation: "Restrict" },
-	{ rootPath: "/", operation: "Unrestrict" },
-	{ rootPath: "/typed", operation: "Unrestrict" },
-])("keeps all MIME matches in order from $rootPath during $operation", async ({ rootPath, operation }) => {
+test.each(["/", "/typed"])("keeps all MIME matches in order from %s in a private space", async (rootPath) => {
 	const paths = Array.from({ length: 150 }, (_, index) => `/typed/${String(index).padStart(3, "0")}.txt`);
+	const t = test_convex();
+	const seeded = await t.run((ctx) => test_mocks_fill_db_with.membership(ctx));
+	await test_create_space(t, seeded, "typed");
 	const runner = await create_bash_runner({
+		shared: { t, seeded },
 		extraFiles: paths.map((path) => ({ path, contentType: "text/plain", withoutYjsState: true })),
 	});
-	const nodeId = await get_seeded_node_id(runner, "/typed");
-	const user = runner_as_user(runner);
-	const args = { membershipId: runner.seeded.membershipId, nodeId };
-	expect((await user.mutation(api.files_sharing.restrict_node, args))._nay).toBeUndefined();
-	if (operation === "Unrestrict") {
-		await runner.t.finishAllScheduledFunctions(vi.runAllTimers);
-		expect((await user.mutation(api.files_sharing.unrestrict_node, args))._nay).toBeUndefined();
-	}
-	const children = await runner.t.run((ctx) =>
-		ctx.db
-			.query("files_nodes")
-			.withIndex("by_organization_workspace_parent_name", (q) =>
-				q
-					.eq("organizationId", runner.seeded.organizationId)
-					.eq("workspaceId", runner.seeded.workspaceId)
-					.eq("moveCohortId", undefined)
-					.eq("parentId", nodeId),
-			)
-			.collect(),
-	);
-	// The public mutation writes one batch; its scheduled scope work stays paused.
-	expect(children.filter((node) => node.restrictedScopeNodeId === null)).toHaveLength(75);
-	expect(children.filter((node) => node.restrictedScopeNodeId === nodeId)).toHaveLength(75);
 	const request = {
 		organizationId: runner.seeded.organizationId,
 		workspaceId: runner.seeded.workspaceId,
@@ -96,8 +73,13 @@ test.each([
 });
 
 test("keeps readable folder boundaries and skips locked subtrees before reading their files", async () => {
-	const paths = ["/typed/b/inside.txt", "/typed/b0.txt", "/typed/c/inside.txt", "/typed/d.txt"];
+	const t = test_convex();
+	const seeded = await t.run((ctx) => test_mocks_fill_db_with.membership(ctx));
+	await test_create_space(t, seeded, "b");
+	const readable = await test_create_space(t, seeded, "c");
+	const paths = ["/b/inside.txt", "/b0.txt", "/c/inside.txt", "/d.txt"];
 	const runner = await create_bash_runner({
+		shared: { t, seeded },
 		extraFiles: paths.map((path) => ({ path, contentType: "text/plain", withoutYjsState: true })),
 	});
 	const memberId = await runner.t.run(async (ctx) => {
@@ -121,22 +103,7 @@ test("keeps readable folder boundaries and skips locked subtrees before reading 
 		});
 		return userId;
 	});
-	const owner = runner_as_user(runner);
-	for (const path of ["/typed/b", "/typed/c"]) {
-		const args = { membershipId: runner.seeded.membershipId, nodeId: await get_seeded_node_id(runner, path) };
-		expect((await owner.mutation(api.files_sharing.restrict_node, args))._nay).toBeUndefined();
-	}
-	await runner.t.finishAllScheduledFunctions(vi.runAllTimers);
-	expect(
-		(
-			await owner.mutation(api.files_sharing.set_node_share_grant, {
-				membershipId: runner.seeded.membershipId,
-				nodeId: await get_seeded_node_id(runner, "/typed/c"),
-				principal: { kind: "user", userId: memberId },
-				level: "read",
-			})
-		)._nay,
-	).toBeUndefined();
+	await readable.set(memberId, "read");
 	const read = typeStream.files_type_stream_db_saved_page;
 	const readPaths: string[] = [];
 	vi.spyOn(typeStream, "files_type_stream_db_saved_page").mockImplementation(async (db, args) => {
@@ -149,7 +116,7 @@ test("keeps readable folder boundaries and skips locked subtrees before reading 
 		workspaceId: runner.seeded.workspaceId,
 		userId: memberId,
 		overlay: false,
-		rootPath: "/typed",
+		rootPath: "/",
 		contentType: "text/plain",
 		directoriesOnly: false,
 		limit: 1,
@@ -170,9 +137,9 @@ test("keeps readable folder boundaries and skips locked subtrees before reading 
 		cursor = JSON.stringify({ queryId: page._yay.queryId, step: page._yay.step });
 	}
 	expect(done).toBe(true);
-	expect(found).toEqual(["/typed/b0.txt", "/typed/c/inside.txt", "/typed/d.txt"]);
-	expect(denied).toEqual(["/typed/b"]);
-	expect(readPaths).not.toContain("/typed/b/inside.txt");
+	expect(found).toEqual(["/b0.txt", "/c/inside.txt", "/d.txt"]);
+	expect(denied).toEqual(["/b"]);
+	expect(readPaths).not.toContain("/b/inside.txt");
 });
 
 test.each(["to_selected", "to_normal"] as const)(

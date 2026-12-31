@@ -35,6 +35,8 @@ vi.mock("convex/react", async (importOriginal) => {
 	return {
 		...original,
 		usePaginatedQuery: (query: unknown, args: Record<string, unknown> | "skip", options: unknown) => {
+			if (args !== "skip" && getFunctionName(query as FunctionReference<"query">) === "files_tree:list_my_spaces")
+				return { firstPage: { general: true, total: 1 }, results: [], status: "Exhausted", loadMore: vi.fn() };
 			const nodes = args === "skip" ? undefined : treeNodesMock(query, args, options);
 			return {
 				results: nodes ?? [],
@@ -708,6 +710,7 @@ describe("AiChatComposer", () => {
 				kind: "file",
 				restricted: false,
 				stream: "normal",
+				reportViewChange: true,
 			},
 			{ initialNumItems: 50 },
 		);

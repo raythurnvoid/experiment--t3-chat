@@ -33,7 +33,7 @@ const {
 	queryCalls,
 	intakeState,
 } = vi.hoisted(() => ({
-	// `sharedRoots` holds the rows of the "Shared with you" group, `sharedRootsStatus` its pager status.
+	// `sharedRoots` holds the rows of the "My spaces" group, `sharedRootsStatus` its pager status.
 	// `sharedListeners` re-render the group after a change.
 	treeState: {
 		nodes: [] as files_VisibleTreeNode[],
@@ -145,6 +145,7 @@ vi.mock("convex/react", async (importOriginal) => {
 			const links = useSyncExternalStore(subscribeLinks, () => linkState.links);
 			const transferRun = useSyncExternalStore(subscribeTransferRun, () => transferRunState.run);
 			if (args === "skip") return undefined;
+			if (getFunctionName(query) === "organizations_directory:list") return { workspaceIdsPermissionsDict: {} };
 			queryCalls.push([getFunctionName(query), args]);
 			// The share and properties dialogs stay loading.
 			if (getFunctionName(query) === "files_sharing:get_node_share_state")
@@ -164,6 +165,8 @@ vi.mock("convex/react", async (importOriginal) => {
 		) => {
 			useSyncExternalStore(subscribeSaved, () => savedState.revision);
 			if (args === "skip") return { results: [], status: "LoadingFirstPage", isLoading: true, loadMore: () => {} };
+			if (getFunctionName(query) === "files_tree:list_my_spaces")
+				return { firstPage: { general: true, total: 1 }, results: [], status: "Exhausted", loadMore: () => {} };
 			const all = getFunctionName(query) === "files_tree:list_all_trash_entries";
 			if (all || getFunctionName(query) === "files_tree:list_trash_entries") {
 				const folder = treeState.nodes.find((node) => node._id === args.folderId);
@@ -290,8 +293,6 @@ vi.mock("@/lib/files-tree-context.tsx", async (importOriginal) => {
 	};
 });
 
-// These tests cover the old "Shared with you" group. The new list has its own tests.
-vi.mock("@/lib/files-invitations.ts", () => ({ files_INVITATIONS_ENABLED: false }));
 vi.mock("@/lib/activities.ts", () => ({ useFileNodeActivities: () => [] }));
 vi.mock("@/lib/files-yjs-snapshot.ts", () => ({ files_yjs_preload_snapshot: preloadSnapshot }));
 // The Properties dialog mounts Monaco editors when it opens. Monaco cannot run in happy-dom, and these
@@ -405,7 +406,8 @@ describe("FilesSidebar", () => {
 				_id: "secret" as app_convex_Id<"files_nodes">,
 				restrictedScopeNodeId: "secret" as app_convex_Id<"files_nodes">,
 				name: "secret",
-				parentId: "hidden" as app_convex_Id<"files_nodes">,
+				path: "/secret",
+				treePath: "/secret/",
 			},
 		];
 		const onPrimaryAction = vi.fn();
@@ -413,7 +415,7 @@ describe("FilesSidebar", () => {
 		const view = render(<CreateSidebar router={router} selectedNodeId="bravo" onPrimaryAction={onPrimaryAction} />);
 		await view.findByRole("treeitem", { name: "bravo" });
 
-		const group = view.getByRole("region", { name: "Shared with you" });
+		const group = view.getByRole("region", { name: "My spaces" });
 		const rows = within(group).getAllByRole("button");
 		expect(rows.map((row) => row.getAttribute("data-shared-row-id"))).toEqual(["shared:bravo", "shared:secret"]);
 		expect(rows[0]!.getAttribute("aria-current")).toBe("page");
@@ -424,7 +426,7 @@ describe("FilesSidebar", () => {
 
 		// Search lists every match itself, so the group hides.
 		fireEvent.change(view.getByRole("combobox"), { target: { value: "alp" } });
-		await waitFor(() => expect(view.queryByRole("region", { name: "Shared with you" })).toBeNull());
+		await waitFor(() => expect(view.queryByRole("region", { name: "My spaces" })).toBeNull());
 	});
 
 	function share(name: string) {
@@ -432,8 +434,8 @@ describe("FilesSidebar", () => {
 			...treeState.nodes[0]!,
 			_id: name as app_convex_Id<"files_nodes">,
 			name,
-			path: `/hidden/${name}`,
-			parentId: "hidden" as app_convex_Id<"files_nodes">,
+			path: `/${name}`,
+			treePath: `/${name}/`,
 			restrictedScopeNodeId: name as app_convex_Id<"files_nodes">,
 		};
 	}
@@ -446,12 +448,12 @@ describe("FilesSidebar", () => {
 		});
 	}
 
-	test("Show more in the Shared with you group keeps focus while more remain, then moves it to the first new row", async () => {
+	test("Show more in the My spaces group keeps focus while more remain, then moves it to the first new row", async () => {
 		treeState.sharedRoots = [share("s1")];
 		treeState.sharedRootsStatus = "more";
 		const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory() });
 		const view = render(<CreateSidebar router={router} selectedNodeId="alpha" />);
-		const group = await view.findByRole("region", { name: "Shared with you" });
+		const group = await view.findByRole("region", { name: "My spaces" });
 		const showMore = within(group).getByRole("button", { name: "Show more" });
 
 		showMore.focus();
@@ -471,7 +473,7 @@ describe("FilesSidebar", () => {
 		treeState.sharedRootsStatus = "more";
 		const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory() });
 		const view = render(<CreateSidebar router={router} selectedNodeId="alpha" />);
-		const group = await view.findByRole("region", { name: "Shared with you" });
+		const group = await view.findByRole("region", { name: "My spaces" });
 		const showMore = within(group).getByRole("button", { name: "Show more" });
 
 		showMore.focus();
@@ -488,7 +490,7 @@ describe("FilesSidebar", () => {
 		treeState.sharedRootsStatus = "more";
 		const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory() });
 		const view = render(<CreateSidebar router={router} selectedNodeId="alpha" />);
-		const group = await view.findByRole("region", { name: "Shared with you" });
+		const group = await view.findByRole("region", { name: "My spaces" });
 		const showMore = within(group).getByRole("button", { name: "Show more" });
 
 		showMore.focus();
@@ -509,7 +511,7 @@ describe("FilesSidebar", () => {
 		treeState.sharedRootsStatus = "more";
 		const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory() });
 		const view = render(<CreateSidebar router={router} selectedNodeId="alpha" />);
-		const group = await view.findByRole("region", { name: "Shared with you" });
+		const group = await view.findByRole("region", { name: "My spaces" });
 		const showMore = within(group).getByRole("button", { name: "Show more" });
 
 		showMore.focus();
@@ -518,11 +520,11 @@ describe("FilesSidebar", () => {
 		await waitFor(() => expect(document.activeElement?.getAttribute("data-shared-row-id")).toBe("shared:s1"));
 	});
 
-	test("shows the Shared with you group with only Show more while its loaded pages hold no row", async () => {
+	test("shows the My spaces group with only Show more while its loaded pages hold no row", async () => {
 		treeState.sharedRootsStatus = "more";
 		const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory() });
 		const view = render(<CreateSidebar router={router} selectedNodeId="alpha" />);
-		const group = await view.findByRole("region", { name: "Shared with you" });
+		const group = await view.findByRole("region", { name: "My spaces" });
 
 		expect(
 			within(group)
@@ -536,7 +538,7 @@ describe("FilesSidebar", () => {
 		treeState.sharedRoots = [share("s1")];
 		const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory() });
 		const view = render(<CreateSidebar router={router} selectedNodeId="s1" />);
-		await view.findByRole("region", { name: "Shared with you" });
+		await view.findByRole("region", { name: "My spaces" });
 		expect(view.queryByText("No files yet.")).toBeNull();
 
 		set_shared_roots([], "done");
@@ -717,11 +719,11 @@ describe("FilesSidebar", () => {
 		}
 	});
 
-	test("a Shared with you row has the tree row menu, which archives that row only", async () => {
+	test("a My spaces row has the tree row menu, which archives that row only", async () => {
 		treeState.sharedRoots = [share("secret")];
 		const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory() });
 		const view = render(<CreateSidebar router={router} selectedNodeId="alpha" />);
-		const group = await view.findByRole("region", { name: "Shared with you" });
+		const group = await view.findByRole("region", { name: "My spaces" });
 
 		fireEvent.contextMenu(within(group).getByRole("button", { name: "secret restricted" }));
 		for (const name of ["Copy path", "Copy link", "Copy node id", "Share", "Properties"]) {
@@ -732,12 +734,12 @@ describe("FilesSidebar", () => {
 		expect(await view.findByRole("dialog", { name: "Move “secret” to Trash?" })).toBeTruthy();
 	});
 
-	test("a Shared with you row opens its menu from the keyboard, and Paste, Share and Properties act on the shared folder", async () => {
+	test("a My spaces row opens its menu from the keyboard, and Paste, Share and Properties act on the shared folder", async () => {
 		treeState.sharedRoots = [share("secret")];
 		createNode.mockResolvedValue({ _yay: { runId: "run" } });
 		const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory() });
 		const view = render(<CreateSidebar router={router} selectedNodeId="alpha" />);
-		const group = await view.findByRole("region", { name: "Shared with you" });
+		const group = await view.findByRole("region", { name: "My spaces" });
 		const row = within(group).getByRole("button", { name: "secret restricted" });
 		fireEvent.click(view.getByRole("button", { name: "More actions for bravo" }));
 		fireEvent.click(await view.findByRole("menuitem", { name: /^Copy$/ }));
@@ -781,12 +783,12 @@ describe("FilesSidebar", () => {
 	test.each([
 		["Share", "Close"],
 		["Move to Trash", "Cancel"],
-	])("closing %s with %s from a Shared with you row focuses that row, not its tree row", async (action, close) => {
+	])("closing %s with %s from a My spaces row focuses that row, not its tree row", async (action, close) => {
 		// `bravo` also shows in the tree.
 		treeState.sharedRoots = [{ ...treeState.nodes[1]!, restrictedScopeNodeId: treeState.nodes[1]!._id }];
 		const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory() });
 		const view = render(<CreateSidebar router={router} selectedNodeId="alpha" />);
-		const group = await view.findByRole("region", { name: "Shared with you" });
+		const group = await view.findByRole("region", { name: "My spaces" });
 		const row = within(group).getByRole("button", { name: "bravo restricted" });
 
 		act(() => row.focus());
@@ -799,18 +801,7 @@ describe("FilesSidebar", () => {
 		expect(document.activeElement).toBe(row);
 	});
 
-	test("a Shared with you row of an item with added people is not marked restricted", async () => {
-		// An open item with added people keeps `restrictedScopeNodeId` of its area, here none.
-		treeState.sharedRoots = [{ ...share("added"), restrictedScopeNodeId: null }];
-		const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory() });
-		const view = render(<CreateSidebar router={router} selectedNodeId="alpha" />);
-		const group = await view.findByRole("region", { name: "Shared with you" });
-
-		const row = within(group).getByRole("button", { name: "added" });
-		expect(row.querySelector("[data-file-restricted]")).toBeNull();
-	});
-
-	test("a confirmed archive of a Shared with you row moves focus to the next group row", async () => {
+	test("a confirmed archive of a My spaces row moves focus to the next group row", async () => {
 		treeState.sharedRoots = [share("s1"), share("s2"), share("s3")];
 		vi.spyOn(app_convex, "mutation").mockImplementation(async () => {
 			await Promise.resolve();
@@ -820,7 +811,7 @@ describe("FilesSidebar", () => {
 		});
 		const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory() });
 		const view = render(<CreateSidebar router={router} selectedNodeId="alpha" />);
-		const group = await view.findByRole("region", { name: "Shared with you" });
+		const group = await view.findByRole("region", { name: "My spaces" });
 
 		fireEvent.contextMenu(within(group).getByRole("button", { name: "s2 restricted" }));
 		fireEvent.click(await view.findByRole("menuitem", { name: "Move to Trash" }));
@@ -832,7 +823,7 @@ describe("FilesSidebar", () => {
 		expect(document.activeElement).toBe(within(group).getByRole("button", { name: "s3 restricted" }));
 	});
 
-	test("a confirmed archive of a Shared with you row finds the row again when the group remounted", async () => {
+	test("a confirmed archive of a My spaces row finds the row again when the group remounted", async () => {
 		treeState.sharedRoots = [share("s1"), share("s2"), share("s3")];
 		vi.spyOn(app_convex, "mutation").mockImplementation(async () => {
 			// The group hides and comes back before the archive resolves, so its rows are new elements.
@@ -845,7 +836,7 @@ describe("FilesSidebar", () => {
 		});
 		const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory() });
 		const view = render(<CreateSidebar router={router} selectedNodeId="alpha" />);
-		const group = await view.findByRole("region", { name: "Shared with you" });
+		const group = await view.findByRole("region", { name: "My spaces" });
 
 		fireEvent.contextMenu(within(group).getByRole("button", { name: "s2 restricted" }));
 		fireEvent.click(await view.findByRole("menuitem", { name: "Move to Trash" }));
@@ -855,7 +846,7 @@ describe("FilesSidebar", () => {
 		set_shared_roots([share("s1"), share("s3")], "done");
 		// Wait past the tree's focus timer.
 		await new Promise((resolve) => setTimeout(resolve, 50));
-		const remountedGroup = view.getByRole("region", { name: "Shared with you" });
+		const remountedGroup = view.getByRole("region", { name: "My spaces" });
 		expect(remountedGroup).not.toBe(group);
 		expect(document.activeElement).toBe(within(remountedGroup).getByRole("button", { name: "s3 restricted" }));
 	});

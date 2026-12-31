@@ -57,8 +57,8 @@ async function fixture(generalFiles = 0) {
 	const runner = await create_bash_runner({
 		initialCwd: "/home/cloud-usr/w/studio/home",
 		extraFiles: Array.from({ length: generalFiles }, (_, i) => ({
-			path: "/projectnote-" + i + ".txt",
-			content: "projectnote",
+			path: i === 39 ? "/zzneedle.txt" : "/projectnote-" + i + ".txt",
+			content: i === 39 ? "zzneedle" : "projectnote",
 			nonCollaborative: true,
 		})),
 		shared: { t, seeded: { organizationId, workspaceId, userId, membershipId } },
@@ -349,6 +349,82 @@ test("folder search follows draft Moves of saved files and folders only while bo
 		}
 		await share("write", id);
 	}
+});
+
+test("40 Moves from General give one hit, an empty Next page with another cursor, then an empty end", async () => {
+	const { runner, t } = await fixture(40);
+	const sources = Array.from({ length: 40 }, (_, i) => (i === 39 ? "zzneedle.txt" : "projectnote-" + i + ".txt"));
+	for (const batch of [sources.slice(0, 20), sources.slice(20)]) {
+		const moved = await runner.run({ command: "mv " + batch.join(" ") + " launch/" });
+		expect(moved.metadata.exitCode, moved.stderr).toBe(0);
+	}
+	const places = await t.run((ctx) => ctx.db.query("files_pending_places").collect());
+	expect(
+		places.filter(
+			(p) =>
+				p.isVisible && p.target.kind === "saved" && !p.restrictedScopeNodeId && p.ownerTreePath.startsWith("/launch/"),
+		),
+	).toHaveLength(40);
+	for (const command of ["grep -R missingneedle launch", "textgrep -R missingneedle launch"]) {
+		const page = await runner.run({ command });
+		expect(page.stdout, page.stderr).toContain("Next page: search");
+		expect(page.stdout).toContain("Nothing here yet. Search is not finished.");
+	}
+	for (const command of [
+		"search -l --path launch zzneedle",
+		"search --path launch zzneedle",
+		"find launch -name zzneedle",
+	]) {
+		const first = await runner.run({ command });
+		expect(first.stdout, first.stderr).toContain("/launch/zzneedle.txt");
+		const next = first.stderr.match(/Next page: ((?:find|search) .+)/u)?.[1];
+		if (!next) throw new Error(first.stderr);
+		runner.runQuery.mockClear();
+		const second = await runner.run({ command: next });
+		if (command.startsWith("search --")) expect(second.stdout).toContain("more pages remain.");
+		else expect(second.stdout).toBe("");
+		expect(searched_spaces(runner), command + " no hit index read on page two").toEqual([]);
+		if (command.startsWith("find")) expect(second.stderr).toContain("Nothing here yet. Search is not finished.");
+		if (command.startsWith("search -l")) expect(second.stderr).toContain("more pages remain.");
+		const again = second.stderr.match(/Next page: ((?:find|search) .+)/u)?.[1];
+		if (!again) throw new Error(second.stderr);
+		runner.runQuery.mockClear();
+		const third = await runner.run({ command: again });
+		expect(third.stdout).not.toContain("/launch/zzneedle.txt");
+		expect(searched_spaces(runner), command + " no hit index read on page three").toEqual([]);
+		expect(third.stderr).not.toContain("Next page:");
+		expect(third.stderr).not.toContain("Search is not finished.");
+	}
+});
+
+test("find checks all three folder places in each of three spaces, then opens only two", async () => {
+	const { runner, save, create, share, spaceId } = await fixture();
+	const other = await create("/other");
+	const dest = await create("/dest");
+	await share("write", other);
+	await share("write", dest);
+	await save("/launch/sub/projectnote.txt");
+	await save("/other/sub2/projectnote.txt");
+	for (const command of ["mv launch/sub other/sub2 dest/", "mkdir dest/own"]) {
+		const result = await runner.run({ command });
+		expect(result.metadata.exitCode, result.stderr).toBe(0);
+	}
+	runner.runQuery.mockClear();
+	const page = await runner.run({ command: "find dest -name projectnote" });
+	expect(page.stdout, page.stderr).toContain("/dest/sub/projectnote.txt");
+	expect(page.stdout).toContain("/dest/sub2/projectnote.txt");
+	const counts = [];
+	for (const [i, [ref, args]] of runner.runQuery.mock.calls.entries()) {
+		if (function_name_of(ref) !== "files_visible:internal_list_subtree_moved_in_folders") continue;
+		const result = await runner.runQuery.mock.results[i]!.value;
+		const { decided, rows, done } = result._yay;
+		counts.push([args.spaceId, decided, rows.length, done]);
+	}
+	expect(counts).toEqual([
+		[dest, 3, 0, true],
+		[spaceId, 3, 1, true],
+		[other, 3, 1, true],
+	]);
 });
 
 test("a source with Moves on both pages opens once and the later source still contributes", async () => {

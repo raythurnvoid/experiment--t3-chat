@@ -230,7 +230,6 @@ async function users_test_seed_page(
 		contentShapeMismatchAt: null,
 		contentYjsStateTooLargeByteSize: null,
 		restrictedScopeNodeId: null,
-		extendedScopeNodeId: null,
 		isRestrictedScopeRoot: false,
 		readOnly: false,
 		readOnlyDecisionId: null,
@@ -2882,8 +2881,8 @@ describe("delete_current_user_account", () => {
 					await ctx.db.insert("access_control_permission_grants", {
 						organizationId: organization._yay.organizationId,
 						workspaceId: organization._yay.defaultWorkspaceId,
-						resourceKind: "file",
-						resourceId: `restore-drain-file-${String(index).padStart(3, "0")}`,
+						resourceKind: "workspace",
+						resourceId: organization._yay.defaultWorkspaceId,
 						principalKind: "user",
 						userId: member.userId,
 						permission: "content.read",

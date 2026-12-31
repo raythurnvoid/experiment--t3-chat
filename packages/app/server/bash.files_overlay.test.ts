@@ -46,16 +46,16 @@ describe("bash_run_command", () => {
 	});
 
 	test("find -name refuses a folder deeper than the saved ancestor fields", async () => {
-		const deep = Array.from({ length: 13 }, (_, index) => `d${index + 1}`).join("/");
+		const deep = Array.from({ length: 12 }, (_, index) => `d${index + 1}`).join("/");
 		const runner = await create_bash_runner({ extraFiles: [{ path: `/${deep}`, kind: "folder" }] });
 
 		const result = await runner.run({ command: `find ${test_db_files_mount}/${deep} -name x` });
 		expect(result.metadata.exitCode).toBe(bash_COMMAND_EXIT_FAILURE);
-		expect(result.stderr).toBe("find: This folder is too deep to search inside. Search a folder higher up.\n");
+		expect(result.stderr).toBe("find: Name search supports folders up to 11 levels deep. Search a folder higher up.\n");
 
 		// One level up still searches.
 		const parent = deep.slice(0, deep.lastIndexOf("/"));
-		const ok = await runner.run({ command: `find ${test_db_files_mount}/${parent} -name d13` });
+		const ok = await runner.run({ command: `find ${test_db_files_mount}/${parent} -name d12` });
 		expect(ok.metadata.exitCode).toBe(0);
 		expect(ok.stdout).toContain(`${test_db_files_mount}/${deep}/`);
 	});

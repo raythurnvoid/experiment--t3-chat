@@ -7,6 +7,7 @@ import {
 	test_compact_metadata_catalog,
 	test_convex,
 	test_create_saved_text_file,
+	test_create_space,
 	test_finish_file_index,
 	test_mocks_fill_db_with,
 	test_run_with_flush,
@@ -379,31 +380,19 @@ test.each([false, true])(
 			}),
 		);
 		const asUser = t.withIdentity({ issuer: "https://clerk.test", external_id: db.userId });
-		const closed = await asUser.mutation(api.files_nodes.create_folder_node, {
-			membershipId: db.membershipId,
-			parentId: "root",
-			path: "/closed",
-		});
+		const closed = await test_create_space(t, db, "closed");
 		const open = await asUser.mutation(api.files_nodes.create_folder_node, {
 			membershipId: db.membershipId,
 			parentId: "root",
 			path: "/open",
 		});
-		if (closed._nay || open._nay) throw new Error("Expected native source and destination folders");
-		expect(
-			(
-				await asUser.mutation(api.files_sharing.restrict_node, {
-					membershipId: db.membershipId,
-					nodeId: closed._yay.nodeId,
-				})
-			)._nay,
-		).toBeUndefined();
+		if (open._nay) throw new Error(open._nay.message);
 		const nodeId = await test_create_saved_text_file(t, {
 			membershipId: db.membershipId,
 			path: restrictedBefore ? "/closed/file.txt" : "/open/file.txt",
 			textContent: "Saved history.\n",
 		});
-		const f = { t, db, asUser, nodeId, parentId: closed._yay.nodeId };
+		const f = { t, db, asUser, nodeId, parentId: closed.nodeId };
 		const memberId = await f.t.run((ctx) => ctx.db.insert("users", { clerkUserId: "saved-history-reader" }));
 		expect(
 			(
@@ -459,7 +448,7 @@ test.each([false, true])(
 			kind: "move",
 			sourceIds: [nodeId],
 			expectedSourceCount: 1,
-			targetParentId: restrictedBefore ? open._yay.nodeId : closed._yay.nodeId,
+			targetParentId: restrictedBefore ? open._yay.nodeId : closed.nodeId,
 		});
 		if (started._nay) throw new Error(started._nay.message);
 		const runId = started._yay.runId;

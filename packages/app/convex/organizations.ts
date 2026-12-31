@@ -731,8 +731,7 @@ export const invite_user_to_organization_workspace = mutation({
 				if (blockingGrant) {
 					return Result({
 						_nay: {
-							message:
-								`You cannot invite someone as ${access_control_SYSTEM_ROLE_MATRIX.member.label}: that role is on a plugin access list you cannot manage`,
+							message: `You cannot invite someone as ${access_control_SYSTEM_ROLE_MATRIX.member.label}: that role is on a plugin access list you cannot manage`,
 						},
 					});
 				}

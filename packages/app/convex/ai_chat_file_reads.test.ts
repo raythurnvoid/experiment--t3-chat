@@ -8,6 +8,7 @@ import type { ActionCtx } from "./_generated/server.js";
 import {
 	test_convex,
 	test_create_saved_text_file,
+	test_create_space,
 	test_finish_file_index,
 	test_meta_search,
 	test_mocks_fill_db_with,
@@ -169,6 +170,7 @@ function read_cases(f: Awaited<ReturnType<typeof fixture>>, agentSource?: typeof
 					subject: { kind: "user", userId: scope.userId, plugin: null },
 					agentSource,
 					folderPath: "/notes",
+					maxDepth: 1,
 					kind: "file",
 					...page,
 				}),
@@ -410,6 +412,8 @@ describe("agent file read source", () => {
 
 	test("a live source does not bypass exact node permissions in the current workspace", async () => {
 		const f = await fixture();
+		const space = await test_create_space(f.t, f.owner, "notes");
+		await space.set(f.home.userId, "read");
 		const destination = {
 			...f,
 			...(await seed_file(f.t, f.owner.membershipId)),
@@ -419,12 +423,7 @@ describe("agent file read source", () => {
 			const live = read_cases(destination, f.agentSource)[door];
 			expect(await live.read(), door).toEqual(live.allowed);
 		}
-		expect(
-			await f.asOwner.mutation(api.files_sharing.restrict_node, {
-				membershipId: f.owner.membershipId,
-				nodeId: destination.folderId,
-			}),
-		).toEqual({ _yay: null });
+		await space.set(f.home.userId, null);
 		for (const door of doors) {
 			const restricted = read_cases(destination, f.agentSource)[door];
 			const result = await restricted.read();
@@ -510,6 +509,8 @@ describe("agent content action fallbacks", () => {
 		"read_file_content_stats",
 	] as const)("%s rechecks exact node permission after reading R2", async (door) => {
 		const f = await fixture();
+		const space = await test_create_space(f.t, f.owner, "notes");
+		await space.set(f.home.userId, "read");
 		const destination = {
 			...f,
 			...(await seed_file(f.t, f.owner.membershipId)),
@@ -521,12 +522,7 @@ describe("agent content action fallbacks", () => {
 		const agent = read_cases(destination, f.agentSource)[door];
 		expect(await agent.read()).toEqual(agent.allowed);
 		fetchBody.mockImplementationOnce(async () => {
-			expect(
-				await f.asOwner.mutation(api.files_sharing.restrict_node, {
-					membershipId: f.owner.membershipId,
-					nodeId: destination.folderId,
-				}),
-			).toEqual({ _yay: null });
+			await space.set(f.home.userId, null);
 			return new Response(text);
 		});
 		expect(await agent.read()).toBeNull();

@@ -3,12 +3,7 @@ import { R2 } from "@convex-dev/r2";
 import { api, components, internal } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server.js";
-import {
-	test_convex,
-	test_mocks_cancel_pending_home_file_seeds,
-	test_mocks_fill_db_with,
-	test_run_with_flush,
-} from "./setup.test.ts";
+import { test_convex, test_mocks_cancel_pending_home_file_seeds, test_mocks_fill_db_with } from "./setup.test.ts";
 import {
 	organizations_db_create,
 	organizations_db_create_workspace,
@@ -230,7 +225,6 @@ async function organizations_test_seed_workspace_scoped_rows(
 		contentShapeMismatchAt: null,
 		contentYjsStateTooLargeByteSize: null,
 		restrictedScopeNodeId: null,
-		extendedScopeNodeId: null,
 		isRestrictedScopeRoot: false,
 		readOnly: false,
 		readOnlyDecisionId: null,
@@ -3543,8 +3537,8 @@ describe("remove_user_from_organization", () => {
 				await ctx.db.insert("access_control_permission_grants", {
 					organizationId: created._yay!.organizationId,
 					workspaceId: created._yay!.defaultWorkspaceId,
-					resourceKind: "file",
-					resourceId: `departing-file-${String(index).padStart(3, "0")}`,
+					resourceKind: "organization",
+					resourceId: created._yay!.organizationId,
 					principalKind: "user",
 					userId: memberId,
 					permission: "content.read",
@@ -4549,202 +4543,6 @@ describe("access_control", () => {
 		expect(result.workspaceBOrganizationScopedAccess).toBe(true);
 		expect(result.workspaceBAccessWithoutMembership).toBe(false);
 		expect(result.workspaceBAccessAfterOrganizationRole).toBe(true);
-	});
-
-	test("allows direct user grants and keeps public grants resource-and-permission specific", async () => {
-		const t = test_convex();
-		const [ownerId, grantedUserId, otherUserId] = await t.run(async (ctx) =>
-			Promise.all([
-				ctx.db.insert("users", { clerkUserId: "clerk-user-access-grant-owner" }),
-				ctx.db.insert("users", { clerkUserId: "clerk-user-access-granted" }),
-				ctx.db.insert("users", { clerkUserId: "clerk-user-access-other" }),
-			]),
-		);
-		await organizations_test_bootstrap_users(t, { userIds: [ownerId, grantedUserId, otherUserId] });
-
-		const created = await t.run((ctx) =>
-			organizations_db_create(ctx, {
-				userId: ownerId,
-				name: "access-grants",
-				description: "",
-				now: Date.now(),
-			}),
-		);
-		if (created._nay) {
-			throw new Error(created._nay.message);
-		}
-		const organization = created._yay;
-
-		const result = await test_run_with_flush(t, async (ctx) => {
-			const now = Date.now();
-			const [nodeId, otherNodeId] = await Promise.all([
-				ctx.db.insert("files_nodes", {
-					organizationId: organization.organizationId,
-					workspaceId: organization.defaultWorkspaceId,
-					path: "/access-user-grant",
-					treePath: "/access-user-grant",
-					pathDepth: 1,
-					name: "access-user-grant",
-					sortName: files_sort_text_key("access-user-grant"),
-					kind: "file",
-					lowercaseExtension: null,
-					parentId: "root",
-					createdBy: ownerId,
-					updatedBy: ownerId,
-					updatedAt: now,
-					contentType: null,
-					assetId: null,
-					pendingContentVersion: 1,
-					contentByteSize: null,
-					textKind: null,
-					collaborationEnabled: null,
-					yjsSnapshotId: null,
-					yjsLastSequenceId: null,
-					statsId: null,
-					contentTooLargeByteSize: null,
-					contentShapeMismatchAt: null,
-					contentYjsStateTooLargeByteSize: null,
-					restrictedScopeNodeId: null,
-					extendedScopeNodeId: null,
-					isRestrictedScopeRoot: false,
-					readOnly: false,
-					readOnlyDecisionId: null,
-
-					archiveOperationId: null,
-				}),
-				ctx.db.insert("files_nodes", {
-					organizationId: organization.organizationId,
-					workspaceId: organization.defaultWorkspaceId,
-					path: "/access-public-other",
-					treePath: "/access-public-other",
-					pathDepth: 1,
-					name: "access-public-other",
-					sortName: files_sort_text_key("access-public-other"),
-					kind: "file",
-					lowercaseExtension: null,
-					parentId: "root",
-					createdBy: ownerId,
-					updatedBy: ownerId,
-					updatedAt: now,
-					contentType: null,
-					assetId: null,
-					pendingContentVersion: 1,
-					contentByteSize: null,
-					textKind: null,
-					collaborationEnabled: null,
-					yjsSnapshotId: null,
-					yjsLastSequenceId: null,
-					statsId: null,
-					contentTooLargeByteSize: null,
-					contentShapeMismatchAt: null,
-					contentYjsStateTooLargeByteSize: null,
-					restrictedScopeNodeId: null,
-					extendedScopeNodeId: null,
-					isRestrictedScopeRoot: false,
-					readOnly: false,
-					readOnlyDecisionId: null,
-
-					archiveOperationId: null,
-				}),
-			]);
-
-			// The test inserts the docs straight into the table. A grant sits on a scope root, so the file
-			// gets added people (an extended root) first.
-			await ctx.db.patch("files_nodes", nodeId, { extendedScopeNodeId: nodeId, parentExtendedScopeNodeId: null });
-			await Promise.all([
-				ctx.db.insert("access_control_permission_grants", {
-					organizationId: organization.organizationId,
-					workspaceId: organization.defaultWorkspaceId,
-					resourceKind: "file",
-					resourceId: String(nodeId),
-					principalKind: "user",
-					userId: grantedUserId,
-					permission: "content.write",
-					createdAt: now,
-					updatedAt: now,
-				}),
-				ctx.db.insert("access_control_permission_grants", {
-					organizationId: organization.organizationId,
-					workspaceId: organization.defaultWorkspaceId,
-					resourceKind: "file",
-					resourceId: String(nodeId),
-					principalKind: "public",
-					permission: "content.read",
-					createdAt: now,
-					updatedAt: now,
-				}),
-			]);
-
-			const directUserAccess = await access_control_db_has_permission(ctx, {
-				organizationId: organization.organizationId,
-				workspaceId: organization.defaultWorkspaceId,
-				defaultWorkspaceId: organization.defaultWorkspaceId,
-				organizationOwnerUserId: ownerId,
-				resource: { kind: "file", id: String(nodeId), restrictedScopeNodeId: null },
-				permission: "content.write",
-				userId: grantedUserId,
-			});
-			const otherUserAccess = await access_control_db_has_permission(ctx, {
-				organizationId: organization.organizationId,
-				workspaceId: organization.defaultWorkspaceId,
-				defaultWorkspaceId: organization.defaultWorkspaceId,
-				organizationOwnerUserId: ownerId,
-				resource: { kind: "file", id: String(nodeId), restrictedScopeNodeId: null },
-				permission: "content.write",
-				userId: otherUserId,
-			});
-			const publicReadAccess = await access_control_db_has_permission(ctx, {
-				organizationId: organization.organizationId,
-				workspaceId: organization.defaultWorkspaceId,
-				defaultWorkspaceId: organization.defaultWorkspaceId,
-				organizationOwnerUserId: ownerId,
-				resource: { kind: "file", id: String(nodeId), restrictedScopeNodeId: null },
-				permission: "content.read",
-				allowPublic: true,
-			});
-			const publicWriteAccess = await access_control_db_has_permission(ctx, {
-				organizationId: organization.organizationId,
-				workspaceId: organization.defaultWorkspaceId,
-				defaultWorkspaceId: organization.defaultWorkspaceId,
-				organizationOwnerUserId: ownerId,
-				resource: { kind: "file", id: String(nodeId), restrictedScopeNodeId: null },
-				permission: "content.write",
-				allowPublic: true,
-			});
-			const otherPagePublicAccess = await access_control_db_has_permission(ctx, {
-				organizationId: organization.organizationId,
-				workspaceId: organization.defaultWorkspaceId,
-				defaultWorkspaceId: organization.defaultWorkspaceId,
-				organizationOwnerUserId: ownerId,
-				resource: { kind: "file", id: String(otherNodeId), restrictedScopeNodeId: null },
-				permission: "content.read",
-				allowPublic: true,
-			});
-			const publicAccessWithoutPublicFlag = await access_control_db_has_permission(ctx, {
-				organizationId: organization.organizationId,
-				workspaceId: organization.defaultWorkspaceId,
-				defaultWorkspaceId: organization.defaultWorkspaceId,
-				organizationOwnerUserId: ownerId,
-				resource: { kind: "file", id: String(nodeId), restrictedScopeNodeId: null },
-				permission: "content.read",
-			});
-
-			return {
-				directUserAccess,
-				otherUserAccess,
-				publicReadAccess,
-				publicWriteAccess,
-				otherPagePublicAccess,
-				publicAccessWithoutPublicFlag,
-			};
-		});
-
-		expect(result.directUserAccess).toBe(true);
-		expect(result.otherUserAccess).toBe(false);
-		expect(result.publicReadAccess).toBe(true);
-		expect(result.publicWriteAccess).toBe(false);
-		expect(result.otherPagePublicAccess).toBe(false);
-		expect(result.publicAccessWithoutPublicFlag).toBe(false);
 	});
 });
 

@@ -1533,7 +1533,9 @@ async function db_headers(ctx: MutationCtx, cohort: Doc<"files_move_cohorts">, a
 		return tooLong;
 	}
 	if (physical.isRestrictedScopeRoot && parentId !== "root") {
-		return Result({ _nay: { name: "permission_denied", message: `The private space "${name}" must stay at the top level.` } });
+		return Result({
+			_nay: { name: "permission_denied", message: `The private space "${name}" must stay at the top level.` },
+		});
 	}
 	const scope = physical.isRestrictedScopeRoot ? physical._id : (parent?.restrictedScopeNodeId ?? null);
 	// A public file keeps its flag only inside its own restricted area. A Move into another area clears

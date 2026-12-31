@@ -96,8 +96,7 @@ export async function files_nodes_db_rebuild_node(
 	// A new delete id changes the saved chunks too.
 	if (args.archiveOperationId || node.restrictedScopeNodeId !== fields.restrictedScopeNodeId)
 		await files_pending_overlay_db_follow_saved_scope(ctx, node);
-	else if (node.path !== path)
-		await files_pending_overlay_db_follow_saved_scope(ctx, node, { metadataOnly: true });
+	else if (node.path !== path) await files_pending_overlay_db_follow_saved_scope(ctx, node, { metadataOnly: true });
 	return true;
 }
 
