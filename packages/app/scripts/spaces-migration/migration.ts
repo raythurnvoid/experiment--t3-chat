@@ -32,7 +32,7 @@ const empty = [
 ];
 const fields: Record<string, string> = {
 	files_nodes:
-		"organizationId workspaceId kind parentId name path treePath archivedPath archiveOperationId pathDepth ancestor1 restrictedScopeNodeId isRestrictedScopeRoot extendedScopeNodeId moveCohortId scopeOpId",
+		"organizationId workspaceId kind parentId name path treePath archivedPath archiveOperationId pathDepth ancestor1 ancestor2 ancestor3 ancestor4 ancestor5 ancestor6 ancestor7 ancestor8 ancestor9 ancestor10 ancestor11 ancestor12 restrictedScopeNodeId isRestrictedScopeRoot extendedScopeNodeId moveCohortId scopeOpId",
 	organizations: "ownerUserId",
 	organizations_workspaces_users: "organizationId workspaceId userId active pendingOrganizationRemoval",
 	organizations_membership_lifetimes: "organizationId workspaceId userId active membershipId lifetime",
@@ -147,7 +147,7 @@ export const seal = mutation({
 
 // Only fetch the keys used by this transaction.
 async function readPlan(ctx: Context, s: Row, rows: Row[]) {
-	const plan: Row = { chosen: [], moves: {}, promoted: {}, chains: {}, counts: {}, spaces: {}, jobs: {} };
+	const plan: Row = { chosen: [], moves: {}, promoted: {}, chains: {}, places: {}, counts: {}, spaces: {}, jobs: {} };
 	const keys = new Map<string, [string, string]>();
 	function want(kind: string, id: string) {
 		if (id && s.sizes[kind]) keys.set(kind + ":" + id, [kind, id]);
@@ -158,6 +158,7 @@ async function readPlan(ctx: Context, s: Row, rows: Row[]) {
 			if (!n.restrictedScopeNodeId) want("chosen", n.ancestor1 ?? n._id);
 			want("promoted", n._id);
 			want("chains", n._id);
+			want("places", n._id);
 		} else if (s.phase === "activities") want("jobs", n._id);
 		else if (s.phase === "files_trash_entries") want("moves", n.nodeId);
 		else if (s.phase === "organizations_membership_lifetimes") want("counts", n._id);
@@ -197,7 +198,15 @@ export function convert_node(n: Row, plan: Row) {
 	const move = plan.moves[space];
 	if (move) {
 		const prefix = "/" + move.name;
-		if (root) {
+		const place = plan.places[n._id];
+		next.pathDepth -= move.depth - 1;
+		if (place) {
+			// This item in Trash has an old path from outside the folder. The plan has its present place.
+			next.path = place;
+			next.treePath = n.kind === "folder" ? place + "/" : place;
+			next.pathDepth = place.split("/").length - 1;
+			if (n.archivedPath !== undefined) next.archivedPath = place;
+		} else if (root) {
 			next.name = move.name;
 			next.sortName = files_sort_text_key(move.name);
 			next.parentId = "root";
@@ -210,7 +219,6 @@ export function convert_node(n: Row, plan: Row) {
 			if (n.archivedPath?.startsWith(move.archived + "/"))
 				next.archivedPath = prefix + n.archivedPath.slice(move.archived.length);
 		}
-		next.pathDepth -= move.depth - 1;
 		if (n.ancestor1 || n.archiveOperationId === null) {
 			for (let i = 1; i <= 11; i++) {
 				const chain = plan.chains[n._id];

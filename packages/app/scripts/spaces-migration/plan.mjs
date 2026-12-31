@@ -17,8 +17,8 @@ export const tables = [
 	"files_trash_requests",
 ];
 
-export function check(ok, reason) {
-	if (!ok) throw Error(reason);
+export function check(ok, reason, id) {
+	if (!ok) throw Error(id ? reason + ": " + id : reason);
 }
 
 export function fingerprint(value) {
@@ -57,8 +57,8 @@ export function prepare(data, decisions) {
 	const nodes = index(data.files_nodes);
 	const trashed = new Set();
 	for (const { nodeId } of data.files_trash_entries) {
-		check(nodes.has(nodeId), "Missing Trash node");
-		check(!trashed.has(nodeId), "Duplicate Trash entry");
+		check(nodes.has(nodeId), "Missing Trash node", nodeId);
+		check(!trashed.has(nodeId), "Duplicate Trash entry", nodeId);
 		trashed.add(nodeId);
 	}
 	const active = data.activities.filter((a) => a.finishedAt == null);
@@ -114,31 +114,36 @@ export function prepare(data, decisions) {
 		check(
 			n?.kind === "file" &&
 				n.extendedScopeNodeId === id &&
-				decisions.losses.some((loss) => loss.root === id && loss.kind === "user"),
+				decisions.losses.some((loss) => loss.root === id && loss.kind !== "plugin_pair"),
 			"Unknown single-file loss",
 		);
 	}
 	for (const loss of decisions.losses) {
+		// A folder that is private today keeps its people. Only added people and plugin choices can go.
 		check(
-			(loss.kind === "user" && decisions.dropFileShares.includes(loss.root)) ||
-				(loss.kind === "plugin_pair" && chosen.has(loss.root)),
+			loss.kind === "plugin_pair"
+				? chosen.has(loss.root)
+				: ["user", "service_account"].includes(loss.kind) &&
+						decisions.order.includes(loss.root) &&
+						!nodes.get(loss.root).isRestrictedScopeRoot,
 			"Unapproved loss",
+			loss.root,
 		);
 	}
 	const paths = new Set();
 	const moves = {};
 	const spaces = {};
 	for (const n of nodes.values()) {
-		check(!n.moveCohortId && !n.scopeOpId, "Finish Move or sharing job");
+		check(!n.moveCohortId && !n.scopeOpId, "Finish Move or sharing job", n._id);
 		if (n.archiveOperationId !== null) continue;
 		const key = n.workspaceId + n.path;
-		check(!paths.has(key), "Duplicate live path");
+		check(!paths.has(key), "Duplicate live path", n._id);
 		paths.add(key);
 	}
 	for (const [i, id] of decisions.order.entries()) {
 		const n = nodes.get(id);
 		if (!n.isRestrictedScopeRoot && !chosen.has(id)) continue;
-		check(n.kind === "folder", "Private file needs a decision");
+		check(n.kind === "folder", "Private file needs a decision", id);
 		spaces[n.workspaceId] = (spaces[n.workspaceId] ?? 0) + 1;
 		if (n.parentId === "root") continue;
 		const label = "Recovered " + String(i + 1).padStart(2, "0");
@@ -157,6 +162,7 @@ export function prepare(data, decisions) {
 	// Walk parent IDs even for Trash. Path prefixes alone can match an unrelated deleted tree.
 	const promoted = [];
 	const chains = {};
+	const places = {};
 	const targets = new Map();
 	const seen = new Set();
 	for (const n of nodes.values()) {
@@ -175,24 +181,33 @@ export function prepare(data, decisions) {
 					parent.kind === "folder" &&
 					!chain.includes(parent._id),
 				"Broken parent chain",
+				n._id,
 			);
 			chain.push(parent._id);
 			depth++;
-			if (n.archiveOperationId === null) check(p.path === parent.path + "/" + p.name, "Wrong parent path");
+			if (n.archiveOperationId === null) check(p.path === parent.path + "/" + p.name, "Wrong parent path", p._id);
 			p = parent;
 		}
-		if (n.archiveOperationId === null) check(depth === n.pathDepth && p.path === "/" + p.name, "Invalid live path");
+		if (n.archiveOperationId === null)
+			check(depth === n.pathDepth && p.path === "/" + p.name, "Invalid live path", n._id);
 		if (space !== n.restrictedScopeNodeId) {
-			check(chosen.has(space) && n.restrictedScopeNodeId === null, "Unexpected change of scope");
+			check(chosen.has(space) && n.restrictedScopeNodeId === null, "Unexpected change of scope", n._id);
 		}
 		// Trash can keep the old ancestor even after its parent moved.
 		if (n.restrictedScopeNodeId === null && n._id !== space && (chosen.has(n.ancestor1) ? n.ancestor1 : null) !== space)
 			promoted.push([n._id, space]);
 		const move = moves[space];
 		if (move) {
-			check(n.treePath.startsWith(move.tree), "Moved branch has an inconsistent path");
+			// Start at the private folder. Trash can have more or fewer folders above it than its old path says.
+			const inside = space === n._id ? [] : chain.reverse().slice(chain.indexOf(space));
+			if (!n.treePath.startsWith(move.tree)) {
+				check(n.archiveOperationId !== null, "Moved branch has an inconsistent path", n._id);
+				// Trash keeps its old path when a folder above it moves. Use the folders that hold it now.
+				const names = [...inside.slice(1), n._id].map((id) => nodes.get(id).name);
+				places[n._id] = ["", move.name, ...names].join("/");
+			}
 			if (n.ancestor1 || n.archiveOperationId === null) {
-				const parents = chain.reverse().slice(move.depth - 1, move.depth + 10);
+				const parents = inside.slice(0, 11);
 				// Only deep paths and stale Trash ancestors need extra parent IDs.
 				if (Array.from({ length: 11 }, (_, i) => n["ancestor" + (move.depth + i)]).some((id, i) => id !== parents[i]))
 					chains[n._id] = parents;
@@ -200,7 +215,7 @@ export function prepare(data, decisions) {
 		}
 		if (n.archiveOperationId === null) {
 			const path = move ? "/" + move.name + (space === n._id ? "" : "/" + n.path.slice(move.tree.length)) : n.path;
-			check(!seen.has(n.workspaceId + path), "Recovered path collision");
+			check(!seen.has(n.workspaceId + path), "Recovered path collision", n._id);
 			seen.add(n.workspaceId + path);
 		}
 		targets.set(n._id, space);
@@ -240,6 +255,7 @@ export function prepare(data, decisions) {
 						permissions.includes(g.permission),
 				),
 			"Unknown file grant",
+			id,
 		);
 	}
 	for (const root of roots) {
@@ -259,9 +275,11 @@ export function prepare(data, decisions) {
 								l.root === spaceId &&
 								l.kind === grant.principalKind &&
 								l.who === who &&
-								l.level === ["View", "Edit", "Manage"][level],
+								// One loss also covers the lower grants of the same person or account.
+								["View", "Edit", "Manage"].indexOf(l.level) >= level,
 						),
 					"Unlisted dropped grant",
+					grant._id,
 				);
 			}
 		}
@@ -318,6 +336,7 @@ export function prepare(data, decisions) {
 	return {
 		moves,
 		chains,
+		places,
 		chosen: [...chosen.keys()],
 		promoted: Object.fromEntries(promoted),
 		members,

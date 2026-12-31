@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { prepare, review, fingerprint, packets } from "./plan.mjs";
 import { convert_node, start, load, seal, step, finish, inventory } from "./migration.ts";
 
@@ -441,4 +442,129 @@ test("stop before writes on pending work and live public links", async () => {
 		const reason = table === "spaces_migration" ? /Resume the saved run/ : new RegExp("Inspect " + table);
 		await assert.rejects(start._handler(ctx, {}), reason);
 	}
+});
+
+test("cut the ancestors of Trash at its private folder after a folder above moved", () => {
+	const { data, root, folder, file } = fixture();
+	const x = {
+		...root,
+		_id: "x",
+		parentId: "a",
+		ancestor1: "a",
+		name: "x",
+		path: "/a/x",
+		treePath: "/a/x/",
+		pathDepth: 2,
+	};
+	const trash = { archiveOperationId: "t" };
+	// The private folder went to Trash as /x/b. Then x moved into /a.
+	Object.assign(folder, trash, {
+		parentId: "x",
+		ancestor1: "x",
+		path: "/x/b",
+		treePath: "/x/b/",
+		archivedPath: "/x/b",
+	});
+	Object.assign(file, trash, { ancestor1: "x", path: "/x/b/c", treePath: "/x/b/c", archivedPath: "/x/b/c" });
+	data.files_nodes.push(x);
+	let plan = prepare(data, choices(data));
+	assert.equal(convert_node(folder, plan).ancestor1, undefined);
+	assert.equal(convert_node(file, plan).ancestor1, "b");
+	assert.equal(convert_node(file, plan).ancestor2, undefined);
+
+	// The other way round. It went to Trash as /a/x/b, then x moved to the root.
+	Object.assign(x, { parentId: "root", ancestor1: undefined, path: "/x", treePath: "/x/", pathDepth: 1 });
+	Object.assign(folder, {
+		ancestor1: "a",
+		ancestor2: "x",
+		path: "/a/x/b",
+		treePath: "/a/x/b/",
+		archivedPath: "/a/x/b",
+		pathDepth: 3,
+	});
+	const inner = {
+		...folder,
+		_id: "d",
+		parentId: "b",
+		name: "d",
+		path: "/a/x/b/d",
+		treePath: "/a/x/b/d/",
+		archivedPath: "/a/x/b/d",
+		ancestor3: "b",
+		pathDepth: 4,
+		isRestrictedScopeRoot: false,
+	};
+	Object.assign(file, {
+		parentId: "d",
+		ancestor1: "a",
+		ancestor2: "x",
+		ancestor3: "b",
+		ancestor4: "d",
+		path: "/a/x/b/d/c",
+		treePath: "/a/x/b/d/c",
+		archivedPath: "/a/x/b/d/c",
+		pathDepth: 5,
+	});
+	data.files_nodes.push(inner);
+	plan = prepare(data, choices(data));
+	assert.equal(convert_node(file, plan).ancestor1, "b");
+	assert.equal(convert_node(file, plan).ancestor2, "d");
+	assert.equal(convert_node(file, plan).ancestor3, undefined);
+});
+
+test("give Trash with an older path the place its current parents give it", () => {
+	const { data, root, folder, file } = fixture();
+	// c went to Trash in /x/b. Then x moved to /a, so b is now /a/b and c still says /x/b/c.
+	const before = {
+		archiveOperationId: "t",
+		path: "/x/b/c",
+		treePath: "/x/b/c",
+		archivedPath: "/x/b/c",
+		ancestor1: "x",
+		pathDepth: 3,
+	};
+	Object.assign(file, before);
+	const plan = prepare(data, choices(data));
+	const next = convert_node(file, plan);
+	assert.equal(next.path, "/Recovered 01/c");
+	assert.equal(next.treePath, "/Recovered 01/c");
+	assert.equal(next.archivedPath, "/Recovered 01/c");
+	assert.equal(next.pathDepth, 2);
+	assert.equal(next.ancestor1, "b");
+	assert.equal(next.ancestor2, undefined);
+});
+
+test("name the item when the tree is wrong", () => {
+	const { data, file } = fixture();
+	file.name = "different";
+	assert.throws(() => prepare(data, choices(data)), /Wrong parent path: c$/);
+});
+
+test("accept every kind of approved loss and its lower grants", () => {
+	const { data, root } = fixture();
+	root.extendedScopeNodeId = "a";
+	const grant = {
+		workspaceId: "ws",
+		organizationId: "org",
+		resourceKind: "file",
+		resourceId: "a",
+		principalKind: "service_account",
+		serviceAccountId: "s",
+	};
+	data.access_control_permission_grants.push(
+		{ ...grant, _id: "g1", permission: "content.read" },
+		{ ...grant, _id: "g2", permission: "content.write" },
+	);
+	const loss = { kind: "service_account", root: "a", who: createHash("sha256").update("s").digest("hex").slice(0, 10) };
+	const plan = (level) => prepare(data, choices(data, { order: ["a", "b"], losses: [{ ...loss, level }] }));
+	assert.throws(() => plan("View"), /Unlisted dropped grant/);
+	assert.doesNotThrow(() => plan("Edit"));
+});
+
+test("do not save parents that the stored ancestors already give", async () => {
+	const { data } = fixture();
+	const db = { query: () => ({ paginate: async () => ({ page: data.files_nodes, isDone: true }) }) };
+	const ctx = { db, meta: { getTransactionMetrics: async () => ({}) } };
+	data.files_nodes = (await inventory._handler(ctx, { table: "files_nodes", cursor: null })).rows;
+	assert.deepEqual(prepare(data, choices(data)).chains, {});
 });

@@ -66,6 +66,9 @@ for (const name of ["files_nodes", "files_trash_entries", "access_control_permis
 	const table = current.tables[name];
 	table.validator = v.union(previous.tables[name].validator, table.validator);
 }
+// No code searches while the app is closed. Drop these text indexes, so the edits do not write them,
+// and let the strict release build each of them once.
+for (const name of ["files_nodes", "files_plain_text_chunks"]) current.tables[name].searchIndexes = [];
 export default defineSchema({
 	...current.tables,
 	files_share_rows: previous.tables.files_share_rows,
