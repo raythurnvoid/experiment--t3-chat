@@ -382,18 +382,8 @@ replaces a Read-only file" row in the qa-data catalog. Verified 2026-11-01.
 - Rename the live parent. The folder Trash header should show the new path. The owner can check the old path under `All deleted items`.
 - A folder's Trash in the UI lists saved items only. To see draft deletes, run `trash ls <folder>` in the agent's bash. On the local self-hosted backend you can run bash without an AI chat: create an empty thread with `ai_chat.thread_create`, read `membershipLifetime` from `internal.ai_chat_workspaces.capture`, then call `internal.bash.run` with `convex run --env-file .env.self-hosted.local` (`wakeAgent`, `output` and `run` set to `null`). `rm <path>` makes a draft delete, and `trash restore --id <nodeId>:pending` undoes it. Pass the JSON args with `execFileSync`, not through a shell. Used 2026-12-15.
 - To check access, make a private space with the other account as a member, and move a test file in it to Trash. Remove the other account from the space. Check that it loses access to the space's Trash and the file's direct link. The owner should still see the file under the same folder id. Add the account again and restore the file.
-- For sharing after a restricted folder is deleted, reuse the kept `shared` Trash fixture in the
-  `qa-data` catalog. Its own Can view share lets `qa.perm.member` open the direct Files link in a
-  scratch browser, even though its restricted folder is gone. The owner is not a refusal check.
-  Compare Share's base-access text with the person's actual access; a missing folder must not look
-  like open workspace access or imply that its own added people lost access.
-- To check last-share or last-consent cleanup, start with a live empty folder. Add the share or
-  plugin choice, wait for it to apply, then confirm Move to Trash. Read both extended-scope pointers
-  before and after native Remove. Distinguish an absent parent pointer from null. Keep the archive
-  ID and path in the readback too. Removing the last access from a root in Trash must not rewrite
-  its pointers.
-  To prove plugin access ends, choose an item inside a restricted folder with no other applied
-  choice covering it. Do not choose the restricted root itself: it needs no extended anchor.
+- To prove that plugin access ends, choose an item inside a private space with no other applied
+  choice covering it.
 - A plugin's live file picker clears a selection when it enters Trash, so an online stale form
   cannot reach the server's Save refusal. Use page-only offline mode on the owned QA form tab
   (`getCDPSession` and `Network.emulateNetworkConditions`), then click the real Save button.
@@ -403,7 +393,7 @@ replaces a Read-only file" row in the qa-data catalog. Verified 2026-11-01.
   node fields. A timeout can finish later; inspect the page before retrying. Always restore
   online mode, call `Network.disable`, and remove temporary handles. Never take the shared
   browser context offline. Verified 2026-11-11.
-- A restricted folder's row button also gains a suffix: `More actions for <name> restricted`. So an `exact: true` locator stops matching right after you restrict it. Use a prefix regex such as `/^More actions for copy-4( |$)/`, scoped to `getByRole("tree", { name: "Files" })`, because the folder explorer shows the same button name.
+- A private space's row button also gains a suffix: `More actions for <name>, private space`. So an `exact: true` locator with only the name does not match it. Use a prefix regex such as `/^More actions for copy-4(,|$)/`, scoped to `getByRole("tree", { name: "Files" })`, because the folder explorer shows the same button name.
 - Use real drag gestures for drag/drop checks. Do not use `dispatchEvent`, DOM `element.click()`, or forced clicks.
 
 ## High-Value Recipes

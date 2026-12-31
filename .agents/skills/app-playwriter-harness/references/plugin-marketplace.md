@@ -69,7 +69,7 @@ access use these choices. Older installations still show the note that these cho
 - With `File or folder`, fill `File or folder path`. Save stays disabled until `Use this file: <path>` or
   `Use this folder: <path>` is clicked. An unknown path shows a visible error after blur.
 - With `Whole workspace`, the path field disappears and Save needs no saved item.
-  The help says future open files are included and restricted folders need separate permission.
+  The help says that current and future files in General are included and that each private space needs its own permission.
   Read back `rootNodeId: null`. Do not treat a saved folder named `/` as workspace consent.
 - Choose `Can view` or `Can edit`, then Save.
   Wait for `Your file permission was saved. The change is pending.` before reading the stored result.
@@ -724,7 +724,7 @@ Where it lives (verified 2026-10-20): `gmail@0.3.5` is installed in `personal/ho
 - **Locked emails and folders (0.3.4+).** A locked email row has `data-locked` and a `Locked` badge,
   and opening it shows a "locked in Files" message without a read. Skipped folders are listed in the
   note with `data-mail-locked-folders`; when the account folder itself is locked, that note is a
-  `role="alert"`. Testing it live needs a second member and a restricted folder (see
+  `role="alert"`. Testing it live needs a second member and a private space (see
   `second-user-fixtures.md`); the owner can open everything.
 - **Read drafts back from the plugin backend**, not from Bonobo Senate: run
   `vp env exec pnpm exec convex data gmail_drafts` from `plugins/bonobo-plugin-gmail`. A row holds the
