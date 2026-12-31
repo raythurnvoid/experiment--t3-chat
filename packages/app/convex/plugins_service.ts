@@ -737,7 +737,7 @@ export type plugins_service_http_verify_live_Body = z.infer<typeof verify_live_b
  * Keep plugin-data gates in step with REQUIRED_APP_PERMISSION_BY_SCOPE in public_api_http_auth.ts.
  * A member can lose a role while a service runs, so verify-live repeats those human checks.
  * Plugin runs check their store access in plugins_data.ts instead of using this service route.
- * Personal Files access is checked on the sealed destination, including narrow shared folders.
+ * Personal Files access is checked on the sealed destination, also when it is in a private space.
  */
 const REQUIRED_CONTENT_PERMISSION_BY_SCOPE = {
 	"plugin_data:read": "read",

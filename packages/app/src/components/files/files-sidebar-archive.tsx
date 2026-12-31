@@ -97,7 +97,7 @@ const FilesSidebarArchiveRow = memo(function FilesSidebarArchiveRow(props: Files
 		row.locked ? "skip" : { userId: row.updatedBy },
 	);
 	const updatedByName = updatedBy?.displayName.trim() || null;
-	// Check Can manage on a restricted folder itself.
+	// Check Can manage on a private space itself.
 	const isRestrictedRoot = !row.locked && row.restrictedScopeNodeId === row._id;
 	const ownShareState = useQuery(
 		app_convex_api.files_sharing.get_node_share_state,

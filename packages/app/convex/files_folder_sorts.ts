@@ -137,7 +137,7 @@ export const get_folder_sort = query({
 			return null;
 		}
 
-		// Ask about the folder, not the workspace, so a restricted folder is refused here too.
+		// Ask about the folder, not the workspace, so a private space is refused here too.
 		const readable = await access_control_db_authorize_membership(ctx, {
 			userAuth,
 			membership,

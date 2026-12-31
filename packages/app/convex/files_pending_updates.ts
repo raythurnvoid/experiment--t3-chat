@@ -5157,7 +5157,7 @@ export const upsert_file_pending_archive_in_db = internalMutation({
 
 		// Use the Trash's index check: a Read-only parent folder, or a Read-only item anywhere inside. It
 		// reads a few index rows, so a huge folder costs the same as a small one. When it cannot decide
-		// (a restricted folder inside, a running job), make the proposal: Accept checks every item.
+		// (for example, a job runs there), make the proposal: Accept checks every item.
 		// A forced delete skips this whole check, the parent's Can edit too, and leaves the parent folder
 		// and the items inside to Accept.
 		//
@@ -6711,7 +6711,7 @@ export const persist_file_pending_update_rebased_state = action({
 		// No rate limit here. The commit mutation counts against the same limit, so counting
 		// again would cut every user's real save budget in half. A refused caller costs us only the
 		// permission query. An action cannot read the database, so that check goes through a query,
-		// and it asks about this file, not the workspace, so a grant on a restricted folder still saves.
+		// and it asks about this file, not the workspace, so a member of a private space can still save.
 		const allowed = (await ctx.runQuery(internal.files_nodes.get_user_file_write_access, {
 			organizationId: membership.organizationId,
 			workspaceId: membership.workspaceId,

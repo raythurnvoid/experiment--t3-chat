@@ -2845,8 +2845,8 @@ export const create_text_node = action({
 		}
 
 		// An action cannot read the database, so the permission check goes through a query. It asks
-		// about the folder the file goes into, like the two create mutations do, so a grant on a
-		// restricted folder still lets its people add files there.
+		// about the folder the file goes into, like the two create mutations do, so the members of a
+		// private space can add files there.
 		const allowed = (await ctx.runQuery(internal.files_nodes.get_user_file_write_access, {
 			organizationId: membership.organizationId,
 			workspaceId: membership.workspaceId,

@@ -5647,7 +5647,7 @@ export const list_recent_runs = query({
 			}),
 		);
 
-		// `canReadContent` answered for the workspace, and a run's file can sit in a restricted folder.
+		// `canReadContent` answered for the workspace, and a run's file can sit in a private space.
 		// Same rule as the file lists: the name and path go away with the file, so managing plugins is not
 		// a way to read what is inside a folder you were never given. Asked once for the whole page,
 		// because the filter answers once per restricted scope and these runs usually share one.

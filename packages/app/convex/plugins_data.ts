@@ -115,7 +115,8 @@ const MAX_MEMBER_RESOLVE_IDS = 50;
  */
 const MAX_MEMBER_LIST_PAGE_SIZE = 100;
 /**
- * How many people one private scope may name. Same size as a file share list.
+ * How many people one private scope may name. Each check and change of a scope's people reads the
+ * whole list, up to three grants per person, so this keeps that read small.
  */
 const MAX_SCOPE_PRINCIPALS = 50;
 /**

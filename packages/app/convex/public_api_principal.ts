@@ -224,7 +224,7 @@ export const resolve_principal = internalQuery({
 				 * The person whose upload started this run, or, on an invoke run, the invoking member,
 				 * host-verified from the `plu_` session that called the invoke route. Used for file
 				 * authorship, and as the eyes the run reads and writes files with: a run has no user of
-				 * its own, so without that it would be a way around a restricted folder. See
+				 * its own, so without that it would be a way around a private space. See
 				 * `public_api_visibility_user_id`.
 				 */
 				actorUserId: v.id("users"),

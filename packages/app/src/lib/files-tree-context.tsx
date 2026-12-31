@@ -637,7 +637,8 @@ const FilesTreeProvider = Object.assign(
 		 * do not grow the sidebar's folders. `withFiles: false` reads the folder streams only, and
 		 * `folderId: null` reads nothing.
 		 *
-		 * `spaces` is every private space the member can open, at the root only, and null elsewhere. A member without workspace read gets no root rows, so they see only that group.
+		 * `spaces` is every private space the member can open, at the root only, and null elsewhere. A
+		 * member without workspace read gets no root rows, so they see only that group.
 		 */
 		usePickerFolder: function usePickerFolder(args: {
 			membershipId: app_convex_Id<"organizations_workspaces_users">;

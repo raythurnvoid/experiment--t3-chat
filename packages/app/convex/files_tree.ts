@@ -253,8 +253,8 @@ export const get_file_node_for_membership = query({
 			return null;
 		}
 
-		// The permission is checked against the node, not the workspace, so a file inside a restricted
-		// folder is refused here even for somebody the workspace lets read everything else.
+		// The permission is checked against the node, not the workspace, so a file inside a private
+		// space is refused here even for somebody the workspace lets read everything else.
 		const authorized = await access_control_db_authorize_membership(ctx, {
 			userAuth,
 			membership,
