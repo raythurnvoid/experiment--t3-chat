@@ -6,13 +6,8 @@
 // Saved `find --content-type` frames still cover people only. Add account authority fields before
 // allowing accounts or plugins to start those queries.
 //
-// Messages totals take the smallest reset that stays correct. A share on a file rechecks only that
-// file's comment channel. A file or folder change goes through `files_access_version_messages_route`.
-//
-// A role, a share with one person, or a returning membership repairs only that member. An
-// organization role is stored on the default workspace, so it repairs that user in every workspace.
-// Shares with a role or with "Everyone in this workspace", roles themselves and tenant changes still
-// reset the workspace or organization totals.
+// Changes to a file recheck its comment channel. A space membership repairs only that person's
+// totals. Organization roles can affect all of the person's workspaces.
 
 import type { Doc, Id, TableNames } from "../convex/_generated/dataModel.js";
 import type { MutationCtx, QueryCtx } from "../convex/_generated/server.js";
@@ -69,7 +64,7 @@ const MESSAGES_FILE_FIELDS = [
 ];
 const MESSAGES_FIELDS = {
 	...FIELDS,
-	// Messages access checks never read membership lifetimes.
+	// A returning membership is handled by the active flag below.
 	organizations_membership_lifetimes: undefined,
 	files_nodes: [...MESSAGES_FILE_FIELDS, "moveCohortId"],
 	files_saved_places: [...MESSAGES_FILE_FIELDS, "cohortId", "view"],
@@ -92,7 +87,7 @@ const PLUGIN_FIELDS: Partial<Record<TableNames, readonly string[]>> = {
  * of its scope instead. That is one write per scope, and it is always correct.
  *
  * Count the whole mutation, not each workspace. Owner account deletion deletes the grants of many
- * workspaces in one mutation. The node reads for shares stop at the same number.
+ * workspaces in one mutation.
  *
  * Keep it above `files_subtree_ops_STEP_MAX_NODES` (75), so a scope job step still rechecks single
  * file channels.
@@ -177,7 +172,6 @@ export function files_access_version_db_wrap(ctx: MutationCtx) {
 		}
 	>();
 	let messageCount = 0;
-	let grantNodeReads = 0;
 	const pluginScopes = new Map<string, Scope>();
 	const raw = ctx.db;
 	// Search needs the total before it reads the first 20 spaces. Count roots for the owner and
@@ -265,7 +259,7 @@ export function files_access_version_db_wrap(ctx: MutationCtx) {
 		if (!over_limit({ organizationId, workspaceId: roleAssignment ? null : workspaceId }))
 			messageMembers.set(key, { organizationId, workspaceId, userId, roleAssignment });
 	}
-	async function mark_messages(table: TableNames, old: Fields | null, next: Fields | null, id: string) {
+	function mark_messages(table: TableNames, old: Fields | null, next: Fields | null, id: string) {
 		// A new member has no summary yet, and removal deletes the summary of a member who leaves.
 		// So only a returning member needs a repair.
 		if (table === "organizations_workspaces_users") {
@@ -274,6 +268,11 @@ export function files_access_version_db_wrap(ctx: MutationCtx) {
 		}
 		for (const value of [old, next]) {
 			if (!value) continue;
+			if (table === "files_space_members") {
+				const { principal } = value as Doc<"files_space_members">;
+				if (principal.kind === "user") mark_member({ ...value, userId: principal.id }, false);
+				continue;
+			}
 			if (table === "access_control_role_assignments") {
 				mark_member(value, true);
 				continue;
@@ -291,23 +290,6 @@ export function files_access_version_db_wrap(ctx: MutationCtx) {
 					messageScopes.has(JSON.stringify({ organizationId: value.organizationId, workspaceId: value.workspaceId }))
 				)
 					continue;
-				// A share on a file changes who can read only that file's comment channel.
-				if (value.resourceKind === "file") {
-					// Count the read below before it starts. A batch can delete many grants at once
-					// (`Promise.all`), and then every grant passes the check above before any is marked.
-					grantNodeReads += 1;
-					if (grantNodeReads > MESSAGES_CHANGE_LIMIT) {
-						mark("messages", table, value, id);
-						continue;
-					}
-					const nodeId = raw.normalizeId("files_nodes", String(value.resourceId));
-					const node = nodeId ? await raw.get("files_nodes", nodeId) : null;
-					if (node?.kind === "file") {
-						mark_node(value, node._id);
-						continue;
-					}
-				}
-				// A share with one person changes only what that person can read in its workspace.
 				if (value.principalKind === "user") {
 					mark_member(value, false);
 					continue;
@@ -331,7 +313,7 @@ export function files_access_version_db_wrap(ctx: MutationCtx) {
 					// A new file has a new identity. No previous answer can name its scope pointer.
 					if (FIELDS[table] && table !== "files_nodes" && table !== "files_saved_places") {
 						mark("files", table, value, id);
-						if (MESSAGES_FIELDS[table]) await mark_messages(table, null, value, id);
+						if (MESSAGES_FIELDS[table]) mark_messages(table, null, value, id);
 					}
 					if (
 						PLUGIN_FIELDS[table] &&
@@ -417,7 +399,7 @@ export function files_access_version_db_wrap(ctx: MutationCtx) {
 						return;
 					}
 					if (!messageFields.some((field) => JSON.stringify(old?.[field]) !== JSON.stringify(next?.[field]))) return;
-					await mark_messages(table, old, next, id);
+					mark_messages(table, old, next, id);
 				};
 			const value: unknown = Reflect.get(target, property);
 			return typeof value === "function" ? value.bind(target) : value;
@@ -510,7 +492,6 @@ export function files_access_version_db_wrap(ctx: MutationCtx) {
 			messageNodes.clear();
 			messageMembers.clear();
 			messageCount = 0;
-			grantNodeReads = 0;
 			for (const scope of pluginScopes.values())
 				await plugins_file_grants_db_advance_authority({ db: raw, scheduler: ctx.scheduler }, scope);
 			pluginScopes.clear();

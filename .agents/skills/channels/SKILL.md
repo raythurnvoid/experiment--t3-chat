@@ -358,7 +358,7 @@ the smallest reset that stays correct. The rules are in
 [Messages authority](../access-control/SKILL.md#messages-authority).
 
 - A file change rechecks only that file's comment channel (`channels_access_jobs`).
-- A role, a share with one person or a returning membership repairs only that member. An
+- A role assignment, a space member change or a returning membership repairs only that member. An
   organization role repairs the user in every workspace (`channels_member_authority_jobs`).
 - Wider changes bump the Messages clocks and page actual summaries.
 - Private/direct member changes advance the member's own authority revision.
@@ -366,9 +366,6 @@ the smallest reset that stays correct. The rules are in
 File content, names and Trash changes do not reset Messages totals. A Move sends each published item through
 these rules in its cleanup, so totals can be late for a short time after a Move. Summary
 readiness checks clock doc ids and revisions plus the stored member authority repair target.
-
-Known limit, accepted for now: a folder share with a role or with Everyone resets the totals of
-the whole workspace, so every member sees Updating until their repair finishes.
 
 Default to Just mentions except one-to-one DMs. All new posts includes main posts in channels,
 files and group DMs until muted. One-to-one DMs, mentions, quotes and enabled thread replies

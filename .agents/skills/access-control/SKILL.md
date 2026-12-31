@@ -130,24 +130,16 @@ not reveal hidden work through an Updating state.
 `server/files-access-version.ts` captures access changes beside the existing Files clocks, in the
 same mutation. Each change takes the smallest reset that stays correct (decided 2026-11-14):
 
-- A file, or a share on a file: only that file's comment channel is rechecked
-  (`channels_access_jobs`). Other members keep their totals.
-- A role assignment, a share with one person, or a returning membership: only that member is
-  repaired. An organization role is stored on the default workspace, so it repairs that user in
-  every workspace (`channels_member_authority_jobs`).
-- A share with a role or with "Everyone in this workspace", a role's permissions, the owner and
-  tenant changes: the workspace or organization clock advances, and every member's totals are
-  built again.
-- A folder that other items read access through: the workspace clock advances. That is a
-  restricted root, a former root whose scope job still runs, or an "Add people" root. A plain
-  folder does nothing, because a scope job writes each item inside, Trash items included.
+- A changed file rechecks only its comment channel (`channels_access_jobs`).
+- Changing space membership repairs only that person's totals in that workspace. A service
+  account has no personal totals. A returning member also gets a personal repair.
+- A role assignment repairs that user. An organization role can affect every workspace
+  (`channels_member_authority_jobs`).
+- Changes to a role's permissions, the owner or the tenant advance the corresponding clock.
 - Past 100 changed files and members in one mutation, each further change resets its workspace
   or organization instead. This keeps big batches inside the Convex limits.
 
-Known limit, accepted for now: a folder share with a role or with Everyone still resets the totals
-of the whole workspace.
-
-For files, Messages compares existence, tenant, kind and the restricted/extended scope pointers.
+For files, Messages compares existence, tenant, kind and space.
 Names, paths, Trash state, content, sizes and dates do not reset Messages totals. New file identities have
 no old conversation to invalidate. Inserting or deleting saved Move places is preparation or
 cleanup, not an access change.

@@ -5,6 +5,7 @@ import type { Id } from "./_generated/dataModel.js";
 import {
 	test_convex,
 	test_create_saved_text_file,
+	test_create_space,
 	test_mocks,
 	test_mocks_fill_db_with,
 	test_mocks_cancel_pending_home_file_seeds,
@@ -90,21 +91,19 @@ async function file_in_folder(f: Awaited<ReturnType<typeof fixture>>, name: stri
 		vi.restoreAllMocks();
 		vi.unstubAllGlobals();
 	});
+	const space = await test_create_space(f.t, f.owner, "locked");
+	await space.set(f.member.userId, "write");
+	await space.set(f.other.userId, "write");
 	const path = `/locked/${name}`;
 	if (creator !== f.owner)
 		await f.t.run((ctx) => test_mocks_fill_db_with.plan(ctx, { userId: creator.userId, plan: "Pay As You Go" }));
 	const fileNodeId = await test_create_saved_text_file(f.t, { membershipId: creator.membershipId, path });
-	const folderId = (await f.t.run((ctx) => ctx.db.get("files_nodes", fileNodeId)))!.parentId as Id<"files_nodes">;
 	return {
 		fileNodeId,
 		path,
 		restrict: async () => {
-			expect(
-				await f.as(f.owner).mutation(api.files_sharing.restrict_node, {
-					membershipId: f.owner.membershipId,
-					nodeId: folderId,
-				}),
-			).toEqual({ _yay: null });
+			await space.set(f.member.userId, null);
+			await space.set(f.other.userId, null);
 		},
 	};
 }

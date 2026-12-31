@@ -3,8 +3,7 @@ import { Workpool } from "@convex-dev/workpool";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { Id } from "../convex/_generated/dataModel.js";
 import type { MutationCtx } from "../convex/_generated/server.js";
-import { api } from "../convex/_generated/api.js";
-import { test_convex, test_create_saved_text_file, test_mocks, test_mocks_fill_db_with } from "../convex/setup.test.ts";
+import { test_convex, test_create_space, test_mocks, test_mocks_fill_db_with } from "../convex/setup.test.ts";
 import { files_access_version_db_get, files_access_version_db_wrap } from "./files-access-version.ts";
 import {
 	channels_notifications_db_ensure_summary,
@@ -327,98 +326,35 @@ describe("Messages authority capture", () => {
 		});
 	});
 
-	test("the public Restrict door on a folder queues the comment channel of a file inside", async () => {
+	test("adding and removing a person repairs only that person's Messages totals", async () => {
 		const t = test_convex();
-		const scope = await t.run((ctx) => test_mocks_fill_db_with.membership(ctx));
-		const asUser = t.withIdentity({ issuer: "https://clerk.test", external_id: scope.userId });
-		const folder = await asUser.mutation(api.files_nodes.create_folder_node, {
-			membershipId: scope.membershipId,
-			parentId: "root",
-			path: "/d",
-		});
-		const fileId = await test_create_saved_text_file(t, { membershipId: scope.membershipId, path: "/d/a.md" });
-		const channelId = await t.run((ctx) => insert_file_channel(ctx, scope, fileId));
-
-		// Go through the real door, so the test fails if the mutation wrapper stops versioning access writes.
-		expect(
-			await asUser.mutation(api.files_sharing.restrict_node, {
-				membershipId: scope.membershipId,
-				nodeId: folder._yay!.nodeId,
-			}),
-		).toEqual({ _yay: null });
-		// The same mutation queues the job. Its worker would delete it later, so read it now.
-		expect(await t.run((ctx) => ctx.db.query("channels_access_jobs").collect())).toMatchObject([{ channelId }]);
-	});
-
-	test("a read share reaches only the file, the person or the workspace it names", async () => {
-		const t = test_convex();
-		// Use the default workspace. An organization role is stored there too, and a share must not be
-		// taken for one.
-		const scope = await t.run((ctx) => test_mocks_fill_db_with.membership(ctx, { workspaceName: "home" }));
-		const f = await t.run(async (ctx) => {
-			const node = {
-				...test_mocks.files.base(),
-				organizationId: scope.organizationId,
-				workspaceId: scope.workspaceId,
-				createdBy: scope.userId,
-				updatedBy: scope.userId,
-			};
-			const folderId = await ctx.db.insert("files_nodes", node);
-			const fileId = await ctx.db.insert("files_nodes", { ...node, kind: "file", textKind: "rich_text" });
-			const membership = (await ctx.db.get("organizations_workspaces_users", scope.membershipId))!;
-			return {
-				folderId,
-				fileId,
-				channelId: await insert_file_channel(ctx, scope, fileId),
-				summaryId: (await channels_notifications_db_ensure_summary(ctx, membership))._id,
-			};
-		});
-		const share = (
-			grant: { resourceId: Id<"files_nodes"> } & (
-				| { principalKind: "user"; userId: Id<"users"> }
-				| { principalKind: "role"; role: "member" }
-			),
-		) =>
-			t.run(async (ctx) => {
-				const writes = files_access_version_db_wrap(ctx);
-				await writes.db.insert("access_control_permission_grants", {
-					organizationId: scope.organizationId,
-					workspaceId: scope.workspaceId,
-					resourceKind: "file",
-					permission: "content.read",
-					createdAt: 1,
-					updatedAt: 1,
-					...grant,
-				});
-				await writes.flush();
+		const owner = await t.run((ctx) => test_mocks_fill_db_with.membership(ctx));
+		const space = await test_create_space(t, owner, "News");
+		const { userId, summaryId } = await t.run(async (ctx) => {
+			const userId = await ctx.db.insert("users", { clerkUserId: "space-reader" });
+			const memberId = await ctx.db.insert("organizations_workspaces_users", {
+				userId,
+				organizationId: owner.organizationId,
+				workspaceId: owner.workspaceId,
+				active: true,
+				pendingOrganizationRemoval: false,
+				displayName: "",
+				sortDisplayName: "",
+				updatedAt: Date.now(),
 			});
+			const member = (await ctx.db.get("organizations_workspaces_users", memberId))!;
+			return { userId, summaryId: (await channels_notifications_db_ensure_summary(ctx, member))._id };
+		});
 		const state = () =>
 			t.run(async (ctx) => ({
-				pins: await channels_notifications_db_get_authority_pins(ctx.db, scope),
-				accessJobs: (await ctx.db.query("channels_access_jobs").collect()).map((job) => job.channelId),
-				memberJobs: await ctx.db.query("channels_member_authority_jobs").collect(),
-				memberRepairs: (await ctx.db.get("channels_summaries", f.summaryId))!.authorityRevision,
+				pins: await channels_notifications_db_get_authority_pins(ctx.db, owner),
+				revision: (await ctx.db.get("channels_summaries", summaryId))!.authorityRevision,
 			}));
 		const before = await state();
-
-		await share({ resourceId: f.fileId, principalKind: "user", userId: scope.userId });
-		expect(await state(), "a share on a file rechecks only that file's comment channel").toEqual({
-			...before,
-			accessJobs: [f.channelId],
-		});
-
-		await share({ resourceId: f.folderId, principalKind: "user", userId: scope.userId });
-		expect(await state(), "a folder share with one person repairs that person in this workspace only").toEqual({
-			...before,
-			accessJobs: [f.channelId],
-			memberRepairs: before.memberRepairs + 1,
-		});
-
-		await share({ resourceId: f.folderId, principalKind: "role", role: "member" });
-		expect(
-			(await state()).pins.workspaceAuthorityPin?.revision,
-			"a folder share with a role resets the workspace totals",
-		).toBe((before.pins.workspaceAuthorityPin?.revision ?? 0) + 1);
+		await space.set(userId, "read");
+		expect(await state()).toEqual({ ...before, revision: before.revision + 1 });
+		await space.set(userId, null);
+		expect(await state()).toEqual({ ...before, revision: before.revision + 2 });
 	});
 
 	test("past the limit of one mutation, a further change resets its own workspace totals", async () => {

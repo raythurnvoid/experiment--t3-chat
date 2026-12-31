@@ -13,6 +13,7 @@ import { mock_nodes_content_storage } from "./files_nodes_content.setup.test.ts"
 import {
 	test_convex,
 	test_create_saved_text_file,
+	test_create_space,
 	test_drain_billing_usage_event_outbox,
 	test_mocks,
 	test_mocks_fill_db_with,
@@ -761,6 +762,8 @@ describe("get_upload_url", () => {
 	test("file channel ACL loss hides attached bytes and shaped message metadata", async () => {
 		mock_nodes_content_storage();
 		const f = await fixture();
+		const space = await test_create_space(f.t, f.owner, "locked");
+		await space.set(f.member.userId, "read");
 		const fileNodeId = await test_create_saved_text_file(f.t, {
 			membershipId: f.membershipId,
 			path: "/locked/secret.md",
@@ -790,10 +793,7 @@ describe("get_upload_url", () => {
 			)._nay,
 		).toBeUndefined();
 		expect(downloadUrlSpy).toHaveBeenCalled();
-		const folderId = (await f.t.run((ctx) => ctx.db.get("files_nodes", fileNodeId)))!.parentId as Id<"files_nodes">;
-		expect(
-			await f.as().mutation(api.files_sharing.restrict_node, { membershipId: f.membershipId, nodeId: folderId }),
-		).toEqual({ _yay: null });
+		await space.set(f.member.userId, null);
 		downloadUrlSpy.mockClear();
 		expect(
 			(

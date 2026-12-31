@@ -5,6 +5,7 @@ import type { Id } from "./_generated/dataModel.js";
 import {
 	test_convex,
 	test_create_saved_text_file,
+	test_create_space,
 	test_mocks,
 	test_mocks_cancel_pending_home_file_seeds,
 	test_mocks_fill_db_with,
@@ -676,13 +677,16 @@ describe("Messages access and identity", () => {
 		expect((await state())!.member!.hidden).toBe(false);
 	});
 
-	test("restricting a folder rechecks only its file's comment channel", async ({ onTestFinished }) => {
+	test("removing a space member repairs only that person’s comment totals", async ({ onTestFinished }) => {
 		mock_nodes_content_storage();
 		onTestFinished(() => {
 			vi.restoreAllMocks();
 			vi.unstubAllGlobals();
 		});
 		const f = await fixture();
+		const space = await test_create_space(f.t, f.owner, "locked");
+		await space.set(f.reader.userId, "write");
+		await space.set(f.sender.userId, "write");
 		const fileNodeId = await test_create_saved_text_file(f.t, {
 			membershipId: f.owner.membershipId,
 			path: "/locked/plan.md",
@@ -704,13 +708,8 @@ describe("Messages access and identity", () => {
 		await settle(f);
 		const senderBefore = await summary(f, f.sender);
 		expect(await summary(f)).toMatchObject({ state: "delayed", mentionChannels: 1, unreadInbox: 1 });
-		const folderId = (await f.t.run((ctx) => ctx.db.get("files_nodes", fileNodeId)))!.parentId as Id<"files_nodes">;
-		const restricted = await f.as(f.owner).mutation(api.files_sharing.restrict_node, {
-			membershipId: f.owner.membershipId,
-			nodeId: folderId,
-		});
-		expect(restricted).toEqual({ _yay: null });
-		expect(await summary(f, f.sender), "other members keep their totals while one file is rechecked").toEqual(
+		await space.set(f.reader.userId, null);
+		expect(await summary(f, f.sender), "other members keep their totals while one member is rechecked").toEqual(
 			senderBefore,
 		);
 		await settle(f);

@@ -5,6 +5,7 @@ import type { Id } from "./_generated/dataModel.js";
 import { access_control_db_ensure_role_assignment } from "./access_control.ts";
 import { mock_nodes_content_storage } from "./files_nodes_content.setup.test.ts";
 import { channels_db_purge_channel_batch } from "./files_purge_db.ts";
+import { channels_notifications_db_enqueue_access } from "../server/channels-notifications.ts";
 import { r2_create_asset_key } from "./r2_assets.ts";
 import { test_convex, test_create_saved_text_file, test_mocks_fill_db_with } from "./setup.test.ts";
 
@@ -170,14 +171,13 @@ describe("channels_db_purge_channel_batch", () => {
 				return rows;
 			});
 
-		// Restricting the parent folder queues the file channel's access job.
-		const folderId = (await t.run((ctx) => ctx.db.get("files_nodes", fileNodeId)))!.parentId as Id<"files_nodes">;
-		expect(
-			await as(f.owner).mutation(api.files_sharing.restrict_node, {
-				membershipId: f.owner.membershipId,
-				nodeId: folderId,
+		await t.run((ctx) =>
+			channels_notifications_db_enqueue_access(ctx, {
+				organizationId: f.organizationId,
+				workspaceId: f.workspaceId,
+				fileNodeId,
 			}),
-		).toEqual({ _yay: null });
+		);
 
 		const before = await channel_rows(channelId!);
 		expect(before.channels_access_jobs, "the fixture must hold a queued access job").toHaveLength(1);

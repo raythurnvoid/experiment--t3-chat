@@ -1447,6 +1447,35 @@ export async function test_push_empty_yjs_update(
 	});
 }
 
+export async function test_create_space(
+	t: ReturnType<typeof test_convex>,
+	owner: { membershipId: Id<"organizations_workspaces_users">; userId: Id<"users"> },
+	name: string,
+) {
+	const asOwner = t.withIdentity({ issuer: "https://clerk.test", external_id: owner.userId });
+	const membershipId = owner.membershipId;
+	const created = await asOwner.mutation(api.files_nodes.create_folder_node, {
+		membershipId,
+		parentId: files_ROOT_ID,
+		path: name,
+		privateSpace: true,
+	});
+	if (created._nay) throw new Error(created._nay.message);
+	const nodeId = created._yay.nodeId;
+	return {
+		nodeId,
+		async set(userId: Id<"users">, level: "read" | "write" | "manage" | null) {
+			const changed = await asOwner.mutation(api.files_sharing.set_space_member, {
+				membershipId,
+				nodeId,
+				userId,
+				level,
+			});
+			if (changed._nay) throw new Error(changed._nay.message);
+		},
+	};
+}
+
 export async function test_create_saved_text_file(
 	t: ReturnType<typeof test_convex>,
 	args: { membershipId: Id<"organizations_workspaces_users">; path: string; textContent?: string },
