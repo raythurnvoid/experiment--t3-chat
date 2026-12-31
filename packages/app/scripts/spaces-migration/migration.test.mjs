@@ -139,6 +139,86 @@ test("do not restore a grant from a previous lifetime or a revoked account", () 
 	assert.equal(plan.counts.l, 1);
 });
 
+test("block unfinished Trash, policy runs and unreviewed roles", () => {
+	const { data } = fixture();
+	data.files_trash_requests.push({ status: "running" });
+	assert.throws(() => prepare(data, choices(data)), /Finish activities and Trash/);
+	data.files_trash_requests.pop();
+	data.files_write_policy_runs.push({ _id: "p" });
+	assert.throws(() => prepare(data, choices(data)), /Unmatched protection run/);
+	data.files_write_policy_runs.pop();
+	data.access_control_service_accounts.push({ role: "unknown" });
+	assert.throws(() => prepare(data, choices(data)), /Resolve service account role/);
+});
+
+test("reject invalid private choices, single-file decisions and losses", () => {
+	const { data } = fixture();
+	const choice = { nodeId: "b", members: [] };
+	assert.throws(() => prepare(data, choices(data, { private: [choice, choice] })), /Duplicate private folder/);
+	assert.throws(() => prepare(data, choices(data, { private: [choice] })), /Invalid private folder/);
+	assert.throws(() => prepare(data, choices(data, { dropFileShares: ["b"] })), /Unknown single-file loss/);
+	assert.throws(() => prepare(data, choices(data, { losses: [{ kind: "user", root: "b" }] })), /Unapproved loss/);
+});
+
+test("reject duplicate paths and mismatched tree data", () => {
+	const { data, root, file } = fixture();
+	data.files_nodes.push({ ...root, _id: "duplicate" });
+	assert.throws(() => prepare(data, choices(data)), /Duplicate live path/);
+	data.files_nodes.pop();
+	file.name = "different";
+	assert.throws(() => prepare(data, choices(data)), /Wrong parent path/);
+	file.name = "c";
+	file.pathDepth = 1;
+	assert.throws(() => prepare(data, choices(data)), /Invalid live path/);
+	file.pathDepth = 3;
+	file.treePath = "/elsewhere/c/";
+	assert.throws(() => prepare(data, choices(data)), /inconsistent path/);
+});
+
+test("reject inactive or repeated choices before creating a member", () => {
+	const { data, root, folder } = fixture();
+	root.extendedScopeNodeId = "a";
+	folder.parentId = "root";
+	folder.path = "/b";
+	folder.pathDepth = 1;
+	data.files_nodes.pop();
+	const members = [{ id: "s", kind: "service_account", level: "read" }];
+	const plan = () => prepare(data, choices(data, { order: ["a", "b"], private: [{ nodeId: "a", members }] }));
+	assert.throws(plan, /Chosen account is inactive/);
+	data.access_control_service_accounts.push({ _id: "s", workspaceId: "ws", revokedAt: null });
+	members.push(members[0]);
+	assert.throws(plan, /Duplicate or invalid member/);
+	members.pop();
+	members.push({ id: "u", kind: "user", level: "read" });
+	assert.throws(plan, /Chosen person is inactive/);
+});
+
+test("stop a batch before advancing past bad data", async () => {
+	const row = { seq: 4, run: "x", phase: "files_nodes", pending: [], plan: {}, offset: 0 };
+	const db = {
+		query: (table) => ({
+			unique: async () => (table === "spaces_migration" ? row : {}),
+			paginate: async () => ({ page: [{}], isDone: true }),
+			withIndex: () => ({ unique: async () => ({}), paginate: async () => ({ page: [{ moveView: {} }] }) }),
+		}),
+		get: async () => null,
+	};
+	const batch = () => step._handler({ db }, { seq: 4, run: "x", size: 2 });
+	await assert.rejects(batch, /Unexpected converted node/);
+	row.phase = "files_trash_entries";
+	await assert.rejects(batch, /Missing Trash node/);
+	row.phase = "members";
+	row.plan.members = [{}];
+	await assert.rejects(batch, /Unexpected duplicate member/);
+	row.phase = "files_nodes";
+	row.pending = ["c"];
+	row.kind = 2;
+	await assert.rejects(batch, /Missing file/);
+	db.get = async () => ({ _id: "c", restrictedScopeNodeId: "b" });
+	await assert.rejects(batch, /Unfinished Move index/);
+	assert.equal(row.seq, 4);
+});
+
 test("refuse a stale step and early cleanup without writing", async () => {
 	const row = { seq: 4, run: "x", phase: "activities" };
 	const ctx = { db: { query: () => ({ unique: async () => row }) } };
@@ -148,8 +228,9 @@ test("refuse a stale step and early cleanup without writing", async () => {
 });
 
 test("stop before writes on pending work and live public links", async () => {
-	for (const table of ["files_pending_places", "files_share_links", "plugins_file_grant_jobs"]) {
+	for (const table of ["spaces_migration", "files_pending_places", "files_share_links", "plugins_file_grant_jobs"]) {
 		const ctx = { db: { query: (name) => ({ first: async () => (name === table ? {} : null) }) } };
-		await assert.rejects(start._handler(ctx, {}), new RegExp("Inspect " + table));
+		const reason = table === "spaces_migration" ? /Resume the saved run/ : new RegExp("Inspect " + table);
+		await assert.rejects(start._handler(ctx, {}), reason);
 	}
 });
