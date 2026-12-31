@@ -62,6 +62,7 @@ import {
 import {
 	files_pending_overlay_LIST_STREAM_MAX_PAGE,
 	files_pending_overlay_list_over_budget,
+	files_pending_overlay_search_directory,
 	files_pending_overlay_window_ranges,
 } from "../server/files-pending-overlay.ts";
 import { convex_error, convex_invalid_cursor_error, v_result } from "../server/convex-utils.ts";
@@ -2211,6 +2212,7 @@ export const internal_list_subtree_moved_in_folders = internalQuery({
 		 * searches read those rows in their main stream, so a nested stream would keep none of them.
 		 */
 		outsideOnly: v.optional(v.boolean()),
+		spaceId: v.optional(v.union(v.id("files_nodes"), v.null())),
 	},
 	returns: stream_result,
 	handler: async (ctx, args) => {
@@ -2257,6 +2259,7 @@ export const internal_list_subtree_moved_in_folders = internalQuery({
 			// A private Move needs access to both ends before its saved path can affect a search.
 			decide: async (place) => {
 				if (place.target.kind !== "saved") return null;
+				if (args.spaceId !== undefined && (place.restrictedScopeNodeId ?? null) !== args.spaceId) return null;
 				if ((await db_place_destinations_readable(ctx, reader, place)) !== true) return null;
 				const node = await files_saved_placement_db_get_node(ctx.db, place.target.id);
 				if (!node || node.archiveOperationId !== null || !(await reader.canRead(node))) return null;
@@ -2529,19 +2532,23 @@ export const internal_list_subtree_recent_places = internalQuery({
 // stop at inside a page, so a page that runs out of reads returns `retrySmaller` and the merge asks
 // again with half the page.
 
-/** One round for the agent. Each search checks its space again before reading any hits. */
+/**
+ * Search the folder's own space and the sources of the user's draft Moves into it.
+ * The workspace root uses the directory instead. Each stream checks access again.
+ */
 export const internal_search_spaces = internalQuery({
 	args: {
 		agentSource: v.optional(ai_chat_workspaces_source_validator),
 		organizationId: stream_args.fields.organizationId,
 		workspaceId: stream_args.fields.workspaceId,
 		userId: v.id("users"),
-		cursor: v.union(v.string(), v.null()),
+		folderPath: v.string(),
+		cursor: files_pending_overlay_search_directory,
 	},
 	returns: v.object({
 		spaces: v.array(v.union(v.id("files_nodes"), v.null())),
 		total: v.number(),
-		cursor: v.union(v.string(), v.null()),
+		cursor: files_pending_overlay_search_directory,
 	}),
 	handler: async (ctx, args) => {
 		const empty = { spaces: [], total: 0, cursor: null };
@@ -2552,6 +2559,71 @@ export const internal_search_spaces = internalQuery({
 		const { workspaceId } = scope;
 		const reader = await files_visible_db_create_reader(ctx, { organizationId, workspaceId, userId });
 		if (!reader.active) return empty;
+		if (args.folderPath !== "/") {
+			const folder = await reader.findPath(args.folderPath);
+			if (folder?.entry.node.kind !== "folder" || !(await reader.canRead(folder.accessNode))) return empty;
+			const { cohortId, view, generation } = reader.view;
+			if (typeof cursor === "string" || (cursor && cursor.generation !== generation))
+				throw convex_invalid_cursor_error("The saved Move search changed.");
+			const home = folder.accessNode?.restrictedScopeNodeId ?? null;
+			const spaces = cursor ? [] : [home];
+			const treePath = files_derive_tree_path_for_file_node(folder.entry.path, "folder");
+			const end = path_tree_prefix_upper_bound(treePath);
+			const cohort = cursor?.cohort ?? false;
+			const places = ctx.db.query("files_pending_places");
+			const moves = await places
+				.withIndex("by_org_ws_user_visible_target_kind_ownerTreePath", (q) =>
+					q
+						.eq("organizationId", organizationId)
+						.eq("workspaceId", workspaceId)
+						.eq("userId", userId)
+						.eq("moveView.cohortId", cohort ? cohortId! : undefined)
+						.eq("moveView.view", cohort ? view! : undefined)
+						.eq("isVisible", true)
+						.eq("target.kind", "saved")
+						.gt("ownerTreePath", treePath)
+						.lt("ownerTreePath", end),
+				)
+				.paginate({ cursor: cursor?.cursor ?? null, numItems: 20 - spaces.length });
+			const checked = new Set([home]);
+			for (const move of moves.page) {
+				const source = move.restrictedScopeNodeId ?? null;
+				if (checked.has(source)) continue;
+				checked.add(source);
+				if (cursor) {
+					// Only the first Move from this space opens a search, even across pages and Move views.
+					const first = (inCohort: boolean) =>
+						places
+							.withIndex("by_org_ws_user_visible_target_kind_space_ownerTreePath", (q) =>
+								q
+									.eq("organizationId", organizationId)
+									.eq("workspaceId", workspaceId)
+									.eq("userId", userId)
+									.eq("moveView.cohortId", inCohort ? cohortId! : undefined)
+									.eq("moveView.view", inCohort ? view! : undefined)
+									.eq("isVisible", true)
+									.eq("target.kind", "saved")
+									.eq("restrictedScopeNodeId", move.restrictedScopeNodeId)
+									.gt("ownerTreePath", treePath)
+									.lt("ownerTreePath", end),
+							)
+							.first();
+					const earliest = (await first(false)) ?? (cohort ? await first(true) : null);
+					if (earliest?._id !== move._id) continue;
+				}
+				if (await reader.canSearchSpace(source)) spaces.push(source);
+			}
+			return {
+				spaces,
+				total: spaces.length,
+				cursor: !moves.isDone
+					? { generation, cohort, cursor: moves.continueCursor }
+					: !cohort && cohortId
+						? { generation, cohort: true, cursor: null }
+						: null,
+			};
+		}
+		if (cursor !== null && typeof cursor !== "string") throw convex_invalid_cursor_error("Search folder changed.");
 		const general = await reader.canRead(null);
 		const first = general && cursor === null ? [null] : [];
 		const opts = { cursor, numItems: 20 - first.length };
@@ -2631,11 +2703,11 @@ export const internal_search_name_saved = internalQuery({
 		if (!opened._yay) return Result({ _yay: search_name_done });
 		const { reader, root } = opened._yay;
 
-		// The saved folder whose `ancestor<depth>` filter scopes the search.
 		if (args.spaceId !== undefined) {
 			if (!(await reader?.canSearchSpace(args.spaceId))) return Result({ _yay: search_name_done });
 		} else if (await db_stream_root_locked(ctx, args, opened._yay))
 			return Result({ _nay: { name: "permission_denied", message: "Permission denied" } });
+		// The saved folder whose `ancestor<depth>` filter scopes the search.
 		let scope = root.savedNode;
 		if (args.movedIn) {
 			if (!reader) return Result({ _yay: search_name_done });

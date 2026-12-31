@@ -4676,9 +4676,19 @@ const SEARCH_NAME_MAX_CALLS = 40;
  */
 const SEARCH_NAME_MAX_NESTED = 20;
 
+export const files_pending_overlay_search_directory = v.union(
+	v.null(),
+	v.string(),
+	v.object({
+		generation: v.union(v.string(), v.literal(0)),
+		cohort: v.boolean(),
+		cursor: v.union(v.string(), v.null()),
+	}),
+);
+
 const space_search_cursor = v.object({
 	scope: v.string(),
-	directory: v.union(v.string(), v.null()),
+	directory: files_pending_overlay_search_directory,
 	searched: v.number(),
 	total: v.number(),
 	remaining: v.array(
@@ -4686,7 +4696,9 @@ const space_search_cursor = v.object({
 	),
 });
 
-/** Give each space a turn before continuing a busy one. The next directory page starts a new round. */
+/**
+ * Fill the page in directory order. Visit each space once and queue busy spaces after unvisited ones.
+ */
 export async function files_pending_overlay_search_spaces<T>(
 	ctx: Pick<ActionCtx, "runQuery">,
 	args: {
@@ -4726,12 +4738,14 @@ export async function files_pending_overlay_search_spaces<T>(
 			return Result({ _nay: { message: "Search changed. Rerun the command without --cursor." } });
 		position = raw;
 	}
+	const folderPath = server_path_normalize(args.folderPath);
 	if (!position.remaining.length) {
 		const round = await ctx.runQuery(internal.files_visible.internal_search_spaces, {
 			organizationId,
 			workspaceId,
 			userId,
 			agentSource,
+			folderPath,
 			cursor: position.directory,
 		});
 		position.remaining = round.spaces.map((spaceId) => ({ spaceId, cursor: null }));
@@ -4742,7 +4756,7 @@ export async function files_pending_overlay_search_spaces<T>(
 	const notes = new Set<string>();
 	for (let left = position.remaining.length; left && items.length < args.numItems; left--) {
 		const next = position.remaining.shift()!;
-		const numItems = Math.max(1, Math.floor((args.numItems - items.length) / left));
+		const numItems = args.numItems - items.length;
 		const result = await read({ ...next, numItems });
 		if (result._nay) return Result({ _nay: result._nay });
 		if (next.cursor === null) position.searched++;
@@ -4750,8 +4764,10 @@ export async function files_pending_overlay_search_spaces<T>(
 		for (const note of result._yay.notes ?? []) notes.add(note);
 		if (!result._yay.isDone) position.remaining.push({ spaceId: next.spaceId, cursor: result._yay.continueCursor });
 	}
-	if (position.total !== 1)
-		notes.add(`${Math.min(position.searched, position.total)} of ${position.total} spaces searched.`);
+	if (folderPath !== "/") {
+		if (position.searched > 1) notes.add(`${position.searched} spaces checked.`);
+	} else if (position.total !== 1)
+		notes.add(`${Math.min(position.searched, position.total)} of ${position.total} spaces checked.`);
 	const isDone = !position.remaining.length && position.directory === null;
 	return Result({
 		_yay: { items, isDone, continueCursor: isDone ? null : JSON.stringify(position), notes: [...notes] },
@@ -4898,6 +4914,7 @@ async function search_name_page(
 				savedStream: stream.savedStream as files_SavedStream,
 				searchGeneration: view.searchGeneration,
 				outsideOnly: true,
+				spaceId: args.spaceId,
 				numItems: SEARCH_NAME_MAX_NESTED - nested,
 				position:
 					stream.cursor === null ? { rangeStart: null, cursor: null, lastKey: null } : JSON.parse(stream.cursor),

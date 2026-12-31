@@ -1134,7 +1134,7 @@ describe("bash_run_command", () => {
 		expect(page.metadata.exitCode).toBe(0);
 		expect(page.stdout).toContain("more pages remain.");
 		expect(page.stderr).toMatch(/Next page: search .+\n$/u);
-		expect(page.stdout).toContain("Only the top 1,024 matches were searched.");
+		expect(page.stdout).toContain("Showing the best matches. Add another word to find more.");
 	});
 
 	test("reports unknown indexed search cursor ids", async () => {

@@ -1,5 +1,4 @@
 import { expect, test } from "vitest";
-import type { FunctionReturnType } from "convex/server";
 import { api, internal } from "../convex/_generated/api.js";
 import { access_control_db_ensure_role_assignment } from "../convex/access_control.ts";
 import { reset_rate_limits } from "../convex/files_share_links.setup.test.ts";
@@ -7,6 +6,7 @@ import {
 	test_convex,
 	test_create_saved_text_file,
 	test_finish_file_index,
+	test_mocks,
 	test_mocks_fill_db_with,
 	test_move_nodes,
 	test_save_file_pending_update,
@@ -19,7 +19,7 @@ import {
 	runner_as_user,
 } from "./bash.setup.test.ts";
 
-async function fixture() {
+async function fixture(generalFiles = 0) {
 	const t = test_convex();
 	const owner = await t.run((ctx) =>
 		test_mocks_fill_db_with.membership(ctx, { organizationName: "studio", workspaceName: "home" }),
@@ -43,8 +43,24 @@ async function fixture() {
 			sortDisplayName: "guest",
 		}),
 	);
+	if (generalFiles) {
+		await t.run((ctx) =>
+			access_control_db_ensure_role_assignment(ctx, {
+				organizationId,
+				workspaceId,
+				userId,
+				role: "member",
+				now: Date.now(),
+			}),
+		);
+	}
 	const runner = await create_bash_runner({
 		initialCwd: "/home/cloud-usr/w/studio/home",
+		extraFiles: Array.from({ length: generalFiles }, (_, i) => ({
+			path: "/projectnote-" + i + ".txt",
+			content: "projectnote",
+			nonCollaborative: true,
+		})),
 		shared: { t, seeded: { organizationId, workspaceId, userId, membershipId } },
 	});
 	const create = async (path: string) => {
@@ -81,6 +97,15 @@ async function fixture() {
 	};
 	const nodeId = await save("/launch/projectnote.txt");
 	return { t, runner, asOwner, owner, userId, membershipId, nodeId, spaceId, create, share, save };
+}
+
+function searched_spaces(runner: Awaited<ReturnType<typeof create_bash_runner>>) {
+	return runner.runQuery.mock.calls.flatMap(([ref, args]) => {
+		const name = function_name_of(ref);
+		return name === "files_visible:internal_search_name_saved" || name === "files_nodes:text_search_files"
+			? [(args as { spaceId?: string | null }).spaceId]
+			: [];
+	});
 }
 
 test("guest chat finds saved and draft files only in its spaces and loses access without losing bytes", async () => {
@@ -135,25 +160,46 @@ test("guest chat finds saved and draft files only in its spaces and loses access
 	expect((await runner.run({ command: "cat launch/projectnote-draft.txt" })).stdout).toBe("projectnote\n");
 });
 
-test("the agent warns for a full raw window even with one visible file", async () => {
-	const { runner } = await fixture();
-	const read = runner.runQuery.getMockImplementation()!;
-	runner.runQuery.mockImplementation(async (ref, args) => {
-		const result = await read(ref, args);
-		if (function_name_of(ref) === "files_nodes:text_search_files")
-			return { ...(result as FunctionReturnType<typeof internal.files_nodes.text_search_files>), searchedTop: true };
-		if (function_name_of(ref) === "files_visible:internal_search_name_saved") {
-			const page = result as FunctionReturnType<typeof internal.files_visible.internal_search_name_saved>;
-			return { _yay: { ...page._yay, scanned: 1024 } };
+test("the agent gives the same warning at 1,024 names or 1,024 hits in one file", async () => {
+	const { runner, t, nodeId, spaceId, owner } = await fixture();
+	await t.run(async (ctx) => {
+		const chunk = await ctx.db.query("files_plain_text_chunks").first();
+		if (chunk?.sourceKind !== "committed" || chunk.fileNodeId !== nodeId) throw new Error("Missing file index");
+		const { _id, _creationTime, ...hit } = chunk;
+		const base = test_mocks.files.base();
+		for (let i = 1; i < 1024; i++) {
+			await ctx.db.insert("files_plain_text_chunks", { ...hit, chunkIndex: i });
+			const name = "projectnote-" + i;
+			await ctx.db.insert("files_nodes", {
+				...base,
+				organizationId: owner.organizationId,
+				workspaceId: owner.workspaceId,
+				createdBy: owner.userId,
+				updatedBy: owner.userId,
+				parentId: spaceId,
+				restrictedScopeNodeId: spaceId,
+				nameSpaceId: spaceId,
+				name,
+				path: "/launch/" + name,
+				treePath: "/launch/" + name + "/",
+				pathDepth: 2,
+				ancestor1: spaceId,
+			});
 		}
-		return result;
 	});
-	for (const command of ["find -name projectnote", "search -l projectnote"]) {
-		const result = await runner.run({ command });
-		expect(result.stdout).toContain("/launch/projectnote.txt");
+	for (const first of ["find -name projectnote --limit 100", "search -l projectnote --limit 100"]) {
+		let result = await runner.run({ command: first });
+		while (!result.stderr.includes("Showing the best matches.")) {
+			const next = result.stderr.match(/Next page: ((?:find|search) .+)/u)?.[1];
+			if (!next) break;
+			result = await runner.run({ command: next });
+		}
+		if (first.startsWith("search"))
+			expect(result.stdout.trim().split("\n")).toEqual([expect.stringContaining("/launch/projectnote.txt")]);
 		expect
-			.soft(result.stderr, command + " warns at the raw limit")
+			.soft(result.stderr, first + " warns at the raw limit")
 			.toContain("Showing the best matches. Add another word to find more.");
+		expect.soft(result.stderr, first + " has one warning").not.toContain("Only the top 1,024");
 	}
 });
 
@@ -222,18 +268,111 @@ test("chat searches 20 spaces per round and checks removal before the next round
 	const last = await create("/last");
 	await share("write", last);
 	await save("/last/projectnote.txt");
+	for (const command of [
+		"find last -name projectnote",
+		"search -l --path last projectnote",
+		"grep -Rl projectnote last",
+		"textgrep -R -l projectnote last",
+	]) {
+		runner.runQuery.mockClear();
+		const result = await runner.run({ command });
+		expect.soft(result.stdout, command + result.stderr).toContain("/last/projectnote.txt");
+		expect.soft(new Set(searched_spaces(runner)), command + " reads just the requested space").toEqual(new Set([last]));
+	}
 	const first = await runner.run({ command: "search -l projectnote" });
-	expect(first.stderr, "one round stops at 20 spaces").toContain("20 of 21 spaces searched.");
+	expect(first.stderr, "one round stops at 20 spaces").toContain("20 of 21 spaces checked.");
 	expect(first.stdout).toContain("/launch/projectnote.txt");
 	expect(first.stdout).not.toContain("/last/");
 	const next = first.stderr.match(/Next page: (search .+)/u)?.[1];
 	if (!next) throw new Error(first.stderr);
 	const second = await runner.run({ command: next });
 	expect(second.stdout, second.stderr).toContain("/last/projectnote.txt");
-	expect(second.stderr).toContain("21 of 21 spaces searched.");
+	expect(second.stderr).toContain("21 of 21 spaces checked.");
 	await share(null, last);
 	const removed = await runner.run({ command: next });
 	expect(removed.stdout).not.toContain("/last/");
+});
+
+test("a full General page leaves the 19 empty spaces for the next command", async () => {
+	const { runner, create, share } = await fixture(30);
+	await share(null);
+	for (let i = 1; i <= 19; i++) await share("write", await create("/group" + i));
+	for (const command of ["find -name projectnote --limit 20", "search -l projectnote --limit 20"]) {
+		const first = await runner.run({ command });
+		const paths = first.stdout.trim().split("\n");
+		expect.soft(paths, command + " fills the page").toHaveLength(20);
+		expect.soft(first.stderr, command + " counts only visited spaces").toContain("1 of 20 spaces checked.");
+		const next = first.stderr.match(/Next page: ((?:find|search) .+)/u)?.[1];
+		if (!next) throw new Error(first.stderr);
+		const second = await runner.run({ command: next });
+		expect.soft(new Set([...paths, ...second.stdout.trim().split("\n")]).size, command + " keeps all hits").toBe(30);
+		expect.soft(second.stderr, command + " completes the round").toContain("20 of 20 spaces checked.");
+	}
+});
+
+test("folder search follows draft Moves of saved files and folders only while both ends are readable", async () => {
+	const { runner, create, share, save, spaceId } = await fixture();
+	const other = await create("/other");
+	await share("write", other);
+	await share("write", await create("/unrelated"));
+	await save("/launch/sub/projectnote-child.txt");
+	for (const command of [
+		"mv launch/projectnote.txt other/projectnote-moved.txt",
+		"mv launch/sub other/sub",
+		"echo projectnote > other/sub/projectnote-draft.txt",
+	]) {
+		const result = await runner.run({ command });
+		expect(result.metadata.exitCode, command + result.stderr).toBe(0);
+	}
+	const commands = ["find other -name projectnote", "search -l --path other projectnote"];
+	for (const command of commands) {
+		runner.runQuery.mockClear();
+		const result = await runner.run({ command });
+		expect(result.stdout, command + result.stderr).toContain("/other/projectnote-moved.txt");
+		expect(result.stdout).toContain("/other/sub/projectnote-child.txt");
+		expect(result.stdout).toContain("/other/sub/projectnote-draft.txt");
+		expect(result.stdout.trim().split("\n")).toHaveLength(3);
+		if (command.startsWith("find")) {
+			const nested = runner.runQuery.mock.calls.filter(
+				([ref, args]) => function_name_of(ref) === "files_visible:internal_search_name_saved" && args.movedIn,
+			);
+			expect.soft(nested, "only the source opens the moved folder").toHaveLength(1);
+		}
+		expect
+			.soft(new Set(searched_spaces(runner)), command + " searches the two ends")
+			.toEqual(new Set([other, spaceId]));
+	}
+	for (const id of [spaceId, other]) {
+		await share(null, id);
+		for (const command of commands) {
+			expect((await runner.run({ command })).stdout, command).not.toContain("projectnote-");
+		}
+		await share("write", id);
+	}
+});
+
+test("a source with Moves on both pages opens once and the later source still contributes", async () => {
+	const { runner, create, share, save, spaceId } = await fixture(20);
+	const other = await create("/other");
+	await share("write", other);
+	await save("/other/zz-projectnote.txt");
+	const sources = Array.from({ length: 20 }, (_, i) => "projectnote-" + i + ".txt");
+	const moved = await runner.run({ command: "mv " + sources.join(" ") + " other/zz-projectnote.txt launch/" });
+	expect(moved.metadata.exitCode, moved.stderr).toBe(0);
+	const first = await runner.run({ command: "search -l --path launch projectnote --limit 50" });
+	expect(first.stdout.trim().split("\n"), first.stderr).toHaveLength(21);
+	const next = first.stderr.match(/Next page: (search .+)/u)?.[1];
+	if (!next) throw new Error(first.stderr);
+	runner.runQuery.mockClear();
+	const second = await runner.run({ command: next });
+	expect(new Set(searched_spaces(runner)), "page two skips General and the folder's own space").toEqual(
+		new Set([other]),
+	);
+	expect(second.stdout.trim().split("\n")).toEqual([expect.stringContaining("/launch/zz-projectnote.txt")]);
+	await share(null, spaceId);
+	expect((await runner.run({ command: next })).stdout, "the old cursor cannot expose the destination").not.toContain(
+		"/launch/",
+	);
 });
 
 test("private moves and saved moves carry draft indexes into the new space", async () => {
