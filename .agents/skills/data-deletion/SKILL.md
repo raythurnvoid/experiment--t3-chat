@@ -115,7 +115,7 @@ items, `files_nodes.empty_archive` for one folder). The UI is in
 There is no public API or plugin door for permanent deletion.
 
 - Only trashed items. The caller needs `content.permissions.manage` on the workspace for the open
-  part, or on the restricted folder. The request refuses the whole list when one named item is
+  part, or on the private space. The request refuses the whole list when one named item is
   missing, not in Trash, not allowed, or still in a running Trash operation, like Restore.
 - It runs as a `files_archive_runs` job of kind "purge", with its own new operation id. Its busy
   paths are the named items' paths, so a Move, scope change or Restore on the same paths waits
@@ -204,7 +204,7 @@ There is no public API or plugin door for permanent deletion.
 - `db_drain_user_plugin_ui_sessions_batch`: deletes one bounded batch of a user's `plugins_ui_sessions` docs via `by_user`. Both user-deletion paths drain these to zero before `db_finalize_deleted_user`, which therefore never reads them.
 - `db_drain_user_plugin_publisher_docs_batch`: drains one bounded user-owned publisher phase in child-first order: repository secrets, repository docs, then version reviews. It deletes an unreferenced review. If a global plugin version or another publisher's `lastPublishAttempt` still points at the review, it keeps the immutable decision and clears `createdBy` instead. Replacing that attempt, deleting its repository, or cleaning a failed source snapshot then deletes the anonymized review only after the last version and publish-attempt link is gone. Fresh review persistence, version preparation, and ready finalization recheck the user tombstone and exact repository ownership in their write transactions. A provider call, cached review, or upload that finishes after this drain cannot recreate or expose publisher data. Both user-deletion paths repeat this phase until the deleted user's index is empty before `db_finalize_deleted_user`.
 - `db_drain_user_notifications_batch`: deletes one bounded batch of notifications where the deleted user is the recipient, via `by_user`. Both user-deletion paths drain these to zero before `db_finalize_deleted_user`. The per-user cap sweep in `notifications.cleanup_extra_notifications` walks the `users` table, so without this drain a purged user record would leave its notifications unreachable forever. Notifications that only name the deleted user as `actorUserId` stay in the recipient's inbox with the deleted user's name (product decision 2026-08-09: keep the name, do not anonymize).
-- `db_drain_user_direct_permission_grants_batch`: deletes one bounded indexed batch of every direct user grant, including file and plugin-scope grants. It schedules the existing stranded-scope cleanup for the plugin scopes named by that batch. Both user-deletion paths drain this index to zero before finalization.
+- `db_drain_user_direct_access_batch`: deletes one bounded indexed batch of the user's space memberships (`files_space_members`), then of every direct user grant, including file and plugin-scope grants. It schedules the existing stranded-scope cleanup for the plugin scopes named by that batch. Both user-deletion paths drain this index to zero before finalization.
 - `db_drain_user_plugin_service_grants_batch`: deletes one bounded `by_actorUser` batch before membership deletion. This prevents same-email recovery and a later invite from making an old service token valid again.
 - `prepare_user_for_hard_deletion`: tombstones the user, sets the cross-transaction finalization fence, and drains bounded plugin UI session, publisher-doc, recipient-notification, and direct-permission-grant batches before the admin action performs external provider writes. The action reads the current Polar subscription before calling this mutation.
 - `db_drain_user_finalization_batch`: deletes the first non-empty indexed user family in a fixed order. Membership decisions happen while the bounded membership batch still holds its organization ids. Pending-update children stay before parents, and Yjs pages stay before state parents.
@@ -395,7 +395,7 @@ Current purge coverage includes:
   Accept there.
 - Delete `files_space_members` by workspace in bounded batches.
   The organization purge reaches it through each workspace purge.
-- The metadata catalog, right after the share rows: `files_metadata_catalog_compactors`, then
+- The metadata catalog, right after the space members: `files_metadata_catalog_compactors`, then
   `files_metadata_catalog_deltas`, then `files_metadata_catalog`. The metadata docs are gone by then, so no
   flush adds deltas. The marker goes first: a scheduled compactor or rebuild job gets the marker by id and
   does nothing when it is gone (`server/files-metadata-catalog.ts`). The rows pass also deletes the audit's

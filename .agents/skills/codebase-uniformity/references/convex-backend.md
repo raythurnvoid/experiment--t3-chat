@@ -23,7 +23,7 @@ Apply the [region rules](../SKILL.md#regions) across Convex function kinds. Keep
 Use these source examples:
 
 - [files_metadata.ts](../../../../packages/app/convex/files_metadata.ts): `file metadata` holds its entry validator, read/write helpers, permission check, query, mutation, and internal mutation.
-- [files_sharing.ts](../../../../packages/app/convex/files_sharing.ts): `sharing` holds the share list and its reads and edits. `scope restriction` holds `restrict_node` and `unrestrict_node`. Permission checks shared by both stay above the regions.
+- [files_sharing.ts](../../../../packages/app/convex/files_sharing.ts): `space members` holds the member list of a private space. `person` holds the spaces of one person. `public flag` holds the public flag. Checks that they share stay above the regions.
 - [plugins.ts](../../../../packages/app/convex/plugins.ts): `installation secrets` keeps its list, writes, runtime calls, and result type together. The shared `db_authorize_plugin_management` stays above the feature regions.
 
 ## Schema Comments

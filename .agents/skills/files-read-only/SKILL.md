@@ -279,7 +279,7 @@ walk. A flag set after its check may not stop that move to Trash. This window al
 sets flags. Do not describe ordinary moves to Trash as checking each final stamp.
 
 Forced moves to Trash use postorder work: children first, then their parent. Every step checks current
-authority. It enters a Restricted folder only when allowed. A denied branch stays active with all
+authority. It enters a private space only when allowed. A denied branch stays active with all
 its ancestors; allowed siblings remain in Trash. Before moving a folder to Trash, check that it has no
 active child, including a child added behind the cursor. A queued item moved elsewhere is not
 trashed at its new location. Stop or revocation keeps the completed part.
@@ -335,12 +335,12 @@ id, not by path.
   can still have an old scope when no scope job reached it yet, so this is
   rare.
 - A scope job never moves a Trash entry. An entry lists in the Trash of its parent folder by id
-  (`files_trash_entries.parentId`), and an item in Trash keeps its parent. A restrict or unrestrict
-  changes only who can open the rows of that folder's Trash.
+  (`files_trash_entries.parentId`), and an item in Trash keeps its parent. It changes only
+  who can open the rows of that folder's Trash.
 - Sharing on an item in Trash is read-only, like Google Drive (decided 2026-12-15, user question 1).
   Every sharing change is refused with `in_trash`: `"<name>" is in Trash. Restore it first.` This
-  covers restrict and unrestrict, a new person, role or service account, a level change, a removal
-  (also on the service accounts page), workspace view on and off, public on and off, and the share
+  covers a new person or service account, a level change, a removal
+  (also on the service accounts page), public on and off, and the share
   link on and off. A Trash item follows its folder and gets no scope of its own. Moving a file to
   Trash already deleted its share link. The share dialog shows the sharing as text, with no controls.
   A new plugin choice of an item in Trash is refused too. Existing choices keep working in Trash

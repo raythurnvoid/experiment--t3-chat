@@ -138,8 +138,8 @@ continuation and follow `isDone`; an empty visible page does not prove the feed 
   "Move files to Trash" or "Restore files". A Move to Trash that ends inside the request with nothing
   refused leaves no job and no card, unless an API key started it: a key's delete or restore always
   keeps its job, so a retry with the same request id finds it. A move job (source kind
-  `files_subtree_op`) is titled "Move files" and shows in the feed. A scope job (restrict or
-  unrestrict) is titled "Restrict files" and has `feedVisible: false`: it exists only so the recover
+  `files_subtree_op`) is titled "Move files" and shows in the feed. A scope job (the
+  access update after a Move to another space) is titled "Update file access" and has `feedVisible: false`: it exists only so the recover
   cron finds the op. A protection job, a Trash job, and a move or scope job have no targets at all.
   Live file paths in details recheck access separately from saved messages.
 - Shared plugin Activities require current access to every target. A missing target or a changed

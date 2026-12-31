@@ -142,12 +142,12 @@ Tree-item components:
     sidebar passes only the expanded folders its rendered rows have needed (see "Virtual Rows"); the
     folder view passes the open folder. It returns `rows`
     (`undefined` until the root's pages answer), `statusByFolderId` (`loading`, `more`, `done`),
-    `hoistedIds`, `loadMore(folderId)`, and `sharedRoots` (the "My spaces" group below).
+    `hoistedIds`, `loadMore(folderId)`, and `spaces` (the "My spaces" group below).
     The loaded rows are built apart from the pins, so a pin that adds no row keeps the same `rows`.
   - `usePickerFolder({ membershipId, folderId, withFiles, pageSize })` loads one folder for
     `FilesNodePicker` (`components/files/files-node-picker.tsx`) with the same streams, folders
     first, then files. At the root, a reader who is not the owner also gets the "My spaces"
-    streams as `shared`. Each list returns `rows`, `status` (`loading`, `more`, `done`), and `loadMore`.
+    list as `spaces`. Each list returns `rows`, `status` (`loading`, `more`, `done`), and `loadMore`.
     Every file picker uses `FilesNodePicker`: the AI chat `@` mention, the rich text media picker,
     the Channels `@` mention, Attach from workspace, Save to Files, and the web file chooser.
     Its options: `select: "folder"` lists folders only, and `folderRow` adds a pick row for the open
@@ -184,18 +184,18 @@ Tree-item components:
 - My spaces sits above the tree. `list_my_spaces` pages the person's current workspace lifetime.
   The owner can browse every root directly. Other people see their live private spaces in this group,
   including guests who cannot open General. The picker uses the same list. Each group row has
-  `data-shared-row-id`. Opening it selects the real node. The group hides during search.
-  - Its own pager: `FilesTreeSharedRootsPager` reports into its own result state in the provider, not
+  `data-space-row-id`. Opening it selects the real node. The group hides during search.
+  - Its own pager: `FilesTreeSpacesPager` reports into its own result state in the provider, not
     into the folder results, so a group update does not rebuild the tree rows. Once the role is known,
     the owner reads no group stream (the owner can open every space).
   - Row menu: the tree row menu, opened by right click, the ContextMenu key or Shift+F10. It acts on
     that row only, with the real node id: Copy path, Copy link, Copy node id, Share, Properties,
-    Move to Trash, Copy, and Paste into a shared folder. Rename, create, Cut, and expand or
-    collapse the subtree are disabled. Move to Trash and Paste need `canWrite`, and Copy and Paste need an
-    active share. A row does not expand inline (its children would need tree ids that clash with the tree's
+    Move to Trash, Copy, and Paste into the space. Rename, create, Cut, and expand or
+    collapse the subtree are disabled. Move to Trash and Paste need `canWrite`, and Copy and Paste need a
+    space that is not in Trash. A row does not expand inline (its children would need tree ids that clash with the tree's
     own rows). Opening it reveals it in the tree.
   - Focus: after Share or a Move to Trash Cancel opened from a group row, focus goes back to that group row,
-    not to the share's tree row. After a confirmed Move to Trash, focus goes to the next group row, then the
+    not to the space's tree row. After a confirmed Move to Trash, focus goes to the next group row, then the
     row before it, then Show more. When the group is gone, the tree picks a row. Show more keeps focus
     while more pages remain. Once the last page loads, focus moves to the first new row by id, but
     only when focus is still in the group or on the page body.
@@ -374,7 +374,7 @@ filter to search inside the folder". `/*` takes words only. Both input footers s
 - So a saved row with a draft move, rename, or delete on it looks normal in the folder table, and a
   draft create does not show there.
 - The folder table and the sidebar (`list_tree_children`, `list_tree_children_sorted`,
-  `list_tree_shared_roots`) follow this rule now. The search box and the global search palette read
+  `list_my_spaces`) follow this rule now. The search box and the global search palette read
   `files_nodes.search_saved`, and their key and value suggestions are saved-only too (see "Search"
   and "Global Search").
 - One exception: the folder table's draft hint (`files_tree.has_drafts_in_folder`) asks whether
@@ -463,7 +463,7 @@ and `find` also keep raw name order.
   tag too. Convex can replay old bounds on a live first page, so one subscription must keep the
   same index range. An idle folder needs no cohort request. Opening a folder during a Move
   needs one more round trip. Field mode keeps its parallel streams and its own index view.
-- Both directory readers, `list_tree_shared_roots` and the two Pending lists accept
+- Both directory readers, `list_my_spaces` and the two Pending lists accept
   `reportViewChange: true`. After checking access, they return `viewChanged: true` for a known
   stale view before paging. Custom-field pages use their own range view and skip this marker.
   Ignore the marker's rows and cursor. Wait for a new tag or generation
@@ -538,9 +538,9 @@ and `find` also keep raw name order.
     1 read, with the conservative guard 1,000. A member's restricted row reads up to 16 ranges
     (shared with their second role, with an old plugin grant): guard 187
     (`TREE_RESTRICTED_MEMBER_SPLIT_GUARD`). An open row reads nothing when it has the folder's
-    pair. A row the scope job has not reached gets the full check: up to 7 ranges (its own "Add
-    people" root, read through a second role), or 8 for a file including its content head: guard 375
-    (`TREE_OPEN_SPLIT_GUARD`). Move rows load their saved placement and content head too: at most
+    pair. A row the scope job has not reached gets the full check. Guard 375
+    (`TREE_OPEN_SPLIT_GUARD`) was measured with the older, longer access check, so it is on the safe
+    side. Move rows load their saved placement and content head too: at most
     18 reads, guard 166; an owner's restricted Move row costs 7, guard 428. These guards cover the
     tree and built-in table sorts.
   - Metadata sorts load the node separately from the access checker. An ordinary open file costs
@@ -552,13 +552,10 @@ and `find` also keep raw name order.
   - A guard shrinks by the ranges the call already used before the page (`db_shrink_split_guard`),
     plus one range for the page query itself. Choose the stream's base guard before shrinking it.
     An open stream first checks the folder's write access (`db_open_split_guard`): its rows reuse
-    that answer, and the shrink counts it. Under
-    a 500-deep chain, 200 such lagging rows come in pages of 59, each about 2,821 ranges.
+    that answer, and the shrink counts it.
   - One file checker serves the whole query (`reader.checker` from `files_nodes_db_get_tree_reader`,
     made by `access_control_create_file_checker`): the folder check, the locked-row checks and the
-    write checks share its node and root reads. Under a 500-deep extended scope chain the open
-    stream reads about 2,526 ranges (3,031 with a separate write checker); a test keeps it under
-    3,000.
+    write checks share its node and root reads.
 - `useFilesSortedChildren` in `packages/app/src/hooks/files-search-hooks.ts` merges it all:
   - Per segment, folders read two streams per source: the open stream and the restricted twin,
     each from the normal and the cohort source. Files read the open stream only: a file is never
@@ -955,9 +952,9 @@ and `find` also keep raw name order.
 Design principle (2026-10-31). A saved Move, and a grouped pending Save from Review, must look like
 it happened at once. Readers see the old places until one switch, then the new places.
 
-- Each saved node stores its placement: `path`, `treePath`, `pathDepth`, `ancestor1..12`, its
+- Each saved node stores its placement: `path`, `treePath`, `pathDepth`, `ancestor1..11`, its
   restricted scope and `archiveOperationId`. Most of these come from its parent. Restricted roots
-  and trashed nodes can keep their own scope or Trash state. Metadata docs, share rows and pending
+  and trashed nodes can keep their own scope or Trash state. Metadata docs and pending
   overlays also store path fields, and plain-text search chunks cache paths. So a folder Move rewrites
   the placement of every node under the moved folder, and stages the side docs that depend on it.
 - One Convex transaction writes at most 16,000 docs and 16 MiB, so a big Move runs over many
@@ -1377,17 +1374,17 @@ the tree. The link rules live in the "Public file links" section of `../access-c
   `aria-hidden`, and the badge has no tooltip or pointer target of its own.
 - The row gets `data-file-public-link="on"`. Rows without a link have no such attribute. Browser
   tests read this attribute instead of a screenshot.
-- The row's accessible name ends in ", public link", after every other suffix (restricted,
+- The row's accessible name ends in ", public link", after every other suffix (private space,
   read-only, trashed, ready to move, uploading).
 - The row tooltip starts with "Anyone with the link can view." Then it shows the usual
-  updated-when/by text. A restricted folder row keeps "Only chosen people and roles can open this".
+  updated-when/by text. A private space keeps "Only the people in this private space can open it".
 
 ## Drag And Drop
 
 - In-tree DnD uses headless-tree `onDrop` -> `FilesClipboardProvider.move` -> `files_transfer`.
 - `canDrag`, `canDrop`, and keyboard rename use the same per-node `content.write` answer as each row menu. Restricted scopes are queried once per scope, while unrestricted nodes and root share the workspace answer.
 - `canDrop` also guards target kind, self-drop, descendant-drop, source write access, and destination write access.
-- Moving a descendant out of its restricted scope also needs that scope's `content.permissions.manage` answer. The restricted folder itself carries its scope with it, so moving that folder does not need this extra check.
+- Moving a descendant out of its restricted scope also needs that scope's `content.permissions.manage` answer. The top folder of a private space cannot move into another folder.
 - Root and folders can receive drops.
 - Files cannot receive drops.
 - External OS file drops use headless-tree foreign DnD for tree targeting and `file-selector` for browser file extraction.
@@ -1551,7 +1548,7 @@ row whose indent is cut makes deep levels look like siblings.
 - The sidebar search shows a flat list with each row's folder, and the tree comes back with its expanded folders when the search closes.
 - Search matches a name word, a path, a node id, and a pasted app link. Enter opens the exact match, or the only match of a finished search.
 - `metadata.status:open`, `metadata.priority:>2`, and `file.path:/tasks/** metadata.status:open` list the files and folders whose own metadata matches, and `/tasks-archive` stays out of `file.path:/tasks/**`.
-- A member with no read access on a restricted folder never sees its files in the results and cannot open them, while the owner sees them (second identity). Only the owner gets key and value suggestions and the Columns key list; a member or a guest gets the typed keys and the hint (`file-metadata` skill, "Suggestions").
+- A member who cannot open a private space never sees its files in the results and cannot open them, while the owner sees them (second identity). Only the owner gets key and value suggestions and the Columns key list; a member or a guest gets the typed keys and the hint (`file-metadata` skill, "Suggestions").
 - A file with a public link shows the badge and `data-file-public-link="on"` for the owner and for a second member who can read it. `file.link:public` lists it even inside a folder that is not expanded, and Enter right after typing the chip waits for the list.
 - Breaking `search_saved_metadata` on purpose empties every metadata chip while free text keeps matching, which proves the browser runs the Convex working tree.
 - `Mod+K` opens the files sidebar when closed, focuses the search input, and keeps the chips.

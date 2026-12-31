@@ -176,7 +176,7 @@ Ended choices and choices a person can no longer open return no current path or 
 The row stays removable. Show the lower of the applied level and the person's current access.
 `rootNodeId: null` means Whole workspace; an ID means one saved file or folder.
 The target never changes on an existing consent. Whole workspace includes the root
-and current and future saved items in the open area. Restricted folders need their
+and current and future saved items in the open area. Private spaces need their
 own consent, even for an owner's plugin. It adds no private-draft access.
 The person must have workspace Read, and Write for Edit, when choosing this scope.
 Its exact lookup uses `by_pair_rootNode_open(pairId, null, true)`; it creates no
@@ -230,7 +230,7 @@ other folder at the workspace root, where the plugin has no Edit. The check read
 parent and the pair's few choices, so it costs the same for a deep tree as for a flat one.
 
 A Restore also checks the items it carries. An item inside a folder it already brought back is
-checked against that folder when both have the same restricted area. Keep both may have renamed
+checked against that folder when both are in the same space. Keep both may have renamed
 the folder. While a selected folder is skipped and stays in Trash, its items take the answer of
 the selected folder (`top` in `db_check_writable_nodes`, `files_archive_runs.ts`).
 
@@ -601,8 +601,8 @@ Rules that are easy to miss, all of which were real holes:
   only nodes no Move holds, so waiting is how it reaches every node. They do not poll: the Move's
   release wakes them. The Move to Trash fast check runs before that wait. The node doc keeps its old
   parent until the Move's physical cleanup, so that check does not use the node doc. It reads the
-  item and its folder from their saved place, which already shows the new folder. So people added
-  to the new folder are not refused.
+  item and its folder from their saved place, which already shows the new folder. So members
+  of the new space are not refused.
   A rename in the same parent keeps the space. A change of parent uses the Move rules above.
 - **Preparation grants no later access.** Every unpublished cohort transaction checks the active
   membership and its original lifetime, current run, purge state and access clocks. Final publication
@@ -794,8 +794,8 @@ product decision, so record the answer here before changing the behaviour. An en
   folder that exists on the way.
 - A change of owner changes who has automatic Manage. The outgoing owner needs a current
   private space membership for continued access to that space.
-- **Decided: moving a restricted folder to Trash stays at `content.write`.** A `write` grantee can move
-  the restricted folder itself to Trash, not only what is inside it, and that is intentional. They could
+- **Decided: moving a private space to Trash stays at `content.write`.** A `write` grantee can move
+  the top folder itself to Trash, not only what is inside it, and that is intentional. They could
   already move every child to Trash one by one — `archive_nodes` checks `content.write` per node on purpose
   — so refusing them the folder would mean "you may empty the room but not close the door". Moving to Trash
   discloses nothing and changes nobody's read set. Leaving a restricted scope is the separate
@@ -806,10 +806,9 @@ product decision, so record the answer here before changing the behaviour. An en
   [Trash and Restore](../files-read-only/SKILL.md#trash-and-restore).
 - **Decided: Delete permanently needs `content.permissions.manage`.** Moving to Trash can be undone, so it
   stays at `content.write`. A permanent delete cannot, so it needs manage: on the workspace for the
-  open part, or on the restricted folder the item sits in (or is). OpenViking asks for manage too.
+  open part, or on the private space the item sits in (or is). OpenViking asks for manage too.
   The job checks it again for each node, and keeps a node the person can no longer manage. A guest
-  with an explicit Can manage share passes this node check. Guests have no Trash list or its menu
-  actions, even for shared items. See `../data-deletion/SKILL.md`.
+  with Can manage on a space passes this node check. See `../data-deletion/SKILL.md`.
 - **Removing a member drains direct grants in bounded passes.** `remove_user_from_organization`
   deletes the first indexed batch and writes `pendingOrganizationRemoval: true` while making the
   member's memberships inactive when more grants remain. A scheduled continuation drains the rest
@@ -921,7 +920,7 @@ plugin pair. Plugins use their pair's applied consent. All checks use index look
   share change rewrites it. Reading a page and dropping rows instead gives short or empty pages and
   cursors that show where hidden rows are.
 - With locked rows, a folder list reads one index range for everyone. A recursive read only has to
-  check the restricted folders on its way, not every row.
+  check the private spaces on its way, not every row.
 
 **What other systems do.**
 
@@ -974,7 +973,7 @@ changing, never which one, and no row is lost or repeated.
   every save anywhere in the workspace changed the view of every page, so a caller could already
   tell that someone saved something.
 
-Its search mode reads by restricted area. A `prefix` or `range` search reads the whole open area
+Its search mode reads by space. A `prefix` or `range` search reads the whole open area
 by value, so the route allows it only for a caller who can open the workspace root. That check runs
 inside the saved query, in the same transaction as the read (`requireRoot`). It asks about the
 workspace root, also when the search starts in a folder. A guest's key, a
@@ -995,15 +994,15 @@ them. The page size and the cursor then leak hidden names and values (an empty p
 says "more"). A page of 1 row made this exact: a guest could learn that a name word or a field
 value exists, and find a hidden number by trying ranges.
 
-A guest still searches names and `eq` / `exists` custom fields inside a folder shared with them
+A guest still searches names and `eq` / `exists` custom fields inside a space they can open
 (`file.path:/folder/**`, or the open folder of a picker). `prefix` and `range` take no folder, so a
 guest cannot run them. A path, a node id, contents and public links are unchanged.
 
 The agent's Bash `meta search` allows `prefix` and `range` only at a workspace root.
 Folders and mounted sources, including their roots, support `eq` and `exists`.
 It passes `requireRoot` there, so a guest gets "Permission denied" and a hint to use
-`eq` or `exists` with `--path <a folder shared with you>`. `eq` and
-`exists` walk the folder, so they work inside a shared folder and answer "Permission denied" at
+`eq` or `exists` with `--path <a private space you can open>`. `eq` and
+`exists` walk the folder, so they work inside a space the guest can open and answer "Permission denied" at
 the root, with a hint to pass `--path`. Test: "a guest's meta search with prefix or range is
 refused" in `server/bash.files.test.ts`.
 
@@ -1050,12 +1049,12 @@ them resolve the reader with `files_nodes_db_get_tree_reader`. A node the caller
   the supplied membership is inactive. The helper keeps the caller's auth kind.
   It returns `null` for an inactive or foreign membership and for every refusal
   except "Permission denied". "Permission denied" means the member has no workspace-wide read, so the
-  queries continue in grant-only mode and show only what was shared with them.
+  queries continue in grant-only mode and show only the spaces the member can open.
 - `list_tree_children` pages one kind of child of one folder, with the same open stream and
   restricted twin as `list_tree_children_sorted` below. A missing or foreign parent, or one the
   caller cannot open, gets the same empty, done page as any other refusal. That page only means
   "cannot open": a locked folder still shows as a locked row in its parent. A grant-only member gets
-  nothing for the root: their root rows come from `list_tree_shared_roots`. The public `files/list` route answers
+  nothing for the root: their spaces come from `list_my_spaces`. The public `files/list` route answers
   instead: a missing or trashed folder gets 404 `Folder not found: <path>`, and a locked folder gets
   403 `Permission denied: <path>` (see the public-api skill). A member who can read only
   `/Clients/Acme` gets that 403 for `/Clients`.
@@ -1113,7 +1112,7 @@ them resolve the reader with `files_nodes_db_get_tree_reader`. A node the caller
   another node or tenant throws instead of becoming a key name or a value. These queries keep
   whole-query byte and call budgets, and throw when no field can finish. They do not scan hidden
   child partitions to decide a catalog cap. Columns are personal browser preferences; choosing a
-  key does not publish its name as shared folder settings.
+  key does not publish its name as a setting other people see.
 - `files_folder_sorts.get_folder_sort` returns null unless the caller can `content.read` the folder
   (or the workspace, at the root). A grant-only member at the root gets Name, A to Z with
   `canSave: false`, not the saved root sort: a saved metadata sort would name a key they may not see. `canSave` and `set_folder_sort` need what a metadata write needs:
@@ -1225,7 +1224,7 @@ content). The share page is `/share/<token>`; the auth skill describes its publi
     reached yet can get a link: Move link staging reads every held file's link after all captures,
     so the switch still ends it. This check reads no folder above the file.
 - `files_share_links_db_check_scope` (`server/files-share-links.ts`) reads the stored scope node, one doc. `dead`
-  means the node is gone, in another tenant, or no longer its own restricted root, and On refuses
+  means the node is gone, or in another tenant, and On refuses
   with "Wait until the access change of a folder above finishes". A null scope is always fine.
 - Off needs only the manage permission. It skips On's file checks, so a manager can turn a link off
   while a job runs. A missing link is a success. Both refuse a file in Trash with `in_trash`, like
@@ -1325,9 +1324,9 @@ shows a gray box, and the descriptor is `{ index, available: false }`, which tel
    and it matches the node: an image node needs an image file, a video node needs a video file.
 4. E is not in Trash and has a finished asset.
 5. E is public: `E.isPublic` is `true` ("The public flag", below).
-6. `files_share_links_db_check_scope` on E's **own** restricted area answers `ok`: not dead.
+6. `files_share_links_db_check_scope` on E's **own** space answers `ok`: not dead.
 
-E may sit in any restricted area. D's area does not matter. Code: `db_check_media_node` in
+E may sit in any space. D's space does not matter. Code: `db_check_media_node` in
 `files_share_links.ts`. Every read is reserved in the view budget.
 
 **Edits publish nothing.** A successful in-place edit keeps D's link and token. Human saves, API
@@ -1453,9 +1452,9 @@ the file on every read.
 mark in the Files tree and the `file.link:public` search filter.
 
 - Missing current-user auth throws `Unauthenticated`. A bad membership or tenant answers `null`.
-- A member with only file grants (no workspace `content.read`) is allowed, like the tree reader:
-  it filters with the person subject, and an open node needs the workspace permission, so a guest
-  keeps only its granted files.
+- A guest (no workspace `content.read`) is allowed, like the tree reader: it filters with the person
+  subject, and a node in General needs the workspace permission, so a guest gets only the files of
+  the spaces they can open.
 - It filters the docs with `access_control_db_filter_readable_file_nodes`, using the scope stored
   on each link. It does not load the nodes: the hooks that change a file's scope delete its link
   in the same write.
@@ -1580,8 +1579,8 @@ Be explicit about this when planning work; do not assume the subsystem is comple
   is 6× the single-file create oracle and sustained is 2×. The companion query
   `files_nodes.get_upload_conflicts` cannot be rate-limited (queries cannot charge the limiter), so
   it filters by per-node `content.read` and answers "no conflict" for anything the caller cannot
-  read — it must never reveal more than the tree pages (`list_tree_children` and "Shared with
-  you") do. The other skip reason, `"path_blocked"`,
+  read — it must never reveal more than the tree pages (`list_tree_children` and "My
+  spaces") do. The other skip reason, `"path_blocked"`,
   says what kind of node blocks the path, so the mutation only answers it when the caller can
   `content.read` the blocking node; a locked folder at the target and a locked file at an ancestor
   both fall back to `"conflict"`.

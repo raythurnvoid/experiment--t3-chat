@@ -387,10 +387,10 @@ Planned, not built: the owner could choose whether link holders can also write. 
 Canonical access-control details live in `../access-control/SKILL.md`.
 
 Role authority is **code**, not data: system roles live in `access_control_SYSTEM_ROLE_MATRIX`.
-`access_control_permission_grants` is allow-only and used for per-file sharing — the schema can target a
+`access_control_permission_grants` is allow-only. The schema can target a
 role, a specific user, or public access for `organization`, `workspace`, `file`, `thread` and
-`plugin_scope` resources. Today there are two writers: `files_sharing.ts` writes user and role grants on `file`
-resources (the restricted scope node), and `plugins_data.ts` writes `plugin_scope` grants plus the per-file
+`plugin_scope` resources. The members of a private space are not grants: `files_sharing.ts` writes them to `files_space_members`.
+`plugins_data.ts` writes `plugin_scope` grants plus the per-file
 `content.read` grants that mirror a private scope to its readers.
 
 System roles are `admin`, `member`, `viewer`. Ownership is `organizations.ownerUserId` and carries no

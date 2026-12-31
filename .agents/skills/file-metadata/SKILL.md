@@ -59,7 +59,7 @@ Frontmatter docs leave `entryIndex` unset.
 Saved and draft value docs and queued metadata candidates store the scalar in `searchValue`.
 Field docs omit both `valueKind` and `searchValue`. Saved searches use two indexes.
 `by_org_ws_source_archive_docKind_field_value_tree` orders by kind, value and tree path.
-`by_org_ws_source_archive_docKind_field_scope_value_tree` adds the restricted area between kind and value.
+`by_org_ws_source_archive_docKind_field_scope_value_tree` adds the space between kind and value.
 Existence searches bind both missing fields before seeking the folder path. Private place rows
 and returned matches keep their separate string, number and boolean fields.
 
@@ -110,8 +110,8 @@ plain value (a frontmatter map parent) has no `sortValue`, so the file sorts wit
 `sortDisplayValueIsPreview` is true when the string is cut or the field has more plain values.
 An absent flag means false, so a complete short value needs no stored flag.
 Every writer that
-changes a node's name, parent, or restriction also patches these fields on its committed field docs.
-A restrict or unrestrict patches trashed docs too, because a restore does not rewrite the flag. See the `files-explorer-tree` skill, "Folder Contents".
+changes a node's name, parent, or space also patches these fields on its committed field docs.
+A Move to another space patches trashed docs too, because a restore does not rewrite the flag. See the `files-explorer-tree` skill, "Folder Contents".
 
 A date is a string, so it sorts as text. Dates sort in time order only when they share one format
 and time zone. A later date sort mode would reuse the `maybe_date` companion that search already writes, so search
@@ -248,7 +248,7 @@ Both live in the `// #region file metadata` of `packages/app/convex/files_metada
 2. `files_tree_write` rate limit (the bucket other per-node property writes use)
 3. membership owned by the caller and active
 4. node load and tenancy compare; files and folders are accepted
-5. ACL on the node (`content.write`, passing the `fileNode` so a restricted folder is resolved)
+5. ACL on the node (`content.write`, passing the `fileNode` so a private space is resolved)
 6. `files_node_require_writable`
 7. parse the YAML, then write
 
@@ -471,8 +471,8 @@ The filter bar decides the type of an `is` value (`files_folder_table_query_to_f
 There is no metadata `missing` filter: finding the rows without a key would need a scan. Pending
 edits never change a filter result.
 
-A member's shared restricted children come from share rows, which copy no metadata. So a metadata
-filter or sort does not show them; the table says so (see the `files-explorer-tree` skill).
+A private space in the root list has no sort or filter by custom fields: they work on files only (see
+the `files-explorer-tree` skill).
 
 # Folder Table Sort Keys
 
@@ -598,7 +598,7 @@ value gets `file.link takes public, like file.link:public`. `file.link:*` and an
 `useFilesSearchSaved` sends a `file.link:public` chip to `files_nodes.search_saved` as the `link`
 clause. It pages the workspace's `files_share_links` (at most 500 per workspace) and returns only
 saved, active files the caller may read, never the token. A `file.path:/a/**` chip scopes it to that
-folder. A member with no workspace-wide `content.read` still gets the linked files shared with them.
+folder. A member with no workspace-wide `content.read` still gets the linked files of the spaces they can open.
 Negation (`!file.link:public`) is not supported: a NOT gets
 "Search has no NOT. The folder table can find a missing file.extension or file.size, like !file.extension:*". `FilesSearchInput` shows the chip
 as `file.link public` and suggests `public` after `file.link:`. The Files tree reads
@@ -682,10 +682,10 @@ The doors sit in the search box region of `convex/files_metadata.ts`, except `se
   owners, old proposal revisions, preparing drafts, and hidden destinations never produce a result.
 - `list_search_fields`, `get_search_field` and `list_search_values` are the suggestion doors. They
   read the catalog, not the source docs. See "Suggestions".
-- A guest (a member whose role has no workspace-wide `content.read`) searches only inside a folder
-  shared with them. With no folder (or `/`), `search_saved` answers a name search with the problem
+- A guest (a member whose role has no workspace-wide `content.read`) searches only inside a space
+  they can open. With no folder (or `/`), `search_saved` answers a name search with the problem
   row `files_search_query_GUEST_NAME_PROBLEM`, and `search_saved_metadata` answers every operation
-  with `files_search_query_GUEST_FIELD_PROBLEM`. Inside a shared folder a guest searches names, and
+  with `files_search_query_GUEST_FIELD_PROBLEM`. Inside such a space a guest searches names, and
   `eq` and `exists` custom fields. `prefix` and `range` take no folder, so a guest cannot run them.
   The search box also passes `requireRoot` for `prefix` and `range`, like the public route, so the
   read itself refuses a caller who cannot open the root. Bash `meta search` allows `prefix` and
@@ -700,7 +700,7 @@ The doors sit in the search box region of `convex/files_metadata.ts`, except `se
   route returns HTTP 400 with the folder name and ways to narrow the search. Later pages keep
   their access checks. See the folder-bound limit in the pending-updates skill.
   Without `--path` Bash uses the current folder.
-  A guest gets "Permission denied" at the root. Use `eq` or `exists` inside a shared folder.
+  A guest gets "Permission denied" at the root. Use `eq` or `exists` inside a space they can open.
 
   Reason: a search from a root the caller cannot open reads rows they cannot see and drops them, so
   the page size and the cursor leak hidden names and values. Decided 2026-11-20: limit the guest
@@ -708,7 +708,7 @@ The doors sit in the search box region of `convex/files_metadata.ts`, except `se
   "Guest search limits" in the `access-control` skill.
 - Contents, paths, node ids and links still check each hit with the readable-nodes filter for the
   caller. A member whose role reads the workspace never gets a
-  file of a restricted folder from `search_saved` or `search_saved_metadata` until it is shared with them. The suggestion
+  file of a private space they cannot open from `search_saved` or `search_saved_metadata`. The suggestion
   doors answer the owner only (see "Suggestions"), so a value of a file a member cannot open is never suggested.
 - Moving a file to Trash removes it from every door: `search_saved_metadata` reads `archiveOperationId: undefined`
   docs only, and the catalog counts active docs only, so a trashed file's keys and values
@@ -732,7 +732,7 @@ leaf module `server/files-metadata-catalog.ts` holds the rules; its header is th
   values whose encoded payload is at most 1,024 bytes get a value row (UTF-8 bytes plus one byte per
   U+0000, `files_metadata_catalog_value_is_short`): longer index keys share a buffered prefix group in
   Convex, so a page of them is not a real read bound. A long value still counts in its key's string kind.
-  Drafts, global and plugin volume workspaces never count. Restrict and Unrestrict change access
+  Drafts, global and plugin volume workspaces never count. A Move to another space changes access
   on the node first. Small metadata sets follow inline; a saved scope job copies larger sets in pages, so keys
   move between `parent` and `parent_restricted`. It waits while Move or index publication owns those
   docs. Descendant scope work uses the same paged refresh when an item has many docs.
@@ -813,7 +813,7 @@ same at any workspace size.
     member on these doors), and API keys cannot call them at all. Reason: the counts change late after a restrict
     ("Late counts" in "Catalog"), so a member could see a value of a file they can no longer open, and
     edits in areas they cannot open would change their hints. The owner opens every file, so their
-    hints are safe. Admins are left out because they cannot open restricted areas they are not in.
+    hints are safe. Admins are left out because they cannot open private spaces they are not in.
   - **Manual entry for everyone else.** The browser calls no door for them. The search box and the
     filter bar list the keys the typed text names (`files_metadata_catalog_typed_keys`: `status` gives
     `frontmatter.status` and `metadata.status`) and one hint row,

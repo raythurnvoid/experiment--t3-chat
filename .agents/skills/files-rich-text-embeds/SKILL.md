@@ -191,7 +191,7 @@ An embed shows only when all of these hold (`db_read_media_node`, `db_check_medi
    video node needs `video/*`. SVG and other types are unavailable.
 3. It has a finished asset.
 4. It is public: `isPublic` is `true` ("The public flag", below).
-5. Its own restricted area is live (`files_share_links_db_check_scope` answers `ok`).
+5. Its own space is live (`files_share_links_db_check_scope` answers `ok`).
 
 Otherwise the view returns `{ index, available: false }`, with no type, name, ID, or reason. The page
 shows a gray box, "This image is not shared" or "This video is not shared", from the node's own kind.
@@ -199,7 +199,7 @@ The editor often fills alt with the real file name, so only an available media k
 reference redaction. Every other media node has `alt: null`. When the document falls back to plain
 text, the page has fixed `[image]` and `[video]` labels and no media at all.
 
-The document's own restricted area does not matter. A public image from any area of the same
+The document's own space does not matter. A public image from any space of the same
 workspace shows. An image that is not public shows the gray box, even when it sits next to the
 document.
 
