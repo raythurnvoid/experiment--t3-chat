@@ -594,13 +594,21 @@ export const list_my_file_grants = query({
 			.query("plugins_file_consents")
 			.withIndex("by_pair", (q) => q.eq("pairId", pair._id))
 			.paginate({ ...args.paginationOpts, numItems: Math.min(args.paginationOpts.numItems, 100) });
+		const checker = access_control_create_file_checker(ctx, {
+			organizationId: membership.organizationId,
+			workspaceId: membership.workspaceId,
+			subject: { kind: "user", userId: userAuth.id, plugin: null },
+		});
 		const page = await Promise.all(
 			consents.page.map(async (consent) => {
 				// Keep history without following later names after consent ends.
-				const node =
+				const saved =
 					consent.open && consent.rootNodeId !== null
 						? await files_saved_placement_db_get_node(ctx.db, consent.rootNodeId)
 						: null;
+				// The worker ends a choice some time after the person loses the item. Hide the item until then
+				// too. The row stays, so the person can still remove the choice.
+				const node = saved && (await checker.can(saved, "content.read")) ? saved : null;
 				return {
 					consentId: consent._id,
 					rootNodeId: consent.rootNodeId,

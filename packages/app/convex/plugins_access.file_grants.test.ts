@@ -498,6 +498,9 @@ describe("personal plugin file grants", () => {
 				level: null,
 			}),
 		).toEqual({ _yay: null });
+		expect((await list()).page, "the open choice hides the item before the worker ends it").toMatchObject([
+			{ consentId: granted._yay.consentId, path: null, kind: null, open: true },
+		]);
 		await f.t.finishAllScheduledFunctions(vi.runAllTimers);
 		expect((await list()).page[0]).toMatchObject({ state: "ended", appliedLevel: null });
 		expect(
