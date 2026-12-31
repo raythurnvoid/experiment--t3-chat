@@ -801,11 +801,13 @@ A sync client must never send a text to a place that another person can open. It
 
 A program with access to the whole workspace does not count: the user gave it this right. The answer is 409 `shared` with the `reason`. It does not name the file with the link. For a private space the message names the item.
 
-The server cannot see where a new text came from. So the client must not read a private space and write to General with the same sync. `check_private_spaces` in the client's `sync.mjs` does this for two-way sync. It runs on each listing, before a download or a send:
+The server cannot see where a new text came from. So the client must not read a private space and write to General with the same sync. The client's `sync.mjs` has these checks for two-way sync:
 
-- It stops with `private_space` when the listing shows a private space that `--exclude` does not skip. Private spaces are only at the top level, so this can happen only for a sync of `/`.
-- It stops also when the saved state has copies from the space, for example because the folder became private after the last sync. Then the user needs a new empty folder.
-- Clients before 1.15.0 do not have this check. Update them before a workspace gets its first private space.
+- `check_private_spaces` runs on each listing, before a download or a send. It stops with `private_space` when the listing shows a private space that `--exclude` does not skip. Private spaces are only at the top level, so this can happen only for a sync of `/`.
+- It stops also when the saved state has copies from a space, because an older client read it. This works also when the space is deleted now. Then the user needs a new empty folder.
+- `open_round` stops when the synced folder is a private space or is inside one. Such a folder could move to General later.
+- `download` compares `revisionPath` with the path in the list. When the file moved after the list, it loads nothing and reads the cloud again. The new folder can be a private space.
+- Clients before 1.15.0 do not have these checks. Update them before a workspace gets its first private space.
 
 - Only API keys can send it, on `write-many`, `upload-stages`, `mkdir`, `move` and `delete`. `copy` refuses it as an unknown field. The direct `upload-urls` route rejects a protected request with 409 before signing or creating anything. Ordinary uploads keep their original contract.
 - The workspace check reads at most three docs once per checker. The space check reads nothing: every item has the ID of its space. Only a Move changes this ID, and a running Move refuses first.

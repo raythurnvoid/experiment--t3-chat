@@ -260,7 +260,7 @@ export async function fixture() {
 			serviceAccountId: null as string | null,
 			scopes: ["files:list", "files:download"],
 		},
-		root: { nodeId: "root", locked: false, isMissing: false },
+		root: { nodeId: "root", locked: false, isMissing: false, restricted: false },
 		/**
 		 * Why another person can open the workspace, or why the server does not know that now. Then it refuses each change.
 		 */
@@ -320,9 +320,9 @@ export async function fixture() {
 	}
 	function stat(itemPath: string) {
 		if (itemPath === "/notes") {
-			const { nodeId, locked, isMissing } = remote.root;
+			const { nodeId, locked, isMissing, restricted } = remote.root;
 			if (isMissing) return { path: itemPath, status: "missing" };
-			return { path: itemPath, status: "found", item: { nodeId, locked, kind: "folder", revision: null } };
+			return { path: itemPath, status: "found", item: { nodeId, locked, restricted, kind: "folder", revision: null } };
 		}
 		const rows = listed();
 		const item = rows.find((each) => each.path === itemPath);

@@ -1089,6 +1089,63 @@ describe("two-way sync", () => {
 			expect([f.cloud(), f.disk(), f.gets, f.sends()]).toEqual([cloud, disk, [], []]);
 		});
 
+		test.each(["the space is deleted", "only its files are deleted"])(
+			"a copy that an older sync made stays here when %s",
+			async (gone) => {
+				const f = await synced_two_way();
+				// An older sync read the space. It saved the space as such, and then removed the files that were deleted online.
+				f.change(f.a, { gone: true });
+				f.change(f.b, { gone: true });
+				expect((await f.sync()).code).toBe(0);
+				f.change(f.d, { restricted: true });
+				const database = new DatabaseSync(f.target + ".bonobo-sync/state.sqlite");
+				const { row } = database.prepare("SELECT row FROM cloud WHERE id = ?").get(f.d) as { row: string };
+				const space = JSON.stringify({ ...(JSON.parse(row) as object), restricted: true });
+				database.prepare("UPDATE cloud SET row = ? WHERE id = ?").run(space, f.d);
+				database.close();
+				f.write("copy.md", "a text from the space");
+				if (gone === "the space is deleted") f.change(f.d, { gone: true });
+
+				for (const args of [[], ["--exclude", "d"]]) {
+					expect((await f.sync(args)).report.runError?.code).toBe("private_space");
+				}
+				expect(f.sends()).toEqual([]);
+				expect(f.disk()).toContain("copy.md=a text from the space");
+			},
+		);
+
+		test("a file that moves into a space after the list is not downloaded", async () => {
+			const f = await with_space();
+			expect((await f.sync(["--two-way", "--exclude", "My space"])).code).toBe(0);
+			const folder = f.add("root", "g");
+			const id = f.add(folder, "a.md", "cloud-a");
+			f.gets.length = 0;
+			right_before(f, "files/download-urls", () => {
+				f.change(folder, { parentId: f.find("/notes/My space")! });
+				f.change(id, { content: "cloud-private-now" });
+			});
+			const { code, stderr } = await f.sync();
+			expect(code, stderr).toBe(0);
+			expect(f.gets).toEqual([]);
+			expect(f.disk().filter((name) => name.includes("="))).toEqual(["open.md=cloud-open"]);
+		});
+
+		test.each(["the synced folder", "one synced file"])("%s in a private space needs a one-way sync", async (what) => {
+			const f = await fixture();
+			f.remote.key.scopes.push("files:write");
+			f.remote.root.restricted = true;
+			f.add("root", "note.md", "cloud-private");
+			const isFile = what === "one synced file";
+			const to = isFile ? f.target + ".md" : f.target;
+			const sync = (args: string[]) => f.sync(args, {}, to, isFile ? "/notes/note.md" : "/notes");
+			const { report } = await sync(["--two-way"]);
+			expect(report.runError?.code).toBe("private_space");
+			expect(report.message).toContain('"/notes" is a private space');
+			expect(f.gets).toEqual([]);
+			expect((await sync([])).code).toBe(0);
+			expect(fs.readFileSync(isFile ? to : f.file("note.md"), "utf8")).toBe("cloud-private");
+		});
+
 		test("a space that appears while sync sends stops the rest of the round", async () => {
 			const f = await synced_two_way();
 			f.write("c.md", "user-c");
