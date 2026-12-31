@@ -906,7 +906,7 @@ describe("saved file media validation clocks", () => {
 		});
 		const asMember = f.t.withIdentity({ issuer: "https://clerk.test", external_id: member.userId });
 		await space.set(member.userId, "write");
-		// Archive the child first, so its restore has to leave the archived private space.
+		// Archive the child first, so its own folder is in Trash when it is restored.
 		// The parent still has an item, so its archive is a job.
 		for (const nodeId of [child, parent]) {
 			expect(

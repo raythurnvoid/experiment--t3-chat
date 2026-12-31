@@ -467,8 +467,8 @@ const AppNotificationsActivityItem = memo(function AppNotificationsActivityItem(
 				: writePolicyRun
 					? { verbs: ["Updating", "Updated"], onOpen: null }
 					: null;
-	// Ordinary archive keeps its existing selected-root display. Forced partial archive and
-	// bulk Read-only changes must say that some work remains.
+	// Ordinary archive keeps its existing selected-root display. Forced partial archive must say that
+	// some work remains.
 	const isRefusalOnly =
 		archiveRun?.archiveKind === "archive" &&
 		!archiveRun.force &&
