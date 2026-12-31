@@ -9552,6 +9552,8 @@ const app_convex_schema = defineSchema({
 		membershipId: v.optional(v.id("organizations_workspaces_users")),
 		membershipLifetime: v.optional(v.number()),
 		visibility: v.union(v.literal("requester"), v.literal("shared")),
+		// Shared jobs use the source's space when published. Null means General. Private and hidden jobs omit it.
+		spaceId: v.optional(v.union(v.id("files_nodes"), v.null())),
 		feedVisible: v.boolean(),
 		status: v.union(
 			v.literal("queued"),
@@ -9679,6 +9681,22 @@ const app_convex_schema = defineSchema({
 		expiresAt: v.optional(v.number()),
 		updatedAt: v.number(),
 	})
+		.index("by_workspace_visible_requester_finished_updated", [
+			"workspaceId",
+			"feedVisible",
+			"visibility",
+			"userId",
+			"finishedAt",
+			"updatedAt",
+		])
+		.index("by_workspace_visible_space_finished_updated", [
+			"workspaceId",
+			"feedVisible",
+			"visibility",
+			"spaceId",
+			"finishedAt",
+			"updatedAt",
+		])
 		.index("by_organization_workspace_feedVisible_finishedAt_updatedAt", [
 			"organizationId",
 			"workspaceId",

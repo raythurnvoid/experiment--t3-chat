@@ -4043,6 +4043,7 @@ export const start_run_activity = internalMutation({
 
 		await ctx.db.patch("activities", activity._id, {
 			feedVisible: true,
+			spaceId: fileNode.restrictedScopeNodeId,
 			title: args.title || `${version.displayName} plugin · ${fileNode.name}`,
 			targets: [
 				{ kind: "file_node" as const, id: fileNode._id, path: fileNode.path, message: "" },
