@@ -44,6 +44,7 @@ function fixture() {
 		activities: [],
 		files_write_policy_runs: [],
 		files_trash_requests: [],
+		files_trash_entries: [],
 		access_control_service_accounts: [],
 		access_control_permission_grants: [],
 		organizations_workspaces_users: [],
@@ -137,6 +138,68 @@ test("do not restore a grant from a previous lifetime or a revoked account", () 
 	assert.equal(plan.members.length, 1);
 	assert.equal(plan.members[0].principal.lifetime, 2);
 	assert.equal(plan.counts.l, 1);
+});
+
+test("follow the current parent of Trash even when the old path points into a private folder", () => {
+	const { data, root, folder, file } = fixture();
+	root.extendedScopeNodeId = "a";
+	file.archiveOperationId = "trash";
+	file.parentId = "root";
+	file.restrictedScopeNodeId = null;
+	const plan = prepare(data, choices(data, { order: ["a", folder._id], private: [{ nodeId: "a", members: [] }] }));
+	assert.equal(convert_node(file, plan).restrictedScopeNodeId, null);
+});
+
+test("remove public media access when a file enters a private space", () => {
+	const { data, root, folder, file } = fixture();
+	root.extendedScopeNodeId = "a";
+	folder.isRestrictedScopeRoot = false;
+	folder.restrictedScopeNodeId = file.restrictedScopeNodeId = null;
+	file.isPublic = true;
+	const plan = prepare(data, choices(data, { order: ["a"], private: [{ nodeId: "a", members: [] }] }));
+	assert.equal(convert_node(file, plan).isPublic, undefined);
+});
+
+test("reuse the Trash entry of a directly deleted private folder", async () => {
+	const { data, folder } = fixture();
+	data.files_nodes.pop();
+	folder.archiveOperationId = "trash";
+	data.files_trash_entries = [{ nodeId: "b" }];
+	const plan = prepare(data, choices(data));
+	const state = { seq: 0, run: "x", phase: "files_nodes", pending: [], plan };
+	const inserted = [];
+	const db = {
+		query: () => ({ unique: async () => state, paginate: async () => ({ page: [folder], isDone: true }) }),
+		replace: async () => {},
+		patch: async () => {},
+		insert: async (table) => inserted.push(table),
+	};
+	await step._handler({ db, meta: { getTransactionMetrics: async () => ({}) } }, { run: "x", seq: 0, size: 2 });
+	assert.deepEqual(inserted, []);
+});
+
+test("stop before writes on an unlisted loss", () => {
+	const { data, root } = fixture();
+	root.extendedScopeNodeId = "a";
+	data.access_control_permission_grants.push({
+		_id: "g",
+		workspaceId: "ws",
+		organizationId: "org",
+		resourceKind: "file",
+		resourceId: "a",
+		permission: "content.read",
+		principalKind: "user",
+		userId: "u",
+	});
+	assert.throws(() => prepare(data, choices(data, { order: ["a", "b"] })), /Unlisted dropped grant/);
+});
+
+test("stop before writes when Trash points at a missing node", () => {
+	const { data } = fixture();
+	data.files_trash_entries = [{ nodeId: "missing" }];
+	assert.throws(() => prepare(data, choices(data)), /Missing Trash node/);
+	data.files_trash_entries = [{ nodeId: "b" }, { nodeId: "b" }];
+	assert.throws(() => prepare(data, choices(data)), /Duplicate Trash entry/);
 });
 
 test("block unfinished Trash, policy runs and unreviewed roles", () => {

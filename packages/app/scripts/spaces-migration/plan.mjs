@@ -55,6 +55,12 @@ export function review(data) {
 export function prepare(data, decisions) {
 	const index = (rows) => new Map(rows.map((row) => [row._id, row]));
 	const nodes = index(data.files_nodes);
+	const trashed = new Set();
+	for (const { nodeId } of data.files_trash_entries) {
+		check(nodes.has(nodeId), "Missing Trash node");
+		check(!trashed.has(nodeId), "Duplicate Trash entry");
+		trashed.add(nodeId);
+	}
 	const active = data.activities.filter((a) => a.finishedAt == null);
 	check(
 		!active.length && data.files_trash_requests.every((r) => r.status === "finished"),
@@ -78,6 +84,7 @@ export function prepare(data, decisions) {
 				private: decisions.private,
 				dropFileShares: decisions.dropFileShares,
 				losses: decisions.losses,
+				redundantGrants: decisions.redundantGrants,
 				url: decisions.url,
 			}),
 		"Changed approved choices",
@@ -138,7 +145,13 @@ export function prepare(data, decisions) {
 		let name = label;
 		for (let suffix = 2; paths.has(n.workspaceId + "/" + name); suffix++) name = label + "-" + suffix;
 		paths.add(n.workspaceId + "/" + name);
-		moves[id] = { name, tree: n.treePath, depth: n.pathDepth, archived: n.archivedPath ?? n.path };
+		moves[id] = {
+			name,
+			tree: n.treePath,
+			depth: n.pathDepth,
+			archived: n.archivedPath ?? n.path,
+			hasEntry: trashed.has(id),
+		};
 	}
 
 	// Walk parent IDs even for Trash. Path prefixes alone can match an unrelated deleted tree.
@@ -171,8 +184,10 @@ export function prepare(data, decisions) {
 		if (n.archiveOperationId === null) check(depth === n.pathDepth && p.path === "/" + p.name, "Invalid live path");
 		if (space !== n.restrictedScopeNodeId) {
 			check(chosen.has(space) && n.restrictedScopeNodeId === null, "Unexpected change of scope");
-			if (n._id !== space && n.ancestor1 !== space) promoted.push([n._id, space]);
 		}
+		// Trash can keep the old ancestor even after its parent moved.
+		if (n.restrictedScopeNodeId === null && n._id !== space && (chosen.has(n.ancestor1) ? n.ancestor1 : null) !== space)
+			promoted.push([n._id, space]);
 		const move = moves[space];
 		if (move) {
 			check(n.treePath.startsWith(move.tree), "Moved branch has an inconsistent path");
@@ -226,6 +241,26 @@ export function prepare(data, decisions) {
 	for (const root of roots) {
 		const { organizationId, workspaceId, _id: spaceId } = root;
 		const explicit = chosen.get(spaceId);
+		if (!root.isRestrictedScopeRoot) {
+			for (const grant of grants.get(spaceId) ?? []) {
+				const id = grant.userId ?? grant.serviceAccountId;
+				if (id === owners.get(organizationId)?.ownerUserId) continue;
+				const level = permissions.indexOf(grant.permission);
+				if (explicit?.some((m) => m.id === id && levels.indexOf(m.level) >= level)) continue;
+				const who = createHash("sha256").update(id).digest("hex").slice(0, 10);
+				check(
+					decisions.redundantGrants?.includes(grant._id) ||
+						decisions.losses.some(
+							(l) =>
+								l.root === spaceId &&
+								l.kind === grant.principalKind &&
+								l.who === who &&
+								l.level === ["View", "Edit", "Manage"][level],
+						),
+					"Unlisted dropped grant",
+				);
+			}
+		}
 		if (!explicit && !root.isRestrictedScopeRoot) continue;
 		const groups = Map.groupBy(grants.get(spaceId) ?? [], (g) => g.userId ?? g.serviceAccountId);
 		const candidates =

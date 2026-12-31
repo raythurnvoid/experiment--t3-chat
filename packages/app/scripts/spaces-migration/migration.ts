@@ -99,15 +99,17 @@ export const start = mutation({
 });
 
 function scope(n: Row, plan: Row) {
+	if (Object.hasOwn(plan.promoted, n._id)) return plan.promoted[n._id];
 	if (plan.chosen.includes(n._id)) return n._id;
 	if (plan.chosen.includes(n.ancestor1) && n.restrictedScopeNodeId === null) return n.ancestor1;
-	return plan.promoted[n._id] ?? n.restrictedScopeNodeId;
+	return n.restrictedScopeNodeId;
 }
 
 export function convert_node(n: Row, plan: Row) {
 	const space = scope(n, plan);
 	const root = n._id === space;
 	const next = { ...n, isRestrictedScopeRoot: root, restrictedScopeNodeId: space } as Row;
+	if (space !== n.restrictedScopeNodeId) delete next.isPublic;
 	if (space && !root) next.nameSpaceId = space;
 	const move = plan.moves[space];
 	if (move) {
@@ -278,7 +280,7 @@ async function apply(ctx: Context, table: string, row: Row, plan: Row) {
 			delete updated._id;
 			delete updated._creationTime;
 			await ctx.db.replace(table, id, updated);
-			if (plan.moves[id] && row.archiveOperationId !== null) {
+			if (plan.moves[id] && !plan.moves[id].hasEntry && row.archiveOperationId !== null) {
 				const { organizationId, workspaceId, archiveOperationId } = row;
 				const order = Array.from(String(archiveOperationId), (c) => String.fromCharCode(127 - c.charCodeAt(0))).join(
 					"",
@@ -300,6 +302,7 @@ async function apply(ctx: Context, table: string, row: Row, plan: Row) {
 			const n = await (ctx.db as Reader).get("files_nodes", row.nodeId);
 			if (!n) throw Error("Missing Trash node");
 			const changes: Row = { spaceId: n.restrictedScopeNodeId };
+			if (plan.moves[n._id]) changes.parentId = "root";
 			if (n.restrictedScopeNodeId && plan.moves[n.restrictedScopeNodeId])
 				changes.archivedPath = n.archivedPath ?? n.path;
 			return patch(ctx, table, row, changes);
