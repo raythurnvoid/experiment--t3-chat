@@ -286,7 +286,7 @@ export async function public_api_files_organize_http_stat(args: {
 	} as const;
 }
 
-const unshared_refusal_reason_validator = z.enum(["not_personal", "public_link", "restricted_folder", "shared_folder"]);
+const unshared_refusal_reason_validator = z.enum(["not_personal", "public_link", "restricted_folder"]);
 
 /**
  * The status and code of a refusal of `files_db_create_unshared_checker`.

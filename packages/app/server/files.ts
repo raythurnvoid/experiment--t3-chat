@@ -23,7 +23,7 @@ import {
 import { path_extract_segments_from } from "../shared/paths.ts";
 import { organizations_is_global_organization_id } from "../shared/organizations.ts";
 import { Result } from "common/errors-as-values-utils.ts";
-import { path_tree_prefix_upper_bound, server_path_parent_of, should_never_happen } from "./server-utils.ts";
+import { server_path_parent_of, should_never_happen } from "./server-utils.ts";
 import {
 	files_private_storage_db_reserve,
 	files_private_storage_db_release_deleted_resource,
@@ -473,9 +473,7 @@ export async function files_db_create_path_lookups(
  * `files_db_create_unshared_checker`.
  */
 export function files_unshared_refusal_reason(name: string | undefined) {
-	return name === "not_personal" || name === "public_link" || name === "restricted_folder" || name === "shared_folder"
-		? name
-		: null;
+	return name === "not_personal" || name === "public_link" || name === "restricted_folder" ? name : null;
 }
 
 /**
@@ -507,7 +505,7 @@ export function files_db_create_unshared_checker(
 		Result({ _nay: { name, message: `Refused by unsharedOnly: ${message}` } });
 
 	async function check_workspace() {
-		const [organization, link, restrictedFolder, accessChange, moveSlot] = await Promise.all([
+		const [organization, link, space, moveSlot] = await Promise.all([
 			ctx.db.get("organizations", args.organizationId),
 			ctx.db
 				.query("files_share_links")
@@ -515,22 +513,10 @@ export function files_db_create_unshared_checker(
 					q.eq("organizationId", args.organizationId).eq("workspaceId", args.workspaceId),
 				)
 				.first(),
-			// Only a restricted folder has `parentScopeNodeId`, live or in the Trash.
+			// A top-level space stays private in Trash and during a Move.
 			ctx.db
 				.query("files_nodes")
-				.withIndex("by_org_ws_parentScope_archive_treePath", (q) =>
-					q
-						.eq("organizationId", args.organizationId)
-						.eq("workspaceId", args.workspaceId)
-						.eq("moveCohortId", undefined)
-						.gt("parentScopeNodeId", undefined),
-				)
-				.first(),
-			ctx.db
-				.query("files_subtree_ops")
-				.withIndex("by_organization_workspace_kind", (q) =>
-					q.eq("organizationId", args.organizationId).eq("workspaceId", args.workspaceId).eq("kind", "scope"),
-				)
+				.withIndex("by_workspace_space", (q) => q.eq("workspaceId", args.workspaceId).eq("isRestrictedScopeRoot", true))
 				.first(),
 			args.isMoveStep
 				? null
@@ -555,19 +541,9 @@ export function files_db_create_unshared_checker(
 				"a file in this workspace has a public link. Turn the link off, then send it again.",
 			);
 		}
-		if (restrictedFolder) {
-			return refuse(
-				"restricted_folder",
-				"this workspace has a restricted folder, maybe in the Trash. Open it to the workspace or delete it permanently, then send it again.",
-			);
+		if (space) {
+			return refuse("restricted_folder", "this workspace has a private space, possibly in Trash.");
 		}
-		// A new share marks the items of a big folder step by step. Until then `extendedScopeNodeId` below can
-		// still be null on an item that a program can read already.
-		if (accessChange) {
-			return refuse("not_ready", "an access change is running in this workspace. Send it again when it has finished.");
-		}
-		// While a Move runs, the index above does not show the restricted folders that it moves. The slot
-		// stays after a Move, with no cohort.
 		if (moveSlot && moveSlot.cohortId !== null) {
 			return refuse("move_busy", "a Move is running in this workspace. Send it again when it has finished.");
 		}
@@ -579,37 +555,11 @@ export function files_db_create_unshared_checker(
 	 * Check the workspace, and the item that changes. For a new item, pass its nearest existing folder, or
 	 * null at the root.
 	 */
-	return async function check(
-		node: Pick<Doc<"files_nodes">, "extendedScopeNodeId" | "kind" | "treePath" | "parentId"> | null,
-		change?: "subtree" | "save",
-	) {
+	return async function check(node: Pick<Doc<"files_nodes">, "parentId"> | null, change?: "subtree" | "save") {
 		if (!args.unsharedOnly) return Result({ _yay: null });
 
 		const workspace = await (workspaceCheck ??= check_workspace());
 		if (workspace._nay) return workspace;
-		if (node && node.extendedScopeNodeId !== null) {
-			return refuse(
-				"shared_folder",
-				"this item is shared on its own, or a folder above it is. Stop sharing it, then send it again.",
-			);
-		}
-		// Moving a folder or sending it to Trash also changes each item inside. The first share below
-		// an unshared folder has no parent share. Its physical path stays put until a Move publishes.
-		if (change === "subtree" && node?.kind === "folder") {
-			const shared = await ctx.db
-				.query("files_nodes")
-				.withIndex("by_org_ws_parentExtendedScope_archive_treePath", (q) =>
-					q
-						.eq("organizationId", args.organizationId)
-						.eq("workspaceId", args.workspaceId)
-						.eq("parentExtendedScopeNodeId", null)
-						.eq("archiveOperationId", null)
-						.gt("treePath", node.treePath)
-						.lt("treePath", path_tree_prefix_upper_bound(node.treePath)),
-				)
-				.first();
-			if (shared) return refuse("shared_folder", "an item inside is shared. Stop sharing it, then send it again.");
-		}
 		// A folder enters Trash before its children. While an Archive runs, a live target can
 		// still be below a folder in Trash. A Move was ruled out above, so physical parents are current.
 		if (change === "save" && node && node.parentId !== files_ROOT_ID) {
