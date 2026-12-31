@@ -10294,11 +10294,7 @@ const app_convex_schema = defineSchema({
 		revokedAt: v.union(v.number(), v.null()),
 	})
 		.index("by_organization_workspace", ["organizationId", "workspaceId"])
-		.index("by_organization_workspace_revokedAt", ["organizationId", "workspaceId", "revokedAt"])
-		.searchIndex("search_name", {
-			searchField: "name",
-			filterFields: ["organizationId", "workspaceId", "revokedAt"],
-		}),
+		.index("by_organization_workspace_revokedAt", ["organizationId", "workspaceId", "revokedAt"]),
 
 	/**
 	 * Custom roles, which always apply to the whole organization. System roles live in code, so they
