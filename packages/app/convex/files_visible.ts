@@ -1534,7 +1534,7 @@ export const internal_list_children_places = internalQuery({
 					return null;
 				const decision = await db_stream_place_item(ctx, reader, place);
 				// The user drafted a Move of this item into the folder, then lost access to the item. Copy skips
-				// it and copies the rest. Give only what the user's own draft holds, never the item's saved fields.
+				// it and copies the rest. The name and place come from the draft itself. Do not give the type or size.
 				if (decision === "denied" && args.requireComplete) {
 					return {
 						item: {
