@@ -84,6 +84,56 @@ describe("Files access versions", () => {
 		expect(after[1]?.revision).toBe(2);
 	});
 
+	test("versions a person on a space member list and ignores an account", async () => {
+		const t = test_convex();
+		const scope = await t.run((ctx) => test_mocks_fill_db_with.membership(ctx));
+		const { member, accountId } = await t.run(async (ctx) => ({
+			member: {
+				organizationId: scope.organizationId,
+				workspaceId: scope.workspaceId,
+				spaceId: await ctx.db.insert("files_nodes", {
+					...test_mocks.files.base(),
+					organizationId: scope.organizationId,
+					workspaceId: scope.workspaceId,
+					createdBy: scope.userId,
+					updatedBy: scope.userId,
+				}),
+				level: "read" as const,
+			},
+			accountId: await ctx.db.insert("access_control_service_accounts", {
+				organizationId: scope.organizationId,
+				workspaceId: scope.workspaceId,
+				name: "Importer",
+				createdBy: scope.userId,
+				createdAt: 1,
+				updatedAt: 1,
+				revokedAt: null,
+			}),
+		}));
+		const pins = () => t.run((ctx) => files_access_version_db_get(ctx.db, scope));
+		const before = await pins();
+		await t.run(async (ctx) => {
+			const writes = files_access_version_db_wrap(ctx);
+			const memberId = await writes.db.insert("files_space_members", {
+				...member,
+				principal: { kind: "service_account", id: accountId },
+			});
+			await writes.db.patch("files_space_members", memberId, { level: "write" });
+			await writes.db.delete("files_space_members", memberId);
+			await writes.flush();
+		});
+		expect(await pins(), "an account changes no person's access").toEqual(before);
+		await t.run(async (ctx) => {
+			const writes = files_access_version_db_wrap(ctx);
+			await writes.db.insert("files_space_members", {
+				...member,
+				principal: { kind: "user", id: scope.userId, lifetime: 1 },
+			});
+			await writes.flush();
+		});
+		expect(await pins(), "a person does").not.toEqual(before);
+	});
+
 	test("versions scope pointers, roles and membership lifetimes", async () => {
 		const t = test_convex();
 		const scope = await t.run((ctx) => test_mocks_fill_db_with.membership(ctx));

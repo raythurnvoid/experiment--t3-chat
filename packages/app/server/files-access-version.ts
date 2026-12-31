@@ -1,6 +1,8 @@
 // Human authority changes update Files resolver clocks, Messages summaries and personal plugin
-// grants. Each has its own field set. Plugin readers use applied grants while their worker catches up.
-// Account grants and account roles are not human authority. Credential checks stay separate.
+// grants. Each has its own field set. Plugin readers check their person live, also while the worker
+// that updates the applied grants catches up.
+// Account grants and account rows on a space member list are not human authority. Credential checks
+// stay separate.
 // Saved `find --content-type` frames still cover people only. Add account authority fields before
 // allowing accounts or plugins to start those queries.
 //
@@ -196,6 +198,13 @@ export function files_access_version_db_wrap(ctx: MutationCtx) {
 	}
 	function mark(kind: "files" | "messages" | "plugins", table: TableNames, value: Fields | null, id: string) {
 		if (!value) return;
+		// An account on a member list changes no person's access. A Move of an account pins the media
+		// validation version instead, and `access_control_db_set_service_account_grant` advances it.
+		if (
+			table === "files_space_members" &&
+			(value as Pick<Doc<"files_space_members">, "principal">).principal.kind === "service_account"
+		)
+			return;
 		if (
 			table === "access_control_permission_grants" &&
 			(value.principalKind === "service_account" ||
