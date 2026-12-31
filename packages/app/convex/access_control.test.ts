@@ -40,7 +40,6 @@ import {
 	access_control_PERMISSION_CATALOG,
 	access_control_SYSTEM_ROLE_MATRIX,
 	access_control_SYSTEM_ROLES,
-	type access_control_Permission,
 } from "../shared/access-control.ts";
 import { files_ROOT_ID } from "../shared/files.ts";
 import { files_u8_to_array_buffer } from "../server/files.ts";
@@ -374,6 +373,7 @@ async function access_control_test_seed_activity(args: {
 			userId: fixture.ownerId,
 			status: "succeeded",
 			visibility: "shared",
+			spaceId: args.targets?.length ? (await ctx.db.get("files_nodes", args.fileNodeId))!.restrictedScopeNodeId : null,
 			feedVisible: true,
 			resultKind: "plugin_result",
 			source: { kind: "plugin_run", id: runId, installationId, pluginName: "media", event: "files.upload.completed" },
@@ -2336,6 +2336,7 @@ describe("enforcement", () => {
 		await access_control_test_demote_to_viewer(fixture);
 
 		const viewerListed = await fixture.asMember.query(api.activities_feed.list_page, {
+			spaceId: null,
 			membershipId: fixture.memberMembershipId,
 			section: "history",
 			paginationOpts: { cursor: null, numItems: 50 },
@@ -2349,6 +2350,7 @@ describe("enforcement", () => {
 		expect(
 			(
 				await fixture.asMember.query(api.activities_feed.list_page, {
+					spaceId: null,
 					membershipId: fixture.memberMembershipId,
 					section: "history",
 					paginationOpts: { cursor: null, numItems: 50 },
@@ -2358,6 +2360,7 @@ describe("enforcement", () => {
 		expect(
 			(
 				await fixture.asOwner.query(api.activities_feed.list_page, {
+					spaceId: null,
 					membershipId: fixture.ownerMembershipId,
 					section: "history",
 					paginationOpts: { cursor: null, numItems: 50 },
@@ -2386,6 +2389,7 @@ describe("enforcement", () => {
 		// This new card has not been dismissed, so the empty page must come from access checks.
 		await access_control_test_seed_activity({ t, fixture, fileNodeId: folder._yay!.nodeId });
 		const noReadListed = await fixture.asMember.query(api.activities_feed.list_page, {
+			spaceId: null,
 			membershipId: fixture.memberMembershipId,
 			section: "history",
 			paginationOpts: { cursor: null, numItems: 50 },
@@ -5813,29 +5817,18 @@ describe("file sharing", () => {
 	}) {
 		const { t, fixture } = args;
 
-		const folder = await fixture.asOwner.mutation(api.files_nodes.create_folder_node, {
-			membershipId: fixture.ownerMembershipId,
-			parentId: files_ROOT_ID,
-			path: args.name,
-		});
-		expect(folder._nay).toBeUndefined();
+		const folderId = await access_control_test_seed_space(fixture, { name: args.name });
 
 		const child = await fixture.asOwner.mutation(api.files_nodes.create_folder_node, {
 			membershipId: fixture.ownerMembershipId,
-			parentId: folder._yay!.nodeId,
+			parentId: folderId,
 			path: "inside",
 		});
 		expect(child._nay).toBeUndefined();
 
-		const restricted = await fixture.asOwner.mutation(api.files_sharing.restrict_node, {
-			membershipId: fixture.ownerMembershipId,
-			nodeId: folder._yay!.nodeId,
-		});
-		expect(restricted._nay).toBeUndefined();
-
 		await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
 
-		return { folderId: folder._yay!.nodeId, childId: child._yay!.nodeId };
+		return { folderId, childId: child._yay!.nodeId };
 	}
 
 	/** Drop the fixture's member to a role that says nothing about files, so only a grant can let them in. */
@@ -10164,6 +10157,7 @@ describe("file sharing", () => {
 		const [ownerListed, memberListed] = await Promise.all([
 			fixture.asOwner
 				.query(api.activities_feed.list_page, {
+					badges: true,
 					membershipId: fixture.ownerMembershipId,
 					section: "history",
 					paginationOpts: { cursor: null, numItems: 50 },
@@ -10171,6 +10165,7 @@ describe("file sharing", () => {
 				.then((result) => result.page),
 			fixture.asMember
 				.query(api.activities_feed.list_page, {
+					badges: true,
 					membershipId: fixture.memberMembershipId,
 					section: "history",
 					paginationOpts: { cursor: null, numItems: 50 },
@@ -10191,18 +10186,7 @@ describe("file sharing", () => {
 			suffix: "activity-move",
 		});
 		const { childId } = await seed_restricted_folder({ t, fixture, name: "activity-old-scope" });
-		const destinationFolder = await fixture.asOwner.mutation(api.files_nodes.create_folder_node, {
-			membershipId: fixture.ownerMembershipId,
-			parentId: files_ROOT_ID,
-			path: "activity-new-scope",
-		});
-		expect(destinationFolder._nay).toBeUndefined();
-		const destinationFolderId = destinationFolder._yay!.nodeId;
-		const destinationRestricted = await fixture.asOwner.mutation(api.files_sharing.restrict_node, {
-			membershipId: fixture.ownerMembershipId,
-			nodeId: destinationFolderId,
-		});
-		expect(destinationRestricted._nay).toBeUndefined();
+		const destinationFolderId = await access_control_test_seed_space(fixture, { name: "activity-new-scope" });
 
 		const staleActivityId = await access_control_test_seed_activity({
 			t,
@@ -10220,10 +10204,10 @@ describe("file sharing", () => {
 		expect(moved._nay).toBeUndefined();
 
 		await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
-		const shared = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
+		const shared = await fixture.asOwner.mutation(api.files_sharing.set_space_member, {
 			membershipId: fixture.ownerMembershipId,
 			nodeId: destinationFolderId,
-			principal: { kind: "user", userId: fixture.memberId },
+			userId: fixture.memberId,
 			level: "read",
 		});
 		expect(shared._nay).toBeUndefined();
@@ -10237,6 +10221,7 @@ describe("file sharing", () => {
 		const [ownerListed, memberListed] = await Promise.all([
 			fixture.asOwner
 				.query(api.activities_feed.list_page, {
+					badges: true,
 					membershipId: fixture.ownerMembershipId,
 					section: "history",
 					paginationOpts: { cursor: null, numItems: 50 },
@@ -10244,6 +10229,7 @@ describe("file sharing", () => {
 				.then((result) => result.page),
 			fixture.asMember
 				.query(api.activities_feed.list_page, {
+					badges: true,
 					membershipId: fixture.memberMembershipId,
 					section: "history",
 					paginationOpts: { cursor: null, numItems: 50 },
@@ -10293,6 +10279,7 @@ describe("file sharing", () => {
 
 		// The member sees only the open one, which is the rule the two mutations below have to match.
 		const listed = await fixture.asMember.query(api.activities_feed.list_page, {
+			spaceId: null,
 			membershipId: fixture.memberMembershipId,
 			section: "history",
 			paginationOpts: { cursor: null, numItems: 50 },
@@ -10309,6 +10296,7 @@ describe("file sharing", () => {
 
 		// "Dismiss all" clears the open one and leaves the hidden one for the people who hold that folder.
 		const archivedAll = await fixture.asMember.mutation(api.activities.archive_all_activities, {
+			spaceId: null,
 			membershipId: fixture.memberMembershipId,
 			cursor: null,
 		});
@@ -10321,6 +10309,7 @@ describe("file sharing", () => {
 
 		// Dismissal cannot remove either card from another viewer's feed.
 		const ownerListed = await fixture.asOwner.query(api.activities_feed.list_page, {
+			badges: true,
 			membershipId: fixture.ownerMembershipId,
 			section: "history",
 			paginationOpts: { cursor: null, numItems: 50 },
@@ -10358,10 +10347,10 @@ describe("file sharing", () => {
 		});
 		await access_control_test_seed_activity({ t, fixture, fileNodeId: folderId });
 
-		const granted = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
+		const granted = await fixture.asOwner.mutation(api.files_sharing.set_space_member, {
 			membershipId: fixture.ownerMembershipId,
 			nodeId: folderId,
-			principal: { kind: "user", userId: fixture.memberId },
+			userId: fixture.memberId,
 			level: "read",
 		});
 		expect(granted._nay).toBeUndefined();
@@ -10373,6 +10362,7 @@ describe("file sharing", () => {
 		const [ownerListed, guestListed] = await Promise.all([
 			fixture.asOwner
 				.query(api.activities_feed.list_page, {
+					badges: true,
 					membershipId: fixture.ownerMembershipId,
 					section: "history",
 					paginationOpts: { cursor: null, numItems: 50 },
@@ -10380,6 +10370,7 @@ describe("file sharing", () => {
 				.then((result) => result.page),
 			fixture.asMember
 				.query(api.activities_feed.list_page, {
+					badges: true,
 					membershipId: fixture.memberMembershipId,
 					section: "history",
 					paginationOpts: { cursor: null, numItems: 50 },
