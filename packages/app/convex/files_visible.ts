@@ -391,8 +391,8 @@ const stream_args = v.object({
 	visibilityUserId: v.id("users"),
 	subject: access_control_subject_validator,
 	overlayUserId: v.optional(v.id("users")),
-	// Transfer discovery must refuse an incomplete folder instead of leaving rows out. Saved children
-	// it cannot open come back locked, so it decides about those itself.
+	// Copy discovery must refuse an incomplete folder instead of leaving rows out. Children its user
+	// cannot open come back locked, so it decides about those itself.
 	requireComplete: v.optional(v.boolean()),
 	folderPath: v.string(),
 	numItems: v.number(),
@@ -1533,6 +1533,23 @@ export const internal_list_children_places = internalQuery({
 				)
 					return null;
 				const decision = await db_stream_place_item(ctx, reader, place);
+				// The user drafted a Move of this item into the folder, then lost access to the item. Copy skips
+				// it and copies the rest. Give only what the user's own draft holds, never the item's saved fields.
+				if (decision === "denied" && args.requireComplete) {
+					return {
+						item: {
+							target: place.target,
+							path: place.kind === "folder" ? place.ownerTreePath.slice(0, -1) : place.ownerTreePath,
+							name: place.name,
+							kind: place.kind,
+							updatedAt: place.updatedAt,
+							contentType: null,
+							size: null,
+							preparing: false,
+							locked: true,
+						},
+					};
+				}
 				// A children listing does not walk into moved-in folders.
 				return decision && typeof decision === "object" ? { item: decision.item } : decision;
 			},

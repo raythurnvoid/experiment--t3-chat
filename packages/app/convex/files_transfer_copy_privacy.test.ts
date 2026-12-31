@@ -7,6 +7,7 @@ import { data_deletion_db_request } from "./data_deletion_requests.ts";
 import {
 	test_save_file_pending_update,
 	test_convex,
+	test_create_space,
 	test_create_saved_text_file,
 	test_mocks_fill_db_with,
 } from "./setup.test.ts";
@@ -229,6 +230,47 @@ describe("cross-workspace Copy privacy", () => {
 		expect(await f.t.run((ctx) => Promise.all(drafts.map((id) => ctx.db.get("files_pending_nodes", id))))).toEqual(
 			before,
 		);
+	});
+
+	test("Copy skips a draft-moved file from a space its user has left", async () => {
+		const f = await fixture("current");
+		const space = await test_create_space(f.t, f.owner, "secret");
+		await space.set(f.current.userId, "write");
+		const planId = await test_create_saved_text_file(f.t, {
+			membershipId: f.owner.membershipId,
+			path: "/secret/plan.md",
+			textContent: "Secret plan\n",
+		});
+		const created: Id<"files_nodes">[] = [];
+		for (const path of ["/folder", "/folder/open"]) {
+			const folder = await f.asOwner.mutation(api.files_nodes.create_folder_node, {
+				membershipId: f.owner.membershipId,
+				parentId: "root",
+				path,
+			});
+			if (folder._nay) throw new Error(folder._nay.message);
+			created.push(folder._yay.nodeId);
+		}
+		// The agent drafts the Move while its user can edit the space. Then the owner removes the user.
+		expect(
+			await f.t.mutation(internal.files_pending_updates.upsert_file_pending_move_in_db, {
+				organizationId: f.current.organizationId,
+				workspaceId: f.current.workspaceId,
+				userId: f.current.userId,
+				target: { kind: "saved", id: planId },
+				destParent: { kind: "saved", id: created[0]! },
+				destName: "plan.md",
+			}),
+		).not.toHaveProperty("_nay");
+		await space.set(f.current.userId, null);
+		const { items } = await copy(f, [{ kind: "saved", id: created[0]! }]);
+		expect(
+			items.map((item) => [item.sourcePath, item.state, item.skipReason ?? null, item.outputTarget !== null]),
+		).toEqual([
+			["/folder", "completed", null, true],
+			["/folder/open", "completed", null, true],
+			["/folder/plan.md", "skipped", "permission_denied", false],
+		]);
 	});
 
 	test("account finalization removes transfer history and keeps the saved team copy", async () => {

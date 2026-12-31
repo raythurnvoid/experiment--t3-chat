@@ -54,7 +54,8 @@ with private proposals. `files_pending_updates.ts` and
   (`files_transfer.list_denied_for_agent`), prints one GNU-style `Permission denied` line for each
   and one `more items were not copied` line for the rest, and exits 1. Apply the actor's pending paths and deletes first.
   Other users' private drafts are not part of that view. Folder lists show the same children as
-  locked rows.
+  locked rows. A draft Move can also bring an item in from a private space the actor has left. Copy
+  skips that item the same way. It gives only the name and place from the actor's own draft.
 - Move does not discover children, so it does not check them. A folder Move moves the items the
   actor cannot open with it, at Accept too, like a GNU `mv` rename.
 - Two file workers may prepare bytes at once. The item records its attempt, assets, payer, and

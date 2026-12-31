@@ -520,7 +520,7 @@ describe("files_pending_overlay_list", () => {
 		expect((await f.list_all({ folderPath: "/s", mode: "subtree", numItems: 1_100 })).paths).toEqual(["/s/zz"]);
 	});
 
-	test("drops a moved-in place the user can no longer read, and refuses it in a complete listing", async () => {
+	test("drops a moved-in place the user can no longer read, and locks it in a complete listing", async () => {
 		const f = await fixture();
 		const other = await f.t.run((ctx) => test_mocks_fill_db_with.membership(ctx, { organizationName: "other" }));
 		expect(
@@ -540,9 +540,10 @@ describe("files_pending_overlay_list", () => {
 
 		await space.set(other.userId, null);
 		expect((await f.list_all(args)).paths).toEqual([]);
-		expect(await f.list({ ...args, cursor: null, requireComplete: true })).toEqual({
-			_nay: { message: "Permission denied" },
-		});
+		const complete = await f.list({ ...args, cursor: null, requireComplete: true });
+		expect(complete._yay?.items).toEqual([
+			expect.objectContaining({ path: "/dest/secret", locked: true, contentType: null, size: null }),
+		]);
 	});
 
 	test("keeps the cursor small with ten open streams", async () => {
