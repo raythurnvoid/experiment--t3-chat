@@ -28,7 +28,10 @@ import { files_ROOT_ID } from "@/lib/files.ts";
 import { FilesTreeProvider } from "@/lib/files-tree-context.tsx";
 import { path_name_of } from "@/lib/paths.ts";
 import { cn } from "@/lib/utils.ts";
-import { files_search_query_folder_path, files_search_query_TOP_MATCHES_NOTE } from "../../../shared/files-search-query.ts";
+import {
+	files_search_query_folder_path,
+	files_search_query_TOP_MATCHES_NOTE,
+} from "../../../shared/files-search-query.ts";
 
 // #region item content
 type FilesNodePickerItemContent_ClassNames =
@@ -248,27 +251,35 @@ export type FilesNodePicker_Props = {
 		  }
 	);
 
-// The listbox owns the keyboard selection. Each space sends it the rows from its own pagers.
 type FilesNodePickerSpace_Props = {
 	membershipId: app_convex_Id<"organizations_workspaces_users">;
 	path: string;
-	guestSpaceId?: app_convex_Id<"files_nodes">;
+	guestSpaceId: app_convex_Id<"files_nodes"> | null;
 	text: string;
 	picker: "folder" | "file";
 	onRows: (path: string, rows: FilesSearchSavedList | null) => void;
 };
+
+/**
+ * Search one private space. The listbox owns the keyboard selection, so each space sends it the rows
+ * from its own pagers.
+ */
 const FilesNodePickerSpace = memo(function FilesNodePickerSpace(props: FilesNodePickerSpace_Props) {
-	const { membershipId, path, text, picker, onRows } = props;
+	const { membershipId, path, guestSpaceId, text, picker, onRows } = props;
+
 	const { names } = useFilesSearchSaved({
 		membershipId,
 		searchQuery: text,
 		withContents: false,
 		picker,
 		spacePath: path,
-		guestSpaceId: props.guestSpaceId,
+		guestSpaceId: guestSpaceId ?? undefined,
 	});
+
 	useEffect(() => onRows(path, names), [path, names, onRows]);
+
 	useEffect(() => () => onRows(path, null), [path, onRows]);
+
 	return null;
 });
 
@@ -381,7 +392,7 @@ export const FilesNodePicker = memo(function FilesNodePicker(props: FilesNodePic
 		})),
 	}));
 	const searchRows = searchGroups.flatMap((group) => group.rows);
-	const sharedRows = browse.shared ? toPickerRows(browse.shared.rows) : [];
+	const spaceRows = browse.spaces ? toPickerRows(browse.spaces.rows) : [];
 	const childRows = toPickerRows(browse.children.rows);
 
 	// Ask `pickableFilesQuery` about the shown files, one query per 50 files. Keep the manual `useMemo`:
@@ -393,7 +404,7 @@ export const FilesNodePicker = memo(function FilesNodePicker(props: FilesNodePic
 		? ""
 		: isSearch
 			? [...new Set(searchRows.flatMap((row) => (row.kind === "file" && !row.locked ? [row.nodeId] : [])))].join(",")
-			: [...(browse.shared?.rows ?? []), ...browse.children.rows]
+			: [...(browse.spaces?.rows ?? []), ...browse.children.rows]
 					.flatMap((row) => (row.kind === "file" && !row.locked ? [row._id] : []))
 					.join(",");
 	const pickableQuery = pickableFilesQuery?.query;
@@ -516,14 +527,14 @@ export const FilesNodePicker = memo(function FilesNodePicker(props: FilesNodePic
 			});
 		}
 
-		const lists = browse.shared ? [browse.shared, browse.children] : [browse.children];
-		if (browse.shared && (sharedRows.length > 0 || browse.shared.status === "more")) {
+		const lists = browse.spaces ? [browse.spaces, browse.children] : [browse.children];
+		if (browse.spaces && (spaceRows.length > 0 || browse.spaces.status === "more")) {
 			sections.push({
-				key: "shared",
+				key: "spaces",
 				label: "My spaces",
 				items: [
-					...sharedRows.map((row) => nodeItem("shared", row)),
-					...(browse.shared.status === "more" ? [moreItem("shared", browse.shared.loadMore)] : []),
+					...spaceRows.map((row) => nodeItem("spaces", row)),
+					...(browse.spaces.status === "more" ? [moreItem("spaces", browse.spaces.loadMore)] : []),
 				],
 			});
 		}
@@ -536,7 +547,7 @@ export const FilesNodePicker = memo(function FilesNodePicker(props: FilesNodePic
 			],
 		});
 		statusText =
-			sharedRows.length + childRows.length > 0
+			spaceRows.length + childRows.length > 0
 				? null
 				: lists.some((list) => list.status === "loading")
 					? "Loading…"
@@ -752,7 +763,7 @@ export const FilesNodePicker = memo(function FilesNodePicker(props: FilesNodePic
 		<>
 			{spaces.map(([id, row]) => (
 				<FilesNodePickerSpace
-					guestSpaceId={round.hasGeneral ? undefined : row._id}
+					guestSpaceId={round.hasGeneral ? null : row._id}
 					key={id}
 					membershipId={membershipId}
 					path={row.path}

@@ -1043,10 +1043,10 @@ type FileNodeViewTopFloating_Props = {
 // warnings and the pending-updates controls, split by separators like the toolbar. Subscribes to
 // one node's activities slice, so the parent view never re-renders on feed traffic.
 const FileNodeViewTopFloating = memo(function FileNodeViewTopFloating(props: FileNodeViewTopFloating_Props) {
-	const { nodeId, contentTooLargeByteSize, readOnlyMessage, pendingSlot } = props;
+	const { nodeId, spaceId, contentTooLargeByteSize, readOnlyMessage, pendingSlot } = props;
 	const { membershipId } = AppTenantProvider.useContext();
 	const convex = useConvex();
-	const activities = useFileNodeActivities({ membershipId, nodeId, spaceId: props.spaceId });
+	const activities = useFileNodeActivities({ membershipId, nodeId, spaceId });
 	// Show running work first. Finished plugin runs belong in Notifications.
 	const activity =
 		activities.find((item) => item.finishedAt === undefined) ??

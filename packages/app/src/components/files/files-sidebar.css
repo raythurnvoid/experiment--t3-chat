@@ -121,8 +121,8 @@
 	}
 	/* #endregion top section */
 
-	/* #region shared group */
-	.FilesSidebarSharedGroup {
+	/* #region spaces group */
+	.FilesSidebarSpacesGroup {
 		flex-shrink: 0;
 		/* A long list scrolls on its own, so the tree below keeps its room. */
 		max-height: 40%;
@@ -133,7 +133,7 @@
 		border-bottom: 1px solid var(--color-fg-02);
 	}
 
-	.FilesSidebarSharedGroup-title {
+	.FilesSidebarSpacesGroup-title {
 		margin: 0 8px 4px;
 
 		font-weight: 500;
@@ -141,13 +141,13 @@
 		color: var(--color-fg-07);
 	}
 
-	.FilesSidebarSharedGroup-list {
+	.FilesSidebarSpacesGroup-list {
 		margin: 0;
 		padding: 0;
 		list-style: none;
 	}
 
-	.FilesSidebarSharedGroup-row {
+	.FilesSidebarSpacesGroup-row {
 		width: 100%;
 		justify-content: flex-start;
 		gap: 6px;
@@ -161,7 +161,7 @@
 		}
 	}
 
-	.FilesSidebarSharedGroup-row-name {
+	.FilesSidebarSpacesGroup-row-name {
 		flex: 1;
 		min-width: 0;
 
@@ -171,10 +171,10 @@
 		overflow: hidden;
 	}
 
-	.FilesSidebarSharedGroup-more {
+	.FilesSidebarSpacesGroup-more {
 		width: 100%;
 	}
-	/* #endregion shared group */
+	/* #endregion spaces group */
 
 	/* #region search results */
 	.FilesSidebarSearchResults {
@@ -855,23 +855,6 @@
 		/* A focused row scrolls its icon into view when the tree scrolls sideways. Keep two parent levels
 		   on the left, and room for the name and the sticky row buttons on the right. */
 		scroll-margin-inline: 48px calc(var(--FilesSidebarTree-name-min-width) + var(--FilesSidebarTreeItem-actions-width));
-	}
-
-	/* A restricted folder: lucide has no folder-with-person, so one is stacked from two of its icons.
-	   The person sits inside the folder body, which is the lower two thirds of the 24px grid, so the
-	   two outlines never cross. */
-	.FilesSidebarTreeItemIcon-restricted-folder {
-		position: relative;
-
-		> .FilesSidebarTreeItemIcon-restricted-folder-person {
-			position: absolute;
-			left: 50%;
-			bottom: 0.5px;
-			transform: translateX(-50%);
-
-			width: 9px;
-			height: 9px;
-		}
 	}
 
 	/* The public link badge sits over the file icon's corner. Its filled circle keeps it readable over

@@ -50,7 +50,6 @@ import {
 	Lock,
 	LockKeyhole,
 	Upload,
-	UserRound,
 	Users,
 	X,
 	CopyMinus,
@@ -87,6 +86,7 @@ import {
 	type FilesArchiveModal_Props,
 } from "./files-archive-modal.tsx";
 import { FilesShareModal } from "./files-share-modal.tsx";
+import { FilesSpaceIcon } from "./files-space-icon.tsx";
 import { FilesOpenTrashMenuItem, FilesSidebarArchive } from "./files-sidebar-archive.tsx";
 import { FilesPropertiesModal } from "./files-properties-modal.tsx";
 import { FilesClipboardMenuItems, FilesClipboardProvider } from "./files-clipboard.tsx";
@@ -144,7 +144,7 @@ import {
 } from "@/lib/dom-utils.ts";
 import { Result } from "common/errors-as-values-utils.ts";
 import { useGlobalCustomEvent, useGlobalEventList } from "@/lib/global-event.tsx";
-import { useFn, useLiveRef, useVal } from "@/hooks/utils-hooks.ts";
+import { useFn, useVal } from "@/hooks/utils-hooks.ts";
 import {
 	files_ROOT_ID,
 	files_SYNTHETIC_ROOT_FOLDER,
@@ -1131,11 +1131,7 @@ async function run_folder_import(args: {
 // #endregion folder import
 
 // #region tree item icon
-type FilesSidebarTreeItemIcon_ClassNames =
-	| "FilesSidebarTreeItemIcon"
-	| "FilesSidebarTreeItemIcon-restricted-folder"
-	| "FilesSidebarTreeItemIcon-restricted-folder-person"
-	| "FilesSidebarTreeItemIcon-public-link";
+type FilesSidebarTreeItemIcon_ClassNames = "FilesSidebarTreeItemIcon" | "FilesSidebarTreeItemIcon-public-link";
 
 type FilesSidebarTreeItemIcon_Props = {
 	kind: files_TreeItem["kind"];
@@ -1148,21 +1144,16 @@ type FilesSidebarTreeItemIcon_Props = {
 };
 
 /**
- * The row's leading icon, which also says whether the node is restricted.
+ * The row's leading icon, which also says whether the node is a private space.
  *
  * The mark lives here and nowhere else. On the name line it would land at the right edge next to the
  * hover buttons and read as a third, broken one; on the meta line it needs a word to be understood,
  * and a word is what the design rejected. The leading slot is the one people scan first, it costs no
  * width in a narrow sidebar, and it cannot collide with anything.
  *
- * People, not a padlock: whoever can open this row is somebody the restriction lets in, and a lock
- * reads as "you are shut out". So the closed padlock (`Lock`) marks only a locked row, one the user
- * cannot open. `LockKeyhole` is the read-only mark, a different icon.
- *
- * Only a folder can be restricted. Lucide has no such folder icon, so one is composed from
- * `Folder` and `UserRound` instead of hand-drawing an SVG we would then have to keep in step with
- * lucide. Both halves inherit `currentColor`, so the mark keeps the row's contrast in every state
- * and stays visible under forced colors.
+ * A private space shows `FilesSpaceIcon`, not a padlock: whoever can open this row is a member, and a
+ * lock reads as "you are shut out". So the closed padlock (`Lock`) marks only a locked row, one the
+ * user cannot open. `LockKeyhole` is the read-only mark, a different icon.
  *
  * A public link is a small badge over the file icon's corner, not a second icon.
  */
@@ -1181,19 +1172,10 @@ const FilesSidebarTreeItemIcon = memo(function FilesSidebarTreeItemIcon(props: F
 		// Decoration only. The row's accessible name already says "private space" and its tooltip spells
 		// out what that means, so announcing it here would say the same thing twice.
 		return (
-			<MyIcon
-				className={cn(
-					"FilesSidebarTreeItemIcon" satisfies FilesSidebarTreeItemIcon_ClassNames,
-					"FilesSidebarTreeItemIcon-restricted-folder" satisfies FilesSidebarTreeItemIcon_ClassNames,
-				)}
-				aria-hidden="true"
+			<FilesSpaceIcon
+				className={"FilesSidebarTreeItemIcon" satisfies FilesSidebarTreeItemIcon_ClassNames}
 				{...({ "data-file-restricted": "self" } satisfies FilesSidebarTreeItemRestrictedIcon_CustomAttributes)}
-			>
-				<Folder />
-				<UserRound
-					className={"FilesSidebarTreeItemIcon-restricted-folder-person" satisfies FilesSidebarTreeItemIcon_ClassNames}
-				/>
-			</MyIcon>
+			/>
 		);
 	}
 
@@ -1334,6 +1316,10 @@ type FilesSidebarTreeItemMenuPopover_Props = {
 	canRename: boolean;
 	canShare: boolean;
 	/**
+	 * The node is the top folder of a private space, so it can be pinned.
+	 */
+	isSpace: boolean;
+	/**
 	 * Why Move to Trash is off, shown as its tooltip. Null when the user can move the node to Trash.
 	 */
 	archiveDisabledReason: string | null;
@@ -1349,20 +1335,27 @@ type FilesSidebarTreeItemMenuPopover_Props = {
 	onCopyNodeId: () => void;
 	onRename: () => void;
 	onShare: () => void;
-	onNewSpace?: () => void;
-	isSpace?: boolean;
+	/**
+	 * Move this item into a new private space. Null when the user cannot, so the menu item is hidden.
+	 */
+	onNewSpace: (() => void) | null;
 	onProperties: () => void;
 	onExpandSubtree: () => void;
 	onCollapseSubtree: () => void;
 	onArchive: () => void;
 };
 
-type FilesSpacePin_Props = { nodeId: string };
-const FilesSpacePin = memo(function FilesSpacePin(props: FilesSpacePin_Props) {
+type FilesSidebarSpacePin_Props = {
+	nodeId: string;
+};
+
+const FilesSidebarSpacePin = memo(function FilesSidebarSpacePin(props: FilesSidebarSpacePin_Props) {
 	const { nodeId } = props;
+
 	const { membershipId } = AppTenantProvider.useContext();
 	const [order, setOrder] = useAppLocalStorageStateValue(`app_state::files_spaces::scope::${membershipId}`);
 	const pinned = order.pinned.includes(nodeId);
+
 	return (
 		<MyMenuItem
 			hideOnClick
@@ -1392,6 +1385,7 @@ const FilesSidebarTreeItemMenuPopover = memo(function FilesSidebarTreeItemMenuPo
 		canCreate,
 		canRename,
 		canShare,
+		isSpace,
 		archiveDisabledReason,
 		canExpandSubtree,
 		canCollapseSubtree,
@@ -1571,12 +1565,12 @@ const FilesSidebarTreeItemMenuPopover = memo(function FilesSidebarTreeItemMenuPo
 							<MyMenuItemContentPrimary>Share</MyMenuItemContentPrimary>
 						</MyMenuItemContent>
 					</MyMenuItem>
-					{props.isSpace && <FilesSpacePin nodeId={nodeId} />}
+					{isSpace && <FilesSidebarSpacePin nodeId={nodeId} />}
 					{onNewSpace && (
 						<MyMenuItem hideOnClick onClick={onNewSpace}>
 							<MyMenuItemContent>
 								<MyMenuItemContentIcon>
-									<FolderPlus />
+									<FilesSpaceIcon />
 								</MyMenuItemContentIcon>
 								<MyMenuItemContentPrimary>New space from this</MyMenuItemContentPrimary>
 							</MyMenuItemContent>
@@ -1834,6 +1828,7 @@ const FilesSidebarTreeItemPrimaryContent = memo(function FilesSidebarTreeItemPri
 		title,
 		kind,
 		nodeId,
+		spaceId,
 		renameInputProps,
 		isRestricted,
 		isLocked,
@@ -1845,7 +1840,7 @@ const FilesSidebarTreeItemPrimaryContent = memo(function FilesSidebarTreeItemPri
 	} = props;
 	const { membershipId } = AppTenantProvider.useContext();
 
-	const activities = useFileNodeActivities({ membershipId, nodeId, spaceId: props.spaceId });
+	const activities = useFileNodeActivities({ membershipId, nodeId, spaceId });
 	const isProcessing = activities.some((activity) => activity.finishedAt === undefined);
 
 	return (
@@ -1964,7 +1959,7 @@ const FilesSidebarTreeItemPrimaryAction = memo(function FilesSidebarTreeItemPrim
 		: hasPublicLink
 			? `Anyone with the link can view. ${updatedText}`
 			: isRestricted
-				? "Only chosen people and roles can open this"
+				? "Only the people in this private space can open it"
 				: updatedText;
 
 	return (
@@ -2861,6 +2856,7 @@ const FilesSidebarTreeRow = memo(
 						canCreate={capabilities.canReceiveChildren}
 						canRename={canRename}
 						canShare={canShare}
+						isSpace={isRestricted}
 						archiveDisabledReason={archiveDisabledReason}
 						canExpandSubtree={canExpandSubtree}
 						canCollapseSubtree={canCollapseSubtree}
@@ -2883,8 +2879,7 @@ const FilesSidebarTreeRow = memo(
 						onCopyNodeId={handleCopyNodeIdClick}
 						onRename={handleRenameClick}
 						onShare={handleShareClick}
-						isSpace={isRestricted}
-						onNewSpace={canShare && !isRestricted && canCutItems ? () => onShare(itemId, true) : undefined}
+						onNewSpace={canShare && !isRestricted && canCutItems ? () => onShare(itemId, true) : null}
 						onProperties={handlePropertiesClick}
 						onExpandSubtree={handleExpandSubtreeClick}
 						onCollapseSubtree={handleCollapseSubtreeClick}
@@ -4084,7 +4079,7 @@ const FilesSidebarTopSection = memo(function FilesSidebarTopSection(props: Files
 							disabled={isBusy || !canWriteRoot}
 						>
 							<MyIconButtonIcon>
-								<Lock />
+								<FilesSpaceIcon />
 							</MyIconButtonIcon>
 						</MyIconButton>
 					</div>
@@ -4449,64 +4444,54 @@ const FilesSidebarImportConflictModal = memo(function FilesSidebarImportConflict
 });
 // #endregion import conflict modal
 
-// #region shared group
-type FilesSidebarSharedGroup_ClassNames =
-	| "FilesSidebarSharedGroup"
-	| "FilesSidebarSharedGroup-title"
-	| "FilesSidebarSharedGroup-list"
-	| "FilesSidebarSharedGroup-row"
-	| "FilesSidebarSharedGroup-row-name"
-	| "FilesSidebarSharedGroup-more";
+// #region spaces group
+type FilesSidebarSpacesGroup_ClassNames =
+	| "FilesSidebarSpacesGroup"
+	| "FilesSidebarSpacesGroup-title"
+	| "FilesSidebarSpacesGroup-list"
+	| "FilesSidebarSpacesGroup-row"
+	| "FilesSidebarSpacesGroup-row-name"
+	| "FilesSidebarSpacesGroup-more";
 
-type FilesSidebarSharedGroup_CustomAttributes = {
+type FilesSidebarSpacesGroup_CustomAttributes = {
 	/**
-	 * `shared:<nodeId>`, so a share that also shows in its folder has its own row id.
+	 * `space:<nodeId>`. The same space can also have a tree row, so the group row has its own id.
 	 */
-	"data-shared-row-id": string;
+	"data-space-row-id": string;
 };
 
-type FilesSidebarSharedGroup_Row = Pick<
+type FilesSidebarSpacesGroup_Row = Pick<
 	files_VisibleTreeNode,
-	| "_id"
-	| "kind"
-	| "name"
-	| "path"
-	| "restrictedScopeNodeId"
-	| "archiveOperationId"
-	| "canWrite"
-	| "writeBlockedReason"
-	| "readOnly"
+	"_id" | "kind" | "name" | "path" | "archiveOperationId" | "canWrite" | "writeBlockedReason" | "readOnly"
 >;
 
-type FilesSidebarSharedGroupRow_Props = {
-	row: FilesSidebarSharedGroup_Row;
+type FilesSidebarSpacesGroupRow_Props = {
+	row: FilesSidebarSpacesGroup_Row;
 	isCurrent: boolean;
 	menusPortalHost: HTMLElement | null;
 	onOpen: (nodeId: string, kind: string) => void;
 	onShare: (nodeId: string, startWithNewSpace?: boolean) => void;
 	onProperties: (nodeId: app_convex_Id<"files_nodes">, returnFocusElement: HTMLElement | null) => void;
-	onArchive: (row: FilesSidebarSharedGroup_Row, rowElement: HTMLElement | null) => void;
+	onArchive: (row: FilesSidebarSpacesGroup_Row, rowElement: HTMLElement | null) => void;
 };
 
 /**
- * One share in the "My spaces" group, with the tree row's menu. The menu acts on this row
+ * One private space in the "My spaces" group, with the tree row's menu. The menu acts on this row
  * only: the row is not part of the tree selection. It has no rename, create or subtree actions, and
  * it does not expand: its children would need tree ids that clash with the tree's own rows. Opening
- * the share reveals it in the tree instead.
+ * the space reveals it in the tree instead.
  */
-const FilesSidebarSharedGroupRow = memo(function FilesSidebarSharedGroupRow(props: FilesSidebarSharedGroupRow_Props) {
+const FilesSidebarSpacesGroupRow = memo(function FilesSidebarSpacesGroupRow(props: FilesSidebarSpacesGroupRow_Props) {
 	const { row, isCurrent, menusPortalHost, onOpen, onShare, onProperties, onArchive } = props;
 	const buttonRef = useRef<HTMLButtonElement | null>(null);
 
-	// Built like the tree row label. Every share is a restricted root.
+	// Built like the tree row label.
 	const readOnlyLabels = files_get_read_only_row_labels({
 		canWrite: row.canWrite,
 		writeBlockedReason: row.writeBlockedReason,
 		readOnly: row.readOnly,
 	});
-	// A share can sit on a restricted folder or on an item with added people. Only the first is restricted.
-	const isRestricted = row.restrictedScopeNodeId === row._id;
-	const label = `${row.name}${isRestricted ? ", private space" : ""}${readOnlyLabels ? `, ${readOnlyLabels.description}` : ""}`;
+	const label = `${row.name}, private space${readOnlyLabels ? `, ${readOnlyLabels.description}` : ""}`;
 
 	const handleOpenClick = useFn(() => {
 		onOpen(row._id, row.kind);
@@ -4520,19 +4505,19 @@ const FilesSidebarSharedGroupRow = memo(function FilesSidebarSharedGroupRow(prop
 						ref={buttonRef}
 						type="button"
 						variant="ghost-highlightable"
-						className={"FilesSidebarSharedGroup-row" satisfies FilesSidebarSharedGroup_ClassNames}
+						className={"FilesSidebarSpacesGroup-row" satisfies FilesSidebarSpacesGroup_ClassNames}
 						aria-label={label}
 						aria-current={isCurrent ? "page" : undefined}
-						{...({ "data-shared-row-id": `shared:${row._id}` } satisfies FilesSidebarSharedGroup_CustomAttributes)}
+						{...({ "data-space-row-id": `space:${row._id}` } satisfies FilesSidebarSpacesGroup_CustomAttributes)}
 						onClick={handleOpenClick}
 					>
-						<FilesSidebarTreeItemIcon kind={row.kind} isRestricted={isRestricted} />
-						<span className={"FilesSidebarSharedGroup-row-name" satisfies FilesSidebarSharedGroup_ClassNames}>
+						<FilesSidebarTreeItemIcon kind={row.kind} isRestricted />
+						<span className={"FilesSidebarSpacesGroup-row-name" satisfies FilesSidebarSpacesGroup_ClassNames}>
 							{row.name}
 						</span>
 					</MyButton>
 				</MyContextMenuTrigger>
-				<FilesSidebarSharedMenu
+				<FilesSidebarSpaceMenu
 					row={row}
 					label={label}
 					buttonRef={buttonRef}
@@ -4546,8 +4531,8 @@ const FilesSidebarSharedGroupRow = memo(function FilesSidebarSharedGroupRow(prop
 	);
 });
 
-type FilesSidebarSharedMenu_Props = Pick<
-	FilesSidebarSharedGroupRow_Props,
+type FilesSidebarSpaceMenu_Props = Pick<
+	FilesSidebarSpacesGroupRow_Props,
 	"row" | "onShare" | "onProperties" | "onArchive"
 > & {
 	label: string;
@@ -4555,25 +4540,25 @@ type FilesSidebarSharedMenu_Props = Pick<
 	menusPortalHost: HTMLElement | null;
 };
 
-const FilesSidebarSharedMenu = memo(function FilesSidebarSharedMenu(props: FilesSidebarSharedMenu_Props) {
+const FilesSidebarSpaceMenu = memo(function FilesSidebarSpaceMenu(props: FilesSidebarSpaceMenu_Props) {
 	const { row, label, buttonRef, menusPortalHost, onShare, onProperties, onArchive } = props;
 	const { organizationName, workspaceName } = AppTenantProvider.useContext();
 	const handleCopyClick = useFn<FilesSidebarTreeItemMenuPopover_Props["onCopy"]>(() => {
 		copy_to_clipboard({ text: row.path }).catch((error) => {
-			console.error("[FilesSidebarSharedMenu.handleCopyClick] Failed to copy path", { error, nodeId: row._id });
+			console.error("[FilesSidebarSpaceMenu.handleCopyClick] Failed to copy path", { error, nodeId: row._id });
 		});
 	});
 
 	const handleCopyLinkClick = useFn<FilesSidebarTreeItemMenuPopover_Props["onCopyLink"]>(() => {
 		const link = `${window.location.origin}${url_path_file_by_node_id({ organizationName, workspaceName, nodeId: row._id })}`;
 		copy_to_clipboard({ text: link }).catch((error) => {
-			console.error("[FilesSidebarSharedMenu.handleCopyLinkClick] Failed to copy link", { error, nodeId: row._id });
+			console.error("[FilesSidebarSpaceMenu.handleCopyLinkClick] Failed to copy link", { error, nodeId: row._id });
 		});
 	});
 
 	const handleCopyNodeIdClick = useFn<FilesSidebarTreeItemMenuPopover_Props["onCopyNodeId"]>(() => {
 		copy_to_clipboard({ text: row._id }).catch((error) => {
-			console.error("[FilesSidebarSharedMenu.handleCopyNodeIdClick] Failed to copy node id", {
+			console.error("[FilesSidebarSpaceMenu.handleCopyNodeIdClick] Failed to copy node id", {
 				error,
 				nodeId: row._id,
 			});
@@ -4597,12 +4582,12 @@ const FilesSidebarSharedMenu = memo(function FilesSidebarSharedMenu(props: Files
 	return (
 		<FilesSidebarTreeItemMenuPopover
 			nodeId={row._id}
-			isSpace={row.restrictedScopeNodeId === row._id}
 			kind={row.kind}
 			label={label}
 			canCreate={false}
 			canRename={false}
 			canShare
+			isSpace
 			// The parent is hidden, so the server checks the rest.
 			archiveDisabledReason={files_get_archive_disabled_reason({
 				canWrite: row.canWrite,
@@ -4617,7 +4602,7 @@ const FilesSidebarSharedMenu = memo(function FilesSidebarSharedMenu(props: Files
 			clipboardSlot={
 				<FilesClipboardMenuItems
 					sourceIds={[row._id]}
-					// Moving a share needs write access on its hidden parent.
+					// Moving a space needs write access on its hidden parent.
 					canCut={false}
 					canCopy
 					targetParentId={row.kind === "folder" ? row._id : null}
@@ -4632,6 +4617,7 @@ const FilesSidebarSharedMenu = memo(function FilesSidebarSharedMenu(props: Files
 			onCopyNodeId={handleCopyNodeIdClick}
 			onRename={handleNoAction}
 			onShare={handleShareClick}
+			onNewSpace={null}
 			onProperties={handlePropertiesClick}
 			onExpandSubtree={handleNoAction}
 			onCollapseSubtree={handleNoAction}
@@ -4640,22 +4626,22 @@ const FilesSidebarSharedMenu = memo(function FilesSidebarSharedMenu(props: Files
 	);
 });
 
-type FilesSidebarSharedGroup_Props = {
-	rows: FilesSidebarSharedGroup_Row[];
+type FilesSidebarSpacesGroup_Props = {
+	rows: FilesSidebarSpacesGroup_Row[];
 	status: "loading" | "more" | "done";
 	selectedNodeId: string | null;
-	onOpen: FilesSidebarSharedGroupRow_Props["onOpen"];
+	onOpen: FilesSidebarSpacesGroupRow_Props["onOpen"];
 	onLoadMore: () => void;
-	onShare: FilesSidebarSharedGroupRow_Props["onShare"];
-	onProperties: FilesSidebarSharedGroupRow_Props["onProperties"];
-	onArchive: FilesSidebarSharedGroupRow_Props["onArchive"];
+	onShare: FilesSidebarSpacesGroupRow_Props["onShare"];
+	onProperties: FilesSidebarSpacesGroupRow_Props["onProperties"];
+	onArchive: FilesSidebarSpacesGroupRow_Props["onArchive"];
 };
 
 /**
- * The "My spaces" group above the tree: every share of a member, with its own pager. It sits
- * outside the tree, so its rows never mix with the tree's node ids. A row opens the shared node.
+ * The "My spaces" group above the tree: every private space the member can open, with its own pager.
+ * It sits outside the tree, so its rows never mix with the tree's node ids. A row opens the space.
  */
-const FilesSidebarSharedGroup = memo(function FilesSidebarSharedGroup(props: FilesSidebarSharedGroup_Props) {
+const FilesSidebarSpacesGroup = memo(function FilesSidebarSpacesGroup(props: FilesSidebarSpacesGroup_Props) {
 	const { rows, status, selectedNodeId, onOpen, onLoadMore, onShare, onProperties, onArchive } = props;
 	const titleId = useId();
 	const sectionRef = useRef<HTMLElement | null>(null);
@@ -4680,12 +4666,12 @@ const FilesSidebarSharedGroup = memo(function FilesSidebarSharedGroup(props: Fil
 		) {
 			return;
 		}
-		// Find the first new row by id: another share may sort before the rows already shown.
+		// Find the first new row by id: another space may sort before the rows already shown.
 		const firstNewRow = rows.find((row) => !loadMoreFromIds.has(row._id)) ?? rows.at(-1);
 		if (firstNewRow) {
 			sectionRef.current
 				?.querySelector<HTMLElement>(
-					`[${"data-shared-row-id" satisfies keyof FilesSidebarSharedGroup_CustomAttributes}="shared:${firstNewRow._id}"]`,
+					`[${"data-space-row-id" satisfies keyof FilesSidebarSpacesGroup_CustomAttributes}="space:${firstNewRow._id}"]`,
 				)
 				?.focus();
 		}
@@ -4696,7 +4682,7 @@ const FilesSidebarSharedGroup = memo(function FilesSidebarSharedGroup(props: Fil
 		onLoadMore();
 	});
 
-	// The owner and members with no shares see no group.
+	// The owner and members with no space see no group.
 	if (rows.length === 0 && status !== "more") {
 		return null;
 	}
@@ -4706,17 +4692,17 @@ const FilesSidebarSharedGroup = memo(function FilesSidebarSharedGroup(props: Fil
 			ref={sectionRef}
 			aria-labelledby={titleId}
 			className={cn(
-				"FilesSidebarSharedGroup" satisfies FilesSidebarSharedGroup_ClassNames,
+				"FilesSidebarSpacesGroup" satisfies FilesSidebarSpacesGroup_ClassNames,
 				"app-scrollable" satisfies AppClassName,
 			)}
 		>
-			<h2 id={titleId} className={"FilesSidebarSharedGroup-title" satisfies FilesSidebarSharedGroup_ClassNames}>
+			<h2 id={titleId} className={"FilesSidebarSpacesGroup-title" satisfies FilesSidebarSpacesGroup_ClassNames}>
 				My spaces
 			</h2>
-			<ul className={"FilesSidebarSharedGroup-list" satisfies FilesSidebarSharedGroup_ClassNames}>
+			<ul className={"FilesSidebarSpacesGroup-list" satisfies FilesSidebarSpacesGroup_ClassNames}>
 				{rows.map((row) => (
-					<FilesSidebarSharedGroupRow
-						key={`shared:${row._id}`}
+					<FilesSidebarSpacesGroupRow
+						key={`space:${row._id}`}
 						row={row}
 						isCurrent={row._id === selectedNodeId}
 						menusPortalHost={menusPortalHost}
@@ -4731,7 +4717,7 @@ const FilesSidebarSharedGroup = memo(function FilesSidebarSharedGroup(props: Fil
 				<MyButton
 					type="button"
 					variant="ghost"
-					className={"FilesSidebarSharedGroup-more" satisfies FilesSidebarSharedGroup_ClassNames}
+					className={"FilesSidebarSpacesGroup-more" satisfies FilesSidebarSpacesGroup_ClassNames}
 					onClick={handleLoadMoreClick}
 				>
 					Show more
@@ -4741,7 +4727,7 @@ const FilesSidebarSharedGroup = memo(function FilesSidebarSharedGroup(props: Fil
 		</section>
 	);
 });
-// #endregion shared group
+// #endregion spaces group
 
 // #region search results
 type FilesSidebarSearchResults_ClassNames =
@@ -4883,6 +4869,7 @@ const FilesSidebarSearchResultsRow = memo(function FilesSidebarSearchResultsRow(
 					canCreate={false}
 					canRename={false}
 					canShare
+					isSpace={false}
 					// `canWrite` is the workspace permission here. The server checks Read-only.
 					archiveDisabledReason={canWrite ? null : "You need Can edit permission to change this item."}
 					canExpandSubtree={false}
@@ -4906,6 +4893,7 @@ const FilesSidebarSearchResultsRow = memo(function FilesSidebarSearchResultsRow(
 					onCopyNodeId={handleCopyNodeIdClick}
 					onRename={handleNoAction}
 					onShare={handleShareClick}
+					onNewSpace={null}
 					onProperties={handlePropertiesClick}
 					onExpandSubtree={handleNoAction}
 					onCollapseSubtree={handleNoAction}
@@ -4917,7 +4905,10 @@ const FilesSidebarSearchResultsRow = memo(function FilesSidebarSearchResultsRow(
 });
 
 type FilesSidebarSearchResults_Props = {
-	space?: string;
+	/**
+	 * The name of the space these results are from, or null when the search is in one place only.
+	 */
+	space: string | null;
 	search: ReturnType<typeof useFilesSearchSaved>;
 	selectedNodeId: string | null;
 	canWrite: boolean;
@@ -4932,7 +4923,7 @@ type FilesSidebarSearchResults_Props = {
  * the tree. Opening a match selects it, and the tree reveals it once the search closes.
  */
 const FilesSidebarSearchResults = memo(function FilesSidebarSearchResults(props: FilesSidebarSearchResults_Props) {
-	const { search, selectedNodeId, canWrite, onOpen, onShare, onProperties, onArchive } = props;
+	const { space, search, selectedNodeId, canWrite, onOpen, onShare, onProperties, onArchive } = props;
 	const list = search.names;
 	const sectionRef = useRef<HTMLElement | null>(null);
 	const [menusPortalHost, setMenusPortalHost] = useState<HTMLElement | null>(null);
@@ -4990,7 +4981,7 @@ const FilesSidebarSearchResults = memo(function FilesSidebarSearchResults(props:
 			aria-label="Search results"
 			className={"FilesSidebarSearchResults" satisfies FilesSidebarSearchResults_ClassNames}
 		>
-			{props.space && <strong>{props.space}</strong>}
+			{space && <strong>{space}</strong>}
 			{statusText !== null ? (
 				<p className={"FilesSidebarSearchResults-state" satisfies FilesSidebarSearchResults_ClassNames}>{statusText}</p>
 			) : (
@@ -5031,7 +5022,7 @@ const FilesSidebarSearchResults = memo(function FilesSidebarSearchResults(props:
 					aria-disabled={list.isLoadingMore}
 					onClick={handleLoadMoreClick}
 				>
-					{props.space ? `More in ${props.space}` : "Show more"}
+					{space ? `More in ${space}` : "Show more"}
 				</MyButton>
 			) : null}
 			<div ref={setMenusPortalHost} />
@@ -5369,22 +5360,19 @@ export const FilesSidebar = memo(function FilesSidebar(props: FilesSidebar_Props
 	// row has them too, so a clash with a locked name shows the normal message.
 	const nodeItemsList = treeItemsList as files_TreeItem[] | undefined;
 	// "My spaces" lists only items the user can open, so no row there is locked.
-	const sharedRootRows = useMemo(
-		() => treeFolders.sharedRoots.rows.filter((row) => !row.locked),
-		[treeFolders.sharedRoots.rows],
-	);
+	const spaceRows = useMemo(() => treeFolders.spaces.rows.filter((row) => !row.locked), [treeFolders.spaces.rows]);
 
 	// The search lists saved matches in a flat list in place of the tree. It never reads the tree.
 	const search = useFilesSearchSaved({ membershipId, searchQuery: searchQueryDeferred, withContents: false });
 
-	const renderSearch = (group: typeof search, space?: string) => (
+	const renderSearch = (group: typeof search, space: string | null) => (
 		<FilesSidebarSearchResults
 			search={group}
 			space={space}
 			selectedNodeId={selectedNodeId}
 			canWrite={workspaceWritePermission === true}
 			onOpen={onPrimaryAction}
-			onShare={handleSharedGroupShare}
+			onShare={handleSpacesGroupShare}
 			onProperties={handleProperties}
 			onArchive={handleSearchResultArchive}
 		/>
@@ -6354,7 +6342,7 @@ export const FilesSidebar = memo(function FilesSidebar(props: FilesSidebar_Props
 			// checks above stop it when the item, its folder or the workspace changed meanwhile.
 			if (normalizedName.includes("/") && !confirmedMove) {
 				const seenMove = { name: itemData.name, parentId: itemData.parentId, membershipId };
-				confirmMove(() => latestRename.current(item, value, seenMove));
+				confirmMove(() => renameItem(item, value, seenMove));
 				return;
 			}
 
@@ -6413,7 +6401,6 @@ export const FilesSidebar = memo(function FilesSidebar(props: FilesSidebar_Props
 				});
 		},
 	);
-	const latestRename = useLiveRef(renameItem);
 
 	/**
 	 * Handle Enter while an item is being renamed.
@@ -6830,12 +6817,12 @@ export const FilesSidebar = memo(function FilesSidebar(props: FilesSidebar_Props
 		return result;
 	})();
 
-	// A grant-only member has no tree rows, but the "My spaces" group above can list their shares.
+	// A guest has no tree rows, but the "My spaces" group above can list their spaces.
 	const showEmptyState =
 		treeItemsList !== undefined &&
 		visibleFileIds.size <= 1 &&
-		treeFolders.sharedRoots.status === "done" &&
-		treeFolders.sharedRoots.rows.length === 0;
+		treeFolders.spaces.status === "done" &&
+		treeFolders.spaces.rows.length === 0;
 
 	const startRename = useFn((itemId: string) => {
 		const item = tree().getItemInstance(itemId);
@@ -7010,22 +6997,22 @@ export const FilesSidebar = memo(function FilesSidebar(props: FilesSidebar_Props
 		});
 	});
 
-	// Sharing is always about one node, unlike copy or archive, which act on the whole selection: a
-	// share list belongs to a single file or folder, so there is nothing to apply to the others.
+	// Sharing is always about one node, unlike copy or archive, which act on the whole selection:
+	// the dialog shows the space of a single file or folder, so there is nothing to apply to the others.
 	const handleShare = useFn<FilesSidebarTree_Props["onShare"]>((nodeId, newSpace = false) => {
 		setStartWithNewSpace(newSpace);
 		isShareFromGroupRef.current = false;
 		setShareNodeId(nodeId as app_convex_Id<"files_nodes">);
 	});
 
-	const handleSharedGroupShare = useFn<FilesSidebarSharedGroup_Props["onShare"]>((nodeId) => {
+	const handleSpacesGroupShare = useFn<FilesSidebarSpacesGroup_Props["onShare"]>((nodeId) => {
 		isShareFromGroupRef.current = true;
 		setShareNodeId(nodeId as app_convex_Id<"files_nodes">);
 	});
 
 	const handleShareModalClose = useFn(() => {
 		// The menu gave focus back to the group row before the dialog opened, so the dialog gives it back
-		// there on close. Focusing the share's tree row from the tree's timer would take it away.
+		// there on close. Focusing the space's tree row from the tree's timer would take it away.
 		if (!isShareFromGroupRef.current && shareNodeId && treeItems?.itemById.has(shareNodeId)) {
 			tree().getItemInstance(shareNodeId).setFocused();
 			tree().updateDomFocus();
@@ -7034,13 +7021,13 @@ export const FilesSidebar = memo(function FilesSidebar(props: FilesSidebar_Props
 		setStartWithNewSpace(false);
 	});
 
-	// A share in the "My spaces" group or a search match may have no tree row.
+	// A space in the "My spaces" group or a search match may have no tree row.
 	const propertiesTreeNode = propertiesNodeId && treeNodeById.get(propertiesNodeId);
 	const propertiesSearchRow = search.names.rows.find((row) => row.nodeId === propertiesNodeId);
 	const propertiesRow =
 		propertiesTreeNode ??
 		(propertiesSearchRow && { name: path_name_of(propertiesSearchRow.path), kind: propertiesSearchRow.kind }) ??
-		treeFolders.sharedRoots.rows.find((node) => node._id === propertiesNodeId);
+		treeFolders.spaces.rows.find((node) => node._id === propertiesNodeId);
 	const propertiesMatch = useQuery(
 		app_convex_api.files_tree.get_file_node_for_membership,
 		propertiesNodeId && !propertiesRow ? { membershipId, fileNodeId: propertiesNodeId } : "skip",
@@ -7139,7 +7126,7 @@ export const FilesSidebar = memo(function FilesSidebar(props: FilesSidebar_Props
 	});
 
 	// A row of the "My spaces" group is not in the tree selection, so it archives itself only.
-	const handleSharedGroupArchive = useFn<FilesSidebarSharedGroup_Props["onArchive"]>((row, rowElement) => {
+	const handleSpacesGroupArchive = useFn<FilesSidebarSpacesGroup_Props["onArchive"]>((row, rowElement) => {
 		archiveGroupRowRef.current = rowElement;
 		setArchiveNodes([{ _id: row._id, name: row.name, path: row.path, kind: row.kind }]);
 	});
@@ -7205,11 +7192,11 @@ export const FilesSidebar = memo(function FilesSidebar(props: FilesSidebar_Props
 			) ?? false;
 		const groupRowAttribute = isSearchRow
 			? ("data-search-row-id" satisfies keyof FilesSidebarSearchResults_CustomAttributes)
-			: ("data-shared-row-id" satisfies keyof FilesSidebarSharedGroup_CustomAttributes);
+			: ("data-space-row-id" satisfies keyof FilesSidebarSpacesGroup_CustomAttributes);
 		const groupRow =
 			archiveGroupRowRef.current && !archiveGroupRowRef.current.isConnected && archiveNodes?.[0]
 				? document.querySelector<HTMLElement>(
-						`[${groupRowAttribute}="${isSearchRow ? "" : "shared:"}${archiveNodes[0]._id}"]`,
+						`[${groupRowAttribute}="${isSearchRow ? "" : "space:"}${archiveNodes[0]._id}"]`,
 					)
 				: archiveGroupRowRef.current;
 		const groupRows = Array.from(
@@ -7225,7 +7212,7 @@ export const FilesSidebar = memo(function FilesSidebar(props: FilesSidebar_Props
 					`.${
 						isSearchRow
 							? ("FilesSidebarSearchResults-more" satisfies FilesSidebarSearchResults_ClassNames)
-							: ("FilesSidebarSharedGroup-more" satisfies FilesSidebarSharedGroup_ClassNames)
+							: ("FilesSidebarSpacesGroup-more" satisfies FilesSidebarSpacesGroup_ClassNames)
 					}`,
 				) ??
 			null;
@@ -7725,18 +7712,18 @@ export const FilesSidebar = memo(function FilesSidebar(props: FilesSidebar_Props
 				onImportFolderClick={handleImportFolderClick}
 			/>
 
-			{/* The search list finds shares too, so the group hides with the tree. The Archive view replaces
+			{/* The search list finds spaces too, so the group hides with the tree. The Archive view replaces
 			    both. */}
 			{!isSearchActive && !isArchiveViewOpen && (
-				<FilesSidebarSharedGroup
-					rows={sharedRootRows}
-					status={treeFolders.sharedRoots.status}
+				<FilesSidebarSpacesGroup
+					rows={spaceRows}
+					status={treeFolders.spaces.status}
 					selectedNodeId={selectedNodeId}
 					onOpen={onPrimaryAction}
-					onLoadMore={treeFolders.sharedRoots.loadMore}
-					onShare={handleSharedGroupShare}
+					onLoadMore={treeFolders.spaces.loadMore}
+					onShare={handleSpacesGroupShare}
 					onProperties={handleProperties}
-					onArchive={handleSharedGroupArchive}
+					onArchive={handleSpacesGroupArchive}
 				/>
 			)}
 
@@ -7771,7 +7758,7 @@ export const FilesSidebar = memo(function FilesSidebar(props: FilesSidebar_Props
 								render={renderSearch}
 							/>
 						) : (
-							renderSearch(search)
+							renderSearch(search, null)
 						)
 					) : (
 						<FilesSidebarTree

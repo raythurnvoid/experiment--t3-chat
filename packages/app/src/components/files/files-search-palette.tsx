@@ -49,7 +49,10 @@ type FilesSearchPaletteGroup_CustomAttributes = {
 
 type FilesSearchPaletteGroup_Props = {
 	label: string;
-	space?: string;
+	/**
+	 * The name of the space these matches are from, or null when the search is in one place only.
+	 */
+	space: string | null;
 	/**
 	 * The search list, or a static text shown in place of its rows.
 	 */
@@ -69,7 +72,7 @@ type FilesSearchPaletteGroup_Props = {
  * One list of the palette, with its own count and Show more.
  */
 const FilesSearchPaletteGroup = memo(function FilesSearchPaletteGroup(props: FilesSearchPaletteGroup_Props) {
-	const { label, list, snippetText, note, onSelect } = props;
+	const { label, space, list, snippetText, note, onSelect } = props;
 
 	const labelId = useId();
 	const groupRef = useRef<HTMLDivElement | null>(null);
@@ -203,7 +206,7 @@ const FilesSearchPaletteGroup = memo(function FilesSearchPaletteGroup(props: Fil
 					accessibleWhenDisabled
 					onClick={handleLoadMoreClick}
 				>
-					{props.space ? `More in ${props.space}` : "Show more"}
+					{space ? `More in ${space}` : "Show more"}
 				</Ariakit.CompositeItem>
 			) : null}
 		</div>
@@ -400,6 +403,7 @@ const FilesSearchPaletteContent = memo(function FilesSearchPaletteContent(props:
 						<>
 							<FilesSearchPaletteGroup
 								label={search.contents === null ? "Matches" : "Names"}
+								space={null}
 								list={search.names}
 								snippetText={search.contentText ?? text}
 								note={search.isFolderDate ? "In a folder, a date matches only values written the same way." : null}
@@ -408,6 +412,7 @@ const FilesSearchPaletteContent = memo(function FilesSearchPaletteContent(props:
 							{search.contents !== null ? (
 								<FilesSearchPaletteGroup
 									label="Contents"
+									space={null}
 									list={
 										search.contents === "folder"
 											? "Search contents in General or select the whole private space."

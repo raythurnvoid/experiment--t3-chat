@@ -23,32 +23,41 @@ import { files_table_metadata_field, type files_table_Filter } from "../../share
 const FILES_SEARCH_SAVED_PAGE_SIZE = 50;
 const FILES_SEARCH_ROUND_SIZE = 20;
 
+/**
+ * Pick the spaces that one search reads. A search across spaces goes in rounds of 20 spaces: General
+ * first, then the pinned spaces, then the ones opened last, then the others. `next` adds a round.
+ */
 export function useFilesSearchRound(args: {
 	membershipId: app_convex_Id<"organizations_workspaces_users">;
 	directory: ReturnType<typeof useFilesSearchSaved>["directory"];
 	scope: string;
 }) {
 	const { membershipId, directory, scope } = args;
+
 	const [round, setRound] = useState({ scope, wanted: FILES_SEARCH_ROUND_SIZE });
 	const wanted = round.scope === scope ? round.wanted : FILES_SEARCH_ROUND_SIZE;
+
 	// Keep the order while a person opens hits. Recheck access separately, even for pinned spaces.
 	const [selection, setSelection] = useState(() => ({
 		scope,
 		membershipId,
 		preferences: app_local_storage_get_value(`app_state::files_spaces::scope::${membershipId}`),
 	}));
-	if (selection.scope !== scope || selection.membershipId !== membershipId)
+	if (selection.scope !== scope || selection.membershipId !== membershipId) {
 		setSelection({
 			scope,
 			membershipId,
 			preferences: app_local_storage_get_value(`app_state::files_spaces::scope::${membershipId}`),
 		});
+	}
 	const preferences = selection.preferences;
+
 	const enabled = !!directory.firstPage;
 	const preferred = useMemo(
 		() => (enabled ? [...new Set([...preferences.pinned, ...preferences.recent])].slice(0, wanted) : []),
 		[preferences, wanted, enabled],
 	);
+
 	// Stored IDs are only hints. Resolve each through the current membership before showing a name.
 	const priority = useQueries(
 		useMemo(
@@ -65,9 +74,11 @@ export function useFilesSearchRound(args: {
 		string,
 		FunctionReturnType<typeof app_convex_api.files_tree.get_file_node_for_membership> | undefined | Error
 	>;
+
 	const first = directory.firstPage;
 	const hasGeneral = first?.general === true;
 	const total = first?.total ?? 0;
+
 	const byId = new Map<
 		string,
 		{ _id: app_convex_Id<"files_nodes">; name: string; path: string; archiveOperationId: string | null }
@@ -80,11 +91,14 @@ export function useFilesSearchRound(args: {
 	const spaces = [...byId].slice(0, wanted - Number(hasGeneral));
 	const loading = !first || preferred.some((id) => priority[id] === undefined);
 	const count = Math.min(wanted, total);
+
+	const next = () => setRound({ scope, wanted: wanted + FILES_SEARCH_ROUND_SIZE });
+
 	useEffect(() => {
 		if (spaces.length + Number(hasGeneral) < count && directory.status === "CanLoadMore")
 			directory.loadMore(FILES_SEARCH_ROUND_SIZE);
 	}, [spaces.length, hasGeneral, count, directory]);
-	const next = () => setRound({ scope, wanted: wanted + FILES_SEARCH_ROUND_SIZE });
+
 	return {
 		spaces,
 		loading,

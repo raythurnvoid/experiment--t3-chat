@@ -33,17 +33,17 @@ const {
 	queryCalls,
 	intakeState,
 } = vi.hoisted(() => ({
-	// `sharedRoots` holds the rows of the "My spaces" group, `sharedRootsStatus` its pager status.
-	// `sharedListeners` re-render the group after a change.
+	// `spaces` holds the rows of the "My spaces" group, `spacesStatus` its pager status.
+	// `spacesListeners` re-render the group after a change.
 	treeState: {
 		nodes: [] as files_VisibleTreeNode[],
-		sharedRoots: [] as files_VisibleTreeNode[],
-		sharedRootsStatus: "done" as "loading" | "more" | "done",
-		loadMoreShared: vi.fn(),
+		spaces: [] as files_VisibleTreeNode[],
+		spacesStatus: "done" as "loading" | "more" | "done",
+		loadMoreSpaces: vi.fn(),
 		// The open folders of the last `useFolders` call. The real provider mounts one pager for each.
 		requestedFolderIds: [] as string[],
 		listeners: new Set<() => void>(),
-		sharedListeners: new Set<() => void>(),
+		spacesListeners: new Set<() => void>(),
 	},
 	// The mocked tenant hook subscribes here. Like a real membership change, a notify re-renders
 	// every component that called it. A parent rerender alone does not, because the React Compiler
@@ -234,19 +234,19 @@ vi.mock("@/lib/files-tree-context.tsx", async (importOriginal) => {
 		return nodes;
 	}
 
-	function useSharedRoots() {
-		const [sharedRoots, setSharedRoots] = useState(() => ({
-			rows: treeState.sharedRoots,
-			status: treeState.sharedRootsStatus,
+	function useSpaces() {
+		const [spaces, setSpaces] = useState(() => ({
+			rows: treeState.spaces,
+			status: treeState.spacesStatus,
 		}));
 		useEffect(() => {
-			const listener = () => setSharedRoots({ rows: treeState.sharedRoots, status: treeState.sharedRootsStatus });
-			treeState.sharedListeners.add(listener);
+			const listener = () => setSpaces({ rows: treeState.spaces, status: treeState.spacesStatus });
+			treeState.spacesListeners.add(listener);
 			return () => {
-				treeState.sharedListeners.delete(listener);
+				treeState.spacesListeners.delete(listener);
 			};
 		}, []);
-		return sharedRoots;
+		return spaces;
 	}
 
 	return {
@@ -258,7 +258,7 @@ vi.mock("@/lib/files-tree-context.tsx", async (importOriginal) => {
 			useFolders: function useFolders(request: { folderIds: string[] }) {
 				treeState.requestedFolderIds = request.folderIds;
 				const nodes = useTreeNodes();
-				const sharedRoots = useSharedRoots();
+				const spaces = useSpaces();
 				return useMemo(() => {
 					const nodeIds = new Set(nodes?.map((node) => node._id));
 					return {
@@ -268,9 +268,9 @@ vi.mock("@/lib/files-tree-context.tsx", async (importOriginal) => {
 							nodes?.filter((node) => node.parentId !== "root" && !nodeIds.has(node.parentId)).map((node) => node._id),
 						),
 						loadMore: () => {},
-						sharedRoots: { ...sharedRoots, loadMore: treeState.loadMoreShared },
+						spaces: { ...spaces, loadMore: treeState.loadMoreSpaces },
 					};
-				}, [nodes, sharedRoots]);
+				}, [nodes, spaces]);
 			},
 		},
 	};
@@ -289,9 +289,9 @@ beforeEach(() => {
 	tenantState.membershipId = "membership";
 	set_links([]);
 	savedState.answers.clear();
-	treeState.sharedRoots = [];
-	treeState.sharedRootsStatus = "done";
-	treeState.loadMoreShared.mockReset();
+	treeState.spaces = [];
+	treeState.spacesStatus = "done";
+	treeState.loadMoreSpaces.mockReset();
 	treeState.requestedFolderIds = [];
 	treeState.nodes = ["alpha", "bravo", "charlie", "delta"].map((name) => ({
 		...files_SYNTHETIC_ROOT_FOLDER,
@@ -317,7 +317,7 @@ afterEach(() => {
 	cleanup();
 	vi.restoreAllMocks();
 	treeState.listeners.clear();
-	treeState.sharedListeners.clear();
+	treeState.spacesListeners.clear();
 	tenantState.listeners.clear();
 	linkState.listeners.clear();
 	savedState.listeners.clear();

@@ -5,88 +5,141 @@ import { useFn } from "@/hooks/utils-hooks.ts";
 import type { app_convex_Id } from "@/lib/app-convex-client.ts";
 import { MyButton } from "../my-button.tsx";
 
-type FilesSpaceSearch = ReturnType<typeof useFilesSearchSaved>;
-type FilesSearchSpaces_ClassNames = "FilesSearchSpaces-status";
-type FilesSearchSpaces_Props = {
-	membershipId: app_convex_Id<"organizations_workspaces_users">;
-	searchQuery: string;
-	withContents: boolean;
-	render: (search: FilesSpaceSearch, space?: string) => ReactNode;
-};
+/**
+ * How many matches of one list a space shows before Show more.
+ */
+const PREVIEW_MAX_ROWS = 3;
 
-function lists(search: FilesSpaceSearch) {
+type FilesSpaceSearch = ReturnType<typeof useFilesSearchSaved>;
+
+function search_lists(search: FilesSpaceSearch) {
 	return !search.contents || search.contents === "folder" ? [search.names] : [search.names, search.contents];
 }
 
-function preview(list: FilesSearchSavedList, expanded: boolean, expand: () => void): FilesSearchSavedList {
-	if (expanded || list.rows.length <= 3) return list;
-	return { ...list, rows: list.rows.slice(0, 3), status: "more", loadMore: expand };
+function preview_list(list: FilesSearchSavedList, expanded: boolean, expand: () => void): FilesSearchSavedList {
+	if (expanded || list.rows.length <= PREVIEW_MAX_ROWS) return list;
+	return { ...list, rows: list.rows.slice(0, PREVIEW_MAX_ROWS), status: "more", loadMore: expand };
 }
 
 type FilesSpaceResults_Props = {
-	search: FilesSpaceSearch;
-	name: string;
-	render: FilesSearchSpaces_Props["render"];
 	id: string;
+	name: string;
+	search: FilesSpaceSearch;
+	render: FilesSearchSpaces_Props["render"];
 	onReady: (id: string, ready: boolean) => void;
 };
+
+/**
+ * The results of one space, or nothing when it has no match. It reports when its first page is ready.
+ */
 const FilesSpaceResults = memo(function FilesSpaceResults(props: FilesSpaceResults_Props) {
-	const { search, name, render, id, onReady } = props;
+	const { id, name, search, render, onReady } = props;
+
 	const [expanded, setExpanded] = useState(false);
-	const ready = lists(search).every((list) => list.status !== "loading");
+
+	const ready = search_lists(search).every((list) => list.status !== "loading");
+	const isEmpty = search_lists(search).every(
+		(list) => !list.problem && list.status === "done" && !list.rows.length && !list.isTopMatches,
+	);
+
+	const expand = () => setExpanded(true);
+
 	useEffect(() => {
 		onReady(id, ready);
 		return () => onReady(id, false);
 	}, [id, ready, onReady]);
-	if (
-		!ready ||
-		lists(search).every((list) => !list.problem && list.status === "done" && !list.rows.length && !list.isTopMatches)
-	)
+
+	if (!ready || isEmpty) {
 		return null;
-	const expand = () => setExpanded(true);
+	}
+
 	return render(
 		{
 			...search,
-			names: preview(search.names, expanded, expand),
+			names: preview_list(search.names, expanded, expand),
 			contents:
-				!search.contents || search.contents === "folder" ? search.contents : preview(search.contents, expanded, expand),
+				!search.contents || search.contents === "folder"
+					? search.contents
+					: preview_list(search.contents, expanded, expand),
 		},
 		name,
 	);
 });
 
-type FilesPrivateSpace_Props = FilesSearchSpaces_Props & {
-	path: string;
-	name: string;
+type FilesPrivateSpace_Props = Pick<
+	FilesSearchSpaces_Props,
+	"membershipId" | "searchQuery" | "withContents" | "render"
+> & {
 	id: string;
-	guestSpaceId?: app_convex_Id<"files_nodes">;
-	onReady: (id: string, ready: boolean) => void;
+	name: string;
+	path: string;
+	/**
+	 * The space's node id when the reader is a guest, or null.
+	 */
+	guestSpaceId: app_convex_Id<"files_nodes"> | null;
+	onReady: FilesSpaceResults_Props["onReady"];
 };
+
+/**
+ * Search one private space. Each space owns its search cursors.
+ */
 const FilesPrivateSpace = memo(function FilesPrivateSpace(props: FilesPrivateSpace_Props) {
+	const { id, membershipId, searchQuery, withContents, name, path, guestSpaceId, render, onReady } = props;
+
 	const search = useFilesSearchSaved({
-		membershipId: props.membershipId,
-		searchQuery: props.searchQuery,
-		withContents: props.withContents,
-		spacePath: props.path,
-		guestSpaceId: props.guestSpaceId,
+		membershipId,
+		searchQuery,
+		withContents,
+		spacePath: path,
+		guestSpaceId: guestSpaceId ?? undefined,
 	});
-	return (
-		<FilesSpaceResults id={props.id} search={search} name={props.name} render={props.render} onReady={props.onReady} />
-	);
+
+	return <FilesSpaceResults id={id} name={name} search={search} render={render} onReady={onReady} />;
 });
 
-// Each space owns its search cursors. The directory and every visible result stay subscribed to access changes.
-export const FilesSearchSpaces = memo(function FilesSearchSpaces(
-	props: FilesSearchSpaces_Props & { general: FilesSpaceSearch },
-) {
-	const { membershipId, general, render } = props;
+type FilesSearchSpaces_ClassNames = "FilesSearchSpaces-status";
+
+type FilesSearchSpaces_CustomAttributes = {
+	/**
+	 * `done` when every space of the shown rounds has answered.
+	 */
+	"data-search-state": "searching" | "done";
+};
+
+type FilesSearchSpaces_Props = {
+	membershipId: app_convex_Id<"organizations_workspaces_users">;
+	searchQuery: string;
+	withContents: boolean;
+	/**
+	 * The search of General. It also holds the list of spaces.
+	 */
+	general: FilesSpaceSearch;
+	render: (search: FilesSpaceSearch, space: string) => ReactNode;
+};
+
+/**
+ * Search General and the private spaces the reader can open, some spaces per round, with one result
+ * group per space. The space list and every visible result stay subscribed, so an access change shows
+ * at once.
+ */
+export const FilesSearchSpaces = memo(function FilesSearchSpaces(props: FilesSearchSpaces_Props) {
+	const { membershipId, searchQuery, withContents, general, render } = props;
+	const { onRoundReady } = general;
+
 	const [ready, setReady] = useState(new Set<string>());
 	const { spaces, loading, count, total, hasGeneral, next, nextCount } = useFilesSearchRound({
 		membershipId,
 		directory: general.directory,
-		scope: props.searchQuery,
+		scope: searchQuery,
 	});
-	const update = useFn((id: string, value: boolean) => {
+
+	const searched =
+		Number(hasGeneral && ready.has("general")) +
+		spaces.filter(([id, row]) => row.archiveOperationId !== null || ready.has(id)).length;
+	const skipped = spaces.filter(([, row]) => row.archiveOperationId !== null).length;
+	const complete = !loading && searched === count;
+
+	const handleReady = useFn<FilesSpaceResults_Props["onReady"]>((id, value) => {
 		setReady((previous) => {
 			if (previous.has(id) === value) return previous;
 			const next = new Set(previous);
@@ -95,39 +148,43 @@ export const FilesSearchSpaces = memo(function FilesSearchSpaces(
 			return next;
 		});
 	});
-	const searched =
-		Number(hasGeneral && ready.has("general")) +
-		spaces.filter(([id, row]) => row.archiveOperationId !== null || ready.has(id)).length;
-	const skipped = spaces.filter(([, row]) => row.archiveOperationId !== null).length;
-	const complete = !loading && searched === count;
-	const { onRoundReady } = general;
+
 	useEffect(() => {
 		onRoundReady(complete);
 		return () => onRoundReady(false);
 	}, [complete, onRoundReady]);
-	if (loading && !ready.size)
+
+	if (loading && !ready.size) {
 		return <p className={"FilesSearchSpaces-status" satisfies FilesSearchSpaces_ClassNames}>Loading spaces…</p>;
+	}
 
 	return (
 		<>
 			{hasGeneral && (
-				<FilesSpaceResults search={general} id="general" name="General" render={render} onReady={update} />
+				<FilesSpaceResults id="general" name="General" search={general} render={render} onReady={handleReady} />
 			)}
 			{spaces.map(
 				([id, row]) =>
 					row.archiveOperationId === null && (
 						<FilesPrivateSpace
 							key={id}
-							{...props}
-							guestSpaceId={hasGeneral ? undefined : row._id}
+							id={id}
+							membershipId={membershipId}
+							searchQuery={searchQuery}
+							withContents={withContents}
 							name={row.name}
 							path={row.path}
-							id={id}
-							onReady={update}
+							guestSpaceId={hasGeneral ? null : row._id}
+							render={render}
+							onReady={handleReady}
 						/>
 					),
 			)}
-			<p role="status" className={"FilesSearchSpaces-status" satisfies FilesSearchSpaces_ClassNames}>
+			<p
+				role="status"
+				className={"FilesSearchSpaces-status" satisfies FilesSearchSpaces_ClassNames}
+				{...({ "data-search-state": complete ? "done" : "searching" } satisfies FilesSearchSpaces_CustomAttributes)}
+			>
 				{complete ? `${searched - skipped} of ${total} spaces searched` : `Searching spaces… ${searched} of ${total}`}
 				{complete && skipped > 0 && ` · ${skipped} in Trash skipped`}
 			</p>

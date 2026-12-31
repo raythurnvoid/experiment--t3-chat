@@ -39,7 +39,7 @@ type FilesTreeFoldersRequest = {
 };
 
 const FILES_TREE_PAGE_SIZE = 200;
-const FILES_TREE_SHARED_ROOTS_PAGE_SIZE = 50;
+const FILES_TREE_SPACES_PAGE_SIZE = 50;
 /**
  * How long a closed folder keeps loading. It matches the 5 minutes of the query cache in `main.tsx`.
  */
@@ -111,9 +111,9 @@ function tree_row_key(row: FilesTreeRow) {
 }
 
 /**
- * Merge the streams of one list in the server order. A node that two streams hold (shared to the
- * member and to their role, or in both tree streams for a moment right after it became restricted)
- * shows once.
+ * Merge the streams of one list in the server order. A node that two streams hold (for a moment right
+ * after it became a private space) shows once.
+ *
  * `blocking` is the stream whose next page lets more rows show.
  */
 function merge_tree_streams(streams: Array<UsePaginatedQueryResult<FilesTreeRow>>) {
@@ -172,7 +172,7 @@ function picker_list(
 const FilesTreeContext = createContext<{
 	folderResults: Map<string, FilesTreeFolderResult>;
 	pinResults: Map<string, FilesTreePinResult>;
-	sharedRoots: FilesTreeFolderResult;
+	spaces: FilesTreeFolderResult;
 	liveFolderIds: ReadonlySet<string>;
 	isOwner: boolean | null;
 	registerFolders: (ownerId: string, request: FilesTreeFoldersRequest) => () => void;
@@ -293,46 +293,45 @@ const FilesTreeFolderPager = memo(function FilesTreeFolderPager(props: FilesTree
 	return null;
 });
 
-function useFilesTreeSharedRootStreams(args: {
-	membershipId: app_convex_Id<"organizations_workspaces_users">;
-	enabled: boolean;
-}) {
+/**
+ * The private spaces the member can open, without the ones in Trash. With `enabled` false, nothing is read.
+ */
+function useFilesTreeSpaces(args: { membershipId: app_convex_Id<"organizations_workspaces_users">; enabled: boolean }) {
 	const spaces = useFilesPaginatedQuery(
 		app_convex_api.files_tree.list_my_spaces,
 		args.enabled ? { membershipId: args.membershipId } : "skip",
-		{ initialNumItems: FILES_TREE_SHARED_ROOTS_PAGE_SIZE },
+		{ initialNumItems: FILES_TREE_SPACES_PAGE_SIZE },
 	);
-	return [{ ...spaces, results: spaces.results.filter((row) => row.archiveOperationId === null) }];
+	return { ...spaces, results: spaces.results.filter((row) => row.archiveOperationId === null) };
 }
 
-type FilesTreeSharedRootsPager_Props = {
+type FilesTreeSpacesPager_Props = {
 	membershipId: app_convex_Id<"organizations_workspaces_users">;
 	onResult: (result: FilesTreeFolderResult | "loading" | null) => void;
 };
 
 /**
- * Page every share of a member, for the "My spaces" group. It reports like a folder pager.
+ * Page every private space the member can open, for the "My spaces" group. It reports like a folder pager.
  */
-const FilesTreeSharedRootsPager = memo(function FilesTreeSharedRootsPager(props: FilesTreeSharedRootsPager_Props) {
+const FilesTreeSpacesPager = memo(function FilesTreeSpacesPager(props: FilesTreeSpacesPager_Props) {
 	const { membershipId, onResult } = props;
 
-	const streams = useFilesTreeSharedRootStreams({ membershipId, enabled: true });
+	const spaces = useFilesTreeSpaces({ membershipId, enabled: true });
 
 	useEffect(() => {
 		// Report only settled results, like the folder pager: a page split drops the old page before its
 		// two halves arrive.
-		if (!streams.every((stream) => stream.status === "CanLoadMore" || stream.status === "Exhausted")) {
+		if (spaces.status !== "CanLoadMore" && spaces.status !== "Exhausted") {
 			onResult("loading");
 			return;
 		}
 
-		const merge = merge_tree_streams(streams);
 		onResult({
-			rows: merge.rows,
-			status: streams.every((stream) => stream.status === "Exhausted") ? "done" : "more",
-			loadMore: () => merge.blocking?.loadMore(FILES_TREE_SHARED_ROOTS_PAGE_SIZE),
+			rows: spaces.results,
+			status: spaces.status === "Exhausted" ? "done" : "more",
+			loadMore: () => spaces.loadMore(FILES_TREE_SPACES_PAGE_SIZE),
 		});
-	}, [streams, onResult]);
+	}, [spaces, onResult]);
 
 	useEffect(() => () => onResult(null), [onResult]);
 
@@ -383,8 +382,8 @@ const FilesTreeProvider = Object.assign(
 				});
 		}, []);
 
-		// Only the organization owner has every permission ("all"). The owner has no shares, so the
-		// "My spaces" streams are not read for the owner. Null while it loads, so they are read
+		// Only the organization owner has every permission ("all"). The owner sees every space in
+		// the root list, so do not read "My spaces" for the owner. Null while it loads, so it is read
 		// until then. Read it only while a folder is shown, like the folders.
 		const organizationList = useQuery(
 			app_convex_api.organizations_directory.list,
@@ -399,9 +398,9 @@ const FilesTreeProvider = Object.assign(
 		}, []);
 		// The "My spaces" group keeps its results apart from `folderResults`, so a group update does
 		// not rebuild the tree rows.
-		const [sharedRootResult, setSharedRootResult] = useState<FilesTreeFolderResult | null>(null);
-		const handleSharedRootsResult = useCallback<FilesTreeSharedRootsPager_Props["onResult"]>((result) => {
-			if (result !== "loading") setSharedRootResult(result);
+		const [spacesResult, setSpacesResult] = useState<FilesTreeFolderResult | null>(null);
+		const handleSpacesResult = useCallback<FilesTreeSpacesPager_Props["onResult"]>((result) => {
+			if (result !== "loading") setSpacesResult(result);
 		}, []);
 
 		const [pinResults, setPinResults] = useState<Map<string, FilesTreePinResult>>(new Map());
@@ -443,19 +442,19 @@ const FilesTreeProvider = Object.assign(
 		}, []);
 		const liveFolderIds = new Set([...pagerFolders].filter((folderId) => folderId !== files_ROOT_ID));
 
-		// Every share of a member, for the "My spaces" group. Its pagers report like a folder pager,
-		// so the group keeps its rows through a page split like a folder. The owner has no shares to read.
-		const sharedRoots: FilesTreeFolderResult =
+		// The "My spaces" group. Its pager reports like a folder pager, so the group keeps its rows
+		// through a page split like a folder. The owner sees every space in the root list instead.
+		const spaces: FilesTreeFolderResult =
 			isOwner === true
 				? { rows: [], status: "done", loadMore: () => {} }
-				: (sharedRootResult ?? { rows: [], status: "loading", loadMore: () => {} });
+				: (spacesResult ?? { rows: [], status: "loading", loadMore: () => {} });
 
 		return (
 			<FilesTreeContext.Provider
 				value={{
 					folderResults,
 					pinResults,
-					sharedRoots,
+					spaces,
 					liveFolderIds,
 					isOwner,
 					registerFolders,
@@ -472,7 +471,7 @@ const FilesTreeProvider = Object.assign(
 					/>
 				))}
 				{isOwner !== true && folderRequests.size > 0 && (
-					<FilesTreeSharedRootsPager membershipId={membershipId} onResult={handleSharedRootsResult} />
+					<FilesTreeSpacesPager membershipId={membershipId} onResult={handleSpacesResult} />
 				)}
 				{[...pinnedNodeIds].map((nodeId) => (
 					<FilesTreePinWatcher key={nodeId} membershipId={membershipId} nodeId={nodeId} onResult={handlePinResult} />
@@ -486,8 +485,7 @@ const FilesTreeProvider = Object.assign(
 		 * The rows of the root and of the given open folders, plus the pinned nodes with their ancestors.
 		 * `rows` is `undefined` until the root's first page arrives.
 		 *
-		 * `sharedRoots` is every share of a member, for the "My spaces" group. A share inside a
-		 * folder the member can open also shows in that folder.
+		 * `spaces` is every private space the member can open, for the "My spaces" group.
 		 */
 		useFolders: function useFolders(request: FilesTreeFoldersRequest) {
 			const value = use(FilesTreeContext);
@@ -508,7 +506,7 @@ const FilesTreeProvider = Object.assign(
 			// render. These memos depend on the JSON text of the request instead.
 			// The loaded rows do not read the pins. Opening a row of the tree pins a node that is already
 			// loaded, so the rows keep their identity and the tree rows do not render again.
-			const { folderResults, pinResults, sharedRoots } = value;
+			const { folderResults, pinResults, spaces } = value;
 			const foldersKey = JSON.stringify(request.folderIds);
 			const pinnedKey = JSON.stringify(request.pinnedNodeIds);
 			const loaded = useMemo(() => {
@@ -576,7 +574,7 @@ const FilesTreeProvider = Object.assign(
 				};
 			}, [loaded, pinResults, pinnedKey]);
 
-			return { ...folders, sharedRoots };
+			return { ...folders, spaces };
 		},
 
 		/**
@@ -639,8 +637,7 @@ const FilesTreeProvider = Object.assign(
 		 * do not grow the sidebar's folders. `withFiles: false` reads the folder streams only, and
 		 * `folderId: null` reads nothing.
 		 *
-		 * `shared` is every share of a member at the root, like the "My spaces" group, and null
-		 * elsewhere. A member without workspace read gets no root rows, so they see only that group.
+		 * `spaces` is every private space the member can open, at the root only, and null elsewhere. A member without workspace read gets no root rows, so they see only that group.
 		 */
 		usePickerFolder: function usePickerFolder(args: {
 			membershipId: app_convex_Id<"organizations_workspaces_users">;
@@ -662,9 +659,9 @@ const FilesTreeProvider = Object.assign(
 			};
 			const folders = useFilesTreeKindStreams({ ...streamArgs, kind: "folder", enabled: folderId !== null });
 			const files = useFilesTreeKindStreams({ ...streamArgs, kind: "file", enabled: folderId !== null && withFiles });
-			// The owner reads everything, so the owner has no shares to read.
-			const hasShared = folderId === files_ROOT_ID && isOwner !== true;
-			const shared = useFilesTreeSharedRootStreams({ membershipId, enabled: hasShared });
+			// The owner sees every space in the root list, so do not read "My spaces" for the owner.
+			const hasSpaces = folderId === files_ROOT_ID && isOwner !== true;
+			const spaces = useFilesTreeSpaces({ membershipId, enabled: hasSpaces });
 			const children = picker_list(withFiles ? [folders, files] : [folders], pageSize, true);
 			const scope = JSON.stringify([membershipId, folderId, withFiles]);
 			// A short first page is ready. A refreshed view must refill the rows already shown.
@@ -693,7 +690,7 @@ const FilesTreeProvider = Object.assign(
 					rows: isSettled ? children.rows : heldChildren?.scope === scope ? heldChildren.rows : [],
 					loadMore: () => setWanted({ scope, count: children.rows.length + pageSize }),
 				},
-				shared: hasShared ? picker_list([shared], pageSize) : null,
+				spaces: hasSpaces ? picker_list([[spaces]], pageSize) : null,
 			};
 		},
 	},
