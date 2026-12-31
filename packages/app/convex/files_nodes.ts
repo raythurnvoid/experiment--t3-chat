@@ -6653,6 +6653,7 @@ function db_text_search_filtered_query(
 		targets?: files_PendingTarget[];
 		sourceKind: "pending" | "committed";
 		tag?: files_saved_index_ViewTag;
+		spaceId?: Id<"files_nodes"> | null;
 	},
 ) {
 	// Current paths, proposal revisions, and access are checked on the bounded page below.
@@ -6663,16 +6664,17 @@ function db_text_search_filtered_query(
 		const cohortId = args.tag && ctx.db.normalizeId("files_move_cohorts", args.tag.cohortId);
 		if (!organizationId || !workspaceId)
 			throw should_never_happen("Draft search requires a workspace", { workspaceId: args.workspaceId });
-		const query = ctx.db.query("files_pending_plain_text_chunks").withSearchIndex("search_by_plainTextChunk", (q) =>
-			q
+		const query = ctx.db.query("files_pending_plain_text_chunks").withSearchIndex("search_by_plainTextChunk", (q) => {
+			const rows = q
 				.search("plainTextChunk", args.query)
 				.eq("organizationId", organizationId)
 				.eq("workspaceId", workspaceId)
 				.eq("moveView.cohortId", cohortId ?? undefined)
 				.eq("moveView.view", args.tag?.view)
 				.eq("archiveOperationId", undefined)
-				.eq("userId", args.userId),
-		);
+				.eq("userId", args.userId);
+			return args.spaceId === undefined ? rows : rows.eq("restrictedScopeNodeId", args.spaceId ?? undefined);
+		});
 		if (!targets) return query;
 		return query.filter((q) =>
 			q.or(
@@ -6684,15 +6686,16 @@ function db_text_search_filtered_query(
 	}
 	const query = ctx.db
 		.query("files_plain_text_chunks")
-		.withSearchIndex("search_by_plainTextChunk", (q) =>
-			q
+		.withSearchIndex("search_by_plainTextChunk", (q) => {
+			const rows = q
 				.search("plainTextChunk", args.query)
 				.eq("organizationId", args.organizationId)
 				.eq("workspaceId", args.workspaceId)
 				.eq("moveView.cohortId", args.tag?.cohortId)
 				.eq("moveView.view", args.tag?.view)
-				.eq("archiveOperationId", undefined),
-		);
+				.eq("archiveOperationId", undefined);
+			return args.spaceId === undefined ? rows : rows.eq("restrictedScopeNodeId", args.spaceId ?? undefined);
+		});
 	if (!targets) return query;
 	return query.filter((q) =>
 		q.or(
@@ -6752,6 +6755,7 @@ export const text_search_files = internalQuery({
 	args: {
 		agentSource: v.optional(ai_chat_workspaces_source_validator),
 		...text_search_args,
+		spaceId: v.optional(v.union(v.id("files_nodes"), v.null())),
 		savedOnly: v.optional(v.boolean()),
 		numItems: v.number(),
 		cursor: paginationOptsValidator.fields.cursor,
@@ -6823,6 +6827,7 @@ export const text_search_files = internalQuery({
 		}
 		const reader = await files_search_db_create_reader(ctx, args);
 		if (!reader.active) return empty;
+		if (args.spaceId !== undefined && !(await reader.canSearchSpace(args.spaceId))) return empty;
 
 		const view = {
 			...(await files_saved_index_db_get_view(ctx.db, args)),
@@ -6836,6 +6841,7 @@ export const text_search_files = internalQuery({
 		const cursorScope = JSON.stringify({
 			// A cursor belongs to one full-text index and its filters.
 			searchIndexVersion: 3,
+			spaceId: args.spaceId,
 			organizationId: args.organizationId,
 			workspaceId: args.workspaceId,
 			userId: args.userId,
@@ -6874,9 +6880,7 @@ export const text_search_files = internalQuery({
 			// reads the same cursor again with fewer rows.
 			if (reader.exhausted || files_pending_overlay_list_over_budget(await ctx.meta.getTransactionMetrics()))
 				return { ...empty, isDone: false, retrySmaller: true };
-			// The folder is checked per row, on the top 1,024 matches of the workspace. Accepted exception:
-			// content search filters after the search index; a locked item is never returned for a content
-			// match.
+			// Draft moves can change the visible folder without changing the saved text's space.
 			if (!entry || textChunk === null) continue;
 			items.push({
 				target: entry.target,
@@ -6894,7 +6898,7 @@ export const text_search_files = internalQuery({
 		}
 
 		const read = position.read + result.page.length;
-		const searchedTop = position.searchedTop || (result.isDone && read >= files_TEXT_SEARCH_MAX_RESULTS);
+		const searchedTop = position.searchedTop || read >= files_TEXT_SEARCH_MAX_RESULTS;
 		const next: TextSearchPosition | null = !result.isDone
 			? { ...position, cursor: result.continueCursor, read, searchedTop }
 			: position.sourceIndex + 1 < sources.length

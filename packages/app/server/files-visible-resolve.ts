@@ -49,7 +49,7 @@ export function files_visible_resolve_db_create(
 		 * Saved-only callers use the same parent walk without any private claims or proposals.
 		 */
 		pending?: boolean;
-		canReadDestination?: (node: Doc<"files_nodes">) => Promise<boolean>;
+		canReadDestination?: (node: Doc<"files_nodes"> | null) => Promise<boolean>;
 		resume?: { store: files_visible_resolve_Store; fence: string };
 	},
 ) {

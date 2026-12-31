@@ -165,6 +165,7 @@ export async function files_search_db_create_reader(
 	return {
 		active,
 		readsDrafts: ownerReader !== null,
+		canSearchSpace: (spaceId: Id<"files_nodes"> | null) => ownerReader?.canSearchSpace(spaceId) ?? false,
 		resolveDocument,
 		get exhausted() {
 			return ownerReader?.exhausted ?? false;

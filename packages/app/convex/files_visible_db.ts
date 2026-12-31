@@ -61,8 +61,7 @@ export async function files_visible_db_create_reader(
 	const readableByScope = new Map<string, Promise<boolean>>();
 	async function can_read(node: Doc<"files_nodes"> | null) {
 		if (!membership) return false;
-		// Added people change access inside a scope, so the key is the pair.
-		const key = node ? `${node.restrictedScopeNodeId ?? ""}:${node.extendedScopeNodeId ?? ""}` : "workspace";
+		const key = node?.restrictedScopeNodeId ?? "workspace";
 		let readable = readableByScope.get(key);
 		if (!readable) {
 			readable = checker
@@ -190,6 +189,17 @@ export async function files_visible_db_create_reader(
 		findChild: core.findChild,
 		parentAliases: core.parentAliases,
 		canRead: can_read,
+		async canSearchSpace(spaceId: Id<"files_nodes"> | null) {
+			if (!spaceId) return await can_read(null);
+			const space = await files_saved_placement_db_get_node(ctx.db, spaceId);
+			return (
+				space?.workspaceId === args.workspaceId &&
+				space.organizationId === args.organizationId &&
+				space.isRestrictedScopeRoot &&
+				space.archiveOperationId === null &&
+				(await can_read(space))
+			);
+		},
 		resumeTarget: (target: files_PendingTarget, options?: { stepLimit?: number; allowPagination?: boolean }) =>
 			resume_visible({ kind: "target", target }, options),
 		resumePath: (path: string, options?: { stepLimit?: number; allowPagination?: boolean }) =>

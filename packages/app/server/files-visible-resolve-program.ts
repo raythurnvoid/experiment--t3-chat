@@ -21,7 +21,7 @@ export type files_visible_resolve_Resolved = {
 	hidden: boolean;
 	moveApplied: boolean;
 	appliedMoveTarget: Extract<files_PendingTarget, { kind: "saved" }> | null;
-	destinationAccessNodeIds: Id<"files_nodes">[];
+	destinationAccessNodeIds: (Id<"files_nodes"> | null)[];
 };
 
 export type files_visible_resolve_Parent = Omit<files_visible_resolve_Resolved, "entry"> & { path: string };
@@ -97,7 +97,7 @@ export function files_visible_resolve_program_create(
 		isReviewedArchive?: (proposal: Doc<"files_pending_updates">) => Promise<boolean>;
 		includeHidden?: boolean;
 		pending?: boolean;
-		canReadDestination?: (node: Doc<"files_nodes">) => Promise<boolean>;
+		canReadDestination?: (node: Doc<"files_nodes"> | null) => Promise<boolean>;
 		readMovePage?: (
 			parent: files_PendingParent,
 			name: string,
@@ -389,9 +389,8 @@ export function files_visible_resolve_program_create(
 						pending?.pendingMove !== undefined &&
 						!inCycle &&
 						(movedParent
-							? movedParent.accessNode !== null &&
-								args.canReadDestination !== undefined &&
-								!(yield* read(() => args.canReadDestination!(movedParent.accessNode!)))
+							? args.canReadDestination !== undefined &&
+								!(yield* read(() => args.canReadDestination!(movedParent.accessNode)))
 							: yield* blocked(pending.pendingMove.destParent));
 					const resolvedParent = isBlocked
 						? null
@@ -409,7 +408,7 @@ export function files_visible_resolve_program_create(
 							appliedMoveTarget: movedParent ? target : resolvedParent.appliedMoveTarget,
 							destinationAccessNodeIds: movedParent
 								? [
-										...(movedParent.accessNode ? [movedParent.accessNode._id] : []),
+										movedParent.accessNode?._id ?? null,
 										...movedParent.destinationAccessNodeIds,
 									]
 								: resolvedParent.destinationAccessNodeIds,
