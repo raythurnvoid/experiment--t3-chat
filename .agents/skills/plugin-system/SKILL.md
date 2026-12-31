@@ -328,9 +328,6 @@ Known limits:
   then A) an old job still stops. But a still-live run or page token of version A works
   again, because its live check compares the version only.
 - A rebind back to the same service account lets a job go on, because the pin matches again.
-- Restoring an item out of a private space needs Can manage on that space
-  (`authorize_leaving_restricted_scope`). A pair never has Can manage, so this always
-  fails with a refusal.
 
 ## Plugin-labeled files (`workspace.files.own-write`)
 

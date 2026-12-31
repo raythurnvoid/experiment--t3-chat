@@ -213,7 +213,7 @@ keeps the account and binding; it is not a workspace purge.
 - **Phase 1 of `delete_organization` and `delete_workspace` is one unbounded mutation.** Both collect
   and delete every membership, role assignment, and invite notification of the
   organization or workspace in the same transaction. Nothing caps those sets: invites have no member
-  quota. Permission grants now drain in the worker, so a large file-share list no longer fills phase 1. A large enough organization
+  quota. Permission grants and private space members drain in the worker, so they do not fill phase 1. A large enough organization
   makes the mutation exceed Convex's per-transaction read/write limits, and then the owner can never
   delete it. The same mutation also runs the default-tenant ensure per affected user, and each user
   who loses their last organization gets a new default tenant plus one scheduled `create_home_file`,

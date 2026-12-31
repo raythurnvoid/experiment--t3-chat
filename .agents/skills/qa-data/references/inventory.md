@@ -26,6 +26,9 @@ be restored. Rows that mix active and trashed files keep only their active files
 Paths are written `org/workspace:/path`. The Files route for a workspace is
 `/w/<org>/<workspace>/files`.
 
+Rows that say "restricted folder" or "share" were written before private spaces. A private space is
+always at the top level now, so read the current access of such a fixture before you use it.
+
 Keep this file current. When you add a reusable file, add it to the right table. When you find a
 row that is wrong, fix it. Add one line to the change log at the end.
 

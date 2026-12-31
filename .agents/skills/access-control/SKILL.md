@@ -583,9 +583,9 @@ handler should copy whichever fits:
 Rules that are easy to miss, all of which were real holes:
 
 - **Moving out of a private space changes the audience.** Check the source and destination,
-  and require Manage to take a saved item out of a private space. This includes Move, a rename
-  that changes parent, and restoring an item into another space. A private root stays at the
-  top. Use the published Move placement in the fast checks and recheck at publication.
+  and require Manage to take a saved item out of a private space. This includes Move and a rename
+  that changes parent. Restore puts an item back in its own folder, so it needs only Can edit on
+  the item and on that folder. A private root stays at the top. Use the published Move placement in the fast checks and recheck at publication.
 - **A mutation an action calls proves its own permission.** Only a check inside the writing mutation
   runs in the same transaction as the write; a check in the action is advisory, because a role taken
   away in between still lands the write. So an internal mutation reached from an action asks again,

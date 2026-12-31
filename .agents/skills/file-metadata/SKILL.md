@@ -737,8 +737,8 @@ leaf module `server/files-metadata-catalog.ts` holds the rules; its header is th
   move between `parent` and `parent_restricted`. It waits while Move or index publication owns those
   docs. Descendant scope work uses the same paged refresh when an item has many docs.
   The `key` and `value` rows do not change. A grant change writes nothing here.
-- **Move views.** A doc tagged with a Move cohort's `moveView` counts in the rows of that view, like share
-  rows. Readers merge the normal rows with the visible view's rows, so a key never disappears or doubles
+- **Move views.** A doc tagged with a Move cohort's `moveView` counts in the rows of that view.
+  Readers merge the normal rows with the visible view's rows, so a key never disappears or doubles
   while a Move stages, publishes, cleans up or aborts. Publication writes nothing here.
 - **Writes.** The overlay wrapper adds every committed metadata insert, patch and delete to a change map,
   tagged Move and materializing writes too; a patch of none of `files_metadata_catalog_SOURCE_FIELDS` needs

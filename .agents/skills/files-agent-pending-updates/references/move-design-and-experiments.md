@@ -27,10 +27,9 @@ not become an access cache across transactions. Budgets include the final
 pending-overlay flush. They decide when to continue, never how many files
 the user may select.
 
-Later access work changed one product rule: Move carries locked folders
-inside a selected folder and keeps their own people. Moving an item out of
-a restricted folder still needs Can manage. Do not restore the old refusal
-for a locked descendant. See `c07974ba` and the access-control skill.
+Later access work changed one product rule: a private space stays at the
+top level, so a selected folder never holds one. Moving an item out of a
+private space needs Can manage there. See the access-control skill.
 
 ## Changes kept on main
 
