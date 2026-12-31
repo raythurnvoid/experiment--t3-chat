@@ -69,6 +69,13 @@ test("move 1,100 files across a restart without oversized checkpoint fields", as
 		const name = "f" + i;
 		data.files_nodes.push({ ...file, _id: name, name, path: "/a/b/" + name, treePath: "/a/b/" + name + "/" });
 	}
+	// The first file went to Trash before the folder above it moved.
+	Object.assign(data.files_nodes[2], {
+		archiveOperationId: "t",
+		path: "/older/b/f0",
+		treePath: "/older/b/f0",
+		archivedPath: "/older/b/f0",
+	});
 	const plan = prepare(data, choices(data));
 	assert.ok(Object.keys(plan.chains).length <= 1024, "Convex rejects objects with more than 1024 keys");
 	assert.deepEqual(plan.chains, {});
