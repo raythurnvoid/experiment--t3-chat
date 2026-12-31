@@ -730,7 +730,7 @@ describe("Move unchanged plain chunks", () => {
 			paginationOpts: { cursor: null, numItems: 10 },
 		});
 		expect(repeated.page).toHaveLength(1);
-		expect(repeated.rawHits).toBe(10);
+		expect(repeated).toMatchObject({ rawHits: 10 });
 		const ownerPage = await f.asUser.query(api.files_tree.list_my_spaces, {
 			membershipId: f.db.membershipId,
 			paginationOpts,

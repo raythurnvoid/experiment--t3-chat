@@ -1,10 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
-import { test_rename_node, test_move_nodes, test_create_saved_text_file, test_mocks } from "./setup.test.ts";
+import { test_rename_node, test_move_nodes, test_create_saved_text_file } from "./setup.test.ts";
 import { files_subtree_ops_STEP_MAX_NODES } from "./files_subtree_ops_rebuild.ts";
 import { with_scope_repair } from "./files_archive_runs.setup.test.ts";
-import { files_sort_text_key } from "../shared/files-sort.ts";
 import {
 	mock_share_storage,
 	fixture,
