@@ -62,6 +62,21 @@
 		}
 	}
 
+	.AppNotifications-space {
+		max-width: calc(100% - 16px);
+
+		& > span {
+			overflow: hidden;
+			text-overflow: ellipsis;
+			white-space: nowrap;
+		}
+	}
+
+	.AppNotifications-notice {
+		margin: 0 12px 8px;
+		color: var(--color-fg-11);
+	}
+
 	.AppNotifications-alert {
 		display: flex;
 		align-items: center;

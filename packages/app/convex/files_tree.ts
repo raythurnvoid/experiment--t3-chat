@@ -10,7 +10,6 @@ import {
 	type RegisteredQuery,
 } from "convex/server";
 import {
-	files_sort_invitation_key,
 	server_convex_get_user_fallback_to_anonymous,
 	string_prefix_upper_bound,
 } from "../server/server-utils.ts";
@@ -63,7 +62,6 @@ import {
 	access_control_db_authorize_file_write,
 	access_control_db_authorize_membership,
 	access_control_db_filter_readable_file_nodes,
-	access_control_db_resolve_role_refs,
 	access_control_subject_validator,
 } from "./access_control.ts";
 import { organizations_db_get_membership } from "./organizations_memberships_db.ts";
@@ -90,7 +88,6 @@ import { files_nodes_db_require_user_writable } from "../server/files-write-poli
 export const experimental_reuseContext = true;
 
 const TREE_CHILDREN_MAX_ITEMS = 200;
-const INVITATION_PAGE_MAX_ITEMS = 50;
 
 // The index ranges one call may read. Each split guard below is this budget divided by its worst row.
 const TREE_PAGE_MAX_RANGES = 3000;
@@ -1567,135 +1564,6 @@ export const get_tree_ancestors = query({
 			fileNodes: [fileNode, ...ancestors],
 		});
 		return { node, ancestors: ancestorRows };
-	},
-});
-
-async function db_get_invitation_reader(
-	ctx: QueryCtx,
-	args: {
-		membershipId: Id<"organizations_workspaces_users">;
-		role: Doc<"access_control_role_assignments">["role"] | null;
-	},
-) {
-	const reader = await files_nodes_db_get_tree_reader(ctx, { membershipId: args.membershipId });
-	if (!reader || reader.isOwner) return null;
-
-	if (args.role !== null) {
-		const roles = await access_control_db_resolve_role_refs(ctx, {
-			organizationId: reader.membership.organizationId,
-			workspaceId: reader.membership.workspaceId,
-			defaultWorkspaceId: reader.defaultWorkspaceId,
-			userId: reader.userAuth.id,
-		});
-		if (!roles.includes(args.role)) return null;
-	}
-	return reader;
-}
-
-/**
- * List invitations for the signed-in person or one current role.
- * Only opening an invitation reads the target.
- */
-export const list_invitations = query({
-	args: {
-		membershipId: v.id("organizations_workspaces_users"),
-		role: v.union(v.null(), doc(app_convex_schema, "access_control_role_assignments").fields.role),
-		prefix: v.string(),
-		paginationOpts: paginationOptsValidator,
-	},
-	returns: paginationResultValidator(
-		v.object({ id: v.id("access_control_permission_grants"), label: v.string(), date: v.number() }),
-	),
-	handler: async (ctx, args) => {
-		const reader = await db_get_invitation_reader(ctx, args);
-		if (!reader) {
-			if (args.paginationOpts.cursor !== null || args.paginationOpts.endCursor != null) {
-				throw convex_invalid_cursor_error("Invitation access changed.");
-			}
-			return { page: [], isDone: true, continueCursor: "" };
-		}
-
-		const prefix = files_sort_invitation_key(args.prefix);
-		const result = await ctx.db
-			.query("access_control_permission_grants")
-			.withIndex(prefix ? "by_invitation_label" : "by_invitation_date", (q) => {
-				const subject = q
-					.eq("organizationId", reader.membership.organizationId)
-					.eq("workspaceId", reader.membership.workspaceId)
-					.eq("resourceKind", "file")
-					.eq("permission", "content.read")
-					.eq("principalKind", args.role === null ? "user" : "role")
-					.eq("userId", args.role === null ? reader.userAuth.id : undefined)
-					.eq("role", args.role ?? undefined);
-				if (!prefix) return subject.gte("invitedAt", 0);
-				const end = string_prefix_upper_bound(prefix);
-				const start = subject.gte("invitationKey", prefix);
-				return end === null ? start : start.lt("invitationKey", end);
-			})
-			.order(prefix ? "asc" : "desc")
-			.paginate({
-				...args.paginationOpts,
-				numItems: Math.min(args.paginationOpts.numItems, INVITATION_PAGE_MAX_ITEMS),
-			});
-
-		// A saved cursor range can grow when new invitations arrive.
-		if (files_tree_db_page_needs_split(result, INVITATION_PAGE_MAX_ITEMS)) {
-			return files_tree_db_page_split_required(result);
-		}
-
-		// All three fields are written together. Unstamped grants sort below both ranges.
-		return {
-			...result,
-			page: result.page.map((grant) => ({ id: grant._id, label: grant.invitationLabel!, date: grant.invitedAt! })),
-		};
-	},
-});
-
-export const open_invitation = query({
-	args: {
-		membershipId: v.id("organizations_workspaces_users"),
-		role: v.union(v.null(), doc(app_convex_schema, "access_control_role_assignments").fields.role),
-		grantId: v.id("access_control_permission_grants"),
-	},
-	returns: v.union(
-		v.null(),
-		v.object({ nodeId: v.id("files_nodes"), kind: doc(app_convex_schema, "files_nodes").fields.kind }),
-	),
-	handler: async (ctx, args) => {
-		const reader = await db_get_invitation_reader(ctx, args);
-		if (!reader) return null;
-
-		// A replacement grant or another way to open the same node cannot revive this invitation.
-		const grant = await ctx.db.get("access_control_permission_grants", args.grantId);
-		if (
-			!grant ||
-			grant.organizationId !== reader.membership.organizationId ||
-			grant.workspaceId !== reader.membership.workspaceId ||
-			grant.resourceKind !== "file" ||
-			grant.permission !== "content.read" ||
-			grant.principalKind !== (args.role === null ? "user" : "role") ||
-			grant.userId !== (args.role === null ? reader.userAuth.id : undefined) ||
-			grant.role !== (args.role ?? undefined) ||
-			grant.invitedAt === undefined ||
-			grant.invitationLabel === undefined ||
-			grant.invitationKey === undefined
-		) {
-			return null;
-		}
-
-		const nodeId = ctx.db.normalizeId("files_nodes", grant.resourceId);
-		if (!nodeId) return null;
-		const node = await files_tree_db_get_readable_node(ctx, { reader, nodeId });
-		if (
-			!node ||
-			node.archiveOperationId !== null ||
-			node.purgeRunId ||
-			(node.restrictedScopeNodeId !== nodeId &&
-				(node.extendedScopeNodeId !== nodeId || node.parentExtendedScopeNodeId === undefined))
-		) {
-			return null;
-		}
-		return { nodeId, kind: node.kind };
 	},
 });
 

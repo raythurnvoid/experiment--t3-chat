@@ -38,30 +38,11 @@ const FIELDS: Partial<Record<TableNames, readonly string[]>> = {
 	],
 	organizations_workspaces_users: ["organizationId", "workspaceId", "userId", "active"],
 	organizations_membership_lifetimes: ["organizationId", "workspaceId", "userId", "membershipId", "lifetime", "active"],
-	files_nodes: [
-		"organizationId",
-		"workspaceId",
-		"restrictedScopeNodeId",
-		"extendedScopeNodeId",
-		"parentExtendedScopeNodeId",
-	],
-	files_saved_places: [
-		"organizationId",
-		"workspaceId",
-		"restrictedScopeNodeId",
-		"extendedScopeNodeId",
-		"parentExtendedScopeNodeId",
-	],
+	files_nodes: ["organizationId", "workspaceId", "restrictedScopeNodeId"],
+	files_saved_places: ["organizationId", "workspaceId", "restrictedScopeNodeId"],
 };
 
-const MESSAGES_FILE_FIELDS = [
-	"organizationId",
-	"workspaceId",
-	"kind",
-	"restrictedScopeNodeId",
-	"extendedScopeNodeId",
-	"parentExtendedScopeNodeId",
-];
+const MESSAGES_FILE_FIELDS = ["organizationId", "workspaceId", "kind", "restrictedScopeNodeId"];
 const MESSAGES_FIELDS = {
 	...FIELDS,
 	// A returning membership is handled by the active flag below.
@@ -106,30 +87,10 @@ function files_access_version_messages_file_changed(before: Fields | null, after
 	);
 }
 
-/**
- * Where a file or folder change goes for Messages totals. A file rechecks only its own comment
- * channel. A folder that other items read access through resets the workspace totals: a restricted
- * root, a former root whose scope job still runs, or an "Add people" root. Two kinds of items change
- * access with such a folder and get no write of their own, and no index finds them.
- *
- * The live items under a moved "Add people" root keep their pointer at the root. They get the people
- * of the root's new chain.
- *
- * A Trash item that no scope job has reached yet still points at the folder. Its access follows that
- * pointer through the folder.
- *
- * A plain folder does nothing, because the files inside get their own writes: a scope job writes its
- * live items and its Trash items. The first Restrict or "Add people" of a plain folder does nothing
- * too: no item can point at a folder that was never a root.
- */
+/** A private root affects all its comment channels. Other folders leave access to each file write. */
 export function files_access_version_messages_route(before: Fields | null, after: Fields | null, nodeId: string) {
 	if (!files_access_version_messages_file_changed(before, after)) return null;
-	if (before?.kind === "folder")
-		return before.restrictedScopeNodeId === nodeId ||
-			before.parentScopeNodeId !== undefined ||
-			before.extendedScopeNodeId === nodeId
-			? "workspace"
-			: null;
+	if (before?.kind === "folder") return before.restrictedScopeNodeId === nodeId ? "workspace" : null;
 	return before?.kind === "file" || after?.kind === "file" ? "file" : null;
 }
 
@@ -204,7 +165,7 @@ export function files_access_version_db_wrap(ctx: MutationCtx) {
 			(value.principalKind === "service_account" ||
 				(kind === "plugins"
 					? !["content.read", "content.write", "content.permissions.manage"].includes(String(value.permission)) ||
-						!["organization", "workspace", "file"].includes(String(value.resourceKind))
+						!["organization", "workspace"].includes(String(value.resourceKind))
 					: value.permission !== "content.read"))
 		)
 			return;

@@ -509,18 +509,14 @@ async function db_check_writable_nodes(
 	if (!membership) return MEMBERSHIP_LOST;
 
 	for (const node of nodes) {
-		// A plugin's choices do not use "Add people" roots, so only the restricted scope must match for it.
 		const accessNode =
-			landing &&
-			landing.restrictedScopeNodeId === node.restrictedScopeNodeId &&
-			(args.fileChecker || landing.extendedScopeNodeId === node.extendedScopeNodeId)
+			landing && landing.restrictedScopeNodeId === node.restrictedScopeNodeId
 				? landing
 				: args.fileChecker && top && top.restrictedScopeNodeId === node.restrictedScopeNodeId
 					? top
 					: node;
-		// Added people change access inside a scope, so the key is the pair. A plugin pair has access per
-		// chosen item, so it keeps no answer per scope. Its checker keeps the answers per item.
-		const scopeKey = args.fileChecker ? null : `${node.restrictedScopeNodeId ?? ""}:${node.extendedScopeNodeId ?? ""}`;
+		// A plugin can select individual items, so only its checker can reuse an answer.
+		const scopeKey = args.fileChecker ? null : (node.restrictedScopeNodeId ?? "");
 		let allowed = scopeKey === null ? undefined : args.checkedScopes.get(scopeKey);
 		if (allowed === undefined) {
 			allowed = await files_write_policy_db_has_write_context_permission(ctx, {
@@ -604,7 +600,7 @@ async function db_check_archive_parent(
 			parent.archiveOperationId !== null)
 	)
 		return Result({ _nay: { message: "Permission denied" } });
-	const scopeKey = `${parent?.restrictedScopeNodeId ?? ""}:${parent?.extendedScopeNodeId ?? ""}`;
+	const scopeKey = parent?.restrictedScopeNodeId ?? "";
 	let allowed = args.checkedScopes.get(scopeKey);
 	if (allowed === undefined) {
 		allowed = await files_write_policy_db_has_write_context_permission(ctx, {
@@ -1217,9 +1213,7 @@ async function db_check_purge_node(
 	)
 		return "changed";
 
-	// Deleting for good needs Can manage, in every area the walk reaches. Added people change access
-	// inside an area, so the key is the pair.
-	const scopeKey = `${node.restrictedScopeNodeId ?? ""}:${node.extendedScopeNodeId ?? ""}`;
+	const scopeKey = node.restrictedScopeNodeId ?? "";
 	let allowed = args.checkedScopes.get(scopeKey);
 	if (allowed === undefined) {
 		allowed = await files_write_policy_db_has_write_context_permission(ctx, {
@@ -3113,29 +3107,6 @@ export async function files_archive_runs_db_check_fast(
 
 		const area = node.isRestrictedScopeRoot ? node._id : node.restrictedScopeNodeId;
 		const treePathEnd = path_tree_prefix_upper_bound(node.treePath);
-
-		// The caller proved write access in the item's own area. A restricted folder inside is another
-		// area, so only the check can ask it. "Add people" only adds access, so it needs no read. The
-		// owner may write every area.
-		if (!isOwner) {
-			const restrictedRoot = await ctx.db
-				.query("files_nodes")
-				.withIndex("by_org_ws_parentScope_archive_treePath", (q) =>
-					q
-						.eq("organizationId", organizationId)
-						.eq("workspaceId", workspaceId)
-						.eq("moveCohortId", undefined)
-						.eq("parentScopeNodeId", area)
-						.eq("archiveOperationId", null)
-						.gt("treePath", node.treePath)
-						.lt("treePath", treePathEnd),
-				)
-				.first();
-			if (restrictedRoot) {
-				isFast = false;
-				continue;
-			}
-		}
 
 		// Read two rows: the first one names the item, the second one only says that there are more.
 		const [readOnly, nextReadOnly] = await ctx.db

@@ -44,7 +44,7 @@ import {
 import { math_clamp, should_never_happen } from "../shared/shared-utils.ts";
 import { path_name_of } from "../shared/paths.ts";
 import { pagination_fan_out_paginate } from "../shared/pagination.ts";
-import { files_pending_overlay_search_spaces } from "./files-pending-overlay.ts";
+import { files_SEARCH_TOP_MATCHES_NOTE, files_pending_overlay_search_spaces } from "./files-pending-overlay.ts";
 import { convex_error } from "./convex-utils.ts";
 
 // #region bash constants and path helpers
@@ -2245,7 +2245,7 @@ export function bash_shell_arg_quote(arg: string) {
 /**
  * Printed when a content or name search ended on the 1,024 rows Convex text search returns at most.
  */
-export const bash_SEARCH_TOP_MATCHES_NOTE = "Showing the best matches. Add another word to find more.";
+export { files_SEARCH_TOP_MATCHES_NOTE as bash_SEARCH_TOP_MATCHES_NOTE };
 
 /**
  * One page of agent content search, for `search`, recursive `grep` and `textgrep`.
@@ -2408,7 +2408,7 @@ export function bash_search_command_list_output(args: {
 	for (const [path, hasExactMatch] of paths) {
 		if (!hasExactMatch) notes.push(`word-level match only, no exact '${args.query}' in the matched text: ${path}`);
 	}
-	if (args.searchedTop) notes.push(bash_SEARCH_TOP_MATCHES_NOTE);
+	if (args.searchedTop) notes.push(files_SEARCH_TOP_MATCHES_NOTE);
 	if (paths.size === 0) notes.push(args.continuation ? "No matches on this page; more pages remain." : "0 matches.");
 	if (args.continuation) {
 		notes.push("A file can show again on a later page. Use sort -u when you join pages.", args.continuation);

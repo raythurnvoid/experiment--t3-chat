@@ -33,54 +33,17 @@ import {
 	files_subtree_op_paths_db_has_pending,
 	files_subtree_op_paths_db_recover,
 } from "./files_subtree_op_paths_db.ts";
-import {
-	files_subtree_ops_STEP_MAX_NODES,
-	files_subtree_ops_db_rebuild_walk,
-	files_subtree_ops_db_start_rebuild,
-} from "./files_subtree_ops_rebuild.ts";
+import { files_subtree_ops_STEP_MAX_NODES, files_subtree_ops_db_rebuild_walk } from "./files_subtree_ops_rebuild.ts";
 import { internal } from "./_generated/api.js";
 import { internalMutation } from "./functions.ts";
 import { activities_db_finish } from "./activities_db.ts";
 import { files_archive_runs_db_advance, files_archive_runs_db_promote } from "./files_archive_runs.ts";
-import { files_nodes_db_set_extended_scope } from "./files_sharing_db.ts";
 import { files_transfer_db_promote } from "./files_transfer.ts";
 import { should_never_happen } from "../shared/shared-utils.ts";
 
 // Make Convex reuse the loaded module between calls, so warm calls skip the module load cost.
 // Does NOT work for http actions (see http.ts). No mutable module-level state allowed here.
 export const experimental_reuseContext = true;
-
-/**
- * Make a plain open item an extended root and start the job that gives the items inside the new
- * chain. The account grant writer calls this with `ctx.runMutation`, in the same transaction, so its
- * light module does not load the file engine.
- */
-export const extend_node = internalMutation({
-	args: {
-		organizationId: v.id("organizations"),
-		workspaceId: v.id("organizations_workspaces"),
-		nodeId: v.id("files_nodes"),
-	},
-	returns: v.null(),
-	handler: async (ctx, args) => {
-		await files_nodes_db_set_extended_scope(ctx, { nodeId: args.nodeId, extended: true });
-		const node = await ctx.db.get("files_nodes", args.nodeId);
-		if (!node) throw should_never_happen("Extended node is missing", args);
-		const organization = await ctx.db.get("organizations", args.organizationId);
-		if (!organization) throw should_never_happen("Extended node has no organization", args);
-		// Some callers (an install, a plugin setup) have no person, so the job runs as the organization owner.
-		await files_subtree_ops_db_start_rebuild(ctx, {
-			organizationId: args.organizationId,
-			workspaceId: args.workspaceId,
-			userId: organization.ownerUserId,
-			membership: null,
-			roots: [node],
-			budget: { nodes: files_subtree_ops_STEP_MAX_NODES, hasPaginated: false },
-			now: Date.now(),
-		});
-		return null;
-	},
-});
 
 export const advance = internalMutation({
 	args: { opId: v.id("files_subtree_ops"), step: v.number() },

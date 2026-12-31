@@ -19,7 +19,7 @@ import {
 	access_control_db_has_permission,
 	access_control_db_resolve_effective_permissions,
 	access_control_db_resolve_role_refs,
-	access_control_db_role_file_grant_caller_cannot_give,
+	access_control_db_role_plugin_grant_caller_cannot_give,
 } from "./access_control.ts";
 import {
 	access_control_PERMISSION_CATALOG,
@@ -67,10 +67,6 @@ async function organizations_db_drain_member_direct_grants_batch(
 		)
 		.take(ORGANIZATION_MEMBER_GRANT_DRAIN_BATCH_SIZE);
 	await Promise.all(grants.map((grant) => ctx.db.delete("access_control_permission_grants", grant._id)));
-	if (grants.some((grant) => grant.resourceKind === "file")) {
-		await files_media_validation_db_advance_version(ctx, { organizationId: args.organizationId, workspaceId: null });
-	}
-
 	const scopeCleanupPairs = plugins_data_db_get_scope_cleanup_pairs(ctx, grants);
 	if (scopeCleanupPairs.length > 0) {
 		// Run after this batch commits, so cleanup reads the grants that remain.
@@ -692,7 +688,7 @@ export const invite_user_to_organization_workspace = mutation({
 			// This sits after the "already in this workspace" return above, for the same reason that
 			// one does: an invite that writes nothing can hand out nothing.
 			// Every workspace this invite really joins them to, and the only place a role can hand the
-			// invitee anything: a file grant works only for an active member of the workspace it lives
+			// invitee anything: a plugin grant works only for an active member of the workspace it lives
 			// in. The default workspace counts only when its membership is new too, because an invite
 			// that writes nothing there switches nothing on there.
 			const joinedWorkspaceIds =
@@ -725,7 +721,7 @@ export const invite_user_to_organization_workspace = mutation({
 					});
 				}
 
-				const blockingGrant = await access_control_db_role_file_grant_caller_cannot_give(ctx, {
+				const blockingGrant = await access_control_db_role_plugin_grant_caller_cannot_give(ctx, {
 					organization,
 					defaultWorkspaceId,
 					reach: { kind: "workspaces", joinedWorkspaceIds },
@@ -736,16 +732,14 @@ export const invite_user_to_organization_workspace = mutation({
 					return Result({
 						_nay: {
 							message:
-								blockingGrant.permission !== "workspace.plugins.manage"
-									? `You cannot invite someone as ${access_control_SYSTEM_ROLE_MATRIX.member.label}: that role is shared on a file you do not have "${access_control_PERMISSION_CATALOG[blockingGrant.permission].label}" on`
-									: `You cannot invite someone as ${access_control_SYSTEM_ROLE_MATRIX.member.label}: that role is on a plugin access list you cannot manage`,
+								`You cannot invite someone as ${access_control_SYSTEM_ROLE_MATRIX.member.label}: that role is on a plugin access list you cannot manage`,
 						},
 					});
 				}
 			}
 
 			// Joining a workspace also enables grants for roles this person already has.
-			// Check file shares and plugin access lists before adding the membership.
+			// Check plugin access lists before adding the membership.
 			// Check each role once across all workspaces this invite joins.
 			const heldRoles = new Set<access_control_RoleRef>();
 			for (const joinedWorkspaceId of joinedWorkspaceIds) {
@@ -765,7 +759,7 @@ export const invite_user_to_organization_workspace = mutation({
 			}
 
 			for (const heldRole of heldRoles) {
-				const blockingGrant = await access_control_db_role_file_grant_caller_cannot_give(ctx, {
+				const blockingGrant = await access_control_db_role_plugin_grant_caller_cannot_give(ctx, {
 					organization,
 					defaultWorkspaceId,
 					reach: { kind: "workspaces", joinedWorkspaceIds },
@@ -776,9 +770,7 @@ export const invite_user_to_organization_workspace = mutation({
 					return Result({
 						_nay: {
 							message:
-								blockingGrant.permission !== "workspace.plugins.manage"
-									? `You cannot invite this member: a role they already have is shared on a file you do not have "${access_control_PERMISSION_CATALOG[blockingGrant.permission].label}" on`
-									: "You cannot invite this member: a role they already have is on a plugin access list you cannot manage",
+								"You cannot invite this member: a role they already have is on a plugin access list you cannot manage",
 						},
 					});
 				}
@@ -1773,7 +1765,7 @@ export const delete_organization = mutation({
 		}
 
 		// Remove memberships to revoke access now.
-		// Grant counts grow with file shares, so the worker drains them in batches.
+
 		const [, , , userIdsPerWorkspace] = await Promise.all([
 			// Queue one delayed organization purge doc while you remove workspace memberships in parallel.
 			data_deletion_db_request(ctx, {
@@ -2025,7 +2017,7 @@ export const delete_workspace = mutation({
 		]);
 
 		// The missing workspace and memberships revoke access now.
-		// Grant counts grow with file shares, so the worker drains them in batches.
+
 		await ctx.db.delete("organizations_workspaces", workspace._id);
 		await files_media_validation_db_advance_version(ctx, {
 			organizationId: organization._id,

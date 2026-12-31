@@ -925,7 +925,6 @@ export const create_folder_node = mutation({
 			await ctx.db.patch("files_nodes", nodeId, {
 				restrictedScopeNodeId: nodeId,
 				isRestrictedScopeRoot: true,
-				parentScopeNodeId: null,
 			});
 			await files_updated_by_db_sync_node(ctx, { nodeId });
 			const lifetime = await organizations_membership_lifetimes_db_ensure(ctx, membership);
@@ -1613,7 +1612,6 @@ export async function files_nodes_db_hard_delete_node(
 		snapshots,
 		pendingUpdates,
 		lastSequenceSavedDocs,
-		shareGrants,
 		yjsCleanupTasks,
 	] = await Promise.all([
 		Promise.all([
@@ -1724,18 +1722,6 @@ export async function files_nodes_db_hard_delete_node(
 				q.eq("organizationId", args.organizationId).eq("workspaceId", args.workspaceId).eq("fileNodeId", node._id),
 			)
 			.collect(),
-		// A file with added people owns share grants. Deleting the file without
-		// them would leave rows nothing can ever reach or remove.
-		ctx.db
-			.query("access_control_permission_grants")
-			.withIndex("by_organization_workspace_resource_user_permission", (q) =>
-				q
-					.eq("organizationId", args.organizationId)
-					.eq("workspaceId", args.workspaceId)
-					.eq("resourceKind", "file")
-					.eq("resourceId", String(node._id)),
-			)
-			.collect(),
 		ctx.db
 			.query("files_yjs_cleanup_tasks")
 			.withIndex("by_organization_workspace_fileNode_historyPending", (q) =>
@@ -1804,7 +1790,6 @@ export async function files_nodes_db_hard_delete_node(
 			files_db_delete_pending_update({ ctx, pendingUpdateId: pendingUpdate._id }),
 		),
 		...lastSequenceSavedDocs.map((doc) => ctx.db.delete("files_pending_updates_last_sequence_saved", doc._id)),
-		...shareGrants.map((grant) => ctx.db.delete("access_control_permission_grants", grant._id)),
 	]);
 
 	for (const assetId of assetIds) {
@@ -3302,9 +3287,6 @@ export async function files_nodes_db_restore_node(
 		lowercaseExtension: files_lowercase_extension(path, args.node.kind),
 		restrictedScopeNodeId,
 		nameSpaceId: args.parent?.restrictedScopeNodeId ?? undefined,
-		parentScopeNodeId: restrictedScopeNodeId === args.node._id ? null : undefined,
-		extendedScopeNodeId: null,
-		parentExtendedScopeNodeId: undefined,
 		// Like the scope op: a public file stays public only in its own area.
 		isPublic: args.node.restrictedScopeNodeId === restrictedScopeNodeId ? args.node.isPublic : undefined,
 		updatedBy: args.updatedBy,
@@ -3405,7 +3387,7 @@ export async function files_nodes_db_archive_named_nodes(
 	const refusedNodes = new Map<Id<"files_nodes">, { name: string | null; message: string }>();
 	const fileNodes: Doc<"files_nodes">[] = [];
 	const writableNodeIds = new Set<Id<"files_nodes">>();
-	const loadedNodes = await Promise.all(nodeIds.map((nodeId) => ctx.db.get("files_nodes", nodeId)));
+	const loadedNodes = await Promise.all(nodeIds.map((nodeId) => files_saved_placement_db_get_node(ctx.db, nodeId)));
 	// Per node, not per workspace, because a grant on one restricted folder has to be enough to
 	// archive what is inside it. This loop refuses a node the caller cannot read. A node they can read
 	// but not change is refused below, only when it is active, so an archived one is still dropped
@@ -4550,7 +4532,7 @@ export const list_subtree_boundaries = internalQuery({
 			...result,
 			// The walk does not enter a locked one either way, so leaving it out only drops its row.
 			page: result.page
-				.filter(({ status }) => withLocked || status === "readable" || status === "former_readable")
+				.filter(({ status }) => withLocked || status === "readable")
 				.map(({ node, status }) => ({
 					node,
 					status,

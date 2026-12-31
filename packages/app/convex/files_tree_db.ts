@@ -103,8 +103,7 @@ export const files_node_public_doc_fields = {
 	restrictedScopeNodeId: doc(app_convex_schema, "files_nodes").fields.restrictedScopeNodeId,
 	readOnly: doc(app_convex_schema, "files_nodes").fields.readOnly,
 	// Leave readOnlyDecisionId out. Only server copy/Restore receipts use it.
-	// Leave sortName, isRestrictedScopeRoot, parentScopeNodeId, scopeOpId, extendedScopeNodeId,
-	// parentExtendedScopeNodeId, isPublic, contentTypeEssence, contentTypeFamily and
+	// Leave sortName, isRestrictedScopeRoot, isPublic, contentTypeEssence, contentTypeFamily and
 	// ancestor1..12 out too. Only the server reads them.
 	archiveOperationId: doc(app_convex_schema, "files_nodes").fields.archiveOperationId,
 	createdBy: doc(app_convex_schema, "files_nodes").fields.createdBy,
@@ -150,10 +149,6 @@ export function files_tree_db_get_public_node_fields(
 		sortName: _sortName,
 		isRestrictedScopeRoot: _isRestrictedScopeRoot,
 		nameSpaceId: _nameSpaceId,
-		parentScopeNodeId: _parentScopeNodeId,
-		scopeOpId: _scopeOpId,
-		extendedScopeNodeId: _extendedScopeNodeId,
-		parentExtendedScopeNodeId: _parentExtendedScopeNodeId,
 		isPublic: _isPublic,
 		moveCohortId: _moveCohortId,
 		contentHeadId: _contentHeadId,
@@ -336,7 +331,7 @@ export async function files_tree_db_get_rows(
 				throw should_never_happen(errorMessage, errorData);
 			}
 
-			const scopeKey = `${fileNode.restrictedScopeNodeId ?? ""}:${fileNode.extendedScopeNodeId ?? ""}`;
+			const scopeKey = fileNode.restrictedScopeNodeId ?? "";
 			let canWriteContent = canWriteContentByScope.get(scopeKey);
 			if (!canWriteContent) {
 				canWriteContent = checker.can(fileNode, "content.write");
@@ -372,29 +367,15 @@ export async function files_tree_db_get_rows(
 /**
  * The children in one page of a folder list that the subject cannot open. `folder` is the folder,
  * already checked as readable, or `null` for the workspace root.
- *
- * A child shares the folder's access when it has the folder's pair (restricted area and "Add people"
- * root), or its own "Add people" root on top of that pair, so it needs no read. Every other child
- * gets the full check: a restricted child (its own area), and a child the scope job has not reached
- * yet. One checker serves the query, so each area and each "Add people" root is read once.
- *
- * The tree queries pass a person's checker. The public field query also passes an account's or a
- * plugin pair's checker. The shortcut holds for them too: their grants also cover every child of a
- * readable folder that shares its area and "Add people" root.
+ * Only a space root can have different access from its parent.
  */
 export async function files_tree_db_get_locked_node_ids(args: {
 	checker: files_tree_db_FileChecker;
-	folder: Pick<Doc<"files_nodes">, "restrictedScopeNodeId" | "extendedScopeNodeId"> | null;
+	folder: Pick<Doc<"files_nodes">, "restrictedScopeNodeId"> | null;
 	fileNodes: Doc<"files_nodes">[];
 }) {
 	const restricted = args.folder?.restrictedScopeNodeId ?? null;
-	const extended = args.folder?.extendedScopeNodeId ?? null;
-	const toCheck = args.fileNodes.filter(
-		(node) =>
-			node.restrictedScopeNodeId !== restricted ||
-			(node.extendedScopeNodeId !== extended &&
-				!(node.extendedScopeNodeId === node._id && node.parentExtendedScopeNodeId === extended)),
-	);
+	const toCheck = args.fileNodes.filter((node) => node.restrictedScopeNodeId !== restricted);
 	const lockedIds = new Set<Id<"files_nodes">>();
 	for (const node of toCheck) {
 		if (!(await args.checker.can(node, "content.read"))) {
@@ -415,7 +396,7 @@ export async function files_tree_db_get_list_rows(
 		userAuth: { id: Id<"users"> };
 		membership: Doc<"organizations_workspaces_users">;
 		checker: files_tree_db_FileChecker;
-		folder: Pick<Doc<"files_nodes">, "restrictedScopeNodeId" | "extendedScopeNodeId"> | null;
+		folder: Pick<Doc<"files_nodes">, "restrictedScopeNodeId"> | null;
 		fileNodes: Doc<"files_nodes">[];
 	},
 ) {

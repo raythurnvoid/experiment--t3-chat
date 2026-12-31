@@ -7,8 +7,7 @@ import { files_metadata_typed_fields } from "../server/files-metadata-index.ts";
 //
 // `check_user` and `repair_user` walk one user's proposals and derived docs, so orphan docs are
 // found too. QA runs `check_user` after each phase, and `repair_user` fixes what it reports.
-// `check_share_rows` does the same check for one workspace's share rows, `check_ancestors` for the
-// saved nodes' `ancestor1..12`, and `check_restricted_scopes` for their restricted scope.
+// Check saved ancestors with `check_ancestors` and space membership with `check_restricted_scopes`.
 //
 // The metadata catalog's compactor (`compact_metadata_catalog`), its recover cron, its rebuild
 // (`rebuild_metadata_catalog`) and its check (`check_metadata_catalog`) live here too.
@@ -45,10 +44,6 @@ import {
 	files_metadata_catalog_db_rebuild,
 	files_metadata_catalog_db_rebuild_step,
 } from "../server/files-metadata-catalog.ts";
-import {
-	files_share_rows_db_compute_for_grant,
-	files_share_rows_db_compute_all_for_grant,
-} from "../server/files-share-rows.ts";
 import { path_tree_prefix_upper_bound } from "../server/server-utils.ts";
 import { files_ancestor_ids, files_pending_update_index_revision, type files_PendingTarget } from "../shared/files.ts";
 import { should_never_happen } from "../shared/shared-utils.ts";
@@ -125,13 +120,6 @@ const WALK_PHASES = [
 	"place_fields",
 	"jobs",
 ] as const;
-
-/**
- * Docs per page of `check_share_rows`. Checking one doc reads about 3 docs.
- */
-const SHARE_CHECK_PAGE_SIZE = 100;
-
-const SHARE_CHECK_PHASES = ["grants", "share_rows"] as const;
 
 /**
  * Nodes per page of `check_ancestors`. Checking one node reads its parent: 2,000 small docs per page,
@@ -1546,69 +1534,6 @@ export const repair_user = internalMutation({
 	},
 });
 
-/**
- * Compare one page of a workspace's share rows with what the flush would write, and return the
- * differences. It walks the workspace's file grants first (a missing or wrong row), then its share
- * rows (a row with no share behind it). Call again with the returned cursor until it is null.
- */
-export const check_share_rows = internalQuery({
-	args: {
-		organizationId: v.id("organizations"),
-		workspaceId: v.id("organizations_workspaces"),
-		cursor: v.union(v.string(), v.null()),
-	},
-	returns: v.object({ differences: v.array(v.string()), cursor: v.union(v.string(), v.null()) }),
-	handler: async (ctx, args) => {
-		const position = args.cursor
-			? (JSON.parse(args.cursor) as { phase: number; page: string | null })
-			: { phase: 0, page: null };
-		const phase = SHARE_CHECK_PHASES[position.phase]!;
-		const paginationOpts = { cursor: position.page, numItems: SHARE_CHECK_PAGE_SIZE };
-		const differences: string[] = [];
-
-		let result: { isDone: boolean; continueCursor: string };
-		if (phase === "grants") {
-			const grants = await ctx.db
-				.query("access_control_permission_grants")
-				.withIndex("by_resource_permission", (q) =>
-					q.eq("organizationId", args.organizationId).eq("workspaceId", args.workspaceId).eq("resourceKind", "file"),
-				)
-				.paginate(paginationOpts);
-			for (const grant of grants.page) {
-				const desired = await files_share_rows_db_compute_all_for_grant(ctx.db, grant);
-				const rows = await ctx.db
-					.query("files_share_rows")
-					.withIndex("by_grant", (q) => q.eq("grantId", grant._id))
-					.collect();
-				const stored = rows.map(stable_json).sort().join();
-				const expected = desired.map(stable_json).sort().join();
-				if (stored !== expected)
-					differences.push(`share rows of grant ${grant._id}: stored [${stored}], expected [${expected}]`);
-			}
-			result = grants;
-		} else {
-			const rows = await ctx.db
-				.query("files_share_rows")
-				.withIndex("by_org_ws_principal_archive_sortName_name", (q) =>
-					q.eq("organizationId", args.organizationId).eq("workspaceId", args.workspaceId),
-				)
-				.paginate(paginationOpts);
-			for (const row of rows.page) {
-				const grant = await ctx.db.get("access_control_permission_grants", row.grantId);
-				const desired = await files_share_rows_db_compute_for_grant(ctx.db, grant, row.moveView);
-				if (stable_json(row) !== stable_json(desired))
-					differences.push(`share row ${row._id}: stored ${stable_json(row)}, expected ${stable_json(desired)}`);
-			}
-			result = rows;
-		}
-
-		const next = result.isDone
-			? { phase: position.phase + 1, page: null }
-			: { ...position, page: result.continueCursor };
-		return { differences, cursor: next.phase < SHARE_CHECK_PHASES.length ? JSON.stringify(next) : null };
-	},
-});
-
 const catalog_rebuild_mode_validator = v.union(v.literal("catalog"), v.literal("check"), v.literal("clear_check"));
 
 /**
@@ -1694,13 +1619,8 @@ export const check_ancestors = internalQuery({
 
 /**
  * Compare one page of active saved nodes' restricted scope with their parent's, in every
- * organization workspace, and return the nodes that differ. Public links will trust the stored
- * `restrictedScopeNodeId`, `isRestrictedScopeRoot` and `parentScopeNodeId` with no folder walk, so a
- * walk with no difference must come first.
- *
- * A node is right when it stores its parent's scope, or is a restricted root whose flag agrees and
- * whose `parentScopeNodeId` is its parent's scope. Any other node has no `parentScopeNodeId`. An
- * active node must not sit in an archived folder; an archive stopped partway leaves this too, so the
+ * organization workspace. Only a top-level folder may be its own space. An
+ * active node must not sit in an archived folder. If an archive stopped partway, the
  * report names the folder's archive op. A workspace with an unfinished subtree op, a Move or a purge
  * is skipped and listed: its nodes may be mid-rewrite. Run the whole check again after it ends. Call
  * again with the returned cursor until it is null.
@@ -1760,9 +1680,7 @@ export const check_restricted_scopes = internalQuery({
 			const expected = parent?.restrictedScopeNodeId ?? null;
 			if (!isRoot && node.restrictedScopeNodeId !== expected)
 				differences.push(`scope of ${node._id}: stored ${node.restrictedScopeNodeId}, expected ${expected}`);
-			const expectedBoundary = isRoot ? expected : undefined;
-			if (node.parentScopeNodeId !== expectedBoundary)
-				differences.push(`boundary of ${node._id}: stored ${node.parentScopeNodeId}, expected ${expectedBoundary}`);
+			if (isRoot && (parent || node.kind !== "folder")) differences.push(`invalid space root ${node._id}`);
 		}
 		return {
 			differences,

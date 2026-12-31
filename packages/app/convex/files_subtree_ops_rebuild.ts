@@ -40,7 +40,7 @@ export const files_subtree_ops_STEP_MAX_NODES = 75;
 /**
  * Give a child the path and restricted scope that its live parent implies. Its saved chunks and
  * metadata docs follow in this mutation when there are few, else in a saved scope job
- * (`files_pending_overlay_db_follow_saved_scope`). A restrict or restore job calls this for each child
+ * (`files_pending_overlay_db_follow_saved_scope`). A Move or restore job calls this for each child
  * after the parent is right, and checks the transaction limits between children. Returns whether it
  * wrote anything. The caller advances the media validation version once after its writes.
  *
@@ -59,24 +59,14 @@ export async function files_nodes_db_rebuild_node(
 ) {
 	const { node, parent } = args;
 	const path = args.keepPath ? node.path : path_join(parent.path, node.name);
-	// A boundary, live or former, points at its parent's area.
-	const isBoundary = node.isRestrictedScopeRoot || node.parentScopeNodeId !== undefined;
-	const isExtendedRoot = node.parentExtendedScopeNodeId !== undefined;
-	const restrictedScopeNodeId = node.restrictedScopeNodeId === node._id ? node._id : parent.restrictedScopeNodeId;
+	const restrictedScopeNodeId = parent.restrictedScopeNodeId;
 	const fields = {
 		...(args.archiveOperationId ? { archiveOperationId: args.archiveOperationId } : {}),
 		path,
 		treePath: files_derive_tree_path_for_file_node(path, node.kind),
 		pathDepth: files_path_depth(path),
-		// A child that is its own restricted folder keeps its scope.
 		restrictedScopeNodeId,
 		nameSpaceId: parent.restrictedScopeNodeId ?? undefined,
-		...(isBoundary ? { parentScopeNodeId: parent.restrictedScopeNodeId } : {}),
-		// A restricted root starts with no added people from above. An extended root keeps its own and
-		// links to its parent's chain. Any other child takes its parent's chain.
-		extendedScopeNodeId:
-			restrictedScopeNodeId === node._id ? null : isExtendedRoot ? node._id : parent.extendedScopeNodeId,
-		...(isExtendedRoot ? { parentExtendedScopeNodeId: parent.extendedScopeNodeId } : {}),
 		// A public file stays public only in its own area.
 		isPublic: node.restrictedScopeNodeId === restrictedScopeNodeId ? node.isPublic : undefined,
 	};
@@ -87,9 +77,6 @@ export async function files_nodes_db_rebuild_node(
 		node.pathDepth === fields.pathDepth &&
 		node.restrictedScopeNodeId === fields.restrictedScopeNodeId &&
 		node.nameSpaceId === fields.nameSpaceId &&
-		(!isBoundary || node.parentScopeNodeId === parent.restrictedScopeNodeId) &&
-		node.extendedScopeNodeId === fields.extendedScopeNodeId &&
-		(!isExtendedRoot || node.parentExtendedScopeNodeId === parent.extendedScopeNodeId) &&
 		node.isPublic === fields.isPublic
 	) {
 		return false;
@@ -251,8 +238,6 @@ export async function files_subtree_ops_db_start_rebuild(
 		},
 		now: args.now,
 	});
-	// Each root remembers its newest scope op. Only that op's end may stop it being a boundary.
-	for (const root of folders) await ctx.db.patch("files_nodes", root._id, { scopeOpId: opId });
 	await files_subtree_ops_db_enqueue_nodes(ctx, {
 		opId,
 		nodes: folders.map((root) => ({ nodeId: root._id, nodeDone: true })),

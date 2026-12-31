@@ -299,7 +299,6 @@ function node_insert_fields(args: {
 	assetId?: Id<"files_r2_assets">;
 	contentByteSize?: number;
 	restrictedScopeNodeId: Doc<"files_nodes">["restrictedScopeNodeId"];
-	extendedScopeNodeId: Id<"files_nodes"> | null;
 	readOnly?: boolean;
 	preservedReadOnlyDecisionId?: string | null;
 	now: number;
@@ -332,7 +331,6 @@ function node_insert_fields(args: {
 		nameSpaceId: args.restrictedScopeNodeId ?? undefined,
 		// A new node inherits its parent's scope, so it is never its own restricted root.
 		isRestrictedScopeRoot: false,
-		extendedScopeNodeId: args.extendedScopeNodeId,
 		readOnly: args.readOnly ?? false,
 		readOnlyDecisionId: args.readOnly ? (args.preservedReadOnlyDecisionId ?? crypto.randomUUID()) : null,
 		archiveOperationId: null,
@@ -377,10 +375,6 @@ async function db_insert_node(
 	const parent =
 		args.parent ?? (args.parentId === files_ROOT_ID ? null : await ctx.db.get("files_nodes", args.parentId));
 	const restrictedScopeNodeId = parent?.restrictedScopeNodeId ?? null;
-	// A new node is never a restricted or extended root, so it gets no `parentScopeNodeId`, `scopeOpId`
-	// or `parentExtendedScopeNodeId`. It gets the people added to the items above it. It also starts
-	// not public, a copy included: only the Sharing doors and `create_upload_node` set `isPublic`.
-	const extendedScopeNodeId = parent?.extendedScopeNodeId ?? null;
 
 	// Upload assets are inserted with their declared size, and the R2 upload event corrects it later.
 	const asset = args.assetId ? await ctx.db.get("files_r2_assets", args.assetId) : null;
@@ -391,7 +385,6 @@ async function db_insert_node(
 			...args,
 			contentByteSize: asset?.size,
 			restrictedScopeNodeId,
-			extendedScopeNodeId,
 		}),
 	);
 	// No media validation advance: a new node has a new ID, so no checked proof names it. It starts in

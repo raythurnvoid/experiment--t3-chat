@@ -566,9 +566,6 @@ const files_saved_placement_fields = {
 	nameSpaceId: v.optional(v.id("files_nodes")),
 	isRestrictedScopeRoot: v.boolean(),
 	// Same as the `files_nodes` fields.
-	parentScopeNodeId: v.optional(v.union(v.id("files_nodes"), v.null())),
-	extendedScopeNodeId: v.union(v.id("files_nodes"), v.null()),
-	parentExtendedScopeNodeId: v.optional(v.union(v.id("files_nodes"), v.null())),
 	isPublic: v.optional(v.literal(true)),
 	updatedAt: v.number(),
 	updatedBy: v.union(v.id("users"), v.literal(users_SYSTEM_AUTHOR)),
@@ -3290,16 +3287,6 @@ const app_convex_schema = defineSchema({
 			"nodeId",
 		])
 		.index("by_view_space_name", ["cohortId", "view", "archiveOperationId", "nameSpaceId", "name"])
-		// The Move view of `files_nodes.by_org_ws_parentScope_archive_treePath`.
-		.index("by_view_parentScope_archive_tree", [
-			"cohortId",
-			"view",
-			"parentScopeNodeId",
-			"archiveOperationId",
-			"treePath",
-			"nodeCreationTime",
-			"nodeId",
-		])
 		.searchIndex("search_name", {
 			searchField: "name",
 			filterFields: [
@@ -4856,60 +4843,6 @@ const app_convex_schema = defineSchema({
 		.index("by_user", ["userId"]),
 
 	/**
-	 * One doc per share: a file `content.read` grant to a user, a role or a service account, while its
-	 * node is a scope root (restricted, or extended by added people) in the grant's workspace, active or
-	 * archived. The other fields copy the node, so an index can list
-	 * one principal's shares in a folder table order. A role share is one doc, not one per member, so a
-	 * role membership change writes nothing.
-	 *
-	 * Derived docs: only the overlay flush (`server/files-pending-overlay.ts`, with the helpers in
-	 * `server/files-share-rows.ts`) and data deletion write them.
-	 */
-	files_share_rows: defineTable({
-		moveView: v.optional(files_move_view_tag_validator),
-		organizationId: v.id("organizations"),
-		workspaceId: v.id("organizations_workspaces"),
-		/**
-		 * `"user:<userId>"`, `"role:<role ref>"` or `"service_account:<serviceAccountId>"`, so one index
-		 * serves every principal.
-		 */
-		principalKey: v.string(),
-		grantId: v.id("access_control_permission_grants"),
-		nodeId: v.id("files_nodes"),
-		parentId: v.union(v.id("files_nodes"), v.literal("root")),
-		kind: v.union(v.literal("folder"), v.literal("file")),
-		archiveOperationId: v.union(v.string(), v.null()),
-		sortName: v.string(),
-		name: v.string(),
-		treePath: v.string(),
-		updatedAt: v.number(),
-		lowercaseExtension: v.union(v.string(), v.null()),
-		contentByteSize: v.union(v.number(), v.null()),
-		/**
-		 * Copy of the node's flag. True for a restricted root, false for an extended root.
-		 */
-		isRestrictedScopeRoot: v.boolean(),
-		/**
-		 * The node's `_creationTime`, so the created sort follows the node, not the share.
-		 */
-		nodeCreationTime: v.number(),
-	})
-		.index("by_move_view", ["moveView.cohortId", "moveView.view"])
-		// The sidebar's "Shared with you" list: every share of one principal.
-		.index("by_org_ws_principal_archive_sortName_name", [
-			"organizationId",
-			"workspaceId",
-			"principalKey",
-			"moveView.cohortId",
-			"moveView.view",
-			"archiveOperationId",
-			"sortName",
-			"name",
-		])
-		.index("by_node", ["nodeId", "moveView.cohortId", "moveView.view"])
-		.index("by_grant", ["grantId", "moveView.cohortId", "moveView.view"]),
-
-	/**
 	 * The metadata catalog: saved metadata keys and short string values of one workspace, counted, so
 	 * suggestion reads are one index range. Families: `key` (one row per key, with its kinds), `value`
 	 * (one row per key and string value), `parent` (one row per folder and key of its open children)
@@ -5349,36 +5282,8 @@ const app_convex_schema = defineSchema({
 		 * items inside. See `files_subtree_ops_db_start_rebuild`.
 		 */
 		restrictedScopeNodeId: v.union(v.id("files_nodes"), v.null()),
-		/**
-		 * True exactly when `restrictedScopeNodeId === _id`. Stored so the folder table indexes can
-		 * split the children every folder reader may read from the restricted ones, which need their
-		 * own access check. The restrict and unrestrict writers set it together with
-		 * `restrictedScopeNodeId`, on this node and on its committed metadata field docs.
-		 */
+		/** True only for a private space's top-level folder. */
 		isRestrictedScopeRoot: v.boolean(),
-		/**
-		 * Set only on a boundary between two access areas: a restricted root, or a folder that just
-		 * stopped being one while its scope op still runs (`scopeOpId`). It holds the restricted scope of
-		 * the parent, or null for an open parent. Missing means the node is not a boundary. A root in an
-		 * open folder stores an explicit null, because an index tells missing and null apart.
-		 */
-		parentScopeNodeId: v.optional(v.union(v.id("files_nodes"), v.null())),
-		/**
-		 * The newest scope op started with this node as a root. Missing when none runs. The op's end
-		 * removes `parentScopeNodeId` from a former root only while this still names that op.
-		 */
-		scopeOpId: v.optional(v.id("files_subtree_ops")),
-		/**
-		 * The nearest extended root at or above this node, below its restricted root, or null. An
-		 * extended root is an open item that has its own added people ("Add people"). A restricted root
-		 * always has null.
-		 */
-		extendedScopeNodeId: v.union(v.id("files_nodes"), v.null()),
-		/**
-		 * Set only on an extended root: the parent's `extendedScopeNodeId`, so a permission check can
-		 * follow the chain of extended roots up. Missing means the node is not an extended root.
-		 */
-		parentExtendedScopeNodeId: v.optional(v.union(v.id("files_nodes"), v.null())),
 		/**
 		 * Set on a file that public link pages may show as an embedded image or video. Missing means not
 		 * public. Folders never have it. It never opens a file by id.
@@ -5561,23 +5466,6 @@ const app_convex_schema = defineSchema({
 			"moveCohortId",
 			"archiveOperationId",
 			"readOnly",
-			"treePath",
-		])
-		// A recursive read finds the restricted folders directly inside one restricted area.
-		.index("by_org_ws_parentScope_archive_treePath", [
-			"organizationId",
-			"workspaceId",
-			"moveCohortId",
-			"parentScopeNodeId",
-			"archiveOperationId",
-			"treePath",
-		])
-		// Keep the physical path indexed until Move publishes, even while the node has two placements.
-		.index("by_org_ws_parentExtendedScope_archive_treePath", [
-			"organizationId",
-			"workspaceId",
-			"parentExtendedScopeNodeId",
-			"archiveOperationId",
 			"treePath",
 		])
 		.index("by_organization_workspace_archiveOperation_treePath", [
@@ -10464,38 +10352,20 @@ const app_convex_schema = defineSchema({
 		resourceKind: v.union(
 			v.literal("organization"),
 			v.literal("workspace"),
-			v.literal("file"),
 			v.literal("plugin_scope"),
 			v.literal("plugin_installation"),
 		),
-		/**
-		 * The id of the thing this grant is about, written as a string.
-		 *
-		 * A file grant sits on a scope root: a restricted folder, or an item with added people (an
-		 * extended root). A grant on an extended root also covers the items inside it, up to the next
-		 * restricted folder.
-		 */
 		resourceId: v.string(),
-		/**
-		 * `"workspace"` is "Everyone in this workspace can view" on a restricted folder. It has
-		 * no id field and only the `content.read` permission. It lets in each member whose own
-		 * workspace access can read an open item (see `has_restricted_file_permission`).
-		 */
 		principalKind: v.union(
 			v.literal("role"),
 			v.literal("user"),
 			v.literal("public"),
 			v.literal("service_account"),
-			v.literal("workspace"),
 		),
 		userId: v.optional(v.id("users")),
 		role: v.optional(access_control_role_ref_validator),
 		serviceAccountId: v.optional(v.id("access_control_service_accounts")),
 		permission: access_control_grant_permission_validator,
-		// Set together on new file Read grants for people and roles. Older grants have none until a reissue.
-		invitedAt: v.optional(v.number()),
-		invitationLabel: v.optional(v.string()),
-		invitationKey: v.optional(v.string()),
 		/**
 		 * A user's own consent to scheduled runs. Other grants never carry this field.
 		 */
@@ -10519,28 +10389,6 @@ const app_convex_schema = defineSchema({
 		createdAt: v.number(),
 		updatedAt: v.number(),
 	})
-		.index("by_invitation_date", [
-			"organizationId",
-			"workspaceId",
-			"resourceKind",
-			"permission",
-			"principalKind",
-			"userId",
-			"role",
-			"invitedAt",
-		])
-		.index("by_invitation_label", [
-			"organizationId",
-			"workspaceId",
-			"resourceKind",
-			"permission",
-			"principalKind",
-			"userId",
-			"role",
-			"invitationKey",
-		])
-		// Temporary: only the invitation audit reads it. Delete it with `files_invitation_reissue.ts`.
-		.index("by_invitation_audit", ["resourceKind", "permission", "principalKind", "invitedAt"])
 		.index("by_organization_user_workspace_resource_permission", [
 			"organizationId",
 			"userId",

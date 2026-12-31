@@ -756,10 +756,6 @@ export function files_move_reservations_db_wrap(ctx: MutationCtx) {
 								"readOnlyDecisionId",
 								"restrictedScopeNodeId",
 								"isRestrictedScopeRoot",
-								"parentScopeNodeId",
-								"scopeOpId",
-								"extendedScopeNodeId",
-								"parentExtendedScopeNodeId",
 								"isPublic",
 							]
 						: table === "files_metadata_docs"
@@ -873,7 +869,7 @@ export function files_move_reservations_db_wrap(ctx: MutationCtx) {
 					});
 					if (reservation?.cohortId === blocker) continue;
 				}
-				const tag = next?.moveView as Doc<"files_share_rows">["moveView"];
+				const tag = next?.moveView as Doc<"files_share_links">["moveView"];
 				if (tag?.cohortId === blocker) continue;
 				if (patch && SOURCE_TABLES.has(table) && Object.keys(patch).every((field) => field === "moveCohortId"))
 					continue;

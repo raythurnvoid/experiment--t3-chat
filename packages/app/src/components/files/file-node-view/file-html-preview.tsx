@@ -49,7 +49,7 @@ type FileHtmlPreview_ClassNames =
 
 type FileHtmlPreview_Node = Omit<
 	Extract<files_VisibleEntry, { kind: "saved" }>["node"],
-	"readOnlyDecisionId" | "sortName" | "isRestrictedScopeRoot" | "extendedScopeNodeId"
+	"readOnlyDecisionId" | "sortName" | "isRestrictedScopeRoot"
 >;
 type FileHtmlPreview_Entry =
 	| Extract<files_VisibleEntry, { kind: "private" }>

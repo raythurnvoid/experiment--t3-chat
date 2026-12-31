@@ -8,9 +8,7 @@
 // Every mutation captures its writes to the source tables with `files_pending_overlay_db_wrap`
 // and flushes once at the end (`convex/functions.ts`). The flush recomputes derived docs from the
 // source tables and the owner's reader. Derived docs only tell it what to recompute, never facts.
-// The same flush also keeps two other copies in sync: the share docs in `files_share_rows`
-// (`server/files-share-rows.ts`) and the `ancestor1..12` fields of saved `files_nodes`. And it
-// inserts the metadata catalog's deltas (`server/files-metadata-catalog.ts`).
+// The flush also keeps saved ancestors current and writes the metadata catalog's deltas.
 //
 // Leaf module: import only `convex/_generated`, `shared/`, `common/` and other leaf modules (see
 // `server/files-visible-resolve.ts`).
@@ -46,12 +44,6 @@ import {
 import { files_sort_text_key } from "../shared/files-sort.ts";
 import { should_never_happen } from "../shared/shared-utils.ts";
 import { convex_error, convex_invalid_cursor_error } from "./convex-utils.ts";
-import {
-	files_share_rows_db_node_changed,
-	files_share_rows_db_sync_grant,
-	files_share_rows_db_sync_node,
-	files_share_rows_NODE_FIELDS,
-} from "./files-share-rows.ts";
 import { files_visible_resolve_db_create, type files_visible_resolve_Facts } from "./files-visible-resolve.ts";
 import { files_pending_types_compute } from "./files-pending-types.ts";
 import { files_metadata_maps_db_delete } from "./files-metadata-maps.ts";
@@ -97,8 +89,7 @@ import {
 } from "./files-tree-walk.ts";
 
 /**
- * Tables the flush recomputes from. A write to one of them marks derived docs dirty. A grant write
- * marks something only for a file grant, which has a share row.
+ * Tables the flush recomputes from. A write to one of them marks derived docs dirty.
  */
 const SOURCE_TABLES = new Set<string>([
 	"files_nodes",
@@ -107,7 +98,6 @@ const SOURCE_TABLES = new Set<string>([
 	"files_pending_node_publish_receipts",
 	"files_metadata_docs",
 	"files_pending_metadata_docs",
-	"access_control_permission_grants",
 ]);
 
 /**
@@ -122,7 +112,6 @@ export const files_pending_overlay_DERIVED_TABLES = new Set<string>([
 	"files_pending_list_rows",
 	"files_pending_list_keys",
 	"files_pending_overlay_jobs",
-	"files_share_rows",
 	"files_metadata_catalog",
 	"files_metadata_catalog_deltas",
 	"files_metadata_catalog_compactors",
@@ -137,16 +126,17 @@ const SOURCE_FIELDS: Record<string, string[]> = {
 		"workspaceId",
 		"treePath",
 		"restrictedScopeNodeId",
-		// Share rows read both: an extended root has rows, and a Move-held node has rows in both views.
-		"extendedScopeNodeId",
 		"moveCohortId",
 		"contentType",
 		"contentTypeEssence",
 		"contentTypeFamily",
-		...files_share_rows_NODE_FIELDS,
+		"parentId",
+		"kind",
+		"archiveOperationId",
+		"name",
+		"updatedAt",
+		"lowercaseExtension",
 	],
-	// Only a file grant's write marks its share row, so the kind is all the flush needs.
-	access_control_permission_grants: ["resourceKind"],
 	files_pending_updates: ["organizationId", "workspaceId", "userId", "target"],
 	files_pending_nodes: ["organizationId", "workspaceId", "userId", "parent", "name", "state"],
 	files_pending_node_publish_receipts: [
@@ -409,10 +399,6 @@ type FlushMarks = {
 	 * deltas and clears them (`server/files-metadata-catalog.ts`).
 	 */
 	catalogChanges: files_metadata_catalog_Changes;
-	/**
-	 * Written file grants. The flush syncs their share rows.
-	 */
-	grantIds: Set<Id<"access_control_permission_grants">>;
 	ownerPathRequests: OwnerPathRequest[];
 	/**
 	 * Places whose fields the place fields job syncs, with their workspace.
@@ -544,7 +530,6 @@ function new_state(): FlushMarks {
 		unknownMetadataIds: new Set(),
 		committedMetadataNodeIds: new Set(),
 		catalogChanges: new Map(),
-		grantIds: new Set(),
 		ownerPathRequests: [],
 		placeFieldIds: new Map(),
 		scheduledJobs: new Set(),
@@ -963,8 +948,6 @@ export function files_pending_overlay_db_wrap(ctx: MutationCtx) {
 						if (table === "files_nodes") {
 							if (!state.savedOld.has(id as Id<"files_nodes">))
 								state.savedOld.set(id as Id<"files_nodes">, Promise.resolve(null));
-						} else if (table === "access_control_permission_grants") {
-							if (next.resourceKind === "file") state.grantIds.add(id as Id<"access_control_permission_grants">);
 						} else mark_source_write(state, table, id, null, next);
 					}
 					return id;
@@ -1083,23 +1066,6 @@ export function files_pending_overlay_db_wrap(ctx: MutationCtx) {
 						if (property === "delete") state.lastKnown.delete(id);
 						else if (property === "replace") state.lastKnown.set(id, pick_source_fields(table, value!));
 						else if (known) state.lastKnown.set(id, pick_source_fields(table, { ...known, ...value }));
-						return;
-					}
-
-					// Most grant writers query the grant first, so its kind is known and a grant that is not
-					// a file grant costs no read here.
-					if (table === "access_control_permission_grants") {
-						const old = await read_old(table, id);
-						await Reflect.apply(write, target, args);
-						const known = state.lastKnown.get(id) ?? old;
-						const next =
-							property === "delete"
-								? null
-								: pick_source_fields(table, property === "replace" ? value! : { ...known, ...value });
-						if (next) state.lastKnown.set(id, next);
-						else state.lastKnown.delete(id);
-						if (old?.resourceKind === "file" || next?.resourceKind === "file")
-							state.grantIds.add(id as Id<"access_control_permission_grants">);
 						return;
 					}
 
@@ -2952,11 +2918,6 @@ async function db_flush_saved_node(
 			if (Object.keys(patch).length > 0) await ctx.db.patch("files_pending_places", place._id, patch);
 		}
 
-	// An ancestor's move or rename changes the copied `treePath`, and its Move cohort syncs each node it
-	// writes. An archive or restore writes the node itself too.
-	if (await files_share_rows_db_node_changed(ctx.db, nodeId, old, node))
-		await files_share_rows_db_sync_node(ctx.db, { ...scope, nodeId, node });
-
 	const changed =
 		!old ||
 		!node ||
@@ -3265,14 +3226,12 @@ export async function files_pending_overlay_db_flush(ctx: MutationCtx) {
 		const unknownProposalIds = state.unknownProposalIds;
 		const unknownMetadataIds = state.unknownMetadataIds;
 		const committedMetadataNodeIds = state.committedMetadataNodeIds;
-		const grantIds = state.grantIds;
 		if (
 			savedOld.size +
 				targets.size +
 				unknownProposalIds.size +
 				unknownMetadataIds.size +
-				committedMetadataNodeIds.size +
-				grantIds.size ===
+				committedMetadataNodeIds.size ===
 			0
 		)
 			break;
@@ -3282,9 +3241,7 @@ export async function files_pending_overlay_db_flush(ctx: MutationCtx) {
 		state.unknownProposalIds = new Set();
 		state.unknownMetadataIds = new Set();
 		state.committedMetadataNodeIds = new Set();
-		state.grantIds = new Set();
 
-		for (const grantId of grantIds) await files_share_rows_db_sync_grant(ctx.db, grantId);
 
 		// Owners of written docs the wrapper did not know.
 		for (const id of unknownProposalIds) {
@@ -4696,6 +4653,8 @@ const space_search_cursor = v.object({
 	),
 });
 
+export const files_SEARCH_TOP_MATCHES_NOTE = "Showing the best matches. Add another word to find more.";
+
 /**
  * Fill the page in directory order. Visit each space once and queue busy spaces after unvisited ones.
  */
@@ -4980,7 +4939,7 @@ async function search_name_page(
 			numItems = Math.min(100, pageSize);
 		}
 		if (stream.read >= files_TEXT_SEARCH_MAX_RESULTS)
-			notes.add("Showing the best matches. Add another word to find more.");
+			notes.add(files_SEARCH_TOP_MATCHES_NOTE);
 	}
 
 	const finalView = await ctx.runQuery(internal.files_visible.internal_get_move_view, streamArgs);

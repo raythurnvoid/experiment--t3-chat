@@ -166,13 +166,6 @@ export function path_tree_prefix_upper_bound(treePathPrefix: string) {
 }
 
 /**
- * Fold each character separately so a prefix stays a prefix, even for Greek sigma and digit runs.
- */
-export function files_sort_invitation_key(text: string) {
-	return Array.from(text, (char) => char.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase()).join("");
-}
-
-/**
  * Exclusive upper bound for a valid Unicode prefix in UTF-8 order.
  * Skip the surrogate range and carry past trailing U+10FFFF characters.
  * Empty prefixes and prefixes made only of U+10FFFF have no upper bound.

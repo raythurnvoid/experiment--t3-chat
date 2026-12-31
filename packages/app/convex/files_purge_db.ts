@@ -454,7 +454,7 @@ export async function files_purge_db_drain_node_batch(
 		}
 	}
 
-	const [yjsLastSequences, fileStats, folderSorts, shareGrants, saveRequests] = await Promise.all([
+	const [yjsLastSequences, fileStats, folderSorts, saveRequests] = await Promise.all([
 		ctx.db
 			.query("files_yjs_docs_last_sequences")
 			.withIndex("by_organization_workspace_fileNode", (q) =>
@@ -473,16 +473,6 @@ export async function files_purge_db_drain_node_batch(
 				q.eq("organizationId", organizationId).eq("workspaceId", workspaceId).eq("folderId", nodeId),
 			)
 			.take(DRAIN_BATCH_SIZE),
-		ctx.db
-			.query("access_control_permission_grants")
-			.withIndex("by_organization_workspace_resource_user_permission", (q) =>
-				q
-					.eq("organizationId", organizationId)
-					.eq("workspaceId", workspaceId)
-					.eq("resourceKind", "file")
-					.eq("resourceId", String(nodeId)),
-			)
-			.take(DRAIN_BATCH_SIZE),
 		// The busy check above found no preparing or ready request, so these have all finished.
 		ctx.db
 			.query("files_content_save_requests")
@@ -493,10 +483,9 @@ export async function files_purge_db_drain_node_batch(
 		...yjsLastSequences.map((doc) => ctx.db.delete("files_yjs_docs_last_sequences", doc._id)),
 		...fileStats.map((doc) => ctx.db.delete("file_stats", doc._id)),
 		...folderSorts.map((doc) => ctx.db.delete("files_folder_sorts", doc._id)),
-		...shareGrants.map((doc) => ctx.db.delete("access_control_permission_grants", doc._id)),
 		...saveRequests.map((doc) => ctx.db.delete("files_content_save_requests", doc._id)),
 	]);
-	if (yjsLastSequences.length + fileStats.length + folderSorts.length + shareGrants.length + saveRequests.length > 0) {
+	if (yjsLastSequences.length + fileStats.length + folderSorts.length + saveRequests.length > 0) {
 		return { kind: "more" as const };
 	}
 

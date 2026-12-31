@@ -62,15 +62,7 @@ const MAX_ROLE_ASSIGNMENT_COUNT = 100;
 /**
  * The thing a permission is checked against.
  *
- * For `file`, `restrictedScopeNodeId` points to the nearest restricted folder above the node, or to
- * the node itself, or is `null` when the node uses normal workspace access. So callers must not build
- * this object by hand: pass the loaded node to `access_control_db_authorize_membership` and let it
- * fill in the ids. See `access_control_permission_grants.resourceId` in the schema for where a file
- * grant is stored.
- *
- * When the scope is `null`, the check still looks for a grant on the node itself before it falls back
- * to the caller's role. It never uses a `workspace` grant for a file. Sharing writes its grants on the
- * restricted node, so that lookup only finds something for a node that is itself restricted.
+ * A saved node names its private space. A null space uses workspace access.
  *
  * For `plugin_scope`, the id is `<installationId>:<scopeId>`. The installation is part of it because
  * two plugins may mint the same scope id, and a grant must never cross from one installation to
@@ -140,14 +132,8 @@ export async function access_control_db_resolve_role_permissions(
 }
 
 /**
- * The first file or plugin management grant the caller cannot hand out.
- *
- * A role is not only its permission list. A share list can name a role, and from then on holding
- * that role opens the restricted node. `access_control_db_resolve_role_permissions` never sees those
- * grants, so the permission ceiling in `set_user_role` cannot see them either: without this,
- * somebody whose role only manages members could hand out a payroll folder they cannot open
- * themselves, just by assigning the role it was shared with.
- *
+ * The first plugin management grant the caller cannot hand out. A Selected list can give a
+ * role access beyond the permissions on the role itself.
  * `reach` says where this role will really reach the target, and the scan covers exactly that. Both
  * spellings are words on purpose: the narrow one fails open if it is used where the wide one belongs,
  * so neither may be the value you get by writing the shorter thing.
@@ -163,16 +149,8 @@ export async function access_control_db_resolve_role_permissions(
  * Each grant is judged in the workspace it lives in, and the caller must be a member there: nobody
  * hands out access where they have none.
  *
- * Membership is asked here by hand. Everywhere else a handler proves it before anything looks at a
- * node, and `has_restricted_file_permission` leans on that — it answers yes to a role grant without
- * asking. This function calls the permission check directly, so without the membership question a
- * caller whose own role is on the share list would be judged able to open a file in a workspace they
- * cannot enter, and would then be allowed to hand it to somebody who can.
- *
- * The writers cap one role at 50 Files lists and 50 plugin lists. The full authorization walk must
- * not truncate either set. Run-as consent is user-only and gives no authority through a role.
  */
-export async function access_control_db_role_file_grant_caller_cannot_give(
+export async function access_control_db_role_plugin_grant_caller_cannot_give(
 	ctx: QueryCtx | MutationCtx,
 	args: {
 		organization: Doc<"organizations">;
@@ -213,8 +191,6 @@ export async function access_control_db_role_file_grant_caller_cannot_give(
 		)
 	).flat();
 
-	// One membership read per workspace, not per grant. A node shared at `manage` writes three grant
-	// docs in the same workspace, so the same lookup would otherwise run three times.
 	const membershipByWorkspaceId = new Map<
 		Id<"organizations_workspaces">,
 		Doc<"organizations_workspaces_users"> | null
@@ -226,11 +202,7 @@ export async function access_control_db_role_file_grant_caller_cannot_give(
 		}
 
 		let resource: access_control_Resource;
-		if (grant.resourceKind === "file") {
-			const scopeNodeId = ctx.db.normalizeId("files_nodes", grant.resourceId);
-			if (!scopeNodeId) continue;
-			resource = { kind: "file", id: grant.resourceId, restrictedScopeNodeId: scopeNodeId };
-		} else if (
+		if (
 			grant.permission === "workspace.plugins.manage" &&
 			(grant.resourceKind === "workspace" || grant.resourceKind === "plugin_installation")
 		) {
@@ -276,24 +248,7 @@ export async function access_control_db_role_file_grant_caller_cannot_give(
 	return null;
 }
 
-/**
- * Why the caller may not name this role in a share list, or `null` when they may.
- *
- * Naming a role hands the node to everybody holding that role, including everybody who gets it
- * later. It also works backwards: from then on
- * `access_control_db_role_file_grant_caller_cannot_give` refuses that role to anybody who cannot open
- * the node. So putting a role on a share list is a way of handing the role out, and it asks the same
- * question — you may only share with a role you could assign yourself.
- *
- * This rule only reaches a caller without `organization.roles.manage`. An admin who holds it, and
- * the owner, may still put `member` on a share list, so it does not prevent the state below.
- *
- * That state used to lock every admin out of inviting. An invite hands out `member`, so one share
- * with `member` made `member` unassignable by anybody without a grant on that folder, and the
- * refusal named no node to go and fix. What prevents it now is `reach` on
- * `access_control_db_role_file_grant_caller_cannot_give`: an invite checks file grants only in the
- * workspaces it joins, so a share in an unrelated workspace cannot block it.
- */
+/** A plugin manager may share with a role only if they could assign that role. */
 export async function access_control_db_caller_cannot_share_with_role(
 	ctx: QueryCtx | MutationCtx,
 	args: {
@@ -2836,7 +2791,7 @@ export const update_role = mutation({
 			//
 			// The role is organization-wide, so pass `defaultWorkspaceId` to weigh its grants in every
 			// workspace, exactly like `delete_role`.
-			const blockingGrant = await access_control_db_role_file_grant_caller_cannot_give(ctx, {
+			const blockingGrant = await access_control_db_role_plugin_grant_caller_cannot_give(ctx, {
 				organization,
 				defaultWorkspaceId,
 				reach: { kind: "organization" },
@@ -2844,13 +2799,10 @@ export const update_role = mutation({
 				userId: userAuth.id,
 			});
 			if (blockingGrant) {
-				// The node is not named, for the same reason `set_user_role` does not name it.
 				return Result({
 					_nay: {
 						message:
-							blockingGrant.permission !== "workspace.plugins.manage"
-								? `You cannot edit this role: it is shared on a file you do not have "${access_control_PERMISSION_CATALOG[blockingGrant.permission].label}" on`
-								: "You cannot edit this role: it is on a plugin access list you cannot manage",
+							"You cannot edit this role: it is on a plugin access list you cannot manage",
 					},
 				});
 			}
@@ -3000,13 +2952,9 @@ export const delete_role = mutation({
 			return Result({ _nay: { message: "Give this role's members another role first" } });
 		}
 		if (grant) {
-			// Remove the role from its Files and plugin access lists before deleting it.
 			return Result({
 				_nay: {
-					message:
-						grant.resourceKind === "workspace" || grant.resourceKind === "plugin_installation"
-							? "This role is still on a plugin access list"
-							: "This role is still used to share a file or folder",
+					message: "This role is still on a plugin access list",
 				},
 			});
 		}
@@ -3047,7 +2995,7 @@ export const delete_role = mutation({
 			// It opens later: `users.resolve_user` reactivates the membership on account restore and
 			// keeps whatever role assignment it finds, which by then is this `viewer`. So the caller
 			// would have handed out a file through a role `set_user_role` would never have let them give.
-			const blockingGrant = await access_control_db_role_file_grant_caller_cannot_give(ctx, {
+			const blockingGrant = await access_control_db_role_plugin_grant_caller_cannot_give(ctx, {
 				organization,
 				defaultWorkspaceId,
 				reach: { kind: "organization" },
@@ -3058,9 +3006,7 @@ export const delete_role = mutation({
 				return Result({
 					_nay: {
 						message:
-							blockingGrant.permission !== "workspace.plugins.manage"
-								? `You cannot delete this role: its members would fall back to ${access_control_SYSTEM_ROLE_MATRIX.viewer.label}, which is shared on a file you do not have "${access_control_PERMISSION_CATALOG[blockingGrant.permission].label}" on`
-								: `You cannot delete this role: its members would fall back to ${access_control_SYSTEM_ROLE_MATRIX.viewer.label}, which is on a plugin access list you cannot manage`,
+							`You cannot delete this role: its members would fall back to ${access_control_SYSTEM_ROLE_MATRIX.viewer.label}, which is on a plugin access list you cannot manage`,
 					},
 				});
 			}
@@ -3142,7 +3088,7 @@ async function db_caller_cannot_assign_role(
 		return { message: `You cannot assign a role that grants "${access_control_PERMISSION_CATALOG[missing].label}"` };
 	}
 
-	const blockingGrant = await access_control_db_role_file_grant_caller_cannot_give(ctx, {
+	const blockingGrant = await access_control_db_role_plugin_grant_caller_cannot_give(ctx, {
 		organization: args.organization,
 		defaultWorkspaceId: args.defaultWorkspaceId,
 		reach: { kind: "workspaces", joinedWorkspaceIds: args.joinedWorkspaceIds },
@@ -3150,13 +3096,9 @@ async function db_caller_cannot_assign_role(
 		userId: args.userId,
 	});
 	if (blockingGrant) {
-		// The node is not named. A caller who cannot open it should not learn which file it is from a
-		// refusal, and the role name is enough to act on.
 		return {
 			message:
-				blockingGrant.permission !== "workspace.plugins.manage"
-					? `You cannot assign this role: it is shared on a file you do not have "${access_control_PERMISSION_CATALOG[blockingGrant.permission].label}" on`
-					: "You cannot assign this role: it is on a plugin access list you cannot manage",
+				"You cannot assign this role: it is on a plugin access list you cannot manage",
 		};
 	}
 	return null;
@@ -3348,56 +3290,35 @@ export const set_user_role = mutation({
 				organizationPermissions === "all" ||
 				bindingPermissions.every((permission) => organizationPermissions.has(permission));
 			if (addsNothing) {
-				// The other half of what a role carries, the same half the ceiling above exists for. A
-				// share list can name a role, so a role opens restricted files that its permission list
-				// says nothing about, and the comparison above cannot see them. Refusing here would block
-				// role-based sharing everywhere except the default workspace — even for the owner, and the
-				// default-workspace route is not a way around it, because `db_set_role_assignment`
-				// replaces the target's organization role instead of adding to it.
-				// Read into a local first: TypeScript narrows a `const`, but not `args.role`, inside the
-				// index callback below.
+				// A Selected plugin list can give a role extra access.
 				const role = args.role;
-				const fileGrant = await ctx.db
+				let addsPluginAccess = false;
+				const pluginGrants = await ctx.db
 					.query("access_control_permission_grants")
 					.withIndex("by_organization_role_workspace_resource", (q) =>
 						q
 							.eq("organizationId", organization._id)
 							.eq("principalKind", "role")
 							.eq("role", role)
-							.eq("workspaceId", args.workspaceId)
-							.eq("resourceKind", "file"),
+							.eq("workspaceId", args.workspaceId),
 					)
-					.first();
-				let addsPluginAccess = false;
-				if (!fileGrant) {
-					// Like Files shares, a live Selected plugin share can give the role extra access.
-					const pluginGrants = await ctx.db
-						.query("access_control_permission_grants")
-						.withIndex("by_organization_role_workspace_resource", (q) =>
-							q
-								.eq("organizationId", organization._id)
-								.eq("principalKind", "role")
-								.eq("role", role)
-								.eq("workspaceId", args.workspaceId),
-						)
-						.filter((q) =>
-							q.and(
-								q.eq(q.field("permission"), "workspace.plugins.manage"),
-								q.or(q.eq(q.field("resourceKind"), "workspace"), q.eq(q.field("resourceKind"), "plugin_installation")),
-							),
-						)
-						.collect();
-					for (const grant of pluginGrants) {
-						if (grant.resourceKind !== "workspace" && grant.resourceKind !== "plugin_installation") continue;
-						const resource = { kind: grant.resourceKind, id: grant.resourceId };
-						const mode = await db_get_plugin_management_mode(ctx, { ...grant, resource });
-						if (mode === "selected") {
-							addsPluginAccess = true;
-							break;
-						}
+					.filter((q) =>
+						q.and(
+							q.eq(q.field("permission"), "workspace.plugins.manage"),
+							q.or(q.eq(q.field("resourceKind"), "workspace"), q.eq(q.field("resourceKind"), "plugin_installation")),
+						),
+					)
+					.collect();
+				for (const grant of pluginGrants) {
+					if (grant.resourceKind !== "workspace" && grant.resourceKind !== "plugin_installation") continue;
+					const resource = { kind: grant.resourceKind, id: grant.resourceId };
+					const mode = await db_get_plugin_management_mode(ctx, { ...grant, resource });
+					if (mode === "selected") {
+						addsPluginAccess = true;
+						break;
 					}
 				}
-				if (!fileGrant && !addsPluginAccess) {
+				if (!addsPluginAccess) {
 					return Result({
 						_nay: {
 							message: "This role adds nothing to the member's organization role",

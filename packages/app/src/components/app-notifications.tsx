@@ -653,6 +653,8 @@ type AppNotifications_ClassNames =
 	| "AppNotifications-header"
 	| "AppNotifications-content"
 	| "AppNotifications-title"
+	| "AppNotifications-space"
+	| "AppNotifications-notice"
 	| "AppNotifications-alert";
 
 export const AppNotifications = memo(function AppNotifications() {
@@ -980,7 +982,11 @@ export const AppNotifications = memo(function AppNotifications() {
 				>
 					<MySelect value={currentSpace.id} setValue={(value) => setSelectedSpaceId(value as string)}>
 						<MySelectTrigger disabled={dismissing}>
-							<MyButton variant="outline" aria-label={`Jobs in ${currentSpace.label}`}>
+							<MyButton
+								className={"AppNotifications-space" satisfies AppNotifications_ClassNames}
+								variant="outline"
+								aria-label={`Jobs in ${currentSpace.label}`}
+							>
 								<span>{currentSpace.label}</span>
 								<MySelectOpenIndicator />
 							</MyButton>
@@ -995,7 +1001,11 @@ export const AppNotifications = memo(function AppNotifications() {
 							</MySelectPopoverContent>
 						</MySelectPopover>
 					</MySelect>
-					{currentSpace.id !== selectedSpaceId && <p role="status">That space is unavailable. Showing My jobs.</p>}
+					{currentSpace.id !== selectedSpaceId && (
+						<p className={"AppNotifications-notice" satisfies AppNotifications_ClassNames} role="status">
+							That space is unavailable. Showing My jobs.
+						</p>
+					)}
 					{spaces.status === "CanLoadMore" && (
 						<MyButton variant="ghost" onClick={() => spaces.loadMore(20)}>
 							More spaces

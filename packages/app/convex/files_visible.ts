@@ -1985,7 +1985,7 @@ export const internal_list_subtree_boundaries = internalQuery({
 		const blockedParents = new Set<Id<"files_nodes">>();
 		for (const { node, status } of result.page) {
 			// The walk does not enter a locked one either way, so leaving it out only drops its row and line.
-			if (!withLocked && status !== "readable" && status !== "former_readable") continue;
+			if (!withLocked && status !== "readable") continue;
 			if (
 				hidden &&
 				(stream_hidden_folder_of(hidden.hiddenFolders, savedTreePath, node.treePath) !== null ||
@@ -1999,7 +1999,7 @@ export const internal_list_subtree_boundaries = internalQuery({
 			if (
 				bound &&
 				(bound.plan.op === "eq" || bound.plan.op === "exists") &&
-				(status === "readable" || status === "former_readable") &&
+				status === "readable" &&
 				!files_metadata_folder_range_fits(
 					args,
 					bound.plan,

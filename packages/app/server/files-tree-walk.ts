@@ -2,18 +2,12 @@
 // search box's custom-field search). It reads a folder's subtree one restricted area at a time, so it
 // never reads a row under a folder the caller cannot open.
 //
-// Nodes with the same `restrictedScopeNodeId` form an area. A caller who can open an area's root can
-// open every row of it, so a frame reads its area's rows with no check per row (only the job-lag
-// rows, see below). The restricted folders directly inside an area are its boundaries
-// (`parentScopeNodeId`). At each boundary the walk enters (a readable root) or stops (a locked one:
-// a locked row and a "Permission denied" line, and nothing under it is read).
+// General can contain private spaces. Enter a readable space once. A locked one returns a
+// locked row and a permission error without reading any of its children.
 //
 // The walk runs in the action: each stream page is its own internal query with one `.paginate()`.
 // Only the top frame is read, so the walk is depth first. The cursor holds only the top frame's root
 // and one key; `resolve_stack` rebuilds the frames above it.
-//
-// While a scope job runs, a row can still point at its old area. It comes from that area's frame,
-// maybe a little out of path order, and its own check decides it (locked when not readable).
 //
 // `find -mmin` / `-mtime` walk the same way, but a frame reads its rows by update time
 // (`files_tree_walk_time_key`): every row of the frame comes first, newest first, then its boundaries
@@ -42,18 +36,13 @@ const WALK_BOUNDARY_PAGE = 25;
 
 const WALK_ROW_PAGE = 100;
 
-/**
- * Restricted folders above the top frame. A path has at most 1,024 characters, so about 500 levels.
- */
-const WALK_MAX_DEPTH = 600;
-
 const bound_validator = v.object({ key: v.array(v.any()), inclusive: v.boolean() });
 
 /**
  * One stream call of a frame: the rows of one area in one node's range, from `lower`.
  */
 export const files_tree_walk_frame_validator = v.object({
-	/** The area: a restricted root, a former root whose job still runs, or null for open rows. */
+	/** The private space, or null for General. */
 	scopeNodeId: v.union(v.id("files_nodes"), v.null()),
 	/** The frame's node. A folder frame reads its subtree, a file frame only that file. */
 	treePath: v.string(),
@@ -112,12 +101,7 @@ type Frame = {
 	root: { nodeId: Id<"files_nodes">; key: Key } | null;
 };
 
-export const files_tree_walk_boundary_status_validator = v.union(
-	v.literal("readable"),
-	v.literal("locked"),
-	v.literal("former_readable"),
-	v.literal("former_locked"),
-);
+export const files_tree_walk_boundary_status_validator = v.union(v.literal("readable"), v.literal("locked"));
 
 type BoundaryStatus = Infer<typeof files_tree_walk_boundary_status_validator>;
 
@@ -199,18 +183,11 @@ export function files_tree_walk_time_lower(frame: files_tree_walk_FrameArgs, byF
 	};
 }
 
-/**
- * Whether the walk enters a boundary. A former root's own row is in its parent's area already; its
- * old area is checked by its live scope (`access_control_db_resolve_live_restricted_scope`).
- */
 export async function files_tree_walk_boundary_status(
 	node: Doc<"files_nodes">,
 	can: (node: Doc<"files_nodes">) => Promise<boolean>,
 ): Promise<BoundaryStatus> {
-	if (node.restrictedScopeNodeId === node._id) return (await can(node)) ? "readable" : "locked";
-	return (await can({ ...node, restrictedScopeNodeId: node._id, extendedScopeNodeId: null }))
-		? "former_readable"
-		: "former_locked";
+	return (await can(node)) ? "readable" : "locked";
 }
 
 /**
@@ -226,10 +203,10 @@ export async function files_tree_walk_db_boundaries(args: {
 		args.frame,
 		args.saved.tag ? ["nodeCreationTime", "nodeId"] : ["_creationTime", "_id"],
 	);
-	if (!bounds) return { page: [], frontier: null, phaseCount, isDone: true };
+	if (!bounds || args.frame.scopeNodeId !== null) return { page: [], frontier: null, phaseCount, isDone: true };
 	const result = await args.saved.queries
-		.by_parent_scope_archive_tree((q) =>
-			files_index_range_apply(q.eq("parentScopeNodeId", args.frame.scopeNodeId).eq("archiveOperationId", null), bounds),
+		.by_archive_restricted_tree((q) =>
+			files_index_range_apply(q.eq("archiveOperationId", null).eq("isRestrictedScopeRoot", true), bounds),
 		)
 		.paginate({ cursor: null, numItems: args.numItems });
 	const nodes = await args.saved.read_nodes(result.page);
@@ -251,41 +228,26 @@ export function files_tree_walk_key(node: Pick<Doc<"files_nodes">, "treePath" | 
 	return [node.treePath, node._creationTime, node._id];
 }
 
-/**
- * The frames from the start frame's child down to `top`, following `parentScopeNodeId` up to the
- * start's area. Each frame root must still be a readable boundary inside the start, at the same
- * path. Null when the chain changed.
- */
+/** A cursor below General must still name a readable space at the same path. */
 export async function files_tree_walk_db_resolve_stack(args: {
 	get_node: (nodeId: Id<"files_nodes">) => Promise<Doc<"files_nodes"> | null>;
 	can: (node: Doc<"files_nodes">) => Promise<boolean>;
 	start: { scopeNodeId: Id<"files_nodes"> | null; treePath: string };
 	top: { nodeId: Id<"files_nodes">; treePath: string };
 }) {
-	const frames: Array<{ nodeId: Id<"files_nodes">; treePath: string; kind: "folder" | "file"; key: Key }> = [];
-	let nodeId = args.top.nodeId;
-	for (let level = 0; level < WALK_MAX_DEPTH; level++) {
-		const node = await args.get_node(nodeId);
-		const child = frames[0];
-		if (
-			!node ||
-			node.archiveOperationId !== null ||
-			node.parentScopeNodeId === undefined ||
-			node.treePath === args.start.treePath ||
-			!node.treePath.startsWith(args.start.treePath) ||
-			(child
-				? node.kind !== "folder" || !child.treePath.startsWith(node.treePath)
-				: node.treePath !== args.top.treePath)
-		)
-			return null;
-		const status = await files_tree_walk_boundary_status(node, args.can);
-		if (status !== "readable" && status !== "former_readable") return null;
-		frames.unshift({ nodeId: node._id, treePath: node.treePath, kind: node.kind, key: files_tree_walk_key(node) });
-		if (node.parentScopeNodeId === args.start.scopeNodeId) return frames;
-		if (node.parentScopeNodeId === null) return null;
-		nodeId = node.parentScopeNodeId;
-	}
-	return null;
+	if (args.start.scopeNodeId !== null) return null;
+	const node = await args.get_node(args.top.nodeId);
+	if (
+		!node ||
+		node.archiveOperationId !== null ||
+		!node.isRestrictedScopeRoot ||
+		node.treePath !== args.top.treePath ||
+		node.treePath === args.start.treePath ||
+		!node.treePath.startsWith(args.start.treePath) ||
+		!(await args.can(node))
+	)
+		return null;
+	return [{ nodeId: node._id, treePath: node.treePath, kind: node.kind, key: files_tree_walk_key(node) }];
 }
 
 export const files_tree_walk_stack_validator = v.union(
@@ -427,9 +389,7 @@ export async function files_tree_walk_page<Row>(args: {
 				}
 				continue;
 			}
-			if (boundary.status === "readable" || boundary.status === "former_readable") {
-				// The frame starts with the root's own row, in its own area. A former root's row is in this
-				// area: it comes after the frame, since this frame goes on after the boundary.
+			if (boundary.status === "readable") {
 				stack.push({
 					scopeNodeId: boundary.node._id,
 					treePath: boundary.node.treePath,
@@ -438,11 +398,6 @@ export async function files_tree_walk_page<Row>(args: {
 				});
 				lower = { key: [boundary.node.treePath], inclusive: true };
 				continue walk;
-			}
-			if (boundary.status === "former_locked") {
-				// Its old area stays closed. Its own row is in this area.
-				lower = { key: item.key, inclusive: false };
-				continue;
 			}
 			// Locked: list it and read nothing under it. Boundaries and rows inside it are job lag.
 			skipBelow = [files_tree_walk_frame_end(boundary.node)];

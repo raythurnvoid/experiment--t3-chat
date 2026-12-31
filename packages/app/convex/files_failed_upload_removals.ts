@@ -228,18 +228,6 @@ async function step(ctx: MutationCtx, task: Removal) {
 	)
 		return "wait";
 
-	const grants = await ctx.db
-		.query("access_control_permission_grants")
-		.withIndex("by_organization_workspace_resource_user_permission", (q) =>
-			q
-				.eq("organizationId", organizationId)
-				.eq("workspaceId", workspaceId)
-				.eq("resourceKind", "file")
-				.eq("resourceId", nodeId),
-		)
-		.take(8);
-	for (const grant of grants) await ctx.db.delete("access_control_permission_grants", grant._id);
-	if (grants.length) return "more";
 	const sequences = await ctx.db
 		.query("files_pending_updates_last_sequence_saved")
 		.withIndex("by_organization_workspace_fileNode_user", (q) =>

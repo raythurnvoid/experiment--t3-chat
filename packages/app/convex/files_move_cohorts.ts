@@ -76,7 +76,6 @@ import { files_sort_text_key } from "../shared/files-sort.ts";
 import { path_join, path_extract_segments_from } from "../server/server-utils.ts";
 import { files_transfer_source_versions_equal } from "./files_transfer.ts";
 import { files_updated_by_db_sync_node } from "./files_updated_by.ts";
-import { files_share_rows_db_sync_node } from "../server/files-share-rows.ts";
 import { files_content_heads_db_for_head } from "../server/files-content-heads.ts";
 import { files_view_marks_db_range, files_view_marks_is_table } from "../server/files-view-marks.ts";
 import {
@@ -161,7 +160,6 @@ function placement_header(node: Doc<"files_nodes">) {
 		readOnly: _readOnly,
 		readOnlyDecisionId: _readOnlyDecisionId,
 		moveCohortId: _moveCohortId,
-		scopeOpId: _scopeOpId,
 		purgeRunId: _purgeRunId,
 		...header
 	} = node;
@@ -187,9 +185,6 @@ function placement_header_from_place(place: Doc<"files_saved_places">) {
 		archivedPathLength: place.archivedPathLength,
 		archivedPath: place.archivedPath,
 		nameSpaceId: place.nameSpaceId,
-		parentScopeNodeId: place.parentScopeNodeId,
-		extendedScopeNodeId: place.extendedScopeNodeId,
-		parentExtendedScopeNodeId: place.parentExtendedScopeNodeId,
 		isPublic: place.isPublic,
 		...files_ancestor_fields(files_ancestor_ids(place)),
 	};
@@ -902,7 +897,6 @@ async function db_allocate_private(
 		contentYjsStateTooLargeByteSize: null,
 		restrictedScopeNodeId: null,
 		isRestrictedScopeRoot: false,
-		extendedScopeNodeId: null,
 		archiveOperationId: null,
 		readOnly: proposal.copiedFrom?.sourceReadOnly ?? false,
 		readOnlyDecisionId: proposal.copiedFrom?.sourceReadOnly ? crypto.randomUUID() : null,
@@ -1213,7 +1207,6 @@ async function db_rename_parents(ctx: MutationCtx, cohort: Doc<"files_move_cohor
 			restrictedScopeNodeId: parent?.restrictedScopeNodeId ?? null,
 			nameSpaceId: parent?.restrictedScopeNodeId ?? undefined,
 			isRestrictedScopeRoot: false,
-			extendedScopeNodeId: parent?.extendedScopeNodeId ?? null,
 			archiveOperationId: null,
 			readOnly: false,
 			readOnlyDecisionId: null,
@@ -1768,9 +1761,6 @@ async function db_headers(ctx: MutationCtx, cohort: Doc<"files_move_cohorts">, a
 		restrictedScopeNodeId: scope,
 		nameSpaceId: parent?.restrictedScopeNodeId ?? undefined,
 		isRestrictedScopeRoot: scope === physical._id,
-		parentScopeNodeId: scope === physical._id ? null : undefined,
-		extendedScopeNodeId: null,
-		parentExtendedScopeNodeId: undefined,
 		isPublic,
 		archiveOperationId: afterArchive,
 		// A Move collects live items only, so an item that ends in Trash here goes to Trash in this Move.
@@ -2044,11 +2034,6 @@ async function db_sides(ctx: MutationCtx, cohort: Doc<"files_move_cohorts">, act
 	}
 	if (!paginated && cursor.part === 2) {
 		await files_updated_by_db_sync_node(ctx, { nodeId: record.nodeId });
-		await files_share_rows_db_sync_node(ctx.db, {
-			...cohort,
-			nodeId: record.nodeId,
-			node: (await ctx.db.get("files_nodes", record.nodeId))!,
-		});
 		cursor.part++;
 		joined = true;
 	}
@@ -2107,7 +2092,6 @@ async function db_cleanup_sides(ctx: MutationCtx, cohort: Doc<"files_move_cohort
 			"files_pending_plain_text_chunks",
 			"files_yjs_updates",
 			"files_updated_by_docs",
-			"files_share_rows",
 			"files_share_links",
 		] as const
 	).flatMap((table) => (["before", "after"] as const).map((view) => ({ table, view })));
@@ -2432,8 +2416,6 @@ async function db_cleanup_nodes(ctx: MutationCtx, cohort: Doc<"files_move_cohort
 		} else if (route === "file")
 			await channels_notifications_db_enqueue_access(ctx, { ...cohort, fileNodeId: record.nodeId });
 	}
-	// A share change while the node was held wrote tagged rows only. Rebuild the rows from the final node.
-	await files_share_rows_db_sync_node(ctx.db, { ...cohort, nodeId: record.nodeId, node: finalNode });
 	// These raw writes skip the overlay flush, so keep the node's Trash entry true here.
 	await files_trash_entries_db_sync(ctx, { nodeId: record.nodeId, node: finalNode });
 	// Keep draft deletes with the saved parent after a Move.
