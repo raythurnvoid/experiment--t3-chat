@@ -2878,13 +2878,11 @@ async function db_drain_user_inbox_batch(ctx: MutationCtx, args: { userId: Id<"u
 }
 
 /**
- * Deletes one indexed batch of direct grants before finalization. A plugin-scope grant also queues
- * the existing scope cleanup, so a plugin data scope keeps a manager or is deleted.
+ * Delete one indexed batch of the user's space memberships, then of their direct grants. A
+ * plugin-scope grant also queues the existing scope cleanup, so a plugin data scope keeps a manager
+ * or is deleted.
  */
-async function db_drain_user_direct_permission_grants_batch(
-	ctx: MutationCtx,
-	args: { userId: Id<"users">; batchSize: number },
-) {
+async function db_drain_user_direct_access_batch(ctx: MutationCtx, args: { userId: Id<"users">; batchSize: number }) {
 	const members = await ctx.db
 		.query("files_space_members")
 		.withIndex("by_principal", (q) => q.eq("principal.id", args.userId))
@@ -2895,6 +2893,7 @@ async function db_drain_user_direct_permission_grants_batch(
 			await files_media_validation_db_advance_version(ctx, { organizationId, workspaceId });
 		return members.length;
 	}
+
 	const grants = await ctx.db
 		.query("access_control_permission_grants")
 		.withIndex("by_user_organization_workspace_resource_permission", (q) => q.eq("userId", args.userId))
@@ -3692,7 +3691,7 @@ export const process_user_deletion_request = internalMutation({
 				return { done: false, deletedCount: drainedInboxDocs };
 			}
 
-			const drainedPermissionGrants = await db_drain_user_direct_permission_grants_batch(ctx, {
+			const drainedPermissionGrants = await db_drain_user_direct_access_batch(ctx, {
 				userId: request.userId,
 				batchSize: batch_size(args),
 			});
@@ -3772,7 +3771,7 @@ export const process_user_deletion_request = internalMutation({
 			return { done: false, deletedCount: drainedInboxDocs };
 		}
 
-		const drainedPermissionGrants = await db_drain_user_direct_permission_grants_batch(ctx, {
+		const drainedPermissionGrants = await db_drain_user_direct_access_batch(ctx, {
 			userId: user._id,
 			batchSize: batch_size(args),
 		});
@@ -4573,7 +4572,7 @@ export const prepare_user_for_hard_deletion = internalMutation({
 			return false;
 		}
 
-		const deletedPermissionGrantCount = await db_drain_user_direct_permission_grants_batch(ctx, {
+		const deletedPermissionGrantCount = await db_drain_user_direct_access_batch(ctx, {
 			userId: args.userId,
 			batchSize,
 		});

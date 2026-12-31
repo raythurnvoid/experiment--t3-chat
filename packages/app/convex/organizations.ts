@@ -1764,7 +1764,6 @@ export const delete_organization = mutation({
 		}
 
 		// Remove memberships to revoke access now.
-
 		const [, , , userIdsPerWorkspace] = await Promise.all([
 			// Queue one delayed organization purge doc while you remove workspace memberships in parallel.
 			data_deletion_db_request(ctx, {
@@ -2016,7 +2015,6 @@ export const delete_workspace = mutation({
 		]);
 
 		// The missing workspace and memberships revoke access now.
-
 		await ctx.db.delete("organizations_workspaces", workspace._id);
 		await files_media_validation_db_advance_version(ctx, {
 			organizationId: organization._id,
