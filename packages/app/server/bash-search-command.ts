@@ -381,10 +381,13 @@ export function bash_search_command_create(ctx: ActionCtx, dbFilesRoots: bash_Db
 				numItems: bash_clamp_listing_page_limit(parsed._yay.limit),
 				cursor,
 				pathPrefix: path,
+				overlayUserId: scope.fs.overlayUserId,
 			});
 		}
 
 		const { query, limit, limitNote, listOnly } = parsed._yay;
+		const notes = limitNote ? [limitNote] : [];
+		if ("notes" in res) notes.push(...res.notes);
 		const items = res.items.map((item) => ({
 			...item,
 			path: scope.renderShellPath(item.path),
@@ -405,7 +408,7 @@ export function bash_search_command_create(ctx: ActionCtx, dbFilesRoots: bash_Db
 			return bash_search_command_list_output({
 				items,
 				query,
-				leadingNotes: limitNote ? [limitNote] : [],
+				leadingNotes: notes,
 				searchedTop: res.searchedTop,
 				continuation,
 				emptyExitCode: 0,
@@ -425,7 +428,6 @@ export function bash_search_command_create(ctx: ActionCtx, dbFilesRoots: bash_Db
 			`use meta search (e.g. exists/eq) over frontmatter.* or metadata.* to find files by a field or value. ` +
 			`Retry with shorter distinctive content terms if needed.`;
 
-		const notes = limitNote ? [limitNote] : [];
 		if (continuation) {
 			notes.push(
 				parsed._yay.cursor == null

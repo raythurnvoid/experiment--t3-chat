@@ -1,6 +1,6 @@
 // The agent's `trash` command (`server/bash-trash-command.ts`). Each function checks that the chat still
 // reaches the workspace, then reads as the chat's user, with the same rows and access checks as the app's
-// Trash view. Guests have no Trash view, so each function refuses them with a message, not an empty page.
+// Trash view. Guests open Trash through a folder in one of their spaces.
 
 import { internalQuery, type QueryCtx } from "./_generated/server.js";
 import { internalMutation } from "./functions.ts";
@@ -41,9 +41,6 @@ import { files_node_has_editable_text_content, files_node_has_editable_yjs_state
  */
 const PAGE_MAX_ITEMS = 50;
 const TEXT_MAX_BYTES = 64 * 1024;
-
-const GUEST_MESSAGE =
-	"Permission denied. Guests have no Trash view. A workspace member can do this, or ask for workspace access.";
 
 const agent_args = {
 	userId: v.id("users"),
@@ -127,7 +124,6 @@ export async function files_trash_agent_db_get_reader(
 		membershipId: args.membershipId,
 	});
 	if (!reader) return Result({ _nay: { message: "Not found" } });
-	if (!reader.hasWorkspaceRead) return Result({ _nay: { name: "guest", message: GUEST_MESSAGE } });
 	return Result({ _yay: reader });
 }
 
@@ -200,7 +196,8 @@ export async function files_trash_agent_db_get_folder(
 	folderId: Id<"files_nodes"> | null,
 ) {
 	const folder = folderId ? await files_tree_db_get_readable_node(ctx, { reader, nodeId: folderId }) : null;
-	if (folderId && folder?.kind !== "folder") return Result({ _nay: { message: "Permission denied" } });
+	if (folderId ? folder?.kind !== "folder" : !reader.hasWorkspaceRead)
+		return Result({ _nay: { message: "Permission denied" } });
 	if (folder?.archiveOperationId) return Result({ _nay: { message: "This folder is in Trash. Restore it first." } });
 	return Result({ _yay: folder });
 }
@@ -312,11 +309,17 @@ export const get_pending_delete_path = internalQuery({
 			organizationId: membership.organizationId,
 			workspaceId: membership.workspaceId,
 			userId: args.userId,
+			canReadDestination: (node) => reader._yay.checker.can(node, "content.read"),
 			includeHidden: true,
 			readLimit: 2048,
 		});
 		const resolved = await resolver.resolve(pendingUpdate.target);
 		if (resolver.exhausted) throw convex_error({ message: "File path lookup exceeded its read limit." });
+		if (
+			resolver.isBlocked(pendingUpdate.target) ||
+			(resolved && !(await reader._yay.checker.can(resolved.accessNode, "content.read")))
+		)
+			return Result({ _nay: { message: "Permission denied" } });
 		return Result({ _yay: resolved?.entry.path ?? null });
 	},
 });
@@ -425,7 +428,11 @@ export const restore_pending_delete = internalMutation({
 			userId: args.userId,
 		};
 		// The agent's view hides its own deletes, so find the item with hidden entries too.
-		const hiddenResolver = files_visible_resolve_db_create(ctx.db, { ...scope, includeHidden: true });
+		const hiddenResolver = files_visible_resolve_db_create(ctx.db, {
+			...scope,
+			includeHidden: true,
+			canReadDestination: (node) => checker.can(node, "content.read"),
+		});
 		let nodeId: Id<"files_nodes"> | null;
 		if ("path" in args.item) {
 			// Inside a locked folder every path answers Permission denied, whether it exists or not, like `cat`.
@@ -439,12 +446,12 @@ export const restore_pending_delete = internalMutation({
 			const found = await hiddenResolver.findPath(args.item.path);
 			// A draft move can put a locked item at a path the check above does not know. Answer for it
 			// as for a missing item, so the answer does not tell that it exists. `cat` does the same.
-			if (!found || (found.accessNode && !(await checker.can(found.accessNode, "content.read"))))
+			if (!found || !(await checker.can(found.accessNode, "content.read")))
 				return Result({ _nay: { name: "not_found", message: "No such file or directory" } });
 			if (!found.hidden) return Result({ _nay: { name: "not_deleted", message: "Not in Trash" } });
 			nodeId = found.entry.kind === "saved" ? found.entry.node._id : null;
 		} else nodeId = ctx.db.normalizeId("files_nodes", args.item.nodeId);
-		const node = nodeId ? await ctx.db.get("files_nodes", nodeId) : null;
+		const node = nodeId ? await files_saved_placement_db_get_node(ctx.db, nodeId) : null;
 		if (!node || node.organizationId !== membership.organizationId || node.workspaceId !== membership.workspaceId)
 			return Result({ _nay: { name: "not_found", message: "No Trash item" } });
 		if (!(await checker.can(node, "content.read"))) return Result({ _nay: { message: "Permission denied" } });

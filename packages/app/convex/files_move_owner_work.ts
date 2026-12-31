@@ -831,10 +831,7 @@ async function db_stage_pending_scope(
 	const saved =
 		work.target.kind === "saved" ? await files_saved_placement_db_get_node(ctx.db, work.target.id, after) : null;
 	// Header staging already finished the resumable path work for this private target.
-	const place =
-		args.phase === "pending_metadata" && work.afterPlaceId
-			? await ctx.db.get("files_pending_places", work.afterPlaceId)
-			: null;
+	const place = !saved && work.afterPlaceId ? await ctx.db.get("files_pending_places", work.afterPlaceId) : null;
 	// Hidden targets keep captured scope; owner readers still decide visibility.
 	const path = saved?.path ?? (place && !place.isPathless ? place.ownerTreePath.replace(/\/$/, "") : undefined);
 	const archiveOperationId = saved?.archiveOperationId ?? undefined;
@@ -884,6 +881,7 @@ async function db_stage_pending_scope(
 					...fields,
 					moveView: after,
 					archiveOperationId,
+					restrictedScopeNodeId: saved?.restrictedScopeNodeId ?? place?.restrictedScopeNodeId,
 				});
 		}
 	}

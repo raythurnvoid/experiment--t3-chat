@@ -431,8 +431,9 @@ async function job_mark_doc(
 		const archiveOperationId = node.archiveOperationId ?? undefined;
 		// Scope is not part of either source index, so these patches keep the page cursor valid.
 		if ("plainTextChunk" in doc) {
-			if (doc.archiveOperationId !== archiveOperationId)
-				await ctx.db.patch("files_pending_plain_text_chunks", doc._id, { archiveOperationId });
+			const restrictedScopeNodeId = node.restrictedScopeNodeId ?? undefined;
+			if (doc.archiveOperationId !== archiveOperationId || doc.restrictedScopeNodeId !== restrictedScopeNodeId)
+				await ctx.db.patch("files_pending_plain_text_chunks", doc._id, { archiveOperationId, restrictedScopeNodeId });
 		} else if (doc.treePath !== node.treePath || doc.archiveOperationId !== archiveOperationId)
 			await ctx.db.patch("files_pending_metadata_docs", doc._id, {
 				treePath: node.treePath,
@@ -558,6 +559,26 @@ async function db_sync_place_fields(ctx: MutationCtx, placeId: Id<"files_pending
 			.take(SCOPE_PAGE_SIZE);
 		for (const field of fields) await ctx.db.delete("files_pending_place_fields", field._id);
 		return fields.length < SCOPE_PAGE_SIZE;
+	}
+	// Moving a private folder can change the space of every draft under it. Each patch removes
+	// the chunk from this range, so the next run can start at the front again.
+	if (place.kind === "file") {
+		const { restrictedScopeNodeId } = place;
+		for (const side of ["lt", "gt"] as const) {
+			if (side === "lt" && !restrictedScopeNodeId) continue;
+			const chunks = await ctx.db
+				.query("files_pending_plain_text_chunks")
+				.withIndex("by_pendingUpdate_space", (q) =>
+					q
+						.eq("pendingUpdateId", place.pendingUpdateId)
+						.eq("moveView.cohortId", undefined)
+						[side]("restrictedScopeNodeId", restrictedScopeNodeId),
+				)
+				.take(SCOPE_PAGE_SIZE);
+			for (const chunk of chunks)
+				await ctx.db.patch("files_pending_plain_text_chunks", chunk._id, { restrictedScopeNodeId });
+			if (chunks.length === SCOPE_PAGE_SIZE) return false;
+		}
 	}
 	const fields = await ctx.db
 		.query("files_pending_place_fields")

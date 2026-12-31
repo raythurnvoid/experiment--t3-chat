@@ -2,7 +2,11 @@ import type { Doc, Id } from "./_generated/dataModel.js";
 import type { QueryCtx } from "./_generated/server.js";
 import type { Infer } from "convex/values";
 import type { ai_chat_workspaces_source_validator } from "./schema.ts";
-import { access_control_db_filter_readable_file_nodes, type access_control_Subject } from "./access_control.ts";
+import {
+	access_control_create_file_checker,
+	access_control_db_filter_readable_file_nodes,
+	type access_control_Subject,
+} from "./access_control.ts";
 import { access_control_subject_reads_drafts } from "../shared/access-control.ts";
 import { files_visible_db_create_reader } from "./files_visible_db.ts";
 import { files_db_resolve_scope } from "./files_scopes.ts";
@@ -165,7 +169,20 @@ export async function files_search_db_create_reader(
 	return {
 		active,
 		readsDrafts: ownerReader !== null,
-		canSearchSpace: (spaceId: Id<"files_nodes"> | null) => ownerReader?.canSearchSpace(spaceId) ?? false,
+		async canSearchSpace(spaceId: Id<"files_nodes"> | null) {
+			if (ownerReader) return await ownerReader.canSearchSpace(spaceId);
+			const space = spaceId && (await files_saved_placement_db_get_node(ctx.db, spaceId));
+			if (
+				spaceId &&
+				(!space ||
+					space.workspaceId !== args.workspaceId ||
+					space.organizationId !== args.organizationId ||
+					!space.isRestrictedScopeRoot ||
+					space.archiveOperationId !== null)
+			)
+				return false;
+			return await access_control_create_file_checker(ctx, args).can(space, "content.read");
+		},
 		resolveDocument,
 		get exhausted() {
 			return ownerReader?.exhausted ?? false;

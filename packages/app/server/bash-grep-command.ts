@@ -789,6 +789,7 @@ export function bash_grep_command_create(ctx: ActionCtx, dbFilesRoots: bash_DbFi
 					numItems: 20,
 					cursor: null,
 					pathPrefix: target.dbFilesPath === "/" ? undefined : target.dbFilesPath,
+					overlayUserId: pathResolution.fs.overlayUserId,
 				});
 
 				const allItems = res.items;
@@ -811,7 +812,7 @@ export function bash_grep_command_create(ctx: ActionCtx, dbFilesRoots: bash_DbFi
 							textChunk: item.textChunk,
 						})),
 						query: recursivePattern,
-						leadingNotes: [GREP_RECURSIVE_INDEX_NOTE],
+						leadingNotes: [GREP_RECURSIVE_INDEX_NOTE, ...("notes" in res ? res.notes : [])],
 						searchedTop: res.searchedTop,
 						continuation,
 						emptyExitCode: bash_COMMAND_EXIT_FAILURE,
@@ -840,6 +841,7 @@ export function bash_grep_command_create(ctx: ActionCtx, dbFilesRoots: bash_DbFi
 							]
 						: [`No content matches found under ${scopePath}.`, GREP_RECURSIVE_INDEX_NOTE];
 				if (res.searchedTop) blocks.push(bash_SEARCH_TOP_MATCHES_NOTE);
+				if ("notes" in res) blocks.push(...res.notes);
 
 				if (continuation) blocks.push("", continuation);
 

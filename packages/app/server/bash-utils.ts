@@ -44,6 +44,8 @@ import {
 import { math_clamp, should_never_happen } from "../shared/shared-utils.ts";
 import { path_name_of } from "../shared/paths.ts";
 import { pagination_fan_out_paginate } from "../shared/pagination.ts";
+import { files_pending_overlay_search_spaces } from "./files-pending-overlay.ts";
+import { convex_error } from "./convex-utils.ts";
 
 // #region bash constants and path helpers
 
@@ -2244,7 +2246,7 @@ export function bash_shell_arg_quote(arg: string) {
  * Printed when a content or name search ended on the 1,024 rows Convex text search returns at most.
  */
 export const bash_SEARCH_TOP_MATCHES_NOTE =
-	"Only the top 1,024 matches were searched. Add more words to narrow the search.";
+	"Only the top 1,024 matches were searched. Showing the best matches. Add another word to find more.";
 
 /**
  * One page of agent content search, for `search`, recursive `grep` and `textgrep`.
@@ -2254,6 +2256,29 @@ export const bash_SEARCH_TOP_MATCHES_NOTE =
  * cursor again with half the rows, down to one row. One row that does not fit is a bug.
  */
 export async function bash_text_search_files(
+	ctx: Pick<ActionCtx, "runQuery">,
+	{
+		overlayUserId,
+		...args
+	}: FunctionArgs<typeof internal.files_nodes.text_search_files> & { overlayUserId?: Id<"users"> },
+) {
+	if (!overlayUserId) return await text_search_page(ctx, args);
+	let searchedTop = false;
+	const result = await files_pending_overlay_search_spaces(
+		ctx,
+		{ ...args, search: "content", folderPath: args.pathPrefix ?? "/" },
+		async (page) => {
+			const hits = await text_search_page(ctx, { ...args, ...page });
+			searchedTop ||= hits.searchedTop;
+			return Result({ _yay: hits });
+		},
+	);
+	if (result._nay) throw convex_error({ message: result._nay.message });
+	const { items, continueCursor, isDone, notes } = result._yay;
+	return { items, continueCursor: continueCursor ?? "", isDone, searchedTop, notes };
+}
+
+async function text_search_page(
 	ctx: Pick<ActionCtx, "runQuery">,
 	args: FunctionArgs<typeof internal.files_nodes.text_search_files>,
 ) {

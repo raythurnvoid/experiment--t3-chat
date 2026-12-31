@@ -431,6 +431,7 @@ async function db_stage_page(ctx: MutationCtx, args: Context, step: StageStep) {
 					...shared,
 					plainTextChunk: chunk.plainTextChunk,
 					archiveOperationId: node.archiveOperationId ?? undefined,
+					restrictedScopeNodeId: node.restrictedScopeNodeId ?? undefined,
 					hasChunkBelow: chunk.chunkIndex < chunks._yay.totalChunkCount - 1,
 				});
 			}

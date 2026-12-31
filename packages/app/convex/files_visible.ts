@@ -30,6 +30,7 @@ import {
 } from "./access_control.ts";
 import { access_control_subject_reads_drafts } from "../shared/access-control.ts";
 import { organizations_db_get_membership } from "./organizations_memberships_db.ts";
+import { files_tree_db_list_spaces } from "./files_tree_db.ts";
 import { files_metadata_folder_range_fits, files_metadata_typed_fields } from "../server/files-metadata-index.ts";
 import { files_metadata_db_query_saved_plan } from "./files_metadata.ts";
 import { files_db_get_visible_node_by_path } from "../server/files.ts";
@@ -48,7 +49,6 @@ import {
 } from "../server/files-saved-index.ts";
 import { files_index_range_apply, files_index_range_phases } from "../server/files-index-range.ts";
 import {
-	files_tree_walk_boundary_status,
 	files_tree_walk_db_boundaries,
 	files_tree_walk_db_resolve_stack,
 	files_tree_walk_check_frame,
@@ -105,11 +105,6 @@ const STREAM_RECENT_FOLDERS_MAX = 25;
 // The rows one `find -mmin` stream call reads from an area's time index. It is more than a page:
 // recent rows outside the listing folder are dropped, and the call stops at a page of kept rows.
 const STREAM_RECENT_READ_PAGE = 100;
-
-// The most index ranges one folder access check can read: a folder 500 levels deep in an Add-people
-// chain with the grant only at its top. The cost test under `internal_search_name_saved` measured
-// about 2,100 for a person.
-const SEARCH_PARENT_CHECK_MAX_RANGES = 2_300;
 
 /**
  * Whether a private node is still preparing: it has no create intent yet, or it is a text file whose
@@ -1086,8 +1081,8 @@ async function db_place_destinations_readable(
 	place: Doc<"files_pending_places">,
 ) {
 	for (const nodeId of place.destinationAccessNodeIds) {
-		const node = await files_saved_placement_db_get_node(ctx.db, nodeId, reader.fixedView);
-		if (!node || node.archiveOperationId !== null) return null;
+		const node = nodeId && (await files_saved_placement_db_get_node(ctx.db, nodeId, reader.fixedView));
+		if (nodeId && (!node || node.archiveOperationId !== null)) return null;
 		if (!(await reader.canRead(node))) return false;
 	}
 	return true;
@@ -2534,8 +2529,51 @@ export const internal_list_subtree_recent_places = internalQuery({
 // stop at inside a page, so a page that runs out of reads returns `retrySmaller` and the merge asks
 // again with half the page.
 
+/** One round for the agent. Each search checks its space again before reading any hits. */
+export const internal_search_spaces = internalQuery({
+	args: {
+		agentSource: v.optional(ai_chat_workspaces_source_validator),
+		organizationId: stream_args.fields.organizationId,
+		workspaceId: stream_args.fields.workspaceId,
+		userId: v.id("users"),
+		cursor: v.union(v.string(), v.null()),
+	},
+	returns: v.object({
+		spaces: v.array(v.union(v.id("files_nodes"), v.null())),
+		total: v.number(),
+		cursor: v.union(v.string(), v.null()),
+	}),
+	handler: async (ctx, args) => {
+		const empty = { spaces: [], total: 0, cursor: null };
+		if ((await files_db_authorize_file_read(ctx, args))._nay) return empty;
+		const scope = files_db_resolve_scope(ctx, args.workspaceId);
+		const { organizationId, userId, cursor } = args;
+		if (scope.kind !== "workspace" || organizations_is_global_organization_id(organizationId)) return empty;
+		const { workspaceId } = scope;
+		const reader = await files_visible_db_create_reader(ctx, { organizationId, workspaceId, userId });
+		if (!reader.active) return empty;
+		const general = await reader.canRead(null);
+		const first = general && cursor === null ? [null] : [];
+		const opts = { cursor, numItems: 20 - first.length };
+		const organization = await ctx.db.get("organizations", organizationId);
+		const result = await files_tree_db_list_spaces(ctx, {
+			organizationId,
+			workspaceId,
+			userId,
+			isOwner: organization?.ownerUserId === userId,
+			opts,
+		});
+		return {
+			spaces: [...first, ...result.page],
+			total: result.total + Number(general),
+			cursor: result.isDone ? null : result.continueCursor,
+		};
+	},
+});
+
 const search_name_args = {
 	...stream_args.omit("numItems", "position").fields,
+	spaceId: v.optional(v.union(v.id("files_nodes"), v.null())),
 	query: v.string(),
 	kind: stream_filter_args.kind,
 	numItems: v.number(),
@@ -2591,11 +2629,13 @@ export const internal_search_name_saved = internalQuery({
 		const opened = await db_stream_open(ctx, { ...args, readLimit: 2_000 });
 		if (opened._nay) return opened;
 		if (!opened._yay) return Result({ _yay: search_name_done });
-		if (await db_stream_root_locked(ctx, args, opened._yay))
-			return Result({ _nay: { name: "permission_denied", message: "Permission denied" } });
 		const { reader, root } = opened._yay;
 
 		// The saved folder whose `ancestor<depth>` filter scopes the search.
+		if (args.spaceId !== undefined) {
+			if (!(await reader?.canSearchSpace(args.spaceId))) return Result({ _yay: search_name_done });
+		} else if (await db_stream_root_locked(ctx, args, opened._yay))
+			return Result({ _nay: { name: "permission_denied", message: "Permission denied" } });
 		let scope = root.savedNode;
 		if (args.movedIn) {
 			if (!reader) return Result({ _yay: search_name_done });
@@ -2605,7 +2645,9 @@ export const internal_search_name_saved = internalQuery({
 		// A node keeps only its top 11 ancestors, so a deeper folder cannot scope a name search.
 		if (scope && scope.pathDepth > files_ANCESTOR_FIELD_COUNT) {
 			if (args.movedIn) return Result({ _yay: { ...search_name_done, tooDeep: true } });
-			return Result({ _nay: { message: "This folder is too deep to search inside. Search a folder higher up." } });
+			return Result({
+				_nay: { message: "Name search supports folders up to 11 levels deep. Search a folder higher up." },
+			});
 		}
 
 		type AncestorField = Extract<keyof Doc<"files_nodes">, `ancestor${number}`>;
@@ -2618,7 +2660,8 @@ export const internal_search_name_saved = internalQuery({
 						.eq("view", tag.view)
 						.eq("archiveOperationId", null);
 					const kinded = args.kind ? active.eq("kind", args.kind) : active;
-					return scope ? kinded.eq(`ancestor${scope.pathDepth}` as AncestorField, scope._id) : kinded;
+					const rows = args.spaceId === undefined ? kinded : kinded.eq("nameSpaceId", args.spaceId ?? undefined);
+					return scope ? rows.eq(`ancestor${scope.pathDepth}` as AncestorField, scope._id) : rows;
 				})
 			: ctx.db.query("files_nodes").withSearchIndex("search_name", (q) => {
 					const active = q
@@ -2628,7 +2671,8 @@ export const internal_search_name_saved = internalQuery({
 						.eq("archiveOperationId", null);
 					const kinded = args.kind ? active.eq("kind", args.kind) : active;
 					// A node is under the folder exactly when its ancestor at the folder's depth is the folder.
-					return scope ? kinded.eq(`ancestor${scope.pathDepth}` as AncestorField, scope._id) : kinded;
+					const rows = args.spaceId === undefined ? kinded : kinded.eq("nameSpaceId", args.spaceId ?? undefined);
+					return scope ? rows.eq(`ancestor${scope.pathDepth}` as AncestorField, scope._id) : rows;
 				});
 		const rawPage = await query.paginate({ cursor: args.cursor, numItems: search_name_page_size(args.numItems) });
 		const page = { ...rawPage, page: await opened._yay.saved.read_nodes(rawPage.page) };
@@ -2641,87 +2685,15 @@ export const internal_search_name_saved = internalQuery({
 		const movedFolder = args.movedIn ? scope : null;
 		const can_read = db_stream_saved_access(ctx, args, reader, page.page);
 		const retry = Result({ _yay: { ...search_name_done, isDone: false, retrySmaller: true } });
-		// A locked hit shows, name only, when its parent folder is readable, like in `ls`. Each parent
-		// is checked once, and the checks share one checker, so hits in one folder read its chain once.
-		const checker = access_control_create_file_checker(ctx, args);
-		const parentChecks = new Map<Doc<"files_nodes">["parentId"], Promise<boolean>>();
-		const parent_readable = async (parentId: Doc<"files_nodes">["parentId"]) => {
-			if (parentId === files_ROOT_ID) return await (reader ? reader.canRead(null) : checker.can(null, "content.read"));
-			if (reader) {
-				// The saved parent: a hit whose own draft moved it is hidden above. The resolve of the hit
-				// already read it.
-				const parent = await reader.resolve({ kind: "saved", id: parentId });
-				return parent !== null && (await reader.canRead(parent.accessNode));
-			}
-			const parent = await files_saved_placement_db_get_node(ctx.db, parentId, tag);
-			return parent !== null && (await checker.can(parent, "content.read"));
-		};
-		/** Whether a locked hit shows, or "retry" when its parent check may not fit this page. */
-		const locked_hit_shows = async (index: number, parentId: Doc<"files_nodes">["parentId"]) => {
-			let check = parentChecks.get(parentId);
-			if (!check) {
-				// A new parent check can read a long chain after the budget check of the row. End the page
-				// instead when it might not fit; the first row always has room.
-				const used = (await ctx.meta.getTransactionMetrics()).databaseQueries.used;
-				if (index > 0 && used + SEARCH_PARENT_CHECK_MAX_RANGES > 4_096) return "retry";
-				check = parent_readable(parentId);
-				parentChecks.set(parentId, check);
-			}
-			const readable = await check;
-			return reader?.exhausted ? "retry" : readable;
-		};
-		// A hit shows only when the walk would reach it: every restricted folder between the listing
-		// folder and the hit is readable (`server/files-tree-walk.ts`). Each area is checked once per
-		// page. When the budget runs out, the page ends before the hit (fail closed).
-		const startScope = scope?.restrictedScopeNodeId ?? null;
-		const startTreePath = scope?.treePath ?? "/";
-		const areaChecks = new Map<Id<"files_nodes">, Promise<boolean>>();
-		const area_reached = (areaId: Id<"files_nodes">): Promise<boolean> => {
-			let check = areaChecks.get(areaId);
-			if (!check) {
-				check = (async () => {
-					const area = await files_saved_placement_db_get_node(ctx.db, areaId, tag);
-					if (
-						!area ||
-						area.parentScopeNodeId === undefined ||
-						area.treePath === startTreePath ||
-						!area.treePath.startsWith(startTreePath)
-					)
-						return false;
-					const status = await files_tree_walk_boundary_status(
-						area,
-						reader ? reader.canRead : (node) => checker.can(node, "content.read"),
-					);
-					if (status !== "readable" && status !== "former_readable") return false;
-					const parent = area.parentScopeNodeId;
-					return parent === startScope || (parent !== null && (await area_reached(parent)));
-				})();
-				areaChecks.set(areaId, check);
-			}
-			return check;
-		};
-		const walk_reaches = async (index: number, node: Doc<"files_nodes">) => {
-			// A locked restricted folder shows like in the walk: its parent area must be reached.
-			const areaId = node.restrictedScopeNodeId === node._id ? node.parentScopeNodeId : node.restrictedScopeNodeId;
-			if (areaId === startScope) return true;
-			if (!areaId) return false;
-			if (!areaChecks.has(areaId)) {
-				const used = (await ctx.meta.getTransactionMetrics()).databaseQueries.used;
-				if (index > 0 && used + SEARCH_PARENT_CHECK_MAX_RANGES > 4_096) return "retry";
-			}
-			return await area_reached(areaId);
-		};
+		// A locked space shows by name in General. Its contents never do.
+		const general =
+			root.parent.kind === "root" && (await db_stream_frame_lists_locked(ctx, args, reader, { treePath: "/" }));
 		const items: Infer<typeof entry_validator>[] = [];
 		for (const [index, node] of page.page.entries()) {
 			if (index > 0 && files_pending_overlay_list_over_budget(await ctx.meta.getTransactionMetrics())) return retry;
 			if (!reader) {
 				const locked = !(await can_read(node));
-				const shows = locked ? await locked_hit_shows(index, node.parentId) : true;
-				if (shows === "retry") return retry;
-				if (!shows) continue;
-				const reached = await walk_reaches(index, node);
-				if (reached === "retry") return retry;
-				if (!reached) continue;
+				if (locked && !(general && node.isRestrictedScopeRoot)) continue;
 				const decision = await db_stream_saved_item(ctx, { node, path: node.path, overlayUserId: null, locked });
 				items.push(decision.item!);
 				continue;
@@ -2738,12 +2710,7 @@ export const internal_search_name_saved = internalQuery({
 			if (resolved?.entry.kind !== "saved" || !resolved.entry.path.startsWith(under)) continue;
 			if (movedFolder && resolved.entry.path !== under + node.path.slice(movedFolder.treePath.length)) continue;
 			const locked = !(await reader.canRead(resolved.accessNode));
-			const shows = locked ? await locked_hit_shows(index, node.parentId) : true;
-			if (shows === "retry") return retry;
-			if (!shows) continue;
-			const reached = await walk_reaches(index, node);
-			if (reached === "retry" || reader.exhausted) return retry;
-			if (!reached) continue;
+			if (locked && !(general && node.isRestrictedScopeRoot)) continue;
 			const decision = await db_stream_saved_item(ctx, {
 				node,
 				path: resolved.entry.path,
@@ -2777,10 +2744,12 @@ export const internal_search_name_places = internalQuery({
 		const opened = await db_stream_open(ctx, args);
 		if (opened._nay) return opened;
 		if (!opened._yay) return Result({ _yay: search_name_done });
-		if (await db_stream_root_locked(ctx, args, opened._yay))
-			return Result({ _nay: { name: "permission_denied", message: "Permission denied" } });
 		const { reader, tenant, treePath } = opened._yay;
 		if (!reader || !tenant) return Result({ _yay: search_name_done });
+		if (args.spaceId !== undefined) {
+			if (!(await reader.canSearchSpace(args.spaceId))) return Result({ _yay: search_name_done });
+		} else if (await db_stream_root_locked(ctx, args, opened._yay))
+			return Result({ _nay: { name: "permission_denied", message: "Permission denied" } });
 
 		const page = await ctx.db
 			.query("files_pending_places")
@@ -2793,7 +2762,9 @@ export const internal_search_name_places = internalQuery({
 					.eq("moveView.cohortId", stream_move_view(args)?.cohortId)
 					.eq("moveView.view", stream_move_view(args)?.view)
 					.eq("isVisible", true);
-				return args.kind ? visible.eq("kind", args.kind) : visible;
+				const rows =
+					args.spaceId === undefined ? visible : visible.eq("restrictedScopeNodeId", args.spaceId ?? undefined);
+				return args.kind ? rows.eq("kind", args.kind) : rows;
 			})
 			.paginate({ cursor: args.cursor, numItems: search_name_page_size(args.numItems) });
 

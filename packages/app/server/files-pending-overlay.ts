@@ -1462,9 +1462,10 @@ export async function files_pending_overlay_db_compute_target(
 						: null,
 				isVisible: !pathless && own !== null && !own.hidden && !destination.hidden,
 				accessNodeId: node._id,
+				restrictedScopeNodeId: node.restrictedScopeNodeId ?? undefined,
 				// The destination, then the moves its own path goes through.
 				destinationAccessNodeIds: destination
-					? [...(destination.accessNode ? [destination.accessNode._id] : []), ...destination.destinationAccessNodeIds]
+					? [destination.accessNode?._id ?? null, ...destination.destinationAccessNodeIds]
 					: [],
 			};
 		}
@@ -1503,6 +1504,7 @@ export async function files_pending_overlay_db_compute_target(
 				node.kind === "folder" && own ? files_derive_tree_path_for_file_node(own.entry.path, "folder") : null,
 			isVisible: parent !== null && own !== null && !own.hidden,
 			accessNodeId: parent?.accessNode?._id ?? null,
+			restrictedScopeNodeId: parent?.accessNode?.restrictedScopeNodeId ?? undefined,
 			// A private node inside a moved saved folder goes through that move.
 			destinationAccessNodeIds: parent?.destinationAccessNodeIds ?? [],
 		};
@@ -1998,6 +2000,7 @@ async function db_recompute_target(flush: Flush, mark: TargetMark) {
 		place.childTreePath !== next.childTreePath ||
 		place.isVisible !== next.isVisible ||
 		place.accessNodeId !== next.accessNodeId ||
+		place.restrictedScopeNodeId !== next.restrictedScopeNodeId ||
 		!same_value(place.destinationAccessNodeIds, next.destinationAccessNodeIds);
 	if (place && !next) {
 		await ctx.db.delete("files_pending_places", place._id);
@@ -2806,7 +2809,7 @@ export async function files_pending_overlay_db_wake_job(
 
 /**
  * The ancestor ids a child of `parentId` stores: the parent's ancestors plus the parent, top-level
- * folder first, at most 12. `known` holds ancestors already computed in this round; any other parent
+ * folder first, at most 11. `known` holds ancestors already computed in this round; any other parent
  * is read, and its stored ancestors are right because parents are written first. Null when the
  * parent is gone.
  */
@@ -2823,12 +2826,12 @@ export async function files_pending_overlay_db_child_ancestors(
 		parentAncestors = files_ancestor_ids(parent);
 		known?.set(parentId, parentAncestors);
 	}
-	// A node deeper than 12 folders keeps the top 12.
+	// A node deeper than 11 folders keeps the top 11.
 	return [...parentAncestors, parentId].slice(0, files_ANCESTOR_FIELD_COUNT);
 }
 
 /**
- * Write `ancestor1..12` of the saved nodes of this round that were inserted, came back from Trash, or
+ * Write `ancestor1..11` of the saved nodes of this round that were inserted, came back from Trash, or
  * whose parent or `treePath` changed. Parents go first (shorter `treePath`), so a child copies its
  * parent's new ancestors. The patch writes ancestor fields only, so the wrapper marks nothing.
  *
@@ -4673,6 +4676,89 @@ const SEARCH_NAME_MAX_CALLS = 40;
  */
 const SEARCH_NAME_MAX_NESTED = 20;
 
+const space_search_cursor = v.object({
+	scope: v.string(),
+	directory: v.union(v.string(), v.null()),
+	searched: v.number(),
+	total: v.number(),
+	remaining: v.array(
+		v.object({ spaceId: v.union(v.id("files_nodes"), v.null()), cursor: v.union(v.string(), v.null()) }),
+	),
+});
+
+/** Give each space a turn before continuing a busy one. The next directory page starts a new round. */
+export async function files_pending_overlay_search_spaces<T>(
+	ctx: Pick<ActionCtx, "runQuery">,
+	args: {
+		agentSource?: Infer<typeof ai_chat_workspaces_source_validator>;
+		organizationId: Doc<"files_nodes">["organizationId"];
+		workspaceId: Doc<"files_nodes">["workspaceId"];
+		userId: Id<"users">;
+		query: string;
+		folderPath: string;
+		kind?: "file" | "folder";
+		search: "name" | "content";
+		numItems: number;
+		cursor: string | null;
+	},
+	read: (page: {
+		spaceId: Id<"files_nodes"> | null;
+		cursor: string | null;
+		numItems: number;
+	}) => Promise<
+		| { _yay: { items: T[]; isDone: boolean; continueCursor: string | null; notes?: string[] }; _nay?: undefined }
+		| { _nay: { message: string; name?: string } }
+	>,
+) {
+	const { organizationId, workspaceId, userId, agentSource } = args;
+	const scope = JSON.stringify([
+		organizationId,
+		workspaceId,
+		userId,
+		args.search,
+		args.query,
+		args.folderPath,
+		args.kind,
+	]);
+	let position: Infer<typeof space_search_cursor> = { scope, directory: null, searched: 0, total: 0, remaining: [] };
+	if (args.cursor !== null) {
+		const raw: unknown = JSON.parse(args.cursor);
+		if (!validate(space_search_cursor, raw) || raw.scope !== scope)
+			return Result({ _nay: { message: "Search changed. Rerun the command without --cursor." } });
+		position = raw;
+	}
+	if (!position.remaining.length) {
+		const round = await ctx.runQuery(internal.files_visible.internal_search_spaces, {
+			organizationId,
+			workspaceId,
+			userId,
+			agentSource,
+			cursor: position.directory,
+		});
+		position.remaining = round.spaces.map((spaceId) => ({ spaceId, cursor: null }));
+		position.directory = round.cursor;
+		position.total = round.total;
+	}
+	const items: T[] = [];
+	const notes = new Set<string>();
+	for (let left = position.remaining.length; left && items.length < args.numItems; left--) {
+		const next = position.remaining.shift()!;
+		const numItems = Math.max(1, Math.floor((args.numItems - items.length) / left));
+		const result = await read({ ...next, numItems });
+		if (result._nay) return Result({ _nay: result._nay });
+		if (next.cursor === null) position.searched++;
+		items.push(...result._yay.items);
+		for (const note of result._yay.notes ?? []) notes.add(note);
+		if (!result._yay.isDone) position.remaining.push({ spaceId: next.spaceId, cursor: result._yay.continueCursor });
+	}
+	if (position.total !== 1)
+		notes.add(`${Math.min(position.searched, position.total)} of ${position.total} spaces searched.`);
+	const isDone = !position.remaining.length && position.directory === null;
+	return Result({
+		_yay: { items, isDone, continueCursor: isDone ? null : JSON.stringify(position), notes: [...notes] },
+	});
+}
+
 const search_name_cursor_validator = v.object({
 	scope: v.string(),
 	/** At most 64 streams, each with a whole `read` of 0 or more. The parse checks it by hand. */
@@ -4718,6 +4804,19 @@ export async function files_pending_overlay_search_name(
 	},
 ) {
 	const overlay = args.overlayUserId === args.visibilityUserId && access_control_subject_reads_drafts(args.subject);
+	if (!overlay) return await search_name_page(ctx, args);
+	return await files_pending_overlay_search_spaces(
+		ctx,
+		{ ...args, userId: args.visibilityUserId, search: "name" },
+		(page) => search_name_page(ctx, { ...args, ...page }),
+	);
+}
+
+async function search_name_page(
+	ctx: Pick<ActionCtx, "runQuery">,
+	args: Parameters<typeof files_pending_overlay_search_name>[1] & { spaceId?: Id<"files_nodes"> | null },
+) {
+	const overlay = args.spaceId !== undefined;
 	const streamArgs = {
 		agentSource: args.agentSource,
 		organizationId: args.organizationId,
@@ -4827,6 +4926,7 @@ export async function files_pending_overlay_search_name(
 		const requested = Math.min(numItems, pageSize - items.length);
 		const searchArgs = {
 			...streamArgs,
+			spaceId: args.spaceId,
 			savedStream: stream.savedStream as files_SavedStream,
 			searchGeneration: view.searchGeneration,
 			query: args.query,
@@ -4862,13 +4962,9 @@ export async function files_pending_overlay_search_name(
 		if (result._yay.isDone) {
 			streams.shift();
 			numItems = Math.min(100, pageSize);
-			if (stream.read >= files_TEXT_SEARCH_MAX_RESULTS)
-				notes.add(
-					stream.kind === "places"
-						? "Only your top 1,024 matching pending proposals were searched. Add more words to narrow the search."
-						: "Only the top 1,024 matches were searched. Add more words to narrow the search.",
-				);
 		}
+		if (stream.read >= files_TEXT_SEARCH_MAX_RESULTS)
+			notes.add("Showing the best matches. Add another word to find more.");
 	}
 
 	const finalView = await ctx.runQuery(internal.files_visible.internal_get_move_view, streamArgs);

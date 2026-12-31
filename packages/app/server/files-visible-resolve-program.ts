@@ -407,10 +407,7 @@ export function files_visible_resolve_program_create(
 							moveApplied: movedParent !== null,
 							appliedMoveTarget: movedParent ? target : resolvedParent.appliedMoveTarget,
 							destinationAccessNodeIds: movedParent
-								? [
-										movedParent.accessNode?._id ?? null,
-										...movedParent.destinationAccessNodeIds,
-									]
+								? [movedParent.accessNode?._id ?? null, ...movedParent.destinationAccessNodeIds]
 								: resolvedParent.destinationAccessNodeIds,
 						};
 						if (args.pending !== false && !movedParent && (yield* call<boolean>({ kind: "claim", node })))

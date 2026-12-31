@@ -2,7 +2,12 @@ import { describe, expect, test, vi } from "vitest";
 import { api } from "../convex/_generated/api.js";
 import type { Id } from "../convex/_generated/dataModel.js";
 import { access_control_db_ensure_role_assignment } from "../convex/access_control.ts";
-import { test_convex, test_mocks_fill_db_with, test_move_nodes } from "../convex/setup.test.ts";
+import {
+	test_convex,
+	test_create_saved_text_file,
+	test_mocks_fill_db_with,
+	test_move_nodes,
+} from "../convex/setup.test.ts";
 import {
 	test_db_files_mount,
 	create_bash_runner,
@@ -97,13 +102,15 @@ async function add_member(runner: Runner, args: { clerkUserId: string; role: "me
 	return await create_bash_runner({ shared: { t: runner.t, seeded: { ...runner.seeded, ...member } } });
 }
 
-async function restrict(runner: Runner, path: string) {
-	const restricted = await runner_as_user(runner).mutation(api.files_sharing.restrict_node, {
+async function create_space(runner: Runner, path: string) {
+	const created = await runner_as_user(runner).mutation(api.files_nodes.create_folder_node, {
 		membershipId: runner.seeded.membershipId,
-		nodeId: await get_seeded_node_id(runner, path),
+		parentId: "root",
+		path,
+		privateSpace: true,
 	});
-	expect(restricted._nay).toBeUndefined();
-	await drain_scheduled_continuations(runner);
+	if (created._nay) throw new Error(created._nay.message);
+	return created._yay.nodeId;
 }
 
 describe("bash_run_command", () => {
@@ -435,7 +442,7 @@ describe("bash_run_command", () => {
 	});
 
 	describe("guests", () => {
-		test("get the guest message from every trash command", async () => {
+		test("can open their own space Trash but cannot read General", async () => {
 			const owner = await create_team_runner();
 			const docsId = await get_seeded_node_id(owner, "/docs");
 			const guest = await add_member(owner, { clerkUserId: "trash-guest", role: null });
@@ -448,21 +455,42 @@ describe("bash_run_command", () => {
 				`trash purge --id ${docsId}:t000000000000001-x`,
 				`trash cat ${docsId}:t000000000000001-x`,
 				"trash empty",
-				"trash requests",
-				"trash cancel x",
 			]) {
 				const result = await guest.run({ command });
 				expect(result.metadata.exitCode, `${command}\n${result.stdout}${result.stderr}`).toBe(1);
-				expect(result.stderr, command).toContain("Guests have no Trash view.");
+				expect(result.stderr, command).toContain("Permission denied");
 			}
+			const nodeId = await create_space(owner, "/launch");
+			const membershipId = owner.seeded.membershipId;
+			const share = async (level: "write" | null) =>
+				runner_as_user(owner).mutation(api.files_sharing.set_space_member, {
+					membershipId,
+					nodeId,
+					userId: guest.seeded.userId,
+					level,
+				});
+			await test_create_saved_text_file(owner.t, { membershipId, path: "/launch/note.txt", textContent: "hello" });
+			await archive(owner, ["/launch/note.txt"]);
+			expect((await share("write"))._nay).toBeUndefined();
+			const listed = await guest.run({ command: "trash ls launch" });
+			expect(listed.stdout, "guest lists space Trash").toContain("/launch/note.txt");
+			const id = rows_of(listed.stdout)[0]![3];
+			expect((await guest.run({ command: `trash cat ${id}` })).stdout).toContain("hello");
+			const restore = await guest.run({ command: `trash restore --id ${id}` });
+			expect(restore.metadata.exitCode, restore.stderr).toBe(0);
+			expect((await guest.run({ command: "trash requests" })).stdout, "guest sees the restore path").toContain(
+				"/launch/note.txt",
+			);
+			expect((await share(null))._nay).toBeUndefined();
+			expect((await guest.run({ command: "trash requests" })).stdout).not.toContain("note.txt");
+			expect((await guest.run({ command: `trash cat ${id}` })).stderr).toContain("Permission denied");
 		});
 	});
 
 	describe("locked items", () => {
 		test("say Permission denied before they say anything about the item", async () => {
-			const owner = await create_team_runner([{ path: "/Locked/inside.md", content: "x\n", withoutYjsState: true }]);
-			await restrict(owner, "/Locked");
-			const lockedId = await get_seeded_node_id(owner, "/Locked");
+			const owner = await create_team_runner();
+			const lockedId = await create_space(owner, "/Locked");
 			await archive(owner, ["/Locked"]);
 			const member = await add_member(owner, { clerkUserId: "trash-member", role: "member" });
 
@@ -480,16 +508,21 @@ describe("bash_run_command", () => {
 		});
 
 		test("restore by path says Permission denied inside a locked folder, for a missing name too", async () => {
-			const owner = await create_team_runner([{ path: "/Locked/inside.md", content: "x\n", withoutYjsState: true }]);
-			await restrict(owner, "/Locked");
+			const owner = await create_team_runner();
+			await create_space(owner, "/locked");
+			await test_create_saved_text_file(owner.t, {
+				membershipId: owner.seeded.membershipId,
+				path: "/locked/inside.md",
+				textContent: "x",
+			});
 			const member = await add_member(owner, { clerkUserId: "trash-member", role: "member" });
 
-			const restored = await member.run({ command: "trash restore Locked/inside.md Locked/missing.md" });
+			const restored = await member.run({ command: "trash restore locked/inside.md locked/missing.md" });
 
 			expect(restored.metadata.exitCode).toBe(1);
 			expect(restored.stderr).toBe(
-				"trash: cannot restore 'Locked/inside.md': Permission denied\n" +
-					"trash: cannot restore 'Locked/missing.md': Permission denied\n",
+				"trash: cannot restore 'locked/inside.md': Permission denied\n" +
+					"trash: cannot restore 'locked/missing.md': Permission denied\n",
 			);
 		});
 
@@ -500,7 +533,11 @@ describe("bash_run_command", () => {
 			const member = await add_member(owner, { clerkUserId: "trash-member", role: "member" });
 			// The member's draft move keeps the folder at a new path, which the saved path check does not know.
 			expect((await member.run({ command: "mv outer moved" })).metadata.exitCode).toBe(0);
-			await restrict(owner, "/outer/locked");
+			await test_move_nodes(owner.t, runner_as_user(owner), {
+				membershipId: owner.seeded.membershipId,
+				itemIds: [await get_seeded_node_id(owner, "/outer")],
+				targetParentId: await create_space(owner, "/secret"),
+			});
 
 			const restored = await member.run({ command: "trash restore moved/locked/inside.md moved/locked/missing.md" });
 
@@ -516,20 +553,31 @@ describe("bash_run_command", () => {
 		test("a locked draft shows only the name in text and JSON", async () => {
 			const owner = await create_team_runner();
 			const member = await add_member(owner, { clerkUserId: "trash-member", role: "member" });
-			expect((await member.run({ command: "rm -r docs" })).metadata.exitCode).toBe(0);
-			await restrict(owner, "/docs");
+			const nodeId = await create_space(owner, "/plans");
+			for (const level of ["manage", null] as const) {
+				expect(
+					(
+						await runner_as_user(owner).mutation(api.files_sharing.set_space_member, {
+							membershipId: owner.seeded.membershipId,
+							nodeId,
+							userId: member.seeded.userId,
+							level,
+						})
+					)._nay,
+				).toBeUndefined();
+				if (level) expect((await member.run({ command: "rm -r plans" })).metadata.exitCode).toBe(0);
+			}
 			const text = await member.run({ command: "trash ls" });
-			expect(rows_of(text.stdout)[0]?.slice(3)).toEqual(["-", "docs/ (pending delete) (locked)"]);
+			expect(rows_of(text.stdout)[0]?.slice(3)).toEqual(["-", "plans/ (pending delete) (locked)"]);
 			const json = await member.run({ command: "trash ls --format json" });
-			expect(JSON.parse(json.stdout).items).toMatchObject([{ name: "docs", locked: true, path: null, id: null }]);
+			expect(JSON.parse(json.stdout).items).toMatchObject([{ name: "plans", locked: true, path: null, id: null }]);
 		});
 
 		test.each([false, true])("follows a saved move when the new folder is restricted = %s", async (restricted) => {
 			const runner = await create_bash_runner({
-				extraFiles: [{ path: "/Team/keep.md", content: "k\n", withoutYjsState: true }],
+				extraFiles: restricted ? [] : [{ path: "/Team/keep.md", content: "k\n", withoutYjsState: true }],
 			});
-			if (restricted) await restrict(runner, "/Team");
-			const teamId = await get_seeded_node_id(runner, "/Team");
+			const teamId = restricted ? await create_space(runner, "/Team") : await get_seeded_node_id(runner, "/Team");
 			const readmeId = await get_seeded_node_id(runner, "/docs/readme.md");
 			expect((await runner.run({ command: "rm docs/readme.md" })).metadata.exitCode).toBe(0);
 

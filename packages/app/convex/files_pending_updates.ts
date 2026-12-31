@@ -583,7 +583,8 @@ export async function files_pending_update_db_replace_chunks(
 				? pendingUpdate.createIntent.textKind
 				: undefined);
 	const reader = args.target.kind === "private" ? await files_visible_db_create_reader(ctx, args) : null;
-	const path = fileNode?.path ?? (await reader?.resolve(args.target))?.entry.path;
+	const resolved = await reader?.resolve(args.target);
+	const path = fileNode?.path ?? resolved?.entry.path;
 	if (reader?.exhausted) throw convex_error({ message: "This draft has too many parent folders to index" });
 	if (rootKind === undefined || path === undefined) return Result({ _yay: null });
 	const chunks =
@@ -620,6 +621,7 @@ export async function files_pending_update_db_replace_chunks(
 				pendingUpdateId: args.pendingUpdateId,
 				proposalRevision: args.proposalRevision,
 				archiveOperationId: fileNode?.archiveOperationId ?? undefined,
+				restrictedScopeNodeId: (fileNode ?? resolved?.accessNode)?.restrictedScopeNodeId ?? undefined,
 				chunkIndex: chunk.chunkIndex,
 				plainTextChunk: chunk.plainTextChunk,
 				startIndex: chunk.startIndex,

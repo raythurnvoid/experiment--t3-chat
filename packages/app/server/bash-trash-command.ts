@@ -438,10 +438,8 @@ export function bash_trash_command_create(ctx: ActionCtx, roots: bash_DbFilesRoo
 
 		const items: Item[] = [];
 		let next: Omit<z.infer<typeof cursor_schema>, "key"> | null = null;
-		const folder_error = (nay: { name?: string; message: string }) =>
-			nay.name === "guest" || all
-				? fail(nay.message)
-				: fail(`cannot open '${paths[0]?.operand ?? render(folderPath)}': ${nay.message}`);
+		const folder_error = (nay: { message: string }) =>
+			all ? fail(nay.message) : fail(`cannot open '${paths[0]?.operand ?? render(folderPath)}': ${nay.message}`);
 		const saved_item = (
 			row: NonNullable<FunctionReturnType<typeof internal.files_trash_agent.list_entries>["_yay"]>["page"][number],
 		) => ({

@@ -50,8 +50,6 @@ export { list_requests, list_sources } from "./files_trash_requests_list.ts";
 export { recover } from "./files_trash_requests_recovery.ts";
 
 const PAGE_SIZE = 100;
-const GUEST_MESSAGE =
-	"Permission denied. Guests have no Trash view. A workspace member can do this, or ask for workspace access.";
 
 const agent_args = {
 	membershipId: v.id("organizations_workspaces_users"),
@@ -155,14 +153,15 @@ async function db_get_view(
 	const node = nodeId ? await files_saved_placement_db_get_node(ctx.db, nodeId) : null;
 	const inWorkspace = node?.organizationId === membership.organizationId && node.workspaceId === membership.workspaceId;
 	const readable =
-		!!reader?.hasWorkspaceRead &&
-		(nodeId === null || (!!node && inWorkspace && (await reader.checker.can(node, "content.read"))));
-	const locked = !reader?.hasWorkspaceRead || nodeId === undefined || (!!node && !readable);
+		reader &&
+		(nodeId === null
+			? reader.hasWorkspaceRead
+			: node && inWorkspace && (await reader.checker.can(node, "content.read")));
+	const locked = !reader || nodeId === undefined || ((nodeId === null || !!node) && !readable);
 	const batch = request.batchId ? await ctx.db.get("files_trash_request_batches", request.batchId) : null;
 	const lifetime = await organizations_membership_lifetimes_db_get(ctx, membership);
 	let canAccept =
 		request.status === "waiting" &&
-		!!reader?.hasWorkspaceRead &&
 		!locked &&
 		lifetime?.lifetime === request.membershipLifetime &&
 		lifetime.membershipId === request.membershipId;
@@ -484,11 +483,6 @@ export const start = mutation({
 			.first();
 		if (active) return Result({ _nay: { message: "A Trash review is already running in this workspace." } });
 
-		const reader = await files_nodes_db_get_tree_reader_for_user(ctx, {
-			userAuth: { id: membership.userId },
-			membershipId: membership._id,
-		});
-		if (!reader?.hasWorkspaceRead) return Result({ _nay: { message: GUEST_MESSAGE } });
 		const membershipLifetime = await organizations_membership_lifetimes_db_ensure(ctx, membership);
 		if (args.afterReviewRunId) {
 			const review = await ctx.db.get("files_pending_update_runs", args.afterReviewRunId);
@@ -692,8 +686,7 @@ async function db_start_request(
 		userAuth: { id: batch.userId },
 		membershipId: membership._id,
 	});
-	if (!reader?.hasWorkspaceRead)
-		return await db_finish_request(ctx, request, { status: "blocked", message: GUEST_MESSAGE });
+	if (!reader) return await db_finish_request(ctx, request, { status: "blocked", message: "Permission denied" });
 
 	let node: Doc<"files_nodes"> | null = null;
 	if (request.source.kind === "node") {
