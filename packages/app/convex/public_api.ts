@@ -4027,7 +4027,17 @@ export const start_run_activity = internalMutation({
 		// Match the write sink's vocabulary (`public_api_db_revalidate_file_write_principal`): a dead plugin-run
 		// bearer is "Unauthenticated", while a live run whose actor lost membership is "Permission
 		// denied" and settles as 403 at the route.
-		if (!actorMembership) {
+		if (
+			!actorMembership ||
+			!pluginRun.filePairId ||
+			!(await access_control_db_can_act_on_file_node(ctx, {
+				organizationId: pluginRun.organizationId,
+				workspaceId: pluginRun.workspaceId,
+				subject: { kind: "plugin_pair", pairId: pluginRun.filePairId },
+				fileNode,
+				permission: "content.read",
+			}))
+		) {
 			return Result({ _nay: { message: "Permission denied" } });
 		}
 		if (!version) {

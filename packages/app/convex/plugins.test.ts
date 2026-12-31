@@ -4646,6 +4646,7 @@ describe("plugins Phase 0", () => {
 		expect(await t.run((ctx) => ctx.db.get("activities", activityId))).toMatchObject({
 			status: "running",
 			feedVisible: true,
+			spaceId: null,
 			deadlineAt: hiddenActivity.deadlineAt,
 			expectedFinishAt: expect.any(Number),
 			// Empty title in the request: the host composes it from the plugin and the triggering file.
@@ -4718,6 +4719,7 @@ describe("plugins Phase 0", () => {
 		"installation version changes",
 		"source is archived",
 		"actor is removed",
+		"file consent is withdrawn",
 	] as const)("rejects a durable activity write after the %s", async (change) => {
 		const t = test_convex();
 		const fixture = await install_plugin_with_upload_asset(t);
@@ -4743,6 +4745,17 @@ describe("plugins Phase 0", () => {
 					})
 				: null;
 
+		if (change === "file consent is withdrawn") {
+			const consent = await t.run((ctx) => ctx.db.query("plugins_file_consents").unique());
+			const revoked = await t
+				.withIdentity(user_identity(fixture.membership.userId))
+				.mutation(api.plugins_access.revoke_file_access_as_me, {
+					membershipId: fixture.membership.membershipId,
+					installationId: fixture.installationId,
+					consentId: consent!._id,
+				});
+			expect(revoked._nay).toBeUndefined();
+		}
 		// Reproduce an authority or access change after the route consumes the API call but before
 		// the separate activity mutation writes the activity.
 		await t.run(async (ctx) => {
@@ -4777,9 +4790,8 @@ describe("plugins Phase 0", () => {
 			timeoutMs: 60_000,
 		});
 
-		// Actor removal is a live run losing authority, so it reports "Permission denied"; every
-		// other change kills the plugin-run bearer itself and reports "Unauthenticated".
-		expect(result._nay?.message).toBe(change === "actor is removed" ? "Permission denied" : "Unauthenticated");
+		const lostAccess = change === "actor is removed" || change === "file consent is withdrawn";
+		expect(result._nay?.message).toBe(lostAccess ? "Permission denied" : "Unauthenticated");
 		expect(await t.run((ctx) => ctx.db.query("activities").collect())).toMatchObject([{ feedVisible: false }]);
 	});
 
