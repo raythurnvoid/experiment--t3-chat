@@ -955,7 +955,7 @@ export function access_control_create_file_checker(
 		permission: access_control_Permission,
 	) => {
 		if (principal.kind === "plugin_pair") {
-			// Workspace consent stops at a restricted boundary, like an ordinary workspace grant.
+			// Workspace consent stops at a private space, like an ordinary workspace grant.
 			if (scopeNodeId === null && (await pair_root_allows(principal.pairId, null, permission))) return true;
 			if (!node) return false;
 			// Check the node's own choice first. It is one exact read, so a check on a chosen item does not
@@ -2706,10 +2706,10 @@ export const update_role = mutation({
 				});
 			}
 
-			// The same rule for the half of a role its permission list cannot show. A share list can name
-			// a role, so a role can open restricted files that `role.permissions` says nothing about, and
+			// The same rule for the half of a role its permission list cannot show. A plugin access list
+			// can name a role, so a role can manage plugins that `role.permissions` says nothing about, and
 			// the check above cannot see them. Renaming "Payroll" to "Read-only auditor" is the trick the
-			// rule above exists to stop, and it works just as well through the files a role carries.
+			// rule above exists to stop, and it works just as well through the plugins a role manages.
 			//
 			// The role is organization-wide, so pass `defaultWorkspaceId` to weigh its grants in every
 			// workspace, exactly like `delete_role`.
@@ -2976,9 +2976,9 @@ export const delete_role = mutation({
  * because invites always create them. So this check asks what the caller's role contains, not what
  * they could use right there.
  *
- * The same rule covers the half of a role that lives outside its permission list. A share list can
- * name a role, so giving one also hands over its Files and plugin grants in `joinedWorkspaceIds`.
- * Managing members alone does not permit handing out those grants.
+ * The same rule covers the half of a role that lives outside its permission list. A plugin access
+ * list can name a role, so giving the role also lets the person manage those plugins in
+ * `joinedWorkspaceIds`. Managing members alone does not permit handing that out.
  */
 async function db_caller_cannot_assign_role(
 	ctx: QueryCtx | MutationCtx,

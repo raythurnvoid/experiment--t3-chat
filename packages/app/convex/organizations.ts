@@ -677,8 +677,8 @@ export const invite_user_to_organization_workspace = mutation({
 				}
 			}
 
-			// A share list can name a role, so a role carries restricted files its permission list says
-			// nothing about, and the check above cannot see them.
+			// A plugin access list can name a role, so a role can manage plugins that its permission list
+			// says nothing about, and the check above cannot see them.
 			//
 			// Only `member`, and only when this invite really hands it out. `ensure_role_assignment`
 			// below keeps an assignment that already exists, so an invitee who already has a role never
