@@ -307,7 +307,7 @@ describe("unsharedOnly", () => {
 		expect(await send_each_call(f)).toEqual(DONE);
 	});
 
-	test("refuses while a restricted folder exists, also in the Trash", async () => {
+	test("refuses while a private space exists, including in Trash", async () => {
 		const f = await notes_fixture();
 		const nodeId = await f.create_space();
 		expect(await send_each_call(f)).toEqual(refused_by("shared restricted_folder"));

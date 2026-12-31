@@ -16,7 +16,9 @@ import { access_control_create_file_checker, access_control_db_authorize_members
 import { files_is_ancestor_field } from "../shared/files.ts";
 import { files_nodes_db_require_user_writable } from "../server/files-write-policy.ts";
 
-/** Private roots in directory order. The caller adds General and checks each returned space. */
+/**
+ * Private roots in directory order. The caller adds General and checks each returned space.
+ */
 export async function files_tree_db_list_spaces(
 	ctx: QueryCtx,
 	args: {

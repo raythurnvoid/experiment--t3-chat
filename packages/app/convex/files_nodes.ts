@@ -6781,8 +6781,7 @@ export const text_search_files = internalQuery({
 		 */
 		retrySmaller: v.boolean(),
 		/**
-		 * The committed search ended on the 1,024 rows Convex returns at most, so it may have missed
-		 * matches.
+		 * A saved or draft search reached the 1,024 rows Convex returns at most. It may have missed matches.
 		 */
 		searchedTop: v.boolean(),
 	}),

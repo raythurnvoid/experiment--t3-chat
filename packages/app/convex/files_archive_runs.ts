@@ -1077,7 +1077,7 @@ async function db_apply_forced_archive(ctx: MutationCtx, args: StepArgs): Promis
 		}
 		// The top of this function returned when the membership is missing. A job that ended early never gets here.
 		const parentCheck = await db_check_archive_parent(ctx, { ...args, membership: args.membership!, node });
-		const unshared = await args.checkUnshared(node, args.run.unsharedOnly ? "subtree" : undefined);
+		const unshared = await args.checkUnshared(node);
 		if (parentCheck._nay || unshared._nay || (await db_check_writable_nodes({ ctx, ...args, nodes: [node] }))) {
 			const shared = parentCheck._nay ? undefined : unshared._nay;
 			await db_finish_forced_item(ctx, {
@@ -1528,7 +1528,7 @@ async function db_check_protected_archive_root(ctx: MutationCtx, args: StepArgs,
 	if (!(await db_matches_delete_target(ctx, args.run, node))) {
 		return { name: null, message: "The original delete target is missing or changed. Check it before deleting." };
 	}
-	const unshared = await args.checkUnshared(node, "subtree");
+	const unshared = await args.checkUnshared(node);
 	if (unshared._nay) return unshared._nay;
 	if (!args.membership) return { name: null, message: MEMBERSHIP_LOST.nay.message };
 	const parent = await db_check_archive_parent(ctx, { ...args, membership: args.membership, node });

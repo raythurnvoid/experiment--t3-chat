@@ -6324,6 +6324,14 @@ export const search_files = internalQuery({
 		const live = await db_revalidate_user_credential(ctx, { ...args, requiredScope: "files:read" });
 		if (live._nay) return live;
 		if (!live._yay.scopes.includes("files:list")) return Result({ _nay: { message: "Permission denied" } });
+		let spaceId: Id<"files_nodes"> | null | undefined;
+		if (args.folderPath && args.folderPath !== "/") {
+			const folder = await (await files_db_create_path_lookups(ctx, args)).get(args.folderPath);
+			if (!folder || folder.kind !== "folder" || folder.archiveOperationId !== null) {
+				return Result({ _yay: { items: [], nextCursor: null, searchedTop: false, retrySmaller: false } });
+			}
+			spaceId = folder.restrictedScopeNodeId;
+		}
 		const page: files_nodes_text_search_files_Result = await ctx.runQuery(internal.files_nodes.text_search_files, {
 			organizationId: args.organizationId,
 			workspaceId: args.workspaceId,
@@ -6331,6 +6339,7 @@ export const search_files = internalQuery({
 			subject: credential_subject(live._yay),
 			query: args.query,
 			pathPrefix: args.folderPath,
+			spaceId,
 			savedOnly: true,
 			cursor: args.cursor,
 			numItems: args.numItems,

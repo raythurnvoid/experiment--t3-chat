@@ -542,7 +542,10 @@ export function files_db_create_unshared_checker(
 			);
 		}
 		if (space) {
-			return refuse("restricted_folder", "this workspace has a private space, possibly in Trash.");
+			return refuse(
+				"restricted_folder",
+				"this workspace has a private space, possibly in Trash. Use a workspace without private spaces.",
+			);
 		}
 		if (moveSlot && moveSlot.cohortId !== null) {
 			return refuse("move_busy", "a Move is running in this workspace. Send it again when it has finished.");
@@ -555,7 +558,7 @@ export function files_db_create_unshared_checker(
 	 * Check the workspace, and the item that changes. For a new item, pass its nearest existing folder, or
 	 * null at the root.
 	 */
-	return async function check(node: Pick<Doc<"files_nodes">, "parentId"> | null, change?: "subtree" | "save") {
+	return async function check(node: Pick<Doc<"files_nodes">, "parentId"> | null, change?: "save") {
 		if (!args.unsharedOnly) return Result({ _yay: null });
 
 		const workspace = await (workspaceCheck ??= check_workspace());

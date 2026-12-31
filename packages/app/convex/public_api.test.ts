@@ -538,7 +538,25 @@ describe("public files content search", () => {
 		};
 		const { nodeId: sharedId } = await test_create_space(t, db, "notes");
 		await seed(db.workspaceId, "/notes/one.md", "a searchable sentence", "unpublished proposal");
-		await seed(db.workspaceId, "/notes-old/two.md", "searchable sponsor only");
+		const outside = await seed(db.workspaceId, "/notes-old/two.md", "searchable sponsor only");
+		await seed(db.workspaceId, "/notes/scoped.md", "scopedword");
+		await t.run(async (ctx) => {
+			const general = await ctx.db
+				.query("files_plain_text_chunks")
+				.withIndex("by_organization_workspace_source_fileNode_yjsSequence_chunkIndex", (q) =>
+					q
+						.eq("organizationId", db.organizationId)
+						.eq("workspaceId", db.workspaceId)
+						.eq("sourceKind", "committed")
+						.eq("fileNodeId", outside),
+				)
+				.unique();
+			if (!general) throw new Error("Missing General chunk");
+			const { _id, _creationTime, ...fields } = general;
+			for (let chunkIndex = 1; chunkIndex <= 1024; chunkIndex++) {
+				await ctx.db.insert("files_plain_text_chunks", { ...fields, chunkIndex, plainTextChunk: "scopedword" });
+			}
+		});
 		await seed(other._yay.workspaceId, "/notes/foreign.md", "searchable foreign file");
 		const staleId = await seed(db.workspaceId, "/notes/stale.md", "searchable stale snippet");
 		await test_run_with_flush(t, async (ctx) => {
@@ -605,6 +623,11 @@ describe("public files content search", () => {
 				snippet: expect.stringContaining("searchable sponsor only"),
 				lineStart: 1,
 			};
+			expect(await search("scopedword", "/notes")).toMatchObject({
+				items: [{ path: "/notes/scoped.md" }],
+				nextCursor: null,
+				searchedTop: false,
+			});
 			const all = await search("searchable");
 			const matches = binding === null ? [shared, sponsor] : [shared];
 			expect(all.items).toHaveLength(matches.length);
