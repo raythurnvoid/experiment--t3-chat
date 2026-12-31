@@ -4,7 +4,13 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api.js";
 import { r2_create_asset_key } from "./r2_assets.ts";
 import { test_create_saved_placement_fixture as fixture } from "../server/files-saved-placement.test-fixtures.ts";
-import { test_convex, test_create_saved_text_file, test_mocks_fill_db_with, test_spy_handler } from "./setup.test.ts";
+import {
+	test_convex,
+	test_create_saved_text_file,
+	test_finish_transfer_run,
+	test_mocks_fill_db_with,
+	test_spy_handler,
+} from "./setup.test.ts";
 import type { Doc, Id } from "./_generated/dataModel.js";
 import type { ActionCtx } from "./_generated/server.js";
 import {
@@ -1093,6 +1099,81 @@ describe("Move cohort and folder-wide jobs", () => {
 			final.page.map((row) => row._id),
 			"only the parent lists after the grouped Archive finishes",
 		).toEqual([parent]);
+	});
+
+	test("a Move an account started stops when its level drops after the checks", async () => {
+		const w = await transfer_workspace();
+		const space = await w.asUser.mutation(api.files_nodes.create_folder_node, {
+			membershipId: w.db.membershipId,
+			parentId: "root",
+			path: "team",
+			privateSpace: true,
+		});
+		if (space._nay) throw new Error(space._nay.message);
+		await w.folder("/notes");
+		const boxId = await w.folder("/team/box");
+		// Keep work beyond the initial transaction's budget, before publication.
+		for (let index = 0; index < 64; index++) await w.folder(`/team/box/child-${index}`);
+		const account = await w.asUser.mutation(api.access_control.create_service_account, {
+			membershipId: w.db.membershipId,
+			name: "Organizer bot",
+		});
+		if (account._nay) throw new Error(account._nay.message);
+		const { serviceAccountId } = account._yay;
+		const set_grant = async (
+			resource: { kind: "workspace" } | { kind: "file"; nodeId: Id<"files_nodes"> },
+			level: "write" | "manage",
+		) =>
+			expect(
+				await w.asUser.mutation(api.access_control.set_service_account_grant, {
+					membershipId: w.db.membershipId,
+					serviceAccountId,
+					resource,
+					level,
+				}),
+			).toEqual({ _yay: null });
+		await set_grant({ kind: "workspace" }, "write");
+		await set_grant({ kind: "file", nodeId: space._yay.nodeId }, "manage");
+		// Only a signed-in person creates keys. Key creation has a small rate bucket, so let it refill first.
+		await w.t.run((ctx) => ctx.db.patch("users", w.db.userId, { clerkUserId: "clerk-move-owner" }));
+		vi.advanceTimersByTime(60_000);
+		const key = await w.asUser.mutation(api.public_api.api_credential_create, {
+			membershipId: w.db.membershipId,
+			serviceAccountId,
+			name: "Organizer bot",
+			scopes: ["files:list", "files:write", "files:permissions"],
+		});
+		if (key._nay) throw new Error(key._nay.message);
+		const response = await w.t.fetch("/api/v1/files/move", {
+			method: "POST",
+			headers: { Authorization: `Bearer ${key._yay.credential}`, "Content-Type": "application/json" },
+			body: JSON.stringify({ from: ["/team/box"], to: "/notes", requestId: "lower-level" }),
+		});
+		const { jobId } = (await response.json()) as { jobId: Id<"activities"> };
+		expect(response.status).toBe(200);
+		const activity = (await w.t.run((ctx) => ctx.db.get("activities", jobId)))!;
+		if (activity.source.kind !== "files_transfer_run") throw new Error("Not a transfer job");
+
+		// Can edit on the space is not enough to take a folder out of it. The Move checked the folder before.
+		let lowered = false;
+		await test_finish_transfer_run(w.asUser, activity.source.id, async () => {
+			const cohort = await w.t.run((ctx) => ctx.db.query("files_move_cohorts").order("desc").first());
+			if (lowered || cohort?.workPhase !== "publish") return;
+			expect(cohort.publishedAt).toBeNull();
+			await set_grant({ kind: "file", nodeId: space._yay.nodeId }, "write");
+			lowered = true;
+		});
+		expect(lowered).toBe(true);
+		expect(await w.node(boxId), "the folder stays in its space").toMatchObject({ path: "/team/box" });
+		expect(await w.t.run((ctx) => ctx.db.query("files_move_cohorts").order("desc").first())).toMatchObject({
+			publishedAt: null,
+			errorMessage: "Files or access changed. Review this Move again.",
+		});
+		// Nobody can review an API job, so it ends with its own reason.
+		expect(await w.t.run((ctx) => ctx.db.get("activities", jobId))).toMatchObject({
+			status: "failed",
+			errorMessage: "Source changed",
+		});
 	});
 
 	test.each(["finish", "stop_before", "stop_after", "first_archive"] as const)(

@@ -296,6 +296,10 @@ export const list_space_members = query({
 				 * Null when the account was revoked. The row gives no access.
 				 */
 				name: v.union(v.string(), v.null()),
+				/**
+				 * The installed plugin that uses this account, if any.
+				 */
+				pluginName: v.union(v.string(), v.null()),
 				level: memberLevel,
 			}),
 		),
@@ -315,10 +319,17 @@ export const list_space_members = query({
 		const page = [];
 		for (const member of result.page) {
 			if (member.principal.kind === "service_account") {
-				const account = await ctx.db.get("access_control_service_accounts", member.principal.id);
+				const serviceAccountId = member.principal.id;
+				const account = await ctx.db.get("access_control_service_accounts", serviceAccountId);
+				const installation = await ctx.db
+					.query("plugins_workspace_installations")
+					.withIndex("by_serviceAccount", (q) => q.eq("serviceAccountId", serviceAccountId))
+					.first();
+				const version = installation ? await ctx.db.get("plugins_versions", installation.pluginVersionId) : null;
 				page.push({
-					serviceAccountId: member.principal.id,
+					serviceAccountId,
 					name: account && account.revokedAt === null ? account.name : null,
+					pluginName: version?.displayName ?? null,
 					level: member.level,
 				});
 				continue;

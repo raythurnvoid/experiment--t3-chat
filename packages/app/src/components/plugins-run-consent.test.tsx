@@ -385,7 +385,7 @@ describe("PluginsMyFilePermissions", () => {
 									consentId: "consent_1",
 									path: "/shared",
 									requestedLevel: "write",
-									appliedLevel: "read",
+									currentLevel: "read",
 									state: "pending",
 									open: true,
 									endedReason: null,
@@ -394,7 +394,7 @@ describe("PluginsMyFilePermissions", () => {
 									consentId: "consent_2",
 									path: null,
 									requestedLevel: "read",
-									appliedLevel: null,
+									currentLevel: null,
 									state: "ended",
 									open: false,
 									endedReason: "Access ended.",
@@ -511,7 +511,7 @@ describe("PluginsMyFilePermissions", () => {
 			rootNodeId: null,
 			path: "/",
 			requestedLevel: "read",
-			appliedLevel: "read" as string | null,
+			currentLevel: "read" as string | null,
 			state: "applied",
 			open: true,
 			endedReason: null as string | null,
@@ -536,7 +536,7 @@ describe("PluginsMyFilePermissions", () => {
 		);
 		const feedback = await screen.findByText("Your file permission was removed.");
 		await waitFor(() => expect(document.activeElement).toBe(feedback));
-		grant = { ...grant, appliedLevel: null, state: "ended", open: false, endedReason: "You removed this permission." };
+		grant = { ...grant, currentLevel: null, state: "ended", open: false, endedReason: "You removed this permission." };
 		refreshQueries();
 		expect(within(row).queryByText("Whole workspace"), "ended workspace consent must keep its scope").not.toBeNull();
 		expect(within(row).getByText("Ended. You removed this permission.")).not.toBeNull();
@@ -555,7 +555,7 @@ describe("PluginsMyFilePermissions", () => {
 									consentId: "consent_1",
 									path: "/unreadable",
 									requestedLevel: "read",
-									appliedLevel: "read",
+									currentLevel: "read",
 									state: "applied",
 									open: true,
 									endedReason: null,

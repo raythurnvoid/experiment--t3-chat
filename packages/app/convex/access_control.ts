@@ -1864,7 +1864,9 @@ const service_account_validator = v.object({
 	revokedAt: v.union(v.number(), v.null()),
 });
 
-/** `workspace` is General. `file` is a private space, named by its top-level folder. */
+/**
+ * `workspace` is General. `file` is a private space, named by its top-level folder.
+ */
 const service_account_resource_validator = v.union(
 	v.object({ kind: v.literal("workspace") }),
 	v.object({ kind: v.literal("file"), nodeId: v.id("files_nodes") }),
@@ -1880,6 +1882,7 @@ const service_account_grant_validator = v.object({
 		v.object({
 			name: v.union(v.string(), v.null()),
 			path: v.union(v.string(), v.null()),
+			inTrash: v.boolean(),
 		}),
 	),
 	canManage: v.boolean(),
@@ -2035,7 +2038,9 @@ async function db_get_service_account_grant_entry(
 		}
 	}
 
-	const canManage = callerPermissions.has("content.permissions.manage");
+	// A space in Trash keeps its access as it is until Restore, so offer no change.
+	const inTrash = node !== null && node.archiveOperationId !== null;
+	const canManage = callerPermissions.has("content.permissions.manage") && !inTrash;
 	let level: access_control_FileShareLevel | null;
 	if (node) {
 		const member = await ctx.db
@@ -2067,6 +2072,7 @@ async function db_get_service_account_grant_entry(
 			? {
 					name: callerPermissions.has("content.read") ? node.name : null,
 					path: callerPermissions.has("content.read") ? node.path : null,
+					inTrash,
 				}
 			: null,
 		canManage,

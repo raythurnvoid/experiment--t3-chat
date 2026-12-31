@@ -195,8 +195,11 @@ type FilesShareModalAccount_ClassNames = "FilesShareModalAccount";
 
 type FilesShareModalAccount_Props = {
 	serviceAccountId: app_convex_Id<"access_control_service_accounts">;
-	/** Null when the account was revoked. */
+	/**
+	 * Null when the account was revoked.
+	 */
 	name: string | null;
+	pluginName: string | null;
 	level: access_control_FileShareLevel;
 };
 
@@ -205,7 +208,7 @@ type FilesShareModalAccount_Props = {
  * to manage service accounts, and that page has them.
  */
 const FilesShareModalAccount = memo(function FilesShareModalAccount(props: FilesShareModalAccount_Props) {
-	const { serviceAccountId, name, level } = props;
+	const { serviceAccountId, name, pluginName, level } = props;
 
 	return (
 		<li
@@ -226,14 +229,11 @@ const FilesShareModalAccount = memo(function FilesShareModalAccount(props: Files
 				<span className={"FilesShareModalEntry-meta" satisfies FilesShareModalEntry_ClassNames}>
 					{name === null
 						? "This account was revoked, so it has no access."
-						: "Service account. Change its access in Service accounts."}
+						: `${pluginName === null ? "Service account" : `Service account of plugin ${pluginName}`}. Change its access in Service accounts.`}
 				</span>
 			</div>
 			<div className={"FilesShareModalEntry-actions" satisfies FilesShareModalEntry_ClassNames}>
-				<MyBadge variant="outline">
-					<span className="sr-only">Access: </span>
-					{access_control_FILE_SHARE_LEVELS[level].label}
-				</MyBadge>
+				<MyBadge variant="outline">{access_control_FILE_SHARE_LEVELS[level].label}</MyBadge>
 			</div>
 		</li>
 	);
@@ -1474,6 +1474,7 @@ export const FilesShareModal = memo(function FilesShareModal(props: FilesShareMo
 														key={entry.serviceAccountId}
 														serviceAccountId={entry.serviceAccountId}
 														name={entry.name}
+														pluginName={entry.pluginName}
 														level={entry.level}
 													/>
 												) : (

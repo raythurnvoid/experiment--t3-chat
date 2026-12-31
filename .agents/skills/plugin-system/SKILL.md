@@ -175,7 +175,7 @@ screen's copy, change the other in the same edit.
 
 Every installation has a required `serviceAccountId`. `plugins_service_account_bindings` keeps that account attached to one exact trusted tuple: organization, workspace, plugin name, publisher user, and source repository URL. Display labels and editable file metadata never establish that tuple.
 
-`install_version` accepts optional `serviceAccountId`. It does not accept account grants. Use My file permissions for plugin consent and ordinary account sharing for account grants. A new tuple creates an empty account unless an active same-tenant account is chosen. A first empty install with no retained binding or account choice needs only plugin setup access. Choosing an account also needs `workspace.service_accounts.manage`.
+`install_version` accepts optional `serviceAccountId`. It does not accept account grants. Use My file permissions for plugin consent and the Service accounts page for account access. A new tuple creates an empty account unless an active same-tenant account is chosen. A first empty install with no retained binding or account choice needs only plugin setup access. Choosing an account also needs `workspace.service_accounts.manage`.
 
 An ordinary update or reinstall reuses the exact tuple's account without adding grants. Reinstall creates a new installation, so it still needs `workspace.service_accounts.manage` even when the binding survived uninstall. An update with the same binding and no account input does not need that extra permission. No ensure, mint, retry, or update recreates removed grants or revives a revoked account. A revoked binding requires an explicit active replacement. `set_installation_service_account` checks plugin and account management, updates the trusted binding and installation pin, and changes no runs, sessions, grants, file policies, or installation settings. Account and binding docs survive uninstall; bounded workspace deletion removes them after dependent file and grant state.
 
@@ -189,10 +189,12 @@ then Can view / Can edit, Save, Remove,
 and Load more. Run consent stays separate. Only the signed-in person can change
 their selections. The list shows chosen access, applied access and pending or
 ended state. Removal works after the person loses access to the item.
-Ended saved-item consent shows "Unavailable item" instead of a current file path.
-Workspace consent keeps the label "Whole workspace". It covers current and future
-open files and the root. Restricted folders need separate consent. The person must
-have workspace Read, and Write for Edit, to choose it. Do not hide these controls
+An ended choice shows "Unavailable item" instead of a current file path. So does an open
+choice of an item the person cannot open now, even before the worker ends it.
+"Current" shows the lower of the applied choice and the person's own access now.
+Workspace consent keeps the label "Whole workspace". It covers General only: current and
+future files outside private spaces, and the root. Each private space needs its own choice.
+The person must have workspace Read, and Write for Edit, to choose it. Do not hide these controls
 based on manifest Files capabilities: upload runs have their own Files baseline.
 Save shows the refusal when the person reaches the limit of open selections. See
 [personal plugin file grants](../access-control/SKILL.md#personal-plugin-file-grants).
@@ -200,17 +202,20 @@ Save shows the refusal when the person reaches the limit of open selections. See
 All installations use personal file consent. Do not infer consent from account
 grants or give an old credential a new pair.
 See [personal plugin file grants](../access-control/SKILL.md#personal-plugin-file-grants)
-for the gradual update rule, worker and exact membership lifetime.
+for the live person check, worker and exact membership lifetime.
 
 A plugin credential uses the exclusive `plugin_pair` subject from its stored pin.
-The pair binds one person, installation and membership lifetime. Its applied
-View/Edit consent grants file access. There is no owner, role, account or public
-fallback. Run scopes are separate from file choices. Files calls check their target
+The pair binds one person, installation and membership lifetime. A file check needs
+two things: applied View/Edit consent, and the person's own right to the same item now.
+The person's right is only a limit. It never replaces consent, not even for the
+organization owner. There is no account or public fallback, and a plugin never has
+Can manage. Run scopes are separate from file choices. Files calls check their target
 without a workspace-wide read proof.
 
-Access updates apply in background steps. Until a step finishes, reads and writes
-use the current applied consent. Credentials, tenancy and membership lifetime stay
-live checks. Do not add a second human check or pause all calls during an update.
+A new or higher choice applies in background steps, so it can start a little late. Lost
+access works at once: the next file check asks about the person before the worker
+lowers or ends the choice. Do not remove that check because the worker exists, and do not
+pause all calls during an update.
 
 An upload run needs applied Read before its envelope includes source file metadata.
 Creating a sibling also needs applied Edit on the actual parent. Selecting only the
@@ -219,8 +224,9 @@ Edit for its sibling. Added file references need applied Read.
 
 - To let a plugin use a saved file or folder, select it in **My file permissions**.
 - New file choices need a live item. Restore an item in Trash before selecting it. A choice saved
-  earlier stays usable in Trash while applied consent allows it, and can still be removed.
-- A folder a plugin creates (`plugin-folders/ensure`, a writer's folder) is a regular folder. It gets its parent's access, like a folder a person creates. The plugin cannot restrict it or choose who reads it.
+  earlier stays usable in Trash while the applied consent and the person's access allow it, and can
+  still be removed.
+- A folder a plugin creates (`plugin-folders/ensure`, a writer's folder) is a regular folder. It gets its parent's access, like a folder a person creates. The plugin cannot make it a private space or choose who reads it.
 - Billing does not change. The paying user pays for plugin writes. When the balance is out, neither the person nor the plugin can write.
 
 Reading files includes reading their custom fields (see "Public Field Query" in
@@ -236,7 +242,8 @@ The query follows the same personal consent as every other plugin file read:
   enough, and the answer is 403 `Permission denied: <path>`.
 - A search with `prefix` or `range` reads the whole workspace, so the person must have chosen
   **Whole workspace**. Otherwise the answer is 403 `Permission denied: /`.
-- A restricted child never shows in a folder page, also when the person chose it for the plugin.
+- A private space never shows in a page of the workspace root, also when the person chose it for the
+  plugin.
 
 Route contract, cursors and limits: "Field queries" in `../public-api/SKILL.md`.
 
@@ -285,7 +292,7 @@ runs and guests cannot restore.
 The run acts only as its file pair. Each item needs read and Edit through the person's
 file choices, with the app's landing rules. An item whose folder is in Trash gets nothing on its
 own, but when the run also sends that folder from the same delete, the item comes back with
-it and is not refused, in any order. An item in another restricted scope than that folder still
+it and is not refused, in any order. An item in another private space than that folder still
 needs its own choice. There is no Replace. A forced restore also
 needs `workspace.files.manage-read-only`.
 
@@ -321,7 +328,7 @@ Known limits:
   then A) an old job still stops. But a still-live run or page token of version A works
   again, because its live check compares the version only.
 - A rebind back to the same service account lets a job go on, because the pin matches again.
-- Restoring an item out of a restricted folder needs Can manage on that folder
+- Restoring an item out of a private space needs Can manage on that space
   (`authorize_leaving_restricted_scope`). A pair never has Can manage, so this always
   fails with a refusal.
 

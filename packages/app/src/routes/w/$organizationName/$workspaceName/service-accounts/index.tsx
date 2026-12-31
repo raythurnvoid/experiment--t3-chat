@@ -181,7 +181,9 @@ const RouteServiceAccountsGrants = memo(function RouteServiceAccountsGrants(prop
 											<p className={"RouteServiceAccounts-description" satisfies RouteServiceAccounts_ClassNames}>
 												{grant.resource.kind === "workspace"
 													? "Everything outside private spaces"
-													: "Everything in this private space"}
+													: grant.file?.inTrash
+														? "This private space is in Trash. Restore it to change access."
+														: "Everything in this private space"}
 											</p>
 										</div>
 										<div className={"RouteServiceAccounts-actions" satisfies RouteServiceAccounts_ClassNames}>

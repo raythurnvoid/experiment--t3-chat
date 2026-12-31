@@ -10,7 +10,7 @@ import {
 	organizations_membership_lifetimes_db_record,
 } from "./organizations_membership_lifetimes.ts";
 import { mock_plugins_review, register_media_plugin } from "./plugins.setup.test.ts";
-import { test_convex, test_run_with_flush } from "./setup.test.ts";
+import { test_convex, test_finish_transfer_run, test_run_with_flush } from "./setup.test.ts";
 
 beforeEach(() => {
 	vi.useFakeTimers();
@@ -300,8 +300,8 @@ describe("personal plugin file grants", () => {
 			paginationOpts: { numItems: 20, cursor: null },
 		});
 		expect(history.page, "workspace history preserves the ended choice and separate saved grant").toMatchObject([
-			{ consentId: first._yay.consentId, rootNodeId: null, path: "/", open: false, appliedLevel: null },
-			{ consentId: saved._yay!.consentId, rootNodeId: f.space.nodeId, open: true, appliedLevel: "read" },
+			{ consentId: first._yay.consentId, rootNodeId: null, path: "/", open: false, currentLevel: null },
+			{ consentId: saved._yay!.consentId, rootNodeId: f.space.nodeId, open: true, currentLevel: "read" },
 			{ consentId: fresh._yay!.consentId, rootNodeId: null, path: "/", state: "pending" },
 		]);
 	});
@@ -502,7 +502,7 @@ describe("personal plugin file grants", () => {
 			{ consentId: granted._yay.consentId, path: null, kind: null, open: true },
 		]);
 		await f.t.finishAllScheduledFunctions(vi.runAllTimers);
-		expect((await list()).page[0]).toMatchObject({ state: "ended", appliedLevel: null });
+		expect((await list()).page[0]).toMatchObject({ state: "ended", currentLevel: null });
 		expect(
 			(
 				await f.asOwner.mutation(api.files_nodes.rename_node, {
@@ -528,6 +528,91 @@ describe("personal plugin file grants", () => {
 			)._nay?.message,
 			"a refused grant must not reveal a renamed file inside a locked folder",
 		).toBe("You cannot read this item. Ask for Can view access first.");
+	});
+
+	test("the list shows what the person can do now, before the worker lowers or ends a choice", async () => {
+		const f = await fixture();
+		const set_space_level = async (level: "read" | "write") =>
+			expect(
+				await f.asOwner.mutation(api.files_sharing.set_space_member, {
+					membershipId: f.owner.membershipId,
+					nodeId: f.space.nodeId,
+					userId: f.grantOnly.userId,
+					level,
+				}),
+			).toEqual({ _yay: null });
+		const set_role = async (role: "member" | Id<"access_control_roles">) =>
+			expect(
+				await f.asOwner.mutation(api.access_control.set_user_role, {
+					organizationId: f.owner.organizationId,
+					workspaceId: f.owner.workspaceId,
+					userId: f.grantOnly.userId,
+					role,
+				}),
+			).toEqual({ _yay: null });
+		const list = async () =>
+			(
+				await f.asGrantOnly.query(api.plugins_access.list_my_file_grants, {
+					membershipId: f.grantOnly.membershipId,
+					installationId: f.installationId,
+					paginationOpts: { numItems: 20, cursor: null },
+				})
+			).page;
+		await set_space_level("write");
+		await set_role("member");
+		for (const rootNodeId of [f.space.fileId, null, f.nodes.openFileId]) {
+			await f.reset(f.grantOnly.userId);
+			const granted = await f.asGrantOnly.mutation(api.plugins_access.grant_file_access_as_me, {
+				membershipId: f.grantOnly.membershipId,
+				installationId: f.installationId,
+				rootNodeId,
+				level: "write",
+			});
+			if (granted._nay) throw new Error(granted._nay.message);
+		}
+		await f.t.finishAllScheduledFunctions(vi.runAllTimers);
+		expect(await list()).toMatchObject([
+			{ path: "/private/doc.md", currentLevel: "write" },
+			{ path: "/", currentLevel: "write" },
+			{ path: "/open/a.md", kind: "file", currentLevel: "write" },
+		]);
+
+		const role = await f.asOwner.mutation(api.access_control.create_role, {
+			organizationId: f.owner.organizationId,
+			name: "Reader",
+			description: "",
+			permissions: ["content.read"],
+		});
+		if (role._nay) throw new Error(role._nay.message);
+		await set_space_level("read");
+		await set_role(role._yay.roleId);
+		const closed = await f.asOwner.mutation(api.files_nodes.create_folder_node, {
+			membershipId: f.owner.membershipId,
+			parentId: "root",
+			path: "closed",
+			privateSpace: true,
+		});
+		if (closed._nay) throw new Error(closed._nay.message);
+		const move = await f.asOwner.mutation(api.files_transfer.accept_input, {
+			membershipId: f.owner.membershipId,
+			requestId: crypto.randomUUID(),
+			kind: "move",
+			sourceIds: [f.nodes.openFileId],
+			expectedSourceCount: 1,
+			targetParentId: closed._yay.nodeId,
+		});
+		if (move._nay) throw new Error(move._nay.message);
+		await f.asOwner.mutation(api.files_transfer.seal, {
+			membershipId: f.owner.membershipId,
+			runId: move._yay.runId,
+		});
+		await test_finish_transfer_run(f.asOwner, move._yay.runId);
+		expect((await f.t.run((ctx) => ctx.db.get("files_nodes", f.nodes.openFileId)))?.path).toBe("/closed/a.md");
+		expect(await list(), "a lower level, a lower role and a Move into a closed space show at once").toMatchObject([
+			{ path: "/private/doc.md", requestedLevel: "write", currentLevel: "read", open: true },
+			{ path: "/", requestedLevel: "write", currentLevel: "read", open: true },
+			{ path: null, kind: null, requestedLevel: "write", currentLevel: null, open: true },
+		]);
 	});
 
 	test("keeps personal consent separate from other people, installations and run consent", async () => {

@@ -551,7 +551,7 @@ export const PluginsMyFilePermissions = memo(function PluginsMyFilePermissions(p
 						<p>Chosen: {grant.requestedLevel === "write" ? "Can edit" : "Can view"}</p>
 						<p>
 							Current:{" "}
-							{grant.appliedLevel === "write" ? "Can edit" : grant.appliedLevel === "read" ? "Can view" : "No access"}
+							{grant.currentLevel === "write" ? "Can edit" : grant.currentLevel === "read" ? "Can view" : "No access"}
 						</p>
 						{grant.state === "pending" ? <p role="status">Change pending.</p> : null}
 						{grant.state === "ended" ? <p>Ended. {grant.endedReason}</p> : null}

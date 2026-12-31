@@ -7,6 +7,7 @@ import { access_control_db_ensure_role_assignment } from "./access_control.ts";
 import { organizations_membership_lifetimes_db_record } from "./organizations_membership_lifetimes.ts";
 import {
 	fixture,
+	insert_installation,
 	link_on,
 	mock_share_storage,
 	read_links,
@@ -279,12 +280,99 @@ describe("list_space_members", () => {
 			}),
 		).toEqual({ _yay: null });
 		const accounts = async () => (await list_members(ana, spaceId)).filter((entry) => "serviceAccountId" in entry);
-		expect(await accounts()).toEqual([{ serviceAccountId, name: "Build bot", level: "write" }]);
+		expect(await accounts()).toEqual([{ serviceAccountId, name: "Build bot", pluginName: null, level: "write" }]);
 
 		await f.t.run((ctx) =>
 			ctx.db.patch("access_control_service_accounts", serviceAccountId, { revokedAt: Date.now() }),
 		);
-		expect(await accounts()).toEqual([{ serviceAccountId, name: null, level: "write" }]);
+		expect(await accounts()).toEqual([{ serviceAccountId, name: null, pluginName: null, level: "write" }]);
+	});
+
+	test("names the plugin that uses a service account", async () => {
+		const f = await fixture();
+		const { owner, ana } = await people(f);
+		const spaceId = await create_space(ana, "plans");
+		const installationId = await insert_installation(f);
+		const { serviceAccountId } = (await f.t.run((ctx) =>
+			ctx.db.get("plugins_workspace_installations", installationId),
+		))!;
+		await f.t.run((ctx) => ctx.db.patch("access_control_service_accounts", serviceAccountId, { name: "Build bot" }));
+		expect(
+			await owner.asUser.mutation(api.access_control.set_service_account_grant, {
+				membershipId: owner.membershipId,
+				serviceAccountId,
+				resource: { kind: "file", nodeId: spaceId },
+				level: "read",
+			}),
+		).toEqual({ _yay: null });
+		expect(await list_members(ana, spaceId)).toContainEqual({
+			serviceAccountId,
+			name: "Build bot",
+			pluginName: "Chat",
+			level: "read",
+		});
+	});
+});
+
+describe("list_service_account_grants", () => {
+	test("a private space in Trash is read-only until it is restored", async () => {
+		vi.useFakeTimers();
+		const f = await fixture();
+		const { owner } = await people(f);
+		const spaceId = await create_space(owner, "plans");
+		const created = await owner.asUser.mutation(api.access_control.create_service_account, {
+			membershipId: owner.membershipId,
+			name: "Build bot",
+		});
+		if (created._nay) throw new Error(created._nay.message);
+		const { serviceAccountId } = created._yay;
+		const account = { membershipId: owner.membershipId, serviceAccountId };
+		const resource = { kind: "file" as const, nodeId: spaceId };
+		const set_grant = (level: "read" | "write") =>
+			owner.asUser.mutation(api.access_control.set_service_account_grant, { ...account, resource, level });
+		const read_entries = async () => {
+			const listed = await owner.asUser.query(api.access_control.list_service_account_grants, {
+				...account,
+				paginationOpts: { cursor: null, numItems: 10 },
+			});
+			const single = await owner.asUser.query(api.access_control.get_service_account_grant_management_state, {
+				...account,
+				resource,
+			});
+			return [listed.page[0], single];
+		};
+		expect(await set_grant("write")).toEqual({ _yay: null });
+
+		expect(
+			(
+				await owner.asUser.mutation(api.files_nodes.archive_nodes, {
+					membershipId: owner.membershipId,
+					nodeIds: [spaceId],
+				})
+			)._nay,
+		).toBeUndefined();
+		await f.t.finishAllScheduledFunctions(vi.runAllTimers);
+		const inTrash = { level: "write", file: { inTrash: true }, canManage: false, grantableLevels: [] };
+		expect(await read_entries(), "a space in Trash offers no change").toMatchObject([inTrash, inTrash]);
+		expect((await set_grant("read"))._nay?.message).toBe('"plans" is in Trash. Restore it first.');
+
+		expect(
+			(
+				await owner.asUser.mutation(api.files_nodes.unarchive_nodes, {
+					membershipId: owner.membershipId,
+					nodeIds: [spaceId],
+				})
+			)._nay,
+		).toBeUndefined();
+		await f.t.finishAllScheduledFunctions(vi.runAllTimers);
+		const live = {
+			level: "write",
+			file: { inTrash: false },
+			canManage: true,
+			grantableLevels: ["read", "write", "manage"],
+		};
+		expect(await read_entries(), "Restore brings the controls back").toMatchObject([live, live]);
+		expect(await set_grant("read")).toEqual({ _yay: null });
 	});
 });
 

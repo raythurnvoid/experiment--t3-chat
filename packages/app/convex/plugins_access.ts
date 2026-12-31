@@ -565,7 +565,10 @@ export const list_my_file_grants = query({
 			path: v.union(v.string(), v.null()),
 			kind: v.union(doc(app_convex_schema, "files_nodes").fields.kind, v.null()),
 			requestedLevel: doc(app_convex_schema, "plugins_file_consents").fields.requestedLevel,
-			appliedLevel: doc(app_convex_schema, "plugins_file_consents").fields.appliedLevel,
+			/**
+			 * What the plugin can do now: the applied choice, but never more than the person has now.
+			 */
+			currentLevel: doc(app_convex_schema, "plugins_file_consents").fields.appliedLevel,
 			open: v.boolean(),
 			state: doc(app_convex_schema, "plugins_file_consents").fields.state,
 			endedReason: doc(app_convex_schema, "plugins_file_consents").fields.endedReason,
@@ -606,16 +609,19 @@ export const list_my_file_grants = query({
 					consent.open && consent.rootNodeId !== null
 						? await files_saved_placement_db_get_node(ctx.db, consent.rootNodeId)
 						: null;
-				// The worker ends a choice some time after the person loses the item. Hide the item until then
-				// too. The row stays, so the person can still remove the choice.
-				const node = saved && (await checker.can(saved, "content.read")) ? saved : null;
+				// The worker lowers or ends a choice some time after the person loses access. Show the person's
+				// own access until then too. The row stays, so the person can still remove the choice.
+				const exists = consent.open && (consent.rootNodeId === null || saved !== null);
+				const canRead = exists && (await checker.can(saved, "content.read"));
+				const canWrite = canRead && (await checker.can(saved, "content.write"));
+				const node = canRead ? saved : null;
 				return {
 					consentId: consent._id,
 					rootNodeId: consent.rootNodeId,
 					path: consent.rootNodeId === null ? "/" : (node?.path ?? null),
 					kind: node?.kind ?? null,
 					requestedLevel: consent.requestedLevel,
-					appliedLevel: consent.appliedLevel,
+					currentLevel: !canRead ? null : consent.appliedLevel === "write" && !canWrite ? "read" : consent.appliedLevel,
 					open: consent.open,
 					state: consent.state,
 					endedReason: consent.endedReason,
