@@ -8115,7 +8115,8 @@ const app_convex_schema = defineSchema({
 		// Null selects the open workspace, including future saved files.
 		rootNodeId: v.union(v.id("files_nodes"), v.null()),
 		requestedLevel: v.union(v.literal("read"), v.literal("write")),
-		// Readers use this level while a new choice is pending. Null grants no access.
+		// The most the plugin may do. Readers use this level while a new choice is pending, and they also
+		// check the person's own access on each use. Null grants no access.
 		appliedLevel: v.union(v.literal("read"), v.literal("write"), v.null()),
 		// Closed consent stays as history and never reopens. State also shows pending work.
 		open: v.boolean(),
@@ -10371,16 +10372,9 @@ const app_convex_schema = defineSchema({
 		createdAt: v.number(),
 		updatedAt: v.number(),
 		revokedAt: v.union(v.number(), v.null()),
-		/**
-		 * Missing means no role. The role gives the account only the restricted-folder shares that name
-		 * it. It never gives the role's workspace permission list: a role like `admin` holds many, and
-		 * an API key bound to the account acts alone. A plugin of this account gets these shares too.
-		 */
-		role: v.optional(access_control_role_ref_validator),
 	})
 		.index("by_organization_workspace", ["organizationId", "workspaceId"])
 		.index("by_organization_workspace_revokedAt", ["organizationId", "workspaceId", "revokedAt"])
-		.index("by_organization_role", ["organizationId", "role"])
 		.searchIndex("search_name", {
 			searchField: "name",
 			filterFields: ["organizationId", "workspaceId", "revokedAt"],
@@ -10568,15 +10562,6 @@ const app_convex_schema = defineSchema({
 			"permission",
 		])
 		.index("by_organization_workspace_serviceAccount", ["organizationId", "workspaceId", "serviceAccountId"])
-		.index("by_org_workspace_serviceAccount_permission_resource", [
-			"organizationId",
-			"workspaceId",
-			"serviceAccountId",
-			"principalKind",
-			"permission",
-			"resourceKind",
-			"resourceId",
-		])
 		.index("by_organization_workspace_resource_serviceAccount_permission", [
 			"organizationId",
 			"workspaceId",
