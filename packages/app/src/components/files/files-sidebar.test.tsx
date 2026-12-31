@@ -419,7 +419,7 @@ describe("FilesSidebar", () => {
 		const rows = within(group).getAllByRole("button");
 		expect(rows.map((row) => row.getAttribute("data-shared-row-id"))).toEqual(["shared:bravo", "shared:secret"]);
 		expect(rows[0]!.getAttribute("aria-current")).toBe("page");
-		expect(rows.map((row) => row.getAttribute("aria-label"))).toEqual(["bravo restricted", "secret restricted"]);
+		expect(rows.map((row) => row.getAttribute("aria-label"))).toEqual(["bravo, private space", "secret, private space"]);
 		expect(view.getAllByRole("treeitem", { name: "bravo" })).toHaveLength(1);
 		fireEvent.click(rows[1]!);
 		expect(onPrimaryAction).toHaveBeenCalledWith("secret", "folder");
@@ -495,7 +495,7 @@ describe("FilesSidebar", () => {
 
 		showMore.focus();
 		fireEvent.click(showMore);
-		const row = within(group).getByRole("button", { name: "s1 restricted" });
+		const row = within(group).getByRole("button", { name: "s1, private space" });
 		act(() => row.focus());
 		fireEvent.keyDown(row, { key: "F10", shiftKey: true });
 		const menu = await view.findByRole("menu");
@@ -725,7 +725,7 @@ describe("FilesSidebar", () => {
 		const view = render(<CreateSidebar router={router} selectedNodeId="alpha" />);
 		const group = await view.findByRole("region", { name: "My spaces" });
 
-		fireEvent.contextMenu(within(group).getByRole("button", { name: "secret restricted" }));
+		fireEvent.contextMenu(within(group).getByRole("button", { name: "secret, private space" }));
 		for (const name of ["Copy path", "Copy link", "Copy node id", "Share", "Properties"]) {
 			expect((await view.findByRole("menuitem", { name })).matches("[aria-disabled='true']")).toBe(false);
 		}
@@ -740,7 +740,7 @@ describe("FilesSidebar", () => {
 		const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory() });
 		const view = render(<CreateSidebar router={router} selectedNodeId="alpha" />);
 		const group = await view.findByRole("region", { name: "My spaces" });
-		const row = within(group).getByRole("button", { name: "secret restricted" });
+		const row = within(group).getByRole("button", { name: "secret, private space" });
 		fireEvent.click(view.getByRole("button", { name: "More actions for bravo" }));
 		fireEvent.click(await view.findByRole("menuitem", { name: /^Copy$/ }));
 		await waitFor(() => expect(view.queryByRole("menu")).toBeNull());
@@ -789,7 +789,7 @@ describe("FilesSidebar", () => {
 		const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory() });
 		const view = render(<CreateSidebar router={router} selectedNodeId="alpha" />);
 		const group = await view.findByRole("region", { name: "My spaces" });
-		const row = within(group).getByRole("button", { name: "bravo restricted" });
+		const row = within(group).getByRole("button", { name: "bravo, private space" });
 
 		act(() => row.focus());
 		fireEvent.keyDown(row, { key: "ContextMenu" });
@@ -813,14 +813,14 @@ describe("FilesSidebar", () => {
 		const view = render(<CreateSidebar router={router} selectedNodeId="alpha" />);
 		const group = await view.findByRole("region", { name: "My spaces" });
 
-		fireEvent.contextMenu(within(group).getByRole("button", { name: "s2 restricted" }));
+		fireEvent.contextMenu(within(group).getByRole("button", { name: "s2, private space" }));
 		fireEvent.click(await view.findByRole("menuitem", { name: "Move to Trash" }));
 		const dialog = await view.findByRole("dialog", { name: "Move “s2” to Trash?" });
 		fireEvent.click(within(dialog).getByRole("button", { name: "Move to Trash" }));
-		await waitFor(() => expect(within(group).queryByRole("button", { name: "s2 restricted" })).toBeNull());
+		await waitFor(() => expect(within(group).queryByRole("button", { name: "s2, private space" })).toBeNull());
 		// s2 has no tree row, so the tree's first row must not take focus.
 		await new Promise((resolve) => setTimeout(resolve, 50));
-		expect(document.activeElement).toBe(within(group).getByRole("button", { name: "s3 restricted" }));
+		expect(document.activeElement).toBe(within(group).getByRole("button", { name: "s3, private space" }));
 	});
 
 	test("a confirmed archive of a My spaces row finds the row again when the group remounted", async () => {
@@ -838,7 +838,7 @@ describe("FilesSidebar", () => {
 		const view = render(<CreateSidebar router={router} selectedNodeId="alpha" />);
 		const group = await view.findByRole("region", { name: "My spaces" });
 
-		fireEvent.contextMenu(within(group).getByRole("button", { name: "s2 restricted" }));
+		fireEvent.contextMenu(within(group).getByRole("button", { name: "s2, private space" }));
 		fireEvent.click(await view.findByRole("menuitem", { name: "Move to Trash" }));
 		const dialog = await view.findByRole("dialog", { name: "Move “s2” to Trash?" });
 		fireEvent.click(within(dialog).getByRole("button", { name: "Move to Trash" }));
@@ -848,7 +848,7 @@ describe("FilesSidebar", () => {
 		await new Promise((resolve) => setTimeout(resolve, 50));
 		const remountedGroup = view.getByRole("region", { name: "My spaces" });
 		expect(remountedGroup).not.toBe(group);
-		expect(document.activeElement).toBe(within(remountedGroup).getByRole("button", { name: "s3 restricted" }));
+		expect(document.activeElement).toBe(within(remountedGroup).getByRole("button", { name: "s3, private space" }));
 	});
 
 	test("copies the tree selection and keeps its source IDs after navigation", async () => {

@@ -685,10 +685,8 @@ const FileNodeViewHeader = memo(function FileNodeViewHeader(props: FileNodeViewH
 		: breadcrumbPath.map((node) => ({ id: node._id, name: node.name, target: "saved" }));
 
 	const currentNode = breadcrumbPath.at(-1);
-	// Restricted anywhere at or above this node, so the button says "restricted" for a file inside a
-	// restricted folder too. The dialog is what explains where the restriction comes from. `null` means
-	// nothing restricts it, and the two other values say whether this node is the one carrying the
-	// restriction or is only inside one.
+	// The button also says "private space" for a file inside a private space. `null` means General.
+	// The two other values say whether this node is the space's top folder or is inside the space.
 	const restrictedState =
 		currentNode?.restrictedScopeNodeId == null
 			? null
@@ -962,13 +960,13 @@ const FileNodeViewHeader = memo(function FileNodeViewHeader(props: FileNodeViewH
 							{/* One button with two faces: the lock says the answer at a glance, and opening it is
 							    how you change the answer. `data-file-restricted` carries the same values the sidebar
 							    row uses, except the sidebar only ever marks the node holding the restriction while
-							    this also reports `"inherited"` for a file inside a restricted folder. */}
+							    this also reports `"inherited"` for a file inside a private space. */}
 							<li>
 								<MyIconButton
 									variant="ghost-highlightable"
-									tooltip={restrictedState ? "Restricted. Manage who can open this" : "Share"}
+									tooltip={restrictedState ? "Private space. Manage who can open this" : "Share"}
 									aria-label={
-										restrictedState ? `Sharing for ${currentNode?.name}, restricted` : `Share ${currentNode?.name}`
+										restrictedState ? `Sharing for ${currentNode?.name}, private space` : `Share ${currentNode?.name}`
 									}
 									data-file-restricted={restrictedState ?? undefined}
 									onClick={handleShareClick}
@@ -3147,7 +3145,7 @@ const FileNodeViewFolder = memo(function FileNodeViewFolder(props: FileNodeViewF
 	const folderCanReceiveChildren =
 		canWriteFolder === true && (folderItemId === files_ROOT_ID || folderNode?.archiveOperationId === null);
 
-	// Moving a child out of a restricted folder needs Can manage on its source scope.
+	// Moving a child out of a private space needs Can manage on that space.
 	// Keep manual `useMemo` in this group. Convex `useQueries` re-subscribes with a
 	// render-phase setState whenever the queries object identity changes, and the React
 	// Compiler leaves these hook arguments unmemoized (checked in the served compiled

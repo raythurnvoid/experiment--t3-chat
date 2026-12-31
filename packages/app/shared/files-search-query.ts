@@ -187,9 +187,11 @@ export const files_search_query_VALUE_TOO_LONG_PROBLEM = "Search values can have
 // A guest is a member whose role cannot read the workspace's open files. The server refuses their
 // name and custom-field searches of the whole workspace with these texts.
 export const files_search_query_GUEST_NAME_PROBLEM =
-	"Guests can search names only inside a folder shared with them. Open that folder, or add it to the search, like file.path:/tasks/**" as const;
+	"Guests can search names only inside a space they can open. Open that space, or add it to the search, like file.path:/tasks/**" as const;
 export const files_search_query_GUEST_FIELD_PROBLEM =
-	"Guests can search custom fields only inside a folder shared with them. Add the folder to the search, like file.path:/tasks/**" as const;
+	"Guests can search custom fields only inside a space they can open. Add the space to the search, like file.path:/tasks/**" as const;
+// Shown when a name or content search ended on the 1,024 rows Convex text search returns at most.
+export const files_search_query_TOP_MATCHES_NOTE = "Showing the best matches. Add another word to find more." as const;
 // The index keeps no docs for a longer field, so the search would always find nothing.
 const FIELD_TOO_LONG_PROBLEM = `Fields can have at most ${files_search_query_FIELD_PATH_MAX_LENGTH} characters`;
 // The server can search inside a folder only up to this many levels below the root.

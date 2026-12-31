@@ -136,7 +136,7 @@ export const access_control_PERMISSION_CATALOG = {
 	},
 	"content.permissions.manage": {
 		label: "Manage file sharing",
-		description: "Restrict files and folders, and choose who can open them.",
+		description: "Make private spaces, choose who can open them, and turn public links on or off.",
 		group: "Content",
 		scope: "workspace",
 	},

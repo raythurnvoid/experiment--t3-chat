@@ -74,7 +74,7 @@ const BUILTIN_OPTIONS_WITH_VALUES = new Set([
 const FIND_USAGE =
 	"Usage: find [PATH] [--prefix PREFIX] [-maxdepth N] [-mindepth N] [-type f|d] [-name QUERY|-iname QUERY|--extension EXT|--path-query QUERY (/.plugins and /.mounts only)] [-mmin [+-]N] [-mtime [+-]N] [-print [-quit] | -printf FORMAT] [--limit N] [--cursor CURSOR]\n" +
 	"-printf formats the current page with %p (path), %s (bytes), %T@ (update time in seconds), %y (f or d), %% and the escapes \\n, \\t, \\\\, \\0. Unknown values print as ?. -print -quit stops at the first match. --content-type cannot be combined with -printf or -quit.\n" +
-	"With -mmin or -mtime, results come grouped by restricted folder, newest first in each group. Under a folder you open only by Add people, the first group goes folder by folder; with only +N under part of a restricted folder, it is in path order. Pipe to sort for path order.\n";
+	"With -mmin or -mtime, results come grouped by space, newest first in each group. A plugin that can open only some folders gets them folder by folder. With only +N below the top folder of a space, results are in path order. Pipe to sort for path order.\n";
 
 /**
  * Clean the extension value used by `find --extension`.

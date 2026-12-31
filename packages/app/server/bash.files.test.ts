@@ -3110,7 +3110,7 @@ describe("guests", () => {
 			{ path: "/open/hidden.md", content: fields },
 			{ path: "/shared/fields.md", content: fields },
 		]);
-		const denied = `meta search: Permission denied: prefix and range read the whole workspace, so they need access to ${mount}. Use eq or exists with --path <a folder shared with you>.\n`;
+		const denied = `meta search: Permission denied: prefix and range read the whole workspace, so they need access to ${mount}. Use eq or exists with --path <a private space you can open>.\n`;
 
 		for (const where of [`{"prefix":["frontmatter.topic","at"]}`, `{"range":["frontmatter.amount",{"gte":1}]}`]) {
 			const root = await runner.run({ command: `meta search --path ${mount} --where '${where}'` });
@@ -3130,7 +3130,7 @@ describe("guests", () => {
 			`${mount}/shared/fields.md\n`,
 		);
 		expect((await runner.run({ command: `meta search --path ${mount} --where ${eq}` })).stderr).toBe(
-			`meta search: Permission denied: ${mount}. Pass --path <a folder shared with you>.\n`,
+			`meta search: Permission denied: ${mount}. Pass --path <a private space you can open>.\n`,
 		);
 	});
 

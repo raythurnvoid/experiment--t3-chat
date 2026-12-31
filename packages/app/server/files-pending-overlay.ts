@@ -41,6 +41,7 @@ import {
 	type files_SavedStream,
 	type files_IndexStream,
 } from "../shared/files.ts";
+import { files_search_query_TOP_MATCHES_NOTE } from "../shared/files-search-query.ts";
 import { files_sort_text_key } from "../shared/files-sort.ts";
 import { should_never_happen } from "../shared/shared-utils.ts";
 import { convex_error, convex_invalid_cursor_error } from "./convex-utils.ts";
@@ -4653,8 +4654,6 @@ const space_search_cursor = v.object({
 	),
 });
 
-export const files_SEARCH_TOP_MATCHES_NOTE = "Showing the best matches. Add another word to find more.";
-
 /**
  * Fill the page in directory order. Visit each space once and queue busy spaces after unvisited ones.
  */
@@ -4938,7 +4937,7 @@ async function search_name_page(
 			streams.shift();
 			numItems = Math.min(100, pageSize);
 		}
-		if (stream.read >= files_TEXT_SEARCH_MAX_RESULTS) notes.add(files_SEARCH_TOP_MATCHES_NOTE);
+		if (stream.read >= files_TEXT_SEARCH_MAX_RESULTS) notes.add(files_search_query_TOP_MATCHES_NOTE);
 	}
 
 	const finalView = await ctx.runQuery(internal.files_visible.internal_get_move_view, streamArgs);

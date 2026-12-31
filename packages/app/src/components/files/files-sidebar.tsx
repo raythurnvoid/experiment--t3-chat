@@ -180,7 +180,7 @@ import {
 } from "@/lib/files.ts";
 import { format_relative_time } from "@/lib/date.ts";
 import { objects_equal_deep, objects_equal_shallow } from "@/lib/object.ts";
-import { files_search_query_parse } from "../../../shared/files-search-query.ts";
+import { files_search_query_parse, files_search_query_TOP_MATCHES_NOTE } from "../../../shared/files-search-query.ts";
 import { files_sort_text_key } from "../../../shared/files-sort.ts";
 import { async_all_settled_with_limit } from "../../../shared/async-utils.ts";
 import { files_prepare_image_upload_file } from "@/lib/files-image-compression.ts";
@@ -231,7 +231,7 @@ export type FilesSidebarTreeItem_CustomAttributes = {
 type FilesSidebarTreeItemRestrictedIcon_CustomAttributes = {
 	/**
 	 * `"self"` because the sidebar only marks the node that carries the restriction. The file header
-	 * uses the same attribute and also emits `"inherited"` for something inside a restricted folder, so
+	 * uses the same attribute and also emits `"inherited"` for something inside a private space, so
 	 * a browser test reads one value and knows which of the two it found.
 	 */
 	"data-file-restricted": "self";
@@ -1178,7 +1178,7 @@ const FilesSidebarTreeItemIcon = memo(function FilesSidebarTreeItemIcon(props: F
 	}
 
 	if (kind === "folder" && isRestricted) {
-		// Decoration only. The row's accessible name already ends in "restricted" and its tooltip spells
+		// Decoration only. The row's accessible name already says "private space" and its tooltip spells
 		// out what that means, so announcing it here would say the same thing twice.
 		return (
 			<MyIcon
@@ -2587,7 +2587,7 @@ const FilesSidebarTreeRow = memo(
 					writeBlockedReason: itemData.writeBlockedReason,
 					readOnly: itemData.readOnly,
 				});
-		const label = `${itemData.name}${isRestricted ? " restricted" : ""}${readOnlyLabels ? `, ${readOnlyLabels.description}` : ""}${isLocked ? ", you don't have access" : ""}${isCut ? ", ready to move" : ""}${isUploading ? ", uploading" : ""}${hasPublicLink ? ", public link" : ""}`;
+		const label = `${itemData.name}${isRestricted ? ", private space" : ""}${readOnlyLabels ? `, ${readOnlyLabels.description}` : ""}${isLocked ? ", you don't have access" : ""}${isCut ? ", ready to move" : ""}${isUploading ? ", uploading" : ""}${hasPublicLink ? ", public link" : ""}`;
 
 		const handleCreateFileClick = useFn<FilesSidebarTreeItemSecondaryAction_Props["onClick"]>(() => {
 			onCreateNode(itemId, "file");
@@ -4506,7 +4506,7 @@ const FilesSidebarSharedGroupRow = memo(function FilesSidebarSharedGroupRow(prop
 	});
 	// A share can sit on a restricted folder or on an item with added people. Only the first is restricted.
 	const isRestricted = row.restrictedScopeNodeId === row._id;
-	const label = `${row.name}${isRestricted ? " restricted" : ""}${readOnlyLabels ? `, ${readOnlyLabels.description}` : ""}`;
+	const label = `${row.name}${isRestricted ? ", private space" : ""}${readOnlyLabels ? `, ${readOnlyLabels.description}` : ""}`;
 
 	const handleOpenClick = useFn(() => {
 		onOpen(row._id, row.kind);
@@ -5013,7 +5013,7 @@ const FilesSidebarSearchResults = memo(function FilesSidebarSearchResults(props:
 			)}
 			{statusText === null && list.isTopMatches ? (
 				<p className={"FilesSidebarSearchResults-state" satisfies FilesSidebarSearchResults_ClassNames}>
-					Showing the best matches. Add another word to find more.
+					{files_search_query_TOP_MATCHES_NOTE}
 				</p>
 			) : null}
 			{search.isFolderDate && list.status !== "loading" && list.problem === null ? (

@@ -712,8 +712,8 @@ export function bash_meta_command_create(ctx: ActionCtx, dbFilesRoots: bash_DbFi
 				return {
 					stdout: "",
 					stderr: readsByValue
-						? `meta search: Permission denied: prefix and range read the whole workspace, so they need access to ${scope.renderShellPath("/")}. Use eq or exists with --path <a folder shared with you>.\n`
-						: `meta search: Permission denied: ${scope.renderShellPath("/")}. Pass --path <a folder shared with you>.\n`,
+						? `meta search: Permission denied: prefix and range read the whole workspace, so they need access to ${scope.renderShellPath("/")}. Use eq or exists with --path <a private space you can open>.\n`
+						: `meta search: Permission denied: ${scope.renderShellPath("/")}. Pass --path <a private space you can open>.\n`,
 					exitCode: bash_COMMAND_EXIT_FAILURE,
 				};
 			}

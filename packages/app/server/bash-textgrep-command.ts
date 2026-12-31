@@ -3,6 +3,7 @@ import { internal } from "../convex/_generated/api.js";
 import type { ActionCtx } from "../convex/_generated/server.js";
 import type { files_nodes_match_plain_text_file_lines_Result } from "../convex/files_nodes.ts";
 import { Result } from "common/errors-as-values-utils.ts";
+import { files_search_query_TOP_MATCHES_NOTE } from "../shared/files-search-query.ts";
 import {
 	bash_create_glob_syntax_unsupported_message,
 	bash_DbFilesPermissionDeniedError,
@@ -21,7 +22,6 @@ import {
 	bash_text_search_files,
 	bash_COMMAND_EXIT_FAILURE,
 	bash_COMMAND_EXIT_USAGE,
-	bash_SEARCH_TOP_MATCHES_NOTE,
 	type bash_DbFilesRoots,
 } from "./bash-utils.ts";
 
@@ -348,7 +348,7 @@ export function bash_textgrep_command_create(ctx: ActionCtx, dbFilesRoots: bash_
 									: `No content matches found under ${scopePath}.`,
 								TEXTGREP_RECURSIVE_INDEX_NOTE,
 							];
-				if (res.searchedTop) blocks.push(bash_SEARCH_TOP_MATCHES_NOTE);
+				if (res.searchedTop) blocks.push(files_search_query_TOP_MATCHES_NOTE);
 				if ("notes" in res) blocks.push(...res.notes);
 
 				if (continuation) blocks.push("", continuation);

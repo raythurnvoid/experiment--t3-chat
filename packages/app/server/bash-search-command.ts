@@ -1,6 +1,7 @@
 import { defineCommand, type Command } from "just-bash/browser";
 import type { ActionCtx } from "../convex/_generated/server.js";
 import { Result } from "common/errors-as-values-utils.ts";
+import { files_search_query_TOP_MATCHES_NOTE } from "../shared/files-search-query.ts";
 import { files_chunk_BITMASK_FLAGS, files_chunk_has_bitmask_flag } from "./files-markdown-chunking-mastra.ts";
 import {
 	bash_clamp_listing_page_limit,
@@ -24,7 +25,6 @@ import {
 	bash_text_search_files,
 	bash_COMMAND_EXIT_FAILURE,
 	bash_COMMAND_EXIT_USAGE,
-	bash_SEARCH_TOP_MATCHES_NOTE,
 	bash_DbFilesPermissionDeniedError,
 	type bash_DbFilesRoots,
 } from "./bash-utils.ts";
@@ -488,13 +488,13 @@ export function bash_search_command_create(ctx: ActionCtx, dbFilesRoots: bash_Db
 					items.map((item) => item.textChunk),
 				)}`,
 				// The search ended on the most rows Convex text search returns, so it may have missed matches.
-				...(res.searchedTop ? [bash_SEARCH_TOP_MATCHES_NOTE] : []),
+				...(res.searchedTop ? [files_search_query_TOP_MATCHES_NOTE] : []),
 			];
 			blocks.push("", ...outputBlocks);
 			output = blocks.join("\n");
 		} else {
 			if (continuation) output = `No matches on this page${scopeNote}; more pages remain.`;
-			if (res.searchedTop) output += `\n${bash_SEARCH_TOP_MATCHES_NOTE}`;
+			if (res.searchedTop) output += `\n${files_search_query_TOP_MATCHES_NOTE}`;
 		}
 
 		return {

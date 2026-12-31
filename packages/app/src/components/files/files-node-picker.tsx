@@ -28,7 +28,7 @@ import { files_ROOT_ID } from "@/lib/files.ts";
 import { FilesTreeProvider } from "@/lib/files-tree-context.tsx";
 import { path_name_of } from "@/lib/paths.ts";
 import { cn } from "@/lib/utils.ts";
-import { files_search_query_folder_path } from "../../../shared/files-search-query.ts";
+import { files_search_query_folder_path, files_search_query_TOP_MATCHES_NOTE } from "../../../shared/files-search-query.ts";
 
 // #region item content
 type FilesNodePickerItemContent_ClassNames =
@@ -476,7 +476,7 @@ export const FilesNodePicker = memo(function FilesNodePicker(props: FilesNodePic
 			(loading
 				? "Loading…"
 				: groups.some(({ list }) => list?.isTopMatches)
-					? "Showing the best matches. Add another word to find more."
+					? files_search_query_TOP_MATCHES_NOTE
 					: request.acrossSpaces
 						? `${round.count} of ${round.total} spaces searched`
 						: request.names.status === "done" && !searchRows.length

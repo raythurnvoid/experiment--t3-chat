@@ -4831,7 +4831,7 @@ if (process.env.NODE_ENV === "test" && import.meta.vitest) {
 				"General glob/regex patterns and GNU find extensions such as -newer, -exec, and -ok are not supported for app paths",
 			);
 			expect(agentSurface).toContain(
-				"find -mmin N and -mtime N (+N, -N or N, like GNU find) work on app paths; their output is grouped by restricted folder, newest first in each group",
+				"find -mmin N and -mtime N (+N, -N or N, like GNU find) work on app paths; their output is grouped by space, newest first in each group",
 			);
 			expect(agentSurface).toContain(
 				"Use search [-l] [--limit N] [--cursor CURSOR] <content terms...> for full-text content search",

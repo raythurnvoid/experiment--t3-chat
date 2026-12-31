@@ -7521,7 +7521,7 @@ describe("file sharing", () => {
 			itemIds: [childId],
 			targetParentId: files_ROOT_ID,
 		});
-		expect(movedByWriter._nay?.message).toBe("You need Can manage on the shared folder to move this out of it.");
+		expect(movedByWriter._nay?.message).toBe("You need Can manage on the private space to move this out of it.");
 
 		// The refusal came before the patch, so the node is still inside and still hidden.
 		const afterRefusal = await t.run(async (ctx) => await ctx.db.get("files_nodes", childId));

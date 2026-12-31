@@ -21,7 +21,11 @@ import { path_name_of } from "@/lib/paths.ts";
 import { app_local_storage_set_value } from "@/lib/storage.ts";
 import { url_parse_file_link } from "@/lib/urls.ts";
 import { cn } from "@/lib/utils.ts";
-import { files_search_query_parse, files_search_query_serialize } from "../../../shared/files-search-query.ts";
+import {
+	files_search_query_parse,
+	files_search_query_serialize,
+	files_search_query_TOP_MATCHES_NOTE,
+} from "../../../shared/files-search-query.ts";
 import { FilesSearchInput } from "./files-search-input.tsx";
 
 type FilesSearchPaletteGroup_ClassNames =
@@ -183,7 +187,7 @@ const FilesSearchPaletteGroup = memo(function FilesSearchPaletteGroup(props: Fil
 			)}
 			{hasRows && list.isTopMatches ? (
 				<p className={"FilesSearchPaletteGroup-state" satisfies FilesSearchPaletteGroup_ClassNames}>
-					Showing the best matches. Add another word to find more.
+					{files_search_query_TOP_MATCHES_NOTE}
 				</p>
 			) : null}
 			{hasRows && note !== null ? (

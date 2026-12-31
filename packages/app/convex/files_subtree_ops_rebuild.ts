@@ -264,7 +264,7 @@ export async function files_subtree_ops_db_start_rebuild(
 			: {}),
 		source: { kind: "files_subtree_op", id: opId },
 		// Keep names and paths out of the title. The requester may lose access to the items later.
-		title: "Restrict files",
+		title: "Update file access",
 		targets: [],
 		visibility: "requester",
 		// The request that changed the scope owns what people see. Keep this Activity for recovery only.

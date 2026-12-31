@@ -6856,7 +6856,7 @@ describe("locked and missing paths", () => {
 					{
 						path: "/team/notes",
 						message:
-							'Moving "notes" into or out of a restricted folder changes who can open it. That needs an API key with the files:permissions scope.',
+							'Moving "notes" into or out of a private space changes who can open it. That needs an API key with the files:permissions scope.',
 					},
 				],
 			});
@@ -7111,7 +7111,7 @@ describe("locked and missing paths", () => {
 						refused: [
 							{
 								path: "/secret/h01.md",
-								message: "You need Can manage on the shared folder to move this out of it.",
+								message: "You need Can manage on the private space to move this out of it.",
 								errorCode: "permission_denied",
 							},
 						],

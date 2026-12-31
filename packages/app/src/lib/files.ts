@@ -66,7 +66,7 @@ export const files_FILE_NODE_DRAG_DATA_TRANSFER_TYPE = "application/x-bonobo-sen
  * says the same thing to everybody.
  */
 export const files_PENDING_MOVE_ACCESS_NOTE =
-	"This change includes a move or rename. Changing folders can change access and end public links. Check direct invitations, workspace access and plugin approvals.";
+	"This change includes a move or rename. Changing folders can change access and end public links. Check who can open the new place, and which plugins can use it.";
 
 export function files_download_blob(args: { blob: Blob; filename: string }) {
 	const objectUrl = URL.createObjectURL(args.blob);

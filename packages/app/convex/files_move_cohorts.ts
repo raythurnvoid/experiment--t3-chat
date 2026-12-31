@@ -1609,7 +1609,7 @@ async function db_headers(ctx: MutationCtx, cohort: Doc<"files_move_cohorts">, a
 				return Result({
 					_nay: {
 						name: "permission_denied",
-						message: "You need Can manage on the shared folder to move this out of it.",
+						message: "You need Can manage on the private space to move this out of it.",
 					},
 				});
 		}
@@ -1627,7 +1627,7 @@ async function db_headers(ctx: MutationCtx, cohort: Doc<"files_move_cohorts">, a
 				return Result({
 					_nay: {
 						name: "permission_denied",
-						message: `Moving "${name}" into or out of a restricted folder changes who can open it. That needs an API key with the files:permissions scope.`,
+						message: `Moving "${name}" into or out of a private space changes who can open it. That needs an API key with the files:permissions scope.`,
 					},
 				});
 		}
