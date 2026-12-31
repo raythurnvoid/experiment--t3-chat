@@ -2,7 +2,8 @@
 
 import type { QueryCtx } from "./_generated/server.js";
 import type { Doc, Id } from "./_generated/dataModel.js";
-import type { PaginationResult } from "convex/server";
+import type { PaginationOptions, PaginationResult } from "convex/server";
+import { organizations_membership_lifetimes_db_get } from "./organizations_memberships_db.ts";
 import { server_convex_get_user_fallback_to_anonymous } from "../server/server-utils.ts";
 import { v } from "convex/values";
 import { should_never_happen } from "../shared/shared-utils.ts";
@@ -14,6 +15,42 @@ import { convex_error } from "../server/convex-utils.ts";
 import { access_control_create_file_checker, access_control_db_authorize_membership } from "./access_control.ts";
 import { files_is_ancestor_field } from "../shared/files.ts";
 import { files_nodes_db_require_user_writable } from "../server/files-write-policy.ts";
+
+/** Private roots in directory order. The caller adds General and checks each returned space. */
+export async function files_tree_db_list_spaces(
+	ctx: QueryCtx,
+	args: {
+		organizationId: Id<"organizations">;
+		workspaceId: Id<"organizations_workspaces">;
+		userId: Id<"users">;
+		isOwner: boolean;
+		opts: PaginationOptions;
+	},
+) {
+	const { organizationId, workspaceId, userId, isOwner, opts } = args;
+	if (isOwner) {
+		const version = await ctx.db
+			.query("files_access_versions")
+			.withIndex("by_organization_workspace", (q) =>
+				q.eq("organizationId", organizationId).eq("workspaceId", workspaceId),
+			)
+			.unique();
+		const roots = await ctx.db
+			.query("files_nodes")
+			.withIndex("by_workspace_space", (q) => q.eq("workspaceId", workspaceId).eq("isRestrictedScopeRoot", true))
+			.paginate(opts);
+		return { ...roots, total: version?.spaceCount ?? 0, page: roots.page.map((root) => root._id) };
+	}
+	const current = await organizations_membership_lifetimes_db_get(ctx, { workspaceId, userId });
+	if (!current?.active) return { page: [], isDone: true, continueCursor: "", total: 0 };
+	const grants = await ctx.db
+		.query("files_space_members")
+		.withIndex("by_workspace_principal_lifetime_level", (q) =>
+			q.eq("workspaceId", workspaceId).eq("principal.id", userId).eq("principal.lifetime", current.lifetime),
+		)
+		.paginate(opts);
+	return { ...grants, total: current.spaceCount ?? 0, page: grants.page.map((grant) => grant.spaceId) };
+}
 
 /**
  * Whether a page must split before its per-doc reads. Reactive pages can grow beyond numItems.

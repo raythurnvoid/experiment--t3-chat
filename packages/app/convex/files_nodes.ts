@@ -6684,18 +6684,16 @@ function db_text_search_filtered_query(
 			),
 		);
 	}
-	const query = ctx.db
-		.query("files_plain_text_chunks")
-		.withSearchIndex("search_by_plainTextChunk", (q) => {
-			const rows = q
-				.search("plainTextChunk", args.query)
-				.eq("organizationId", args.organizationId)
-				.eq("workspaceId", args.workspaceId)
-				.eq("moveView.cohortId", args.tag?.cohortId)
-				.eq("moveView.view", args.tag?.view)
-				.eq("archiveOperationId", undefined);
-			return args.spaceId === undefined ? rows : rows.eq("restrictedScopeNodeId", args.spaceId ?? undefined);
-		});
+	const query = ctx.db.query("files_plain_text_chunks").withSearchIndex("search_by_plainTextChunk", (q) => {
+		const rows = q
+			.search("plainTextChunk", args.query)
+			.eq("organizationId", args.organizationId)
+			.eq("workspaceId", args.workspaceId)
+			.eq("moveView.cohortId", args.tag?.cohortId)
+			.eq("moveView.view", args.tag?.view)
+			.eq("archiveOperationId", undefined);
+		return args.spaceId === undefined ? rows : rows.eq("restrictedScopeNodeId", args.spaceId ?? undefined);
+	});
 	if (!targets) return query;
 	return query.filter((q) =>
 		q.or(

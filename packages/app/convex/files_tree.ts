@@ -66,14 +66,12 @@ import {
 	access_control_db_resolve_role_refs,
 	access_control_subject_validator,
 } from "./access_control.ts";
-import {
-	organizations_db_get_membership,
-	organizations_membership_lifetimes_db_get,
-} from "./organizations_memberships_db.ts";
+import { organizations_db_get_membership } from "./organizations_memberships_db.ts";
 import { files_pending_overlay_db_has_saved_scope_job } from "../server/files-pending-overlay.ts";
 import {
 	files_node_public_doc_fields,
 	files_tree_db_get_public_node_fields,
+	files_tree_db_list_spaces,
 	files_nodes_db_get_tree_reader,
 	files_tree_db_get_readable_node,
 	files_tree_db_is_removed_upload,
@@ -1716,35 +1714,16 @@ export const list_my_spaces = query({
 		if (!reader) return { page: [], isDone: true, continueCursor: "", total: 0, general: false };
 		const { membership, userAuth, checker, hasWorkspaceRead: general } = reader;
 		const { organizationId, workspaceId } = membership;
-		const opts = {
-			...args.paginationOpts,
-			numItems: Math.min(args.paginationOpts.numItems, TREE_SPACE_PAGE_MAX_ITEMS),
-		};
-		const spaces = async () => {
-			if (reader.isOwner) {
-				const version = await ctx.db
-					.query("files_access_versions")
-					.withIndex("by_organization_workspace", (q) =>
-						q.eq("organizationId", organizationId).eq("workspaceId", workspaceId),
-					)
-					.unique();
-				const roots = await ctx.db
-					.query("files_nodes")
-					.withIndex("by_workspace_space", (q) => q.eq("workspaceId", workspaceId).eq("isRestrictedScopeRoot", true))
-					.paginate(opts);
-				return { ...roots, total: version?.spaceCount ?? 0, page: roots.page.map((root) => root._id) };
-			}
-			const current = await organizations_membership_lifetimes_db_get(ctx, { workspaceId, userId: userAuth.id });
-			if (!current?.active) return { page: [], isDone: true, continueCursor: "", total: 0 };
-			const grants = await ctx.db
-				.query("files_space_members")
-				.withIndex("by_workspace_principal_lifetime_level", (q) =>
-					q.eq("workspaceId", workspaceId).eq("principal.id", userAuth.id).eq("principal.lifetime", current.lifetime),
-				)
-				.paginate(opts);
-			return { ...grants, total: current.spaceCount ?? 0, page: grants.page.map((grant) => grant.spaceId) };
-		};
-		const result = await spaces();
+		const result = await files_tree_db_list_spaces(ctx, {
+			organizationId,
+			workspaceId,
+			userId: userAuth.id,
+			isOwner: reader.isOwner,
+			opts: {
+				...args.paginationOpts,
+				numItems: Math.min(args.paginationOpts.numItems, TREE_SPACE_PAGE_MAX_ITEMS),
+			},
+		});
 		const total = result.total + Number(general);
 		if (files_tree_db_page_needs_split(result, TREE_SPACE_PAGE_MAX_ITEMS))
 			return { ...files_tree_db_page_split_required(result), general, total };
