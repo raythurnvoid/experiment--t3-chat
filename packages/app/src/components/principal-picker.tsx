@@ -1,7 +1,7 @@
 import "./principal-picker.css";
 
 import { usePaginatedQuery } from "convex/react";
-import { Plug, Search, ShieldCheck } from "lucide-react";
+import { Search, ShieldCheck } from "lucide-react";
 import { memo, useId, useState, type ReactNode, type RefObject } from "react";
 
 import { MyAvatar, MyAvatarFallback, MyAvatarImage } from "@/components/my-avatar.tsx";
@@ -34,7 +34,7 @@ import type { access_control_RoleRef } from "../../shared/access-control.ts";
 /**
  * Who one access row is about: a person, a role, or an app. The code calls an app a service account.
  */
-export type PrincipalPicker_Principal =
+type PrincipalPicker_Principal =
 	| { kind: "user"; userId: app_convex_Id<"users"> }
 	| { kind: "role"; role: access_control_RoleRef }
 	| { kind: "service_account"; serviceAccountId: app_convex_Id<"access_control_service_accounts"> };
@@ -73,7 +73,7 @@ function principal_picker_from_value(value: string): PrincipalPicker_Principal |
 }
 
 /**
- * People and apps per page. "Show more" reads the next page.
+ * People per page. "Show more" reads the next page.
  */
 const PAGE_SIZE = 20;
 
@@ -83,26 +83,20 @@ const PAGE_SIZE = 20;
 const FILTER_KEYS = [
 	{ key: "people:", scope: "people", hint: "Only people" },
 	{ key: "role:", scope: "roles", hint: "Only workspace roles" },
-	{ key: "app:", scope: "apps", hint: "Only apps" },
 ] as const;
 
 /**
- * Split the text into an optional scope and the words to match. `people:ada` searches only people,
- * `role:edit` only roles, and `app:back` only apps. Without a prefix, the search covers all three.
+ * Split the text into an optional scope and the words to match. `people:ada` searches only people
+ * and `role:edit` only roles. Without a prefix, the search covers both.
  */
 function parse_search_text(text: string) {
-	const match = /^\s*(people|person|roles?|apps?)\s*:\s*/iu.exec(text);
+	const match = /^\s*(people|person|roles?)\s*:\s*/iu.exec(text);
 	if (!match) {
 		return { scope: "all" as const, term: text.trim() };
 	}
 
-	const word = match[1].toLowerCase();
 	return {
-		scope: word.startsWith("app")
-			? ("apps" as const)
-			: word.startsWith("role")
-				? ("roles" as const)
-				: ("people" as const),
+		scope: match[1].toLowerCase().startsWith("role") ? ("roles" as const) : ("people" as const),
 		term: text.slice(match[0].length).trim(),
 	};
 }
@@ -120,7 +114,7 @@ type PrincipalPicker_ClassNames =
 type PrincipalPicker_CustomAttributes = {
 	/** On the field: the value of the picked row, or "" before a pick. */
 	"data-principal-picker-value": string;
-	/** On each person, role, and app row: its value. */
+	/** On each person and role row: its value. */
 	"data-principal-picker-option": string;
 };
 
@@ -137,17 +131,16 @@ type PrincipalPicker_Props = {
 	ownerUserId: app_convex_Id<"users">;
 	/** Every role the caller may pick, by name. Empty when they cannot pick roles. */
 	roles: Array<{ role: access_control_RoleRef; name: string }>;
-	canPickApps: boolean;
 	disabled: boolean;
 	onTextChange: (text: string) => void;
 	onPick: (value: string, name: string) => void;
 };
 
 /**
- * The field that picks who gets access: avatars for people, icons for roles and apps, and `people:`,
- * `role:`, `app:` to narrow the menu. It works like the writers field in the Properties dialog.
+ * The field that picks who gets access: avatars for people, icons for roles, and `people:` and
+ * `role:` to narrow the menu. It works like the writers field in the Properties dialog.
  *
- * People and apps come from the server one page at a time, so a workspace of any size loads the same.
+ * People come from the server one page at a time, so a workspace of any size loads the same.
  * Roles are filtered here, because the list is small: the system roles plus at most 20 custom roles.
  */
 const PrincipalPicker = Object.assign(
@@ -161,7 +154,6 @@ const PrincipalPicker = Object.assign(
 			takenValues,
 			ownerUserId,
 			roles,
-			canPickApps,
 			disabled,
 			onTextChange,
 			onPick,
@@ -171,18 +163,12 @@ const PrincipalPicker = Object.assign(
 		const popoverId = useId();
 		const [isMenuOpen, setIsMenuOpen] = useState(false);
 
-		const menuLabel = canPickApps ? "People, roles, and apps" : "People and roles";
+		const menuLabel = roles.length > 0 ? "People and roles" : "People";
 		const search = parse_search_text(text);
 		const searchesPeople = search.scope === "all" || search.scope === "people";
-		const searchesApps = canPickApps && (search.scope === "all" || search.scope === "apps");
 		const people = usePaginatedQuery(
 			app_convex_api.organizations_member_names.search_workspace_members,
 			searchesPeople ? { membershipId, text: search.term } : "skip",
-			{ initialNumItems: PAGE_SIZE },
-		);
-		const apps = usePaginatedQuery(
-			app_convex_api.access_control.search_service_accounts,
-			searchesApps ? { membershipId, text: search.term } : "skip",
 			{ initialNumItems: PAGE_SIZE },
 		);
 
@@ -196,15 +182,12 @@ const PrincipalPicker = Object.assign(
 				? FILTER_KEYS.filter(
 						(row) =>
 							row.key.startsWith(search.term.toLowerCase()) &&
-							(row.scope !== "roles" || roles.length > 0) &&
-							(row.scope !== "apps" || canPickApps),
+							(row.scope !== "roles" || roles.length > 0),
 					)
 				: [];
-		// A skipped search also says "LoadingFirstPage", and it never stops. So count only the searches
-		// that run.
-		const isLoading =
-			(searchesPeople && people.status === "LoadingFirstPage") || (searchesApps && apps.status === "LoadingFirstPage");
-		const hasRows = keyRows.length + people.results.length + roleRows.length + apps.results.length > 0;
+		// A skipped search also says "LoadingFirstPage", and it never stops. So count it only while it runs.
+		const isLoading = searchesPeople && people.status === "LoadingFirstPage";
+		const hasRows = keyRows.length + people.results.length + roleRows.length > 0;
 
 		const handleTextChange = useFn<NonNullable<MyCombobox_Props["setValue"]>>((nextText) => {
 			onTextChange(nextText);
@@ -275,12 +258,6 @@ const PrincipalPicker = Object.assign(
 				</MyComboboxItem>
 			) : null;
 		};
-
-		const optionIcon = (Icon: typeof ShieldCheck) => (
-			<span className={"PrincipalPicker-option-icon" satisfies PrincipalPicker_ClassNames} aria-hidden>
-				<Icon />
-			</span>
-		);
 
 		return (
 			<MyCombobox value={text} setValue={handleTextChange} open={isMenuOpen} setOpen={setIsMenuOpen}>
@@ -378,27 +355,14 @@ const PrincipalPicker = Object.assign(
 											return renderOption({
 												value,
 												name: row.name,
-												icon: optionIcon(ShieldCheck),
+												icon: (
+													<span className={"PrincipalPicker-option-icon" satisfies PrincipalPicker_ClassNames} aria-hidden>
+														<ShieldCheck />
+													</span>
+												),
 												note: takenValues.has(value) ? "Added" : null,
 											});
 										})}
-									</MyComboboxGroup>
-								) : null}
-								{apps.results.length > 0 ? (
-									<MyComboboxGroup
-										heading="Apps"
-										separator={keyRows.length + people.results.length + roleRows.length > 0}
-									>
-										{apps.results.map((account) => {
-											const value = principal_picker_value({ kind: "service_account", serviceAccountId: account._id });
-											return renderOption({
-												value,
-												name: account.name,
-												icon: optionIcon(Plug),
-												note: takenValues.has(value) ? "Added" : null,
-											});
-										})}
-										{renderShowMore({ label: "Show more apps", page: apps })}
 									</MyComboboxGroup>
 								) : null}
 								{!hasRows ? (

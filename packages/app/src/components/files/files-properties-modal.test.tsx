@@ -107,7 +107,7 @@ vi.mock("@/lib/app-convex-client.ts", () => ({
 			get_anagraphic: "get_anagraphic",
 		},
 		organizations_member_names: { search_workspace_members: "search_workspace_members" },
-		access_control: { search_service_accounts: "search_service_accounts", get_service_account: "get_service_account" },
+		access_control: { get_service_account: "get_service_account" },
 	},
 }));
 

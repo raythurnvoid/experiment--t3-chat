@@ -9,7 +9,7 @@ import { api, internal } from "./_generated/api.js";
 import type { Doc, Id } from "./_generated/dataModel.js";
 import type { MutationCtx } from "./_generated/server.js";
 import { archive_nodes, unarchive_nodes } from "./files_nodes.ts";
-import { files_metadata_committed_field_sort_fields, files_metadata_db_patch_file_scope } from "./files_metadata_db.ts";
+import { files_metadata_committed_field_sort_fields } from "./files_metadata_db.ts";
 import { compact_metadata_catalog, run_job as run_overlay_job } from "./files_pending_overlay.ts";
 import * as resolver from "../server/files-visible-resolve.ts";
 import * as overlay from "../server/files-pending-overlay.ts";
@@ -27,6 +27,7 @@ import {
 import { files_ROOT_ID } from "../server/files.ts";
 import {
 	files_pending_overlay_db_flush,
+	files_pending_overlay_db_follow_saved_scope,
 	files_pending_overlay_db_mark_target,
 } from "../server/files-pending-overlay.ts";
 import { files_type_query_db_get_readiness } from "../server/files-type-query.ts";
@@ -838,11 +839,7 @@ describe("metadata catalog", () => {
 				isRestrictedScopeRoot: true,
 				restrictedScopeNodeId: folder._id,
 			});
-			await files_metadata_db_patch_file_scope(ctx, {
-				organizationId: db.organizationId,
-				workspaceId: db.workspaceId,
-				nodeId: folder._id,
-			});
+			await files_pending_overlay_db_follow_saved_scope(ctx, folder, { metadataOnly: true });
 		});
 		await test_finish_saved_scope_jobs(t);
 		// Separate pages may emit more than one delta for the same catalog doc.

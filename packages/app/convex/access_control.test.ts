@@ -849,41 +849,6 @@ describe("service account controls", () => {
 		await expect(t.query(api.access_control.get_service_account, args)).rejects.toThrow("Unauthenticated");
 	});
 
-	test("search fills each page with live matches when many accounts do not match", async () => {
-		const t = test_convex();
-		const fixture = await access_control_test_seed_enforcement_fixture(t, {
-			name: "Account search",
-			suffix: "account-search",
-		});
-		await t.run(async (ctx) => {
-			const add_account = (name: string, revokedAt: number | null) =>
-				ctx.db.insert("access_control_service_accounts", {
-					organizationId: fixture.organizationId,
-					workspaceId: fixture.defaultWorkspaceId,
-					name,
-					createdBy: fixture.ownerId,
-					createdAt: Date.now(),
-					updatedAt: Date.now(),
-					revokedAt,
-				});
-			// Add the revoked match first, so it would fill the first page if search kept revoked accounts.
-			await add_account("Backup old", Date.now());
-			for (let index = 0; index < 60; index += 1) {
-				await add_account(`Other ${index}`, null);
-			}
-			await add_account("Backup daily", null);
-			await add_account("Backup weekly", null);
-		});
-
-		const first = await fixture.asMember.query(api.access_control.search_service_accounts, {
-			membershipId: fixture.memberMembershipId,
-			text: "backup",
-			paginationOpts: { cursor: null, numItems: 2 },
-		});
-
-		expect(first.page.map((account) => account.name).sort()).toEqual(["Backup daily", "Backup weekly"]);
-	});
-
 	test("needs account management and Can manage on the space, not workspace content rights", async () => {
 		const t = test_convex();
 		const fixture = await access_control_test_seed_enforcement_fixture(t, {

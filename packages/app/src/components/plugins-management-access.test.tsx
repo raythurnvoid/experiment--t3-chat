@@ -45,7 +45,7 @@ vi.mock("@/lib/app-convex-client.ts", () => ({
 			update_installation_access: "save_installation",
 		},
 		organizations_member_names: { search_workspace_members: "members" },
-		access_control: { list_roles: "roles", search_service_accounts: "accounts" },
+		access_control: { list_roles: "roles" },
 		users_anagraphics: { get_anagraphic: "anagraphic" },
 	},
 }));

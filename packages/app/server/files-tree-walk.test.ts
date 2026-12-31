@@ -28,7 +28,6 @@ import {
 import { files_saved_list_page } from "./files-saved-list.ts";
 import { files_content_heads_db_wrap } from "./files-content-heads.ts";
 import {
-	files_tree_walk_boundary_status,
 	files_tree_walk_db_resolve_stack,
 	files_tree_walk_MAX_CALLS,
 	files_tree_walk_page,
@@ -114,7 +113,7 @@ function create_tree(
 			);
 			const items = [];
 			for (const node of page) {
-				const status = await files_tree_walk_boundary_status(node, can);
+				const status = (await can(node)) ? ("readable" as const) : ("locked" as const);
 				const value: files_tree_walk_Boundary<Row> = {
 					node,
 					status,

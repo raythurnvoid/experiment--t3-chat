@@ -285,7 +285,6 @@ const FilesShareModalAdd = memo(function FilesShareModalAdd(props: FilesShareMod
 				takenValues={takenValues}
 				ownerUserId={ownerUserId}
 				roles={[]}
-				canPickApps={false}
 				disabled={busy}
 				onTextChange={(text) => {
 					setPrincipalText(text);

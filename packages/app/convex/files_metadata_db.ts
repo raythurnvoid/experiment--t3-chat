@@ -7,10 +7,6 @@ import { convex_error } from "../server/convex-utils.ts";
 import { files_metadata_maps_db_write } from "../server/files-metadata-maps.ts";
 import { files_index_db_request } from "../server/files-index.ts";
 import {
-	files_pending_overlay_db_follow_saved_scope,
-	files_pending_overlay_db_schedule_saved_scope,
-} from "../server/files-pending-overlay.ts";
-import {
 	files_metadata_frontmatter_exceeds_index_caps,
 	files_metadata_extract_entries,
 	files_metadata_METADATA_FIELD_PREFIX,
@@ -290,24 +286,4 @@ export async function files_metadata_db_write_entries(
 			}),
 		),
 	]);
-}
-
-/**
- * Follow the node's current scope after its access fields have changed.
- */
-export async function files_metadata_db_patch_file_scope(
-	ctx: MutationCtx,
-	args: {
-		organizationId: Doc<"files_metadata_docs">["organizationId"];
-		workspaceId: Doc<"files_metadata_docs">["workspaceId"];
-		nodeId: Id<"files_nodes">;
-		fixedView?: files_saved_placement_FixedView;
-	},
-) {
-	// Move keeps both access headers current. Its saved scope job waits for the chosen side to normalize.
-	if (args.fixedView) {
-		await files_pending_overlay_db_schedule_saved_scope(ctx, { ...args, _id: args.nodeId }, { metadataOnly: true });
-		return;
-	}
-	await files_pending_overlay_db_follow_saved_scope(ctx, { ...args, _id: args.nodeId }, { metadataOnly: true });
 }

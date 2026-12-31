@@ -65,7 +65,6 @@ vi.mock("@/lib/app-convex-client.ts", () => ({
 		files_transfer_status: { get: "run" },
 		files_share_links: { set_node_share_link: "set_link", list_space_links: "space_links" },
 		organizations_member_names: { search_workspace_members: "members" },
-		access_control: { search_service_accounts: "accounts" },
 		users_anagraphics: { get_anagraphic: "anagraphic" },
 	},
 }));

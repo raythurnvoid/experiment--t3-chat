@@ -183,13 +183,6 @@ export function files_tree_walk_time_lower(frame: files_tree_walk_FrameArgs, byF
 	};
 }
 
-export async function files_tree_walk_boundary_status(
-	node: Doc<"files_nodes">,
-	can: (node: Doc<"files_nodes">) => Promise<boolean>,
-): Promise<BoundaryStatus> {
-	return (await can(node)) ? "readable" : "locked";
-}
-
 /**
  * One page of a frame's boundaries, with each one's status.
  */
@@ -211,7 +204,7 @@ export async function files_tree_walk_db_boundaries(args: {
 		.paginate({ cursor: null, numItems: args.numItems });
 	const nodes = await args.saved.read_nodes(result.page);
 	const page: Array<{ node: Doc<"files_nodes">; status: BoundaryStatus }> = [];
-	for (const node of nodes) page.push({ node, status: await files_tree_walk_boundary_status(node, args.can) });
+	for (const node of nodes) page.push({ node, status: (await args.can(node)) ? "readable" : "locked" });
 	const last = nodes.at(-1);
 	return {
 		page,

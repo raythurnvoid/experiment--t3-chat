@@ -101,7 +101,7 @@ const permission_validator = doc(app_convex_schema, "access_control_roles").fiel
  * database. A reference to a custom role that was deleted gives nothing; it does not fall back to
  * any other role.
  */
-export async function access_control_db_resolve_role_permissions(
+async function access_control_db_resolve_role_permissions(
 	ctx: QueryCtx | MutationCtx,
 	args: { organizationId: Id<"organizations">; role: access_control_RoleRef },
 ): Promise<readonly access_control_Permission[] | null> {
@@ -1893,7 +1893,7 @@ async function db_get_service_account_context(
 /**
  * Sharing and plugin setup use the same actor ceiling as the account controls.
  */
-export async function access_control_db_authorize_service_account_grant(
+async function access_control_db_authorize_service_account_grant(
 	ctx: QueryCtx | MutationCtx,
 	args: {
 		userAuth: { id: Id<"users"> };
@@ -2062,57 +2062,6 @@ export const list_service_accounts = query({
 					.query("access_control_service_accounts")
 					.withIndex("by_organization_workspace", (q) =>
 						q.eq("organizationId", membership.organizationId).eq("workspaceId", membership.workspaceId),
-					)
-			: ctx.db
-					.query("access_control_service_accounts")
-					.withIndex("by_organization_workspace_revokedAt", (q) =>
-						q
-							.eq("organizationId", membership.organizationId)
-							.eq("workspaceId", membership.workspaceId)
-							.eq("revokedAt", null),
-					);
-		const page = await accounts.paginate({
-			...args.paginationOpts,
-			numItems: Math.min(50, args.paginationOpts.numItems),
-		});
-
-		return { ...page, page: page.page.map(get_public_service_account_fields) };
-	},
-});
-
-/**
- * One page of the live service accounts of the caller's workspace, for the Share dialog and the
- * Properties writers dialog.
- * Empty text lists them in creation order. Other text matches whole words and word starts of the
- * name, best match first.
- */
-export const search_service_accounts = query({
-	args: {
-		membershipId: v.id("organizations_workspaces_users"),
-		text: v.string(),
-		paginationOpts: paginationOptsValidator,
-	},
-	returns: paginationResultValidator(service_account_validator),
-	handler: async (ctx, args) => {
-		const context = await db_get_service_account_context(ctx, args.membershipId);
-		if (context._nay?.message === "Unauthenticated") {
-			throw convex_error(context._nay);
-		}
-		if (context._nay) {
-			return { page: [], continueCursor: "", isDone: true };
-		}
-
-		const { membership } = context._yay;
-		const text = args.text.trim();
-		const accounts = text
-			? ctx.db
-					.query("access_control_service_accounts")
-					.withSearchIndex("search_name", (q) =>
-						q
-							.search("name", text)
-							.eq("organizationId", membership.organizationId)
-							.eq("workspaceId", membership.workspaceId)
-							.eq("revokedAt", null),
 					)
 			: ctx.db
 					.query("access_control_service_accounts")

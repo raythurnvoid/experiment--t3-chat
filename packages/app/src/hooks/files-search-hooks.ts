@@ -130,7 +130,7 @@ export type FilesSearchSavedList = {
  * Merge the pages of some `search_saved` queries into one list. `isTextSearch` is set for a names or
  * contents list, which the search index caps.
  */
-export function files_merge_search_lists(
+function files_merge_search_lists(
 	results: Array<UsePaginatedQueryResult<FilesSearchSavedResult> & { rawHits?: number }>,
 	isTextSearch: boolean,
 	loading = false,

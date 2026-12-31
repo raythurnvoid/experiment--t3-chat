@@ -5099,7 +5099,6 @@ const app_convex_schema = defineSchema({
 	})
 		.index("by_space_principal", ["spaceId", "principal.id"])
 		.index("by_workspace_principal_lifetime_level", ["workspaceId", "principal.id", "principal.lifetime", "level"])
-		.index("by_space_level", ["spaceId", "level"])
 		.index("by_principal", ["principal.id"])
 		.index("by_organization_workspace_node", ["organizationId", "workspaceId", "spaceId"]),
 

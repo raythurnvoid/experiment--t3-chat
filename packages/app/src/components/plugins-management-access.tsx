@@ -250,7 +250,6 @@ export const PluginsManagementAccess = memo(function PluginsManagementAccess(pro
 							takenValues={takenValues}
 							ownerUserId={access.organizationOwnerUserId}
 							roles={pickerRoles}
-							canPickApps={false}
 							disabled={saving}
 							onTextChange={handleAddTextChange}
 							onPick={handleAddPick}

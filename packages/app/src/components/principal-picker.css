@@ -26,7 +26,7 @@
 		min-height: 36px;
 	}
 
-	/* Same box as a 28px avatar, so people, roles, and apps line up. */
+	/* Same box as a 28px avatar, so people and roles line up. */
 	.PrincipalPicker-option-icon {
 		display: inline-flex;
 		align-items: center;
