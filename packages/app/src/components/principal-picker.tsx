@@ -180,9 +180,7 @@ const PrincipalPicker = Object.assign(
 		const keyRows =
 			search.scope === "all"
 				? FILTER_KEYS.filter(
-						(row) =>
-							row.key.startsWith(search.term.toLowerCase()) &&
-							(row.scope !== "roles" || roles.length > 0),
+						(row) => row.key.startsWith(search.term.toLowerCase()) && (row.scope !== "roles" || roles.length > 0),
 					)
 				: [];
 		// A skipped search also says "LoadingFirstPage", and it never stops. So count it only while it runs.
@@ -356,7 +354,10 @@ const PrincipalPicker = Object.assign(
 												value,
 												name: row.name,
 												icon: (
-													<span className={"PrincipalPicker-option-icon" satisfies PrincipalPicker_ClassNames} aria-hidden>
+													<span
+														className={"PrincipalPicker-option-icon" satisfies PrincipalPicker_ClassNames}
+														aria-hidden
+													>
 														<ShieldCheck />
 													</span>
 												),
