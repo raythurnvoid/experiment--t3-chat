@@ -210,7 +210,7 @@ describe("get_share_link_view", () => {
 		}
 	});
 
-	test("shows public images of any restricted area and hides an image that is not public", async () => {
+	test("shows public images of any space and hides an image that is not public", async () => {
 		const f = await fixture();
 		const teamId = await insert_restricted_folder(f, "team");
 		// `/team/assets` belongs to the team scope. `/team/private` is its own restricted scope.

@@ -447,7 +447,7 @@ test("Restore before a ready Move keeps complete search fields until its index c
 		expect(destinationFields).toHaveLength(2);
 		expect(
 			destinationFields.map((doc) => doc.sourceKind === "committed" && doc.restrictedScopeNodeId),
-			"restaged frontmatter keeps the destination's restricted area",
+			"restaged frontmatter keeps the destination's space",
 		).toEqual([folder._yay.nodeId, folder._yay.nodeId]);
 		const denied = await test_meta_search(f.t, {
 			...observer,

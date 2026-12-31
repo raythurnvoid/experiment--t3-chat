@@ -267,7 +267,7 @@ describe("get_folder_sort", () => {
 			folderId: files_ROOT_ID,
 			sort: [{ field: "metadata.status", direction: "desc" }],
 		});
-		// No role means no workspace read. Such a member reads only what is shared with them.
+		// No role means no workspace read. Such a member reads only the spaces they can open.
 		const grantOnly = await t.run(async (ctx) => {
 			const userId = await ctx.db.insert("users", { clerkUserId: "clerk_folder_sort_grant_only" });
 			const membershipId = await ctx.db.insert("organizations_workspaces_users", {

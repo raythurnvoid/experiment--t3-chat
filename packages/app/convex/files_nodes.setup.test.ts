@@ -71,7 +71,7 @@ export async function insert_tree_node(args: {
  * A workspace seen by three people: the owner, an admin, and a grant-only member.
  *
  * The admin has workspace read through a workspace `admin` role, and `member` as organization role.
- * The grant-only member has no role, so they read only what is shared with them.
+ * The grant-only member has no role, so they read only the spaces they can open.
  * The admin and the guest can read /shared and /granted.
  */
 export async function seed_tree_access_fixture(t: ReturnType<typeof test_convex>) {
@@ -405,7 +405,7 @@ export async function seed_folder_table<AtRoot extends boolean = false>(
 	};
 
 	/**
-	 * Add a member of the workspace. A member with no role reads only what is shared with them.
+	 * Add a member of the workspace. A member with no role reads only the spaces they can open.
 	 */
 	const add_member = async (clerkUserId: string, role: "member" | null) => {
 		const member = await t.run(async (ctx) => {

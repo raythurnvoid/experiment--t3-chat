@@ -309,7 +309,7 @@ describe("search box doors", () => {
 		expect(await search("eq", "v".repeat(limit))).toEqual(new Set());
 	});
 
-	test("a guest's custom-field search is refused at the root and works inside a folder shared with them", async () => {
+	test("a guest's custom-field search is refused at the root and works inside a space they can open", async () => {
 		const t = test_convex();
 		const seeded = await seed_search_box_fixture(t, true);
 		// No role: a guest.
@@ -381,7 +381,7 @@ describe("search box doors", () => {
 		});
 		if (pending._nay) throw new Error(pending._nay.message);
 
-		// The member has no role, so they search inside the folder shared with them.
+		// The member has no role, so they search inside the space they can open.
 		const searchAsMember = (plans: files_metadata_SearchPlan[]) =>
 			search_saved_plans({ asWho: member.asMember, membershipId: member.membershipId, plans, folderPath: "/tasks" });
 		expect(await searchAsMember([{ op: "eq", fieldPath: "frontmatter.status", value: "triaging" }])).toEqual(new Set());

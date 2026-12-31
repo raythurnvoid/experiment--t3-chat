@@ -310,7 +310,7 @@ test("a space member still reads a Trash item after its folder moves within the 
 	expect(await can(f, member(f), fileId)).toBe(true);
 });
 
-test("a Trash item follows its folder when a Move takes the folder into a restricted folder", async () => {
+test("a Trash item follows its folder when a Move takes the folder into a private space", async () => {
 	const f = await fixture();
 	const space = await test_create_space(f.t, f.db, "r");
 	const restrictedId = space.nodeId;
@@ -345,7 +345,7 @@ test("a Trash item follows its folder when a Move takes the folder into a restri
 	expect(await can(f, member(f), fileId)).toBe(false);
 });
 
-test("older Trash items stay with their folder when a restricted folder takes its name", async () => {
+test("older Trash items stay with their folder when a private space takes its name", async () => {
 	const f = await fixture();
 	const oldParentId = await seed_folder(f, "/p");
 	const folderId = await seed_folder(f, "/p/d");
@@ -361,7 +361,7 @@ test("older Trash items stay with their folder when a restricted folder takes it
 	expect(archived._nay).toBeUndefined();
 	await f.t.finishAllScheduledFunctions(vi.runAllTimers);
 
-	// The old parent moves away, and a new restricted folder takes its path.
+	// The old parent moves away, and a new private space takes its path.
 	await reset_rate_limits(f.t, [f.db.userId]);
 	const moved = await test_move_nodes(f.t, f.asOwner, {
 		membershipId: f.db.membershipId,

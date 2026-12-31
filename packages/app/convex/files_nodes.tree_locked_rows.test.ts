@@ -178,7 +178,7 @@ describe("locked rows in folder lists", () => {
 		expect(await seeded.read_table(sort, { member, numItems: 3 })).toEqual(owner);
 	});
 
-	test("a guest lists a folder shared with them", async () => {
+	test("a guest lists a space they can open", async () => {
 		const seeded = await seed_folder_table();
 		const notesId = await seeded.insert_child({ name: "notes.md", kind: "file", updatedAt: 1 });
 		const guest = await seeded.add_member("clerk_locked_guest", null);

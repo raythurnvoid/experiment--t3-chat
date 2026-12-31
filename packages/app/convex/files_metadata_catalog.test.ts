@@ -54,8 +54,8 @@ async function create_folder(t: T, scope: Scope, path: string) {
 }
 
 /**
- * Another member of the workspace. The `member` role reads the whole workspace except restricted
- * folders; with no role they read only what is shared with them.
+ * Another member of the workspace. The `member` role reads General and the private
+ * spaces they can open; with no role they read only those spaces.
  */
 async function seed_member(
 	t: T,

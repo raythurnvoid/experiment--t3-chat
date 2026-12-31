@@ -352,7 +352,7 @@ test("Trash list keeps the failed call's cursor error code", async () => {
 });
 
 test.each(["token", "runToken"] as const)(
-	"%s uses workspace Trash consent without crossing restricted areas",
+	"%s uses workspace Trash consent without crossing into private spaces",
 	async (credential) => {
 		const f = await fixture();
 		const p = await plugin(f);
@@ -622,7 +622,7 @@ describe("files_nodes_db_restore_named_nodes", () => {
 		await select(f, p.pairId, big, "write");
 		const x = await file(f, "root", "/b-x.md");
 		const y = await file(f, "root", "/b-y.md");
-		// Skip the "Add people" marks, so both files share one scope key. Only the choices tell them apart.
+		// Both files are in General, so they share one scope key. Only the choices tell them apart.
 		await select(f, p.pairId, x, "write");
 		const yConsent = await select(f, p.pairId, y, "write");
 		await to_trash(f, [big]);

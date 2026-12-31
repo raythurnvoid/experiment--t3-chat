@@ -5648,7 +5648,7 @@ describe("locked and missing paths", () => {
 			{ path: "/shared/ok.md", locked: false },
 		]);
 		expect(recursive.body.isDone).toBe(true);
-		// The shared folder lists from its own path.
+		// The space lists from its own path.
 		const shared = await list(t, f.memberCredential, { path: "/shared", recursive: true });
 		expect(shared.body.items.map((item) => item.path)).toEqual(["/shared/ok.md"]);
 		const files = await list(t, f.memberCredential, { path: "/", recursive: true, kind: "file" });
@@ -5940,7 +5940,7 @@ describe("locked and missing paths", () => {
 		).toEqual({ status: 403, body: { message: "Permission denied", errorCode: "permission_denied" } });
 	});
 
-	/** A guest: an active member with no workspace role. `/shared` is shared with them with write. */
+	/** A guest: an active member with no workspace role. They have Can edit on the private space `/shared`. */
 	async function seed_guest(t: ReturnType<typeof test_convex>, f: Awaited<ReturnType<typeof seed_hidden_folder>>) {
 		const guest = await t.run(async (ctx) => {
 			const now = Date.now();
@@ -6080,7 +6080,7 @@ describe("locked and missing paths", () => {
 			status: 200,
 			body: expect.stringContaining("Replaced"),
 		});
-		// The upload door checks the shared folder too, not the root.
+		// The upload door checks the space too, not the root.
 		expect(
 			await post(t, "/api/v1/files/upload-urls", guestCredential, {
 				files: [{ path: "/shared/new.png", contentType: "image/png", size: 4 }],
@@ -6094,7 +6094,7 @@ describe("locked and missing paths", () => {
 		const f = await seed_hidden_folder(t);
 		const guestCredential = await seed_guest(t, f);
 
-		// Beside the shared folder, in the open root, and over an open file.
+		// Beside the space, in the open root, and over an open file.
 		for (const path of ["/secret/new.md", "/new.md", "/b.md"]) {
 			expect(await post(t, "/api/v1/files/write", guestCredential, { path, content: "# Guest" }), path).toEqual({
 				status: 403,

@@ -3062,7 +3062,7 @@ describe("guests", () => {
 		return await create_bash_runner({ shared: { t, seeded: { ...seeded, ...guest } } });
 	}
 
-	test("a guest can start a chat and the agent reads a file shared with them", async () => {
+	test("a guest can start a chat and the agent reads a file in their space", async () => {
 		const runner = await create_guest_runner();
 
 		const read = await runner.run({ command: `cat ${mount}/shared/s.md` });
@@ -3098,13 +3098,13 @@ describe("guests", () => {
 			expect(result.stderr, command).toBe(stderr);
 		}
 		expect((await runner.run({ command: `find ${mount} -name s.md` })).stdout).toBe(`${mount}/shared/s.md\n`);
-		// The shared folder lists by its own path.
+		// The space lists by its own path.
 		expect((await runner.run({ command: `find ${mount}/shared` })).stdout).toBe(
 			`${mount}/shared/\n${mount}/shared/s.md\n`,
 		);
 	});
 
-	test("a guest's meta search with prefix or range is refused, also inside the shared folder", async () => {
+	test("a guest's meta search with prefix or range is refused, also inside their space", async () => {
 		const fields = "---\ntopic: atlas\namount: 5\n---\n";
 		const runner = await create_guest_runner([
 			{ path: "/open/hidden.md", content: fields },
@@ -3124,7 +3124,7 @@ describe("guests", () => {
 			expect(shared.metadata.exitCode).toBe(2);
 		}
 
-		// `eq` walks the folder, so the guest still searches inside the shared folder.
+		// `eq` walks the folder, so the guest still searches inside their space.
 		const eq = `'{"eq":["frontmatter.topic","atlas"]}'`;
 		expect((await runner.run({ command: `meta search --path ${mount}/shared --where ${eq}` })).stdout).toBe(
 			`${mount}/shared/fields.md\n`,
@@ -3134,7 +3134,7 @@ describe("guests", () => {
 		);
 	});
 
-	test("a guest's agent can cp and mv inside the shared folder, but not from or to an open folder", async () => {
+	test("a guest's agent can cp and mv inside their space, but not from or to an open folder", async () => {
 		const runner = await create_guest_runner();
 
 		for (const command of [
