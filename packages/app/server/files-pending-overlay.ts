@@ -4701,12 +4701,11 @@ export async function files_pending_overlay_search_spaces<T>(
 		numItems: number;
 		cursor: string | null;
 	},
-	read: (page: {
-		spaceId: Id<"files_nodes"> | null;
-		cursor: string | null;
-		numItems: number;
-	}) => Promise<
-		| { _yay: { items: T[]; isDone: boolean; continueCursor: string | null; notes?: string[] }; _nay?: undefined }
+	read: (page: { spaceId: Id<"files_nodes"> | null; cursor: string | null; numItems: number }) => Promise<
+		| {
+				_yay: { items: readonly T[]; isDone: boolean; continueCursor: string | null; notes?: readonly string[] };
+				_nay?: undefined;
+		  }
 		| { _nay: { message: string; name?: string } }
 	>,
 ) {
