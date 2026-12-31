@@ -1,0 +1,21 @@
+@layer components {
+	/* `:where` lets the class of a caller set another size. */
+	:where(.FilesSpaceIcon) {
+		position: relative;
+
+		width: 16px;
+		height: 16px;
+	}
+
+	/* The person sits inside the folder body, which is the lower two thirds of the 24px grid, so the
+	   two outlines never cross. The sizes are 9px and 0.5px in a 16px icon. */
+	.FilesSpaceIcon-person {
+		position: absolute;
+		left: 50%;
+		bottom: 3.125%;
+		transform: translateX(-50%);
+
+		width: 56.25%;
+		height: 56.25%;
+	}
+}

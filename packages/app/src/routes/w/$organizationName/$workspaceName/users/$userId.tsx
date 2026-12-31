@@ -2,11 +2,12 @@ import "./$userId.css";
 
 import { createFileRoute } from "@tanstack/react-router";
 import { usePaginatedQuery, useQuery } from "convex/react";
-import { ArrowLeft, FolderLock } from "lucide-react";
+import { ArrowLeft } from "lucide-react";
 import { memo, useState } from "react";
 import { toast } from "sonner";
 
 import { AppAuthProvider } from "@/components/app-auth.tsx";
+import { FilesSpaceIcon } from "@/components/files/files-space-icon.tsx";
 import { MyBadge } from "@/components/my-badge.tsx";
 import { MyButton, type MyButton_ClassNames } from "@/components/my-button.tsx";
 import { MyLink } from "@/components/my-link.tsx";
@@ -46,6 +47,11 @@ type RouteUserSpacesItem_ClassNames =
 	| "RouteUserSpacesItem-name"
 	| "RouteUserSpacesItem-level-trigger";
 
+type RouteUserSpacesItem_CustomAttributes = {
+	"data-space-id": app_convex_Id<"files_nodes">;
+	"data-share-level": access_control_FileShareLevel | "none";
+};
+
 type RouteUserSpacesItem_Props = {
 	space: app_convex_FunctionReturnType<typeof app_convex_api.files_sharing.list_person_spaces>["page"][number];
 	personName: string;
@@ -65,10 +71,12 @@ const RouteUserSpacesItem = memo(function RouteUserSpacesItem(props: RouteUserSp
 	return (
 		<li
 			className={"RouteUserSpacesItem" satisfies RouteUserSpacesItem_ClassNames}
-			data-space-id={space.spaceId}
-			data-share-level={space.level ?? "none"}
+			{...({
+				"data-space-id": space.spaceId,
+				"data-share-level": space.level ?? "none",
+			} satisfies RouteUserSpacesItem_CustomAttributes)}
 		>
-			<FolderLock className={"RouteUserSpacesItem-icon" satisfies RouteUserSpacesItem_ClassNames} aria-hidden />
+			<FilesSpaceIcon className={"RouteUserSpacesItem-icon" satisfies RouteUserSpacesItem_ClassNames} />
 			<MyLink
 				className={"RouteUserSpacesItem-name" satisfies RouteUserSpacesItem_ClassNames}
 				to="/w/$organizationName/$workspaceName/files"

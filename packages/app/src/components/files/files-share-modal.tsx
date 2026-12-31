@@ -2,7 +2,7 @@ import "./files-share-modal.css";
 
 import { usePaginatedQuery, useQuery } from "convex/react";
 import { ConvexError } from "convex/values";
-import { FolderLock, Link2, LogOut, Plug, Plus, Trash2 } from "lucide-react";
+import { Link2, LogOut, Plug, Plus, Trash2 } from "lucide-react";
 import { memo, useId, useRef, useState, type RefObject } from "react";
 import { toast } from "sonner";
 
@@ -10,6 +10,7 @@ import { CopyIconButton } from "@/components/copy-icon-button.tsx";
 import { CopyPathIcon } from "@/components/copy-path-icon.tsx";
 import { FilesClipboardProvider } from "@/components/files/files-clipboard.tsx";
 import { FilesNameHeading } from "@/components/files/files-name-heading.tsx";
+import { FilesSpaceIcon } from "@/components/files/files-space-icon.tsx";
 import { MyAvatar, MyAvatarFallback, MyAvatarImage } from "@/components/my-avatar.tsx";
 import { MyBadge } from "@/components/my-badge.tsx";
 import { MyButton, type MyButton_ClassNames } from "@/components/my-button.tsx";
@@ -243,6 +244,10 @@ const FilesShareModalAccount = memo(function FilesShareModalAccount(props: Files
 // #region add
 type FilesShareModalAdd_ClassNames = "FilesShareModalAdd" | "FilesShareModalAdd-level-trigger";
 
+type FilesShareModalAdd_CustomAttributes = {
+	"data-share-level": access_control_FileShareLevel;
+};
+
 type FilesShareModalAdd_Props = {
 	inputRef: RefObject<HTMLInputElement | null>;
 	ownerUserId: app_convex_Id<"users">;
@@ -301,7 +306,7 @@ const FilesShareModalAdd = memo(function FilesShareModalAdd(props: FilesShareMod
 						variant="outline"
 						className={"FilesShareModalAdd-level-trigger" satisfies FilesShareModalAdd_ClassNames}
 						aria-label="New member access"
-						data-share-level={level}
+						{...({ "data-share-level": level } satisfies FilesShareModalAdd_CustomAttributes)}
 					>
 						{access_control_FILE_SHARE_LEVELS[level].label}
 						<MySelectOpenIndicator />
@@ -821,7 +826,7 @@ const FilesShareModalNewSpace = memo(function FilesShareModalNewSpace(props: Fil
 						To limit who can open this {nodeKind}, move it into its own private space.
 					</p>
 					<MyButton variant="outline" disabled={busy} onClick={() => setOpen(true)}>
-						<FolderLock aria-hidden />
+						<FilesSpaceIcon />
 						New space from this
 					</MyButton>
 				</div>
@@ -1091,6 +1096,13 @@ type FilesShareModal_ClassNames =
 	| "FilesShareModal-confirm"
 	| "FilesShareModal-list"
 	| "FilesShareModal-unavailable";
+
+type FilesShareModal_CustomAttributes = {
+	/**
+	 * The id of the private space whose access the dialog shows, or `general`.
+	 */
+	"data-share-space": app_convex_Id<"files_nodes"> | "general";
+};
 
 export type FilesShareModal_Props = {
 	/** The node the dialog is about. `null` keeps it closed. */
@@ -1427,7 +1439,7 @@ export const FilesShareModal = memo(function FilesShareModal(props: FilesShareMo
 							<section
 								className={"FilesShareModal-section" satisfies FilesShareModal_ClassNames}
 								aria-label="Space access"
-								data-share-space={space?.nodeId ?? "general"}
+								{...({ "data-share-space": space?.nodeId ?? "general" } satisfies FilesShareModal_CustomAttributes)}
 							>
 								<h3 className={"FilesShareModal-section-heading" satisfies FilesShareModal_ClassNames}>
 									{space ? `Who has access to “${space.name}”` : "General"}
