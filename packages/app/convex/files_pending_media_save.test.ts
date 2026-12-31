@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
-import { test_mocks_fill_db_with, test_spy_move_ranges } from "./setup.test.ts";
+import { test_create_space, test_mocks_fill_db_with, test_spy_move_ranges } from "./setup.test.ts";
 import { access_control_db_ensure_role_assignment } from "./access_control.ts";
 import { files_media_build_file_src } from "../shared/files-media.ts";
 import { files_yjs_doc_clone, files_yjs_compute_diff_update_from_yjs_doc } from "../shared/files-yjs.ts";
@@ -321,7 +321,7 @@ describe("Save near a draft move into a folder the member can no longer read", (
 	}
 
 	/**
-	 * The member drafts `mv /proj /team/`, then the owner restricts /team without sharing it.
+	 * The member drafts `mv /proj /team/`, then loses access to /team.
 	 */
 	async function block_proj(
 		f: Awaited<ReturnType<typeof fixture>>,
@@ -335,7 +335,9 @@ describe("Save near a draft move into a folder the member can no longer read", (
 			destName: "proj",
 		});
 		if (moved._nay) throw new Error(moved._nay.message);
-		const restricted = await f.asUser.mutation(api.files_sharing.restrict_node, {
+		const restricted = await f.asUser.mutation(api.files_sharing.set_space_member, {
+			userId: v.scope.userId,
+			level: null,
 			membershipId: f.membershipId,
 			nodeId: folders.team.id,
 		});
@@ -346,7 +348,9 @@ describe("Save near a draft move into a folder the member can no longer read", (
 		const f = await fixture();
 		const v = await member(f);
 		const proj = await saved_folder(f, "/proj");
-		const team = await saved_folder(f, "/team");
+		const space = await test_create_space(f.t, { ...f.scope, membershipId: f.membershipId }, "team");
+		await space.set(v.scope.userId, "write");
+		const team = { id: space.nodeId };
 		const doc = await save(f, await private_text(f, { path: "/proj/plan.md", staged: "Plan\n" }));
 		if (doc._nay) throw new Error(doc._nay.message);
 		const src = await saved_media(f, "/photo.png");

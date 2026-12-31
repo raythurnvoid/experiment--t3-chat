@@ -15,6 +15,7 @@ import {
 	test_finish_file_index,
 	test_mocks_fill_db_with,
 	test_spy_handler,
+	test_create_space,
 } from "./setup.test.ts";
 import { files_ROOT_ID } from "../server/files.ts";
 import { r2_create_asset_key } from "./r2_assets.ts";
@@ -34,8 +35,7 @@ import {
 export const MAX_DRAFT_OWNERS = 16;
 
 // Moves a heavy file with `keys` frontmatter and metadata keys (128 is the maximum) and `lines`
-// lines of text while `owners` users draft a move of it. Also moves a folder with restricted
-// folders and a file with a link.
+// lines of text while `owners` users draft a move of it. Also move a folder and a linked file.
 export const measure_paged_move = async (args: { owners: number; keys: number; lines: number; dense?: boolean }) => {
 	const t = test_convex({ transactionLimits: true });
 	const db = await t.run((ctx) => test_mocks_fill_db_with.membership(ctx));
@@ -64,6 +64,7 @@ export const measure_paged_move = async (args: { owners: number; keys: number; l
 			indexDocumentCount: 512,
 		});
 	}
+	const projectSpace = await test_create_space(t, db, "project");
 	const heavyId = await test_create_saved_text_file(t, {
 		membershipId: db.membershipId,
 		path: "/project/heavy.md",
@@ -161,54 +162,18 @@ export const measure_paged_move = async (args: { owners: number; keys: number; l
 
 	// Advance only the clock: setup should not run expiry jobs between fixture writes.
 	const refill_sharing = () => vi.setSystemTime(Date.now() + 3_000);
-	refill_sharing();
-	// Only folders can be restricted. Restrict the heavy file's folder, so its Move leaves a restricted area.
-	// A file without its own restriction takes only view or edit grants, so its 50 grants are edit grants.
-	expect(
-		await asOwner.mutation(api.files_sharing.restrict_node, {
-			membershipId: db.membershipId,
-			nodeId: seeded.project._id,
-		}),
-	).toEqual({ _yay: null });
-	// A new scope ends public links, so let the restrict job reach every item before the links are seeded.
-	await t.finishAllScheduledFunctions(vi.runAllTimers);
-	for (const userId of seeded.users.slice(0, 50)) {
+	for (const userId of seeded.users) {
 		refill_sharing();
-		expect(
-			await asOwner.mutation(api.files_sharing.set_node_share_grant, {
-				membershipId: db.membershipId,
-				nodeId: heavyId,
-				principal: { kind: "user", userId },
-				level: "write",
-			}),
-		).toEqual({ _yay: null });
+		await projectSpace.set(userId, "manage");
 	}
-	refill_sharing();
-	expect(
-		(
-			await asOwner.mutation(api.files_sharing.set_node_share_grant, {
-				membershipId: db.membershipId,
-				nodeId: heavyId,
-				principal: { kind: "user", userId: seeded.users[50]! },
-				level: "write",
-			})
-		)._nay?.message,
-	).toContain("at most 50");
 	for (let index = 0; index < 9; index++) {
 		const created = await t.mutation(internal.files_nodes.create_folder_node_by_path, {
 			organizationId: db.organizationId,
 			workspaceId: db.workspaceId,
 			userId: db.userId,
-			path: `${seeded.shared.path}/restricted-${index}`,
+			path: `${seeded.shared.path}/child-${index}`,
 		});
 		if (created._nay) throw new Error(created._nay.message);
-		refill_sharing();
-		expect(
-			await asOwner.mutation(api.files_sharing.restrict_node, {
-				membershipId: db.membershipId,
-				nodeId: created._yay.nodeId,
-			}),
-		).toEqual({ _yay: null });
 	}
 	// Seed the link load. Keep the native 500th success and 501st refusal.
 	await t.run(async (ctx) => {
@@ -286,10 +251,10 @@ export const measure_paged_move = async (args: { owners: number; keys: number; l
 		).toHaveLength(args.owners);
 		expect(
 			await ctx.db
-				.query("files_share_rows")
-				.withIndex("by_node", (q) => q.eq("nodeId", heavyId))
+				.query("files_space_members")
+				.withIndex("by_space_principal", (q) => q.eq("spaceId", seeded.project._id))
 				.collect(),
-		).toHaveLength(50);
+		).toHaveLength(seeded.users.length + 1);
 		expect(await ctx.db.query("files_share_links").collect()).toHaveLength(500);
 		return args.dense
 			? ((await ctx.db

@@ -424,7 +424,7 @@ describe("copied-parent text Save", () => {
 });
 
 describe("archived-parent draft recovery", () => {
-	async function fixture(nested = false) {
+	async function fixture(nested = false, privateSpace = false) {
 		vi.useFakeTimers();
 		vi.spyOn(RateLimiter.prototype, "limit").mockResolvedValue({ ok: true, retryAfter: 0 });
 		const t = test_convex();
@@ -453,8 +453,19 @@ describe("archived-parent draft recovery", () => {
 			membershipId: owner.membershipId,
 			parentId: files_ROOT_ID,
 			path: "retained",
+			privateSpace,
 		});
 		if (folder._nay) throw new Error(folder._nay.message);
+		if (privateSpace) {
+			expect(
+				await asOwner.mutation(api.files_sharing.set_space_member, {
+					membershipId: owner.membershipId,
+					nodeId: folder._yay.nodeId,
+					userId: home.userId,
+					level: "write",
+				}),
+			).toEqual({ _yay: null });
+		}
 		const draft = await create_private_text_for_test(
 			{
 				path: nested ? "/retained/outer/inner/draft.txt" : "/retained/draft.txt",
@@ -668,7 +679,7 @@ describe("archived-parent draft recovery", () => {
 	});
 
 	test("keeps recovery owner-only and denies revoked ancestor access", async () => {
-		const f = await fixture();
+		const f = await fixture(false, true);
 		const { membershipId, target } = f;
 		expect(
 			await f.asOwner.query(api.files_pending_target.get_file_pending_target, {
@@ -676,40 +687,7 @@ describe("archived-parent draft recovery", () => {
 				target,
 			}),
 		).toBeNull();
-		// Restrict while active through the normal sharing door and add the person back, then archive
-		// again. An item in Trash can only lose access, so the person is added while it is live.
-		expect(
-			(
-				await f.asOwner.mutation(api.files_nodes.unarchive_nodes, {
-					membershipId: f.owner.membershipId,
-					nodeIds: [f.parentId],
-				})
-			)._nay,
-		).toBeUndefined();
-		expect(
-			(
-				await f.asOwner.mutation(api.files_sharing.restrict_node, {
-					membershipId: f.owner.membershipId,
-					nodeId: f.parentId,
-				})
-			)._nay,
-		).toBeUndefined();
-		const grant = {
-			membershipId: f.owner.membershipId,
-			nodeId: f.parentId,
-			principal: { kind: "user" as const, userId: f.userId },
-		};
-		expect(await f.asOwner.mutation(api.files_sharing.set_node_share_grant, { ...grant, level: "write" })).toEqual({
-			_yay: null,
-		});
-		expect(
-			(
-				await f.asOwner.mutation(api.files_nodes.archive_nodes, {
-					membershipId: f.owner.membershipId,
-					nodeIds: [f.parentId],
-				})
-			)._nay,
-		).toBeUndefined();
+		const grant = { membershipId: f.owner.membershipId, nodeId: f.parentId, userId: f.userId };
 		expect(
 			await f.asUser.query(api.files_pending_target.get_file_pending_target, { membershipId, target }),
 		).toMatchObject({ recovery: { savedParentId: f.parentId }, canAccept: false });
@@ -721,12 +699,7 @@ describe("archived-parent draft recovery", () => {
 					membershipId: f.owner.membershipId,
 					nodeIds: [f.parentId],
 				}),
-			() =>
-				f.asOwner.mutation(api.files_sharing.remove_node_share_grant, {
-					membershipId: f.owner.membershipId,
-					nodeId: f.parentId,
-					principal: grant.principal,
-				}),
+			() => f.asOwner.mutation(api.files_sharing.set_space_member, { ...grant, level: null }),
 			() =>
 				f.asOwner.mutation(api.files_nodes.archive_nodes, {
 					membershipId: f.owner.membershipId,
@@ -755,8 +728,8 @@ describe("archived-parent draft recovery", () => {
 
 		// Adding the person back waits for a Restore.
 		expect(
-			(await f.asOwner.mutation(api.files_sharing.set_node_share_grant, { ...grant, level: "write" }))._nay,
-		).toMatchObject({ name: "in_trash" });
+			(await f.asOwner.mutation(api.files_sharing.set_space_member, { ...grant, level: "write" }))._nay,
+		).toMatchObject({ message: "Choose a live private space." });
 		expect(await f.asUser.query(api.files_pending_target.get_file_pending_target, { membershipId, target })).toBeNull();
 	});
 });

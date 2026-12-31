@@ -89,8 +89,19 @@ describe("pending source summaries", () => {
 				membershipId: f.owner.membershipId,
 				parentId: "root",
 				path: "private-source-name",
+				privateSpace: change === "restrict",
 			});
 			if (source._nay) throw new Error(source._nay.message);
+			if (change === "restrict") {
+				expect(
+					await f.asOwner.mutation(api.files_sharing.set_space_member, {
+						membershipId: f.owner.membershipId,
+						nodeId: source._yay.nodeId,
+						userId: f.current.userId,
+						level: "read",
+					}),
+				).toEqual({ _yay: null });
+			}
 			const started = await f.t.mutation(internal.files_transfer.start_for_agent, {
 				membershipId: f.current.membershipId,
 				threadId: f.threadId,
@@ -154,7 +165,9 @@ describe("pending source summaries", () => {
 			} else if (change === "restrict") {
 				expect(
 					(
-						await f.asOwner.mutation(api.files_sharing.restrict_node, {
+						await f.asOwner.mutation(api.files_sharing.set_space_member, {
+							userId: f.current.userId,
+							level: null,
 							membershipId: f.owner.membershipId,
 							nodeId: source._yay.nodeId,
 						})

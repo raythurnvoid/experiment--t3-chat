@@ -9,7 +9,6 @@ import { api, internal } from "./_generated/api.js";
 import type { Doc, Id } from "./_generated/dataModel.js";
 import type { MutationCtx } from "./_generated/server.js";
 import { archive_nodes, unarchive_nodes } from "./files_nodes.ts";
-import { files_nodes_db_rebuild_node } from "./files_subtree_ops_rebuild.ts";
 import { files_metadata_committed_field_sort_fields, files_metadata_db_patch_file_scope } from "./files_metadata_db.ts";
 import { compact_metadata_catalog, run_job as run_overlay_job } from "./files_pending_overlay.ts";
 import * as resolver from "../server/files-visible-resolve.ts";
@@ -31,7 +30,6 @@ import {
 	files_pending_overlay_db_mark_target,
 } from "../server/files-pending-overlay.ts";
 import { files_type_query_db_get_readiness } from "../server/files-type-query.ts";
-import { files_sort_text_key } from "../shared/files-sort.ts";
 import { files_MAX_TEXT_CONTENT_BYTES, files_NAME_MAX_LENGTH, files_PATH_MAX_LENGTH } from "../shared/files.ts";
 import {
 	add_member,
@@ -40,7 +38,6 @@ import {
 	finish_scheduled,
 	insert_saved_node,
 	mock_overlay_limits_storage,
-	share_100_times,
 	transaction_cost,
 } from "./files_pending_overlay_limits.setup.test.ts";
 
@@ -861,85 +858,6 @@ describe("metadata catalog", () => {
 });
 
 describe("content save", () => {
-	// A content save patches the file node, so the flush rewrites every share row of a file with added
-	// people (see `share_100_times`). A file is never restricted itself, so it sits in a restricted
-	// folder and has its own added people on top, like Add people on a file there.
-	test("saves a shared file with 100 shares", async () => {
-		const t = test_convex({ transactionLimits: true });
-		const db = await t.run((ctx) => test_mocks_fill_db_with.membership(ctx));
-		const file = await test_run_with_flush(t, async (ctx) => {
-			const folder = await insert_saved_node(ctx, db, { parent: null, name: "private", kind: "folder" });
-			await ctx.db.patch("files_nodes", folder._id, { restrictedScopeNodeId: folder._id, isRestrictedScopeRoot: true });
-			const file = await insert_saved_node(ctx, db, { parent: folder, name: "shared.md", kind: "file" });
-			await ctx.db.patch("files_nodes", file._id, {
-				restrictedScopeNodeId: folder._id,
-				extendedScopeNodeId: file._id,
-				parentExtendedScopeNodeId: null,
-			});
-			return file;
-		});
-		await share_100_times(t, db, file._id, "write");
-
-		const cost = await test_run_with_flush(t, async (ctx) => {
-			const before = await ctx.meta.getTransactionMetrics();
-			// The node fields a content save patches in files_nodes_content.ts, without the new asset.
-			await ctx.db.patch("files_nodes", file._id, {
-				contentByteSize: 2048,
-				updatedBy: db.userId,
-				updatedAt: Date.now() + 1000,
-			});
-			await files_pending_overlay_db_flush(ctx);
-			return transaction_cost(before, await ctx.meta.getTransactionMetrics());
-		});
-		console.info("content save, a shared file with 100 shares", cost);
-
-		const rows = await t.run((ctx) => ctx.db.query("files_share_rows").collect());
-		expect(rows).toHaveLength(100);
-		expect(rows.every((row) => row.contentByteSize === 2048)).toBe(true);
-		expect_under_convex_limits(cost);
-	}, 120_000);
-
-	// A rename of a folder changes the `treePath` of every node below it. A job that writes a shared
-	// folder's new path (a restore, a scope job) does it through the flush, which rewrites every share
-	// row of the folder.
-	test("rewrites the paths of a shared folder with 100 shares after its parent's rename", async () => {
-		const t = test_convex({ transactionLimits: true });
-		const db = await t.run((ctx) => test_mocks_fill_db_with.membership(ctx));
-		const { parent, shared } = await t.run(async (ctx) => {
-			const parent = await insert_saved_node(ctx, db, { parent: null, name: "p", kind: "folder" });
-			const shared = await insert_saved_node(ctx, db, { parent, name: "shared", kind: "folder" });
-			await ctx.db.patch("files_nodes", shared._id, { restrictedScopeNodeId: shared._id, isRestrictedScopeRoot: true });
-			return { parent, shared };
-		});
-		await share_100_times(t, db, shared._id, "manage");
-		const renamed = await t.run(async (ctx) => {
-			await ctx.db.patch("files_nodes", parent._id, {
-				name: "p2",
-				sortName: files_sort_text_key("p2"),
-				path: "/p2",
-				treePath: "/p2/",
-			});
-			return (await ctx.db.get("files_nodes", parent._id))!;
-		});
-
-		const cost = await test_run_with_flush(t, async (ctx) => {
-			const before = await ctx.meta.getTransactionMetrics();
-			await files_nodes_db_rebuild_node(ctx, {
-				node: (await ctx.db.get("files_nodes", shared._id))!,
-				parent: renamed,
-				keepPath: false,
-			});
-			await files_pending_overlay_db_flush(ctx);
-			return transaction_cost(before, await ctx.meta.getTransactionMetrics());
-		});
-		console.info("path rewrite, a shared folder with 100 shares", cost);
-
-		const rows = await t.run((ctx) => ctx.db.query("files_share_rows").collect());
-		expect(rows).toHaveLength(100);
-		expect(rows.every((row) => row.treePath === "/p2/shared/")).toBe(true);
-		expect_under_convex_limits(cost);
-	}, 120_000);
-
 	// A claim job can give one saved file more hides than the 32-doc admission cap. Hides do not copy
 	// `updatedAt`, so a content Save leaves them alone, and `ls -t` still hides the right rows.
 	test("saves a file that drafts of 40 other users claim without rewriting their hides", async () => {

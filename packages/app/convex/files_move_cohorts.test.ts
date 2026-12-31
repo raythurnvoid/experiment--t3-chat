@@ -10,6 +10,7 @@ import {
 	test_finish_transfer_run,
 	test_mocks_fill_db_with,
 	test_spy_handler,
+	test_create_space,
 } from "./setup.test.ts";
 import type { Doc, Id } from "./_generated/dataModel.js";
 import type { ActionCtx } from "./_generated/server.js";
@@ -128,7 +129,7 @@ describe("Move cohort worker wake", () => {
 	});
 });
 
-async function native_rotation(count: number) {
+async function native_rotation(count: number, privateSpace = false) {
 	const t = test_convex({ transactionLimits: true });
 	const db = await t.run((ctx) => test_mocks_fill_db_with.membership(ctx));
 	const scope = { organizationId: db.organizationId, workspaceId: db.workspaceId, userId: db.userId };
@@ -140,6 +141,7 @@ async function native_rotation(count: number) {
 			membershipId: db.membershipId,
 			parentId: "root",
 			path: `/source-${index}`,
+			privateSpace: privateSpace && index === 0,
 		});
 		if (created._nay) throw new Error(created._nay.message);
 		nodes.push(created._yay.nodeId);
@@ -370,14 +372,30 @@ describe("Move cohort publication", () => {
 	}, 120_000);
 
 	test("a sharing change right before publication stops the Move", async () => {
-		const f = await native_rotation(3);
+		const f = await native_rotation(3, true);
+		const member = await f.t.run(async (ctx) => {
+			const userId = await ctx.db.insert("users", { clerkUserId: "rotation-member" });
+			await ctx.db.insert("organizations_workspaces_users", {
+				organizationId: f.db.organizationId,
+				workspaceId: f.db.workspaceId,
+				userId,
+				active: true,
+				pendingOrganizationRemoval: false,
+				updatedAt: Date.now(),
+				displayName: "",
+				sortDisplayName: "",
+			});
+			return userId;
+		});
 		let restricted = false;
 		const finished = await finish_cohort(f, async (cohort) => {
 			if (restricted || cohort.workPhase !== "publish") return;
 			expect(
-				await f.asUser.mutation(api.files_sharing.restrict_node, {
+				await f.asUser.mutation(api.files_sharing.set_space_member, {
 					membershipId: f.db.membershipId,
 					nodeId: f.nodes[0]!,
+					userId: member,
+					level: "read",
 				}),
 			).toEqual({ _yay: null });
 			restricted = true;
@@ -857,13 +875,7 @@ describe("Move cohort and folder-wide jobs", () => {
 			),
 		);
 		const file = await test_create_saved_text_file(w.t, { membershipId: w.db.membershipId, path: "/plan.md" });
-		const target = await w.folder("/restricted");
-		expect(
-			await w.asUser.mutation(api.files_sharing.restrict_node, {
-				membershipId: w.db.membershipId,
-				nodeId: target,
-			}),
-		).toEqual({ _yay: null });
+		const { nodeId: target } = await test_create_space(w.t, w.db, "restricted");
 		const reader = await add_reader(w);
 		const asReader = w.t.withIdentity({ issuer: "https://clerk.test", external_id: reader.userId });
 		for (const [as, membershipId, mentionUserIds] of [
@@ -919,38 +931,18 @@ describe("Move cohort and folder-wide jobs", () => {
 		});
 	}, 120_000);
 
-	test('a Move of an "Add people" folder into a restricted folder resets the workspace totals', async () => {
+	test("a Move of a folder into a space preserves the workspace totals", async () => {
 		const w = await transfer_workspace();
-		const reader = await add_reader(w);
 		const shared = await w.folder("/shared");
 		await test_create_saved_text_file(w.t, { membershipId: w.db.membershipId, path: "/shared/plan.md" });
-		expect(
-			await w.asUser.mutation(api.files_sharing.set_node_share_grant, {
-				membershipId: w.db.membershipId,
-				nodeId: shared,
-				principal: { kind: "user", userId: reader.userId },
-				level: "read",
-			}),
-		).toEqual({ _yay: null });
-		const target = await w.folder("/restricted");
-		expect(
-			await w.asUser.mutation(api.files_sharing.restrict_node, {
-				membershipId: w.db.membershipId,
-				nodeId: target,
-			}),
-		).toEqual({ _yay: null });
+		const { nodeId: target } = await test_create_space(w.t, w.db, "restricted");
 		await w.finish();
-		expect((await w.node(shared))?.extendedScopeNodeId, 'the share made the folder an "Add people" root').toBe(shared);
 		const pins = () => w.t.run((ctx) => channels_notifications_db_get_authority_pins(ctx.db, w.db));
 		const before = (await pins()).workspaceAuthorityPin?.revision ?? 0;
 		await w.move(shared, target, async () => !!(await w.node(shared))?.moveCohortId);
 		await w.finish();
 		expect((await w.node(shared))?.parentId).toBe(target);
-		// The file inside keeps its pointer at the moved root, so it gets no write of its own.
-		expect(
-			(await pins()).workspaceAuthorityPin?.revision ?? 0,
-			"the items inside the moved root changed access without a write of their own",
-		).toBeGreaterThan(before);
+		expect((await pins()).workspaceAuthorityPin?.revision ?? 0).toBe(before);
 	}, 120_000);
 
 	test("a cleaned child stays out of the Trash list while its parent still uses the published Move view", async () => {
@@ -1415,45 +1407,6 @@ describe("Move cohort and folder-wide jobs", () => {
 		});
 		await w.finish();
 		expect((await w.node(x))?.updatedAt, "like mv, a Move keeps the item's modified time").toBe(1_000);
-	});
-
-	test("Restrict reaches the items an unpublished Move holds", async () => {
-		const w = await transfer_workspace();
-		const P = await w.folder("/P");
-		const x = await w.folder("/P/x");
-		const inner = await w.folder("/P/x/inner");
-		const children = [inner];
-		// Keep work beyond the initial transaction's budget, before publication.
-		for (let index = 0; index < 64; index++) children.push(await w.folder(`/P/x/child-${index}`));
-		const sub = await w.folder("/P/sub");
-		const Q = await w.folder("/Q");
-		const cohortId = await w.move(x, Q, async () => !!(await w.node(children[1]!))?.moveCohortId);
-		expect(
-			await w.t.run((ctx) => ctx.db.get("files_move_cohorts", cohortId)),
-			"Restrict starts while the held Move is still unpublished",
-		).toMatchObject({ publishedAt: null, visibleView: "before" });
-		expect(
-			await w.asUser.mutation(api.files_sharing.restrict_node, { membershipId: w.db.membershipId, nodeId: P }),
-		).toEqual({
-			_yay: null,
-		});
-		const op = (await w.t.run((ctx) => ctx.db.query("files_subtree_ops").collect())).find((op) => op.kind === "scope")!;
-		const walk = (await w.t.run((ctx) => ctx.db.query("files_subtree_op_walks").collect())).find(
-			(walk) => walk.opId === op._id,
-		)!;
-		const pendingSteps = async () =>
-			(await w.t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect())).filter(
-				(job) => job.name.endsWith("files_subtree_ops:advance") && job.state.kind === "pending",
-			).length;
-		const before = await pendingSteps();
-		await w.t.mutation(internal.files_subtree_ops.advance, { opId: op._id, step: walk.step });
-		expect(await pendingSteps(), "a paused Restrict waits for the Move wake").toBe(before);
-		await w.finish();
-		for (const id of [x, ...children, sub]) {
-			const node = await w.node(id);
-			expect(node?.path.startsWith("/P/"), `${node?.path} stays in the restricted folder`).toBe(true);
-			expect(node?.restrictedScopeNodeId, `${node?.path} gets the folder's scope`).toBe(P);
-		}
 	});
 
 	test("folder protection reaches a destination folder that a Move holds", async () => {
@@ -2054,66 +2007,5 @@ describe("Review waiting for another Move", () => {
 		expect((await activity())?.status).toBe("succeeded");
 		expect((await w.node(y))?.name).toBe("y2");
 		expect(await waiters()).toEqual([]);
-	});
-});
-
-describe("Move cohort share rows", () => {
-	test("a share added while the Move finishes keeps its normal row", async () => {
-		const w = await transfer_workspace();
-		const P = await w.folder("/P");
-		const shared = await w.folder("/P/shared");
-		const dest = await w.folder("/dest");
-		expect(
-			await w.asUser.mutation(api.files_sharing.restrict_node, { membershipId: w.db.membershipId, nodeId: shared }),
-		).toEqual({ _yay: null });
-		await w.finish();
-		const memberId = await w.t.run(async (ctx) => {
-			const userId = await ctx.db.insert("users", { clerkUserId: null });
-			await ctx.db.insert("organizations_workspaces_users", {
-				organizationId: w.db.organizationId,
-				workspaceId: w.db.workspaceId,
-				userId,
-				active: true,
-				pendingOrganizationRemoval: false,
-				updatedAt: Date.now(),
-				displayName: "",
-				sortDisplayName: "",
-			});
-			return userId;
-		});
-		const cohort = async () => (await w.t.run((ctx) => ctx.db.query("files_move_cohorts").first()))!;
-		const cohortId = await w.move(
-			P,
-			dest,
-			async () => (await cohort()).workPhase === "finish_nodes" && !!(await w.node(shared))?.moveCohortId,
-		);
-		// The grant lands after the side docs were finished, while the node is still held.
-		expect(
-			await w.asUser.mutation(api.files_sharing.set_node_share_grant, {
-				membershipId: w.db.membershipId,
-				nodeId: shared,
-				principal: { kind: "user", userId: memberId },
-				level: "read",
-			}),
-		).toEqual({ _yay: null });
-		for (let pass = 0; (await cohort()).phase !== "complete"; pass++) {
-			if (pass === 100) throw new Error("The Move did not finish");
-			await w.t.mutation(internal.files_move_cohorts.advance, {
-				cohortId,
-				step: (await cohort()).step,
-				runGeneration: (await cohort()).runJob?.generation ?? null,
-				join: false,
-			});
-		}
-		const rows = await w.t.run((ctx) =>
-			ctx.db
-				.query("files_share_rows")
-				.withIndex("by_node", (q) => q.eq("nodeId", shared))
-				.collect(),
-		);
-		expect(
-			rows.map((row) => [row.moveView ?? null, row.name]),
-			"the shared folder keeps one normal row",
-		).toEqual([[null, "shared"]]);
 	});
 });

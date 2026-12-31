@@ -3,7 +3,6 @@ import { api, internal } from "./_generated/api.js";
 import type { Doc, Id } from "./_generated/dataModel.js";
 import { access_control_db_ensure_role_assignment } from "./access_control.ts";
 import { activities_is_active } from "./activities_db.ts";
-import { files_nodes_db_set_restricted_scope } from "./files_sharing_db.ts";
 import { organizations_membership_lifetimes_db_ensure } from "./organizations_membership_lifetimes.ts";
 import {
 	test_convex,
@@ -12,7 +11,6 @@ import {
 	test_mocks_fill_db_with,
 	test_run_with_flush,
 } from "./setup.test.ts";
-import { files_sort_text_key } from "../shared/files-sort.ts";
 
 // Scheduled steps never run on their own under fake timers. Each test drives `advance` itself.
 // Move the clock with `vi.setSystemTime`. `vi.advanceTimersByTime` would also run the scheduled step.
@@ -24,10 +22,6 @@ afterEach(() => {
 	vi.useRealTimers();
 });
 
-/**
- * The owner, plus an admin member. The admin manages every open item but cannot see a restricted
- * item without a grant.
- */
 async function fixture(transactionLimits: NonNullable<Parameters<typeof test_convex>[0]>["transactionLimits"] = true) {
 	const t = test_convex({ transactionLimits });
 	const db = await t.run((ctx) => test_mocks_fill_db_with.membership(ctx));
@@ -68,76 +62,6 @@ async function folder(f: Fixture, path: string) {
 	});
 	if (created._nay) throw new Error(created._nay.message);
 	return created._yay.nodeId;
-}
-
-/**
- * Make an empty folder its own restricted scope. Nothing inside it needs the cascade.
- */
-async function hide(f: Fixture, nodeId: Id<"files_nodes">) {
-	await f.t.run((ctx) =>
-		files_nodes_db_set_restricted_scope({
-			ctx,
-			organizationId: f.db.organizationId,
-			workspaceId: f.db.workspaceId,
-			nodeId,
-			restrictedScopeNodeId: nodeId,
-		}),
-	);
-}
-
-/**
- * Insert empty folders in `/box` in one transaction, each its own restricted scope, like `folder()`
- * then `hide()` for each name. A step reads only these nodes and their access.
- */
-async function hidden_folders(f: Fixture, box: Id<"files_nodes">, names: string[]) {
-	const ids: Id<"files_nodes">[] = [];
-	// One run per folder: each scope write reads several index ranges, and Convex allows 4,096 in one run.
-	for (const name of names) {
-		await f.t.run(async (ctx) => {
-			const nodeId = await ctx.db.insert("files_nodes", {
-				...test_mocks.files.base(),
-				organizationId: f.db.organizationId,
-				workspaceId: f.db.workspaceId,
-				createdBy: f.db.userId,
-				updatedBy: f.db.userId,
-				parentId: box,
-				name,
-				sortName: files_sort_text_key(name),
-				path: `/box/${name}`,
-				treePath: `/box/${name}/`,
-				pathDepth: 2,
-				ancestor1: box,
-			});
-			await files_nodes_db_set_restricted_scope({
-				ctx,
-				organizationId: f.db.organizationId,
-				workspaceId: f.db.workspaceId,
-				nodeId,
-				restrictedScopeNodeId: nodeId,
-			});
-			ids.push(nodeId);
-		});
-	}
-	return ids;
-}
-
-async function restrict(f: Fixture, nodeId: Id<"files_nodes">) {
-	expect(
-		await f.asOwner.mutation(api.files_sharing.restrict_node, { membershipId: f.db.membershipId, nodeId }),
-	).toEqual({ _yay: null });
-}
-
-async function grant(args: { f: Fixture; nodeId: Id<"files_nodes">; level: "read" | "manage" }) {
-	const { f, level, nodeId } = args;
-
-	expect(
-		await f.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-			membershipId: f.db.membershipId,
-			nodeId,
-			principal: { kind: "user", userId: f.member.userId },
-			level,
-		}),
-	).toEqual({ _yay: null });
 }
 
 async function demote_to_viewer(f: Fixture) {
@@ -329,73 +253,11 @@ describe("advance", () => {
 		expect(await read_only(f, second)).toBe(false);
 	});
 
-	test("counts a visible item it cannot edit as blocked, and never counts a hidden one", async () => {
+	test("updates a file whose path is the first path after a page of folders", async () => {
 		const f = await fixture();
 		const box = await folder(f, "/box");
-		const open = await folder(f, "/box/open");
-		const shown = await folder(f, "/box/shown");
-		const hidden = await folder(f, "/box/hidden");
-		await restrict(f, shown);
-		await grant({ f, nodeId: shown, level: "read" });
-		await restrict(f, hidden);
-
-		const activityId = await start_as_member(f, box);
-		const finished = await run_to_end(f, activityId);
-		expect(finished).toMatchObject({ status: "partial", errorMessage: null, targets: [] });
-		expect(progress_of(finished)).toEqual({ completed: 1, skipped: 0, blocked: 1, discovered: 2, total: 2 });
-		expect(await read_only(f, open)).toBe(true);
-		expect(await read_only(f, shown)).toBe(false);
-		expect(await read_only(f, hidden)).toBe(false);
-
-		// The member cannot see `hidden`. That is why it is not counted.
-		expect(
-			await f.asMember.query(api.files_tree.get_file_node_for_membership, {
-				membershipId: f.member.membershipId,
-				fileNodeId: String(hidden),
-			}),
-		).toBeNull();
-	});
-
-	test("a re-run where every managed item already matches and one is blocked ends failed", async () => {
-		const f = await fixture();
-		const box = await folder(f, "/box");
-		await folder(f, "/box/open");
-		const shown = await folder(f, "/box/shown");
-		await restrict(f, shown);
-		await grant({ f, nodeId: shown, level: "read" });
-
-		expect((await run_to_end(f, await start_as_member(f, box))).status).toBe("partial");
-		const rerun = await run_to_end(f, await start_as_member(f, box));
-		expect(rerun.status).toBe("failed");
-		expect(progress_of(rerun)).toEqual({ completed: 0, skipped: 1, blocked: 1, discovered: 2, total: 2 });
-	});
-
-	test("skips a hidden folder with everything inside it, even items the person manages", async () => {
-		const f = await fixture();
-		const box = await folder(f, "/box");
-		const hidden = await folder(f, "/box/b");
-		const inner = await folder(f, "/box/b/g");
-		const after = await folder(f, "/box/c");
-		// `g` is shared with the member, so they could change it on its own. Its hidden parent still
-		// hides it from this job, like `chmod -R` skips a folder it cannot read.
-		await restrict(f, inner);
-		await grant({ f, nodeId: inner, level: "manage" });
-		await restrict(f, hidden);
-
-		const finished = await run_to_end(f, await start_as_member(f, box));
-		expect(progress_of(finished)).toEqual({ completed: 1, skipped: 0, blocked: 0, discovered: 1, total: 1 });
-		expect(await read_only(f, inner)).toBe(false);
-		expect(await read_only(f, hidden)).toBe(false);
-		expect(await read_only(f, after)).toBe(true);
-	});
-
-	test("updates a file whose path is the first path after a hidden folder's contents", async () => {
-		const f = await fixture();
-		const box = await folder(f, "/box");
-		// The hidden folder `/box/b` is the last node of the first page of 50. Its contents end before
-		// "/box/b0", so the next page must start at that exact path.
-		for (let index = 0; index < 49; index++) await hide(f, await folder(f, `/box/a${String(index).padStart(3, "0")}`));
-		await hide(f, await folder(f, "/box/b"));
+		for (let index = 0; index < 49; index++) await folder(f, `/box/a${String(index).padStart(3, "0")}`);
+		await folder(f, "/box/b");
 		const boundFile = await test_run_with_flush(f.t, (ctx) =>
 			ctx.db.insert("files_nodes", {
 				...test_mocks.files.base(),
@@ -413,126 +275,8 @@ describe("advance", () => {
 		);
 
 		const finished = await run_to_end(f, await start_as_member(f, box));
-		expect(progress_of(finished)).toEqual({ completed: 1, skipped: 0, blocked: 0, discovered: 1, total: 1 });
+		expect(progress_of(finished)).toEqual({ completed: 51, skipped: 0, blocked: 0, discovered: 51, total: 51 });
 		expect(await read_only(f, boundFile)).toBe(true);
-	});
-
-	test("skips hidden folders inside the page instead of reading the page again", async () => {
-		// Each hidden folder used to end the page, so 200 hidden siblings cost 200 page reads of 50.
-		// This read limit fits one read of each node, but not those repeated pages.
-		const f = await fixture({ documentsRead: 4_000 });
-		const box = await folder(f, "/box");
-		await hidden_folders(
-			f,
-			box,
-			Array.from({ length: 200 }, (_, index) => `h${String(index).padStart(3, "0")}`),
-		);
-		const after = await folder(f, "/box/z");
-
-		const finished = await run_to_end(f, await start_as_member(f, box));
-		expect(progress_of(finished)).toEqual({ completed: 1, skipped: 0, blocked: 0, discovered: 1, total: 1 });
-		expect(await read_only(f, after)).toBe(true);
-	});
-
-	test("hidden items between managed ones still give steps of exactly 50", async () => {
-		const f = await fixture();
-		const box = await folder(f, "/box");
-		for (let index = 0; index < 60; index++) {
-			const prefix = `/box/c${String(index).padStart(3, "0")}`;
-			await folder(f, prefix);
-			if (index % 2 === 0) await hide(f, await folder(f, `${prefix}-hidden`));
-		}
-
-		const activityId = await start_as_member(f, box);
-		expect(progress_of(await step(f, activityId))).toMatchObject({ completed: 50, discovered: 50 });
-		const finished = await step(f, activityId);
-		expect(finished.status).toBe("succeeded");
-		expect(progress_of(finished)).toEqual({ completed: 60, skipped: 0, blocked: 0, discovered: 60, total: 60 });
-	});
-
-	test("a step that stops at the check limit shows nothing until the next full 50 or the end", async () => {
-		const f = await fixture();
-		const box = await folder(f, "/box");
-		// Step 1 counts `a` and checks 199 hidden folders. Showing 1 would tell the person that step
-		// passed exactly 199 hidden items. Step 2 checks only hidden folders, and its 200th check is the
-		// hidden folder `i`. Step 3 must start after everything inside `i`.
-		await folder(f, "/box/a");
-		await hidden_folders(
-			f,
-			box,
-			Array.from({ length: 398 }, (_, index) => `h${String(index).padStart(3, "0")}`),
-		);
-		const hidden = await folder(f, "/box/i");
-		const inner = await folder(f, "/box/i/g");
-		const after = await folder(f, "/box/z");
-		await restrict(f, inner);
-		await grant({ f, nodeId: inner, level: "manage" });
-		await restrict(f, hidden);
-
-		const activityId = await start_as_member(f, box);
-		const first = await step(f, activityId);
-		expect(progress_of(first)).toMatchObject({ completed: 0, discovered: 0 });
-		expect(await f.t.run((ctx) => ctx.db.get("files_write_policy_runs", first.source.id))).toMatchObject({
-			unpublishedProgress: { completed: 1, skipped: 0, blocked: 0 },
-		});
-		vi.setSystemTime(Date.now() + 60_000);
-		const quiet = await step(f, activityId);
-		expect(quiet.status).toBe("running");
-		expect(quiet.updatedAt).toBe(first.updatedAt);
-		expect(quiet.deadlineAt).toBe(first.deadlineAt);
-		expect(progress_of(quiet)).toEqual(progress_of(first));
-		expect(await f.t.run((ctx) => ctx.db.get("files_write_policy_runs", quiet.source.id))).toMatchObject({
-			cursor: { treePath: "/box/i0", inclusive: true },
-		});
-
-		const finished = await run_to_end(f, activityId);
-		expect(progress_of(finished)).toEqual({ completed: 2, skipped: 0, blocked: 0, discovered: 2, total: 2 });
-		expect(await read_only(f, inner)).toBe(false);
-		expect(await read_only(f, after)).toBe(true);
-	});
-
-	test("a step stops after reading 1,000 nodes, even when it checked only a few of them", async () => {
-		const f = await fixture();
-		const box = await folder(f, "/box");
-		// Each page holds one hidden folder and its 49 items. Only the folder is checked, so 20 pages
-		// make 1,000 reads but only 20 checks.
-		const names = Array.from({ length: 21 }, (_, index) => `h${String(index).padStart(2, "0")}`);
-		const hiddenIds = await hidden_folders(f, box, names);
-		// The step only reads the items of a hidden folder and never checks them.
-		await f.t.run(async (ctx) => {
-			for (const [index, hiddenId] of hiddenIds.entries()) {
-				for (let child = 0; child < 49; child++) {
-					const name = `c${String(child).padStart(2, "0")}`;
-					const path = `/box/${names[index]}/${name}`;
-					await ctx.db.insert("files_nodes", {
-						...test_mocks.files.base(),
-						organizationId: f.db.organizationId,
-						workspaceId: f.db.workspaceId,
-						createdBy: f.db.userId,
-						updatedBy: f.db.userId,
-						parentId: hiddenId,
-						name,
-						sortName: files_sort_text_key(name),
-						path,
-						treePath: `${path}/`,
-						pathDepth: 3,
-						ancestor1: box,
-						ancestor2: hiddenId,
-						restrictedScopeNodeId: hiddenId,
-					});
-				}
-			}
-		});
-
-		const activityId = await start_as_member(f, box);
-		const first = await step(f, activityId);
-		expect(first.status).toBe("running");
-		expect(await f.t.run((ctx) => ctx.db.get("files_write_policy_runs", first.source.id))).toMatchObject({
-			cursor: { treePath: "/box/h190", inclusive: true },
-		});
-
-		const finished = await run_to_end(f, activityId);
-		expect(progress_of(finished)).toEqual({ completed: 0, skipped: 0, blocked: 0, discovered: 0, total: 0 });
 	});
 
 	test("stops at the next step when the person loses edit access to the folder", async () => {
@@ -656,30 +400,6 @@ describe("advance", () => {
 		expect(progress_of(stopped)).toMatchObject({ completed: 50, total: null });
 		expect(await read_only(f, ids[49]!)).toBe(true);
 		expect(await read_only(f, ids[50]!)).toBe(false);
-	});
-
-	test("Stop after a step that showed nothing still shows the items that step updated", async () => {
-		const f = await fixture();
-		const box = await folder(f, "/box");
-		// Step 1 updates `a`, then stops at the check limit on the hidden folders and shows nothing yet.
-		const a = await folder(f, "/box/a");
-		await hidden_folders(
-			f,
-			box,
-			Array.from({ length: 199 }, (_, index) => `h${String(index).padStart(3, "0")}`),
-		);
-		await folder(f, "/box/z");
-
-		const activityId = await start_as_member(f, box);
-		expect(progress_of(await step(f, activityId))).toMatchObject({ completed: 0 });
-		expect(
-			await f.asMember.mutation(api.activities.request_stop, { membershipId: f.member.membershipId, activityId }),
-		).toEqual({ _yay: null });
-
-		const stopped = await read_activity(f, activityId);
-		expect(stopped.status).toBe("canceled");
-		expect(progress_of(stopped)).toEqual({ completed: 1, skipped: 0, blocked: 0, discovered: 1, total: null });
-		expect(await read_only(f, a)).toBe(true);
 	});
 
 	test("a job that keeps making progress may run longer than the idle limit", async () => {

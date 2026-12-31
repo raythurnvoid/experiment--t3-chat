@@ -2140,35 +2140,19 @@ describe("move", () => {
 		);
 	});
 
-	test.each(["parent", "item"] as const)("a Move path refusal respects a restricted %s", async (restricted) => {
+	test("a Move path refusal names a readable descendant", async () => {
 		const secretName = "secret-file-name-should-stay-private.txt";
 		const deepPath = `/source/locked/${["a", "b", "c"].map((letter) => letter.repeat(240)).join("/")}/${secretName}`;
 		const destination = `/${"d".repeat(255)}`;
 		const fixture = await create_folder_fixture(["/source", "/source/locked", deepPath, destination]);
 		const member = await add_member(fixture);
-		expect(
-			await fixture.asUser.mutation(api.files_sharing.restrict_node, {
-				membershipId: fixture.db.membershipId,
-				nodeId: fixture.folders.get(restricted === "parent" ? "/source/locked" : deepPath)!,
-			}),
-		).toEqual({ _yay: null });
 		const result = await test_move_nodes(fixture.t, member.asUser, {
 			membershipId: member.membershipId,
 			itemIds: [fixture.folders.get("/source")!],
 			targetParentId: fixture.folders.get(destination)!,
 		});
 		expect(result._nay?.name).toBe("path_too_long");
-		if (restricted === "parent") {
-			expect(result._nay?.message, "Move errors must not name descendants below a locked folder").not.toContain(
-				secretName,
-			);
-			expect(result._nay?.message).toBe(
-				'An item inside "source" would exceed the 1,024-character path limit. Shorten a folder name or move it higher.',
-			);
-		} else {
-			// A locked item's name stays visible when its parent is readable.
-			expect(result._nay?.message).toContain(secretName);
-		}
+		expect(result._nay?.message).toContain(secretName);
 		expect((await get_node(fixture, deepPath))?._id, "the failed Move keeps the original path").toBe(
 			fixture.folders.get(deepPath),
 		);
@@ -3867,97 +3851,6 @@ describe("move", () => {
 		},
 	);
 
-	test.each([
-		{ access: "none", archived: false },
-		{ access: "read", archived: false },
-		{ access: "write", archived: false },
-		{ access: "owner", archived: false },
-		{ access: "none", archived: true },
-		{ access: "read", archived: true },
-		{ access: "write", archived: true },
-		{ access: "owner", archived: true },
-	] as const)(
-		"moves nested restricted descendants along with $access access (archived: $archived)",
-		async ({ access, archived }) => {
-			const fixture = await create_folder_fixture([
-				"/source",
-				"/source/hidden-name",
-				"/source/hidden-name/child",
-				"/other",
-			]);
-			const { t, db, asUser, folders } = fixture;
-			const member = await add_member(fixture);
-			const restrictedId = folders.get("/source/hidden-name")!;
-			expect(
-				(
-					await asUser.mutation(api.files_sharing.restrict_node, {
-						membershipId: db.membershipId,
-						nodeId: restrictedId,
-					})
-				)._nay,
-			).toBeUndefined();
-			if (access === "read" || access === "write") {
-				expect(
-					(
-						await asUser.mutation(api.files_sharing.set_node_share_grant, {
-							membershipId: db.membershipId,
-							nodeId: restrictedId,
-							principal: { kind: "user", userId: member.userId },
-							level: access,
-						})
-					)._nay,
-				).toBeUndefined();
-			}
-			if (archived) {
-				expect(
-					(
-						await asUser.mutation(api.files_nodes.archive_nodes, {
-							membershipId: db.membershipId,
-							nodeIds: [restrictedId],
-						})
-					)._nay,
-				).toBeUndefined();
-				await test_finish_archive_jobs(t);
-			}
-			const actor = access === "owner" ? asUser : member.asUser;
-			const membershipId = access === "owner" ? db.membershipId : member.membershipId;
-			const before = await t.run((ctx) => ctx.db.query("files_nodes").collect());
-			const started = await start_transfer(actor, {
-				membershipId,
-				requestId: "nested-restricted-cut",
-				kind: "move",
-				sourceIds: [folders.get("/other")!, folders.get("/source")!],
-				targetParentId: folders.get("/target")!,
-			});
-			if (started._nay) throw new Error(started._nay.message);
-			const runId = started._yay.runId;
-			await t.finishAllScheduledFunctions(vi.runAllTimers, 5_000);
-			const view = await actor.query(api.files_transfer_status.get, { membershipId, runId });
-			expect(JSON.stringify(view)).not.toContain("hidden-name");
-			expect(view).toMatchObject({
-				activity: { status: "succeeded", progress: { completed: 2 }, errorMessage: null },
-			});
-			for (const path of ["/source/hidden-name", "/source/hidden-name/child"]) {
-				const nodeId = folders.get(path)!;
-				expect(await t.run((ctx) => ctx.db.get("files_nodes", nodeId))).toMatchObject({
-					// A Move does not take Trash items along. They keep their delete-time path.
-					path: archived ? path : `/target${path}`,
-					restrictedScopeNodeId: restrictedId,
-					archiveOperationId: before.find((node) => node._id === nodeId)!.archiveOperationId,
-				});
-			}
-			expect((await get_node(fixture, "/target/other"))?._id).toBe(folders.get("/other"));
-			if (!archived) {
-				// The restricted folder keeps its own people: the member opens it only with a grant.
-				const opened = await member.asUser.query(api.files_tree.get_file_node_for_membership, {
-					membershipId: member.membershipId,
-					fileNodeId: String(restrictedId),
-				});
-				expect(opened?._id ?? null).toBe(access === "read" || access === "write" ? restrictedId : null);
-			}
-		},
-	);
-
 	test("continues suffix checks in later steps and moves every source", async () => {
 		const names = ["one", "two", "three"];
 		const fixture = await create_folder_fixture([
@@ -4164,18 +4057,14 @@ describe("move", () => {
 		}
 	});
 
-	test("a member moves a renamed folder with a restricted child they cannot open, and the child stays closed", async () => {
+	test("a member moves a renamed folder and a folder reusing its old name", async () => {
 		const fixture = await create_folder_fixture(["/a", "/a/shared", "/other"]);
 		const { t, db, asUser, folders } = fixture;
 		const member = await add_member(fixture);
 		const sharedId = folders.get("/a/shared")!;
-		expect(
-			(await asUser.mutation(api.files_sharing.restrict_node, { membershipId: db.membershipId, nodeId: sharedId }))
-				._nay,
-		).toBeUndefined();
 		const renamed = await asUser.mutation(api.files_nodes.rename_node, {
 			membershipId: db.membershipId,
-			requestId: "rename-restricted-descendant",
+			requestId: "rename-with-descendant",
 			nodeId: folders.get("/a")!,
 			path: "b",
 		});
@@ -4206,7 +4095,7 @@ describe("move", () => {
 					membershipId: member.membershipId,
 					fileNodeId: String(sharedId),
 				}),
-			).toBeNull();
+			).toMatchObject({ path: "/b/shared" });
 			// The old name stays reserved until the Move repairs its stored docs.
 			expect(
 				await asUser.mutation(api.files_nodes.create_folder_node, {
@@ -4236,139 +4125,19 @@ describe("move", () => {
 				targetParentId: folders.get("/other")!,
 			});
 
-		// The member cannot open `shared`, but it moves along inside /b and keeps its own people.
 		expect(await move(folders.get("/a")!)).toEqual({ _yay: null });
 		expect(await t.run((ctx) => ctx.db.get("files_nodes", sharedId))).toMatchObject({
 			path: "/other/b/shared",
-			restrictedScopeNodeId: sharedId,
+			restrictedScopeNodeId: null,
 		});
 		expect(
 			await member.asUser.query(api.files_tree.get_file_node_for_membership, {
 				membershipId: member.membershipId,
 				fileNodeId: String(sharedId),
 			}),
-		).toBeNull();
+		).toMatchObject({ path: "/other/b/shared" });
 		// The new /a reuses the old name.
 		expect(await move(newA._yay.nodeId)).toEqual({ _yay: null });
-	});
-
-	test("checks the restricted folder of an item whose stored scope a running scope op has not written yet", async () => {
-		const paths = Array.from({ length: 100 }, (_entry, index) => `/shared/item-${index.toString().padStart(2, "0")}`);
-		const fixture = await create_folder_fixture(["/shared", "/other", ...paths]);
-		const { t, db, asUser, folders } = fixture;
-		const member = await add_member(fixture);
-		const itemId = folders.get(paths.at(-1)!)!;
-		expect(
-			await asUser.mutation(api.files_sharing.restrict_node, {
-				membershipId: db.membershipId,
-				nodeId: folders.get("/shared")!,
-			}),
-		).toEqual({ _yay: null });
-		expect(
-			await t.run((ctx) => ctx.db.get("files_nodes", itemId)),
-			"Restrict leaves the selected child's stored scope for its next step",
-		).toMatchObject({
-			restrictedScopeNodeId: null,
-		});
-
-		const started = await member.asUser.mutation(api.files_transfer.accept_input, {
-			membershipId: member.membershipId,
-			requestId: "move-during-scope-repair",
-			kind: "move",
-			expectedSourceCount: 1,
-			sourceIds: [itemId],
-			targetParentId: folders.get("/other")!,
-		});
-		if (started._nay) throw new Error(started._nay.message);
-		const runId = started._yay.runId;
-		expect(
-			await member.asUser.mutation(api.files_transfer.seal, {
-				membershipId: member.membershipId,
-				runId,
-			}),
-		).toEqual({ _yay: null });
-		await t.mutation(internal.files_transfer.advance, { runId });
-		expect(
-			await t.run((ctx) => ctx.db.get("files_transfer_runs", runId)),
-			"Move waits for the native scope repair before reading its source",
-		).toMatchObject({ step: "select" });
-		expect(await t.run((ctx) => ctx.db.get("files_nodes", itemId))).toMatchObject({
-			parentId: folders.get("/shared")!,
-			restrictedScopeNodeId: null,
-		});
-		await test_finish_transfer_run(member.asUser, runId);
-		expect(
-			await member.asUser.query(api.files_transfer_status.get, {
-				membershipId: member.membershipId,
-				runId,
-			}),
-		).toMatchObject({ activity: { status: "failed", errorMessage: "Permission denied" } });
-		expect(await t.run((ctx) => ctx.db.get("files_nodes", itemId))).toMatchObject({
-			parentId: folders.get("/shared")!,
-			restrictedScopeNodeId: folders.get("/shared")!,
-		});
-	});
-
-	test("moves an item whose stored scope still names a folder that a running scope op has unrestricted", async () => {
-		const paths = Array.from({ length: 100 }, (_entry, index) => `/shared/item-${index.toString().padStart(2, "0")}`);
-		const fixture = await create_folder_fixture(["/shared", "/other", ...paths]);
-		const { t, db, asUser, folders } = fixture;
-		const member = await add_member(fixture);
-		const sharedId = folders.get("/shared")!;
-		const itemId = folders.get(paths.at(-1)!)!;
-		expect(
-			await asUser.mutation(api.files_sharing.restrict_node, {
-				membershipId: db.membershipId,
-				nodeId: sharedId,
-			}),
-		).toEqual({ _yay: null });
-		await t.finishAllScheduledFunctions(vi.runAllTimers, 5_000);
-		expect(await t.run((ctx) => ctx.db.get("files_nodes", itemId))).toMatchObject({ restrictedScopeNodeId: sharedId });
-		expect(
-			await asUser.mutation(api.files_sharing.unrestrict_node, {
-				membershipId: db.membershipId,
-				nodeId: sharedId,
-			}),
-		).toEqual({ _yay: null });
-		expect(
-			await t.run((ctx) => ctx.db.get("files_nodes", itemId)),
-			"Unrestrict leaves the selected child's stored scope for its next step",
-		).toMatchObject({
-			restrictedScopeNodeId: sharedId,
-		});
-
-		const started = await member.asUser.mutation(api.files_transfer.accept_input, {
-			membershipId: member.membershipId,
-			requestId: "move-during-unrestrict-repair",
-			kind: "move",
-			expectedSourceCount: 1,
-			sourceIds: [itemId],
-			targetParentId: folders.get("/other")!,
-		});
-		if (started._nay) throw new Error(started._nay.message);
-		const runId = started._yay.runId;
-		expect(
-			await member.asUser.mutation(api.files_transfer.seal, {
-				membershipId: member.membershipId,
-				runId,
-			}),
-		).toEqual({ _yay: null });
-		await t.mutation(internal.files_transfer.advance, { runId });
-		expect(
-			await t.run((ctx) => ctx.db.get("files_transfer_runs", runId)),
-			"Move waits for the native scope repair before reading its source",
-		).toMatchObject({ step: "select" });
-		await test_finish_transfer_run(member.asUser, runId);
-		expect(
-			await member.asUser.query(api.files_transfer_status.get, {
-				membershipId: member.membershipId,
-				runId,
-			}),
-		).toMatchObject({ activity: { status: "succeeded" } });
-		expect(await t.run((ctx) => ctx.db.get("files_nodes", itemId))).toMatchObject({
-			parentId: folders.get("/other")!,
-			restrictedScopeNodeId: null,
-		});
 	});
 
 	test("says Not found for a source deleted after it was picked", async () => {

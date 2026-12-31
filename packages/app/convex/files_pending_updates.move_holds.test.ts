@@ -2,7 +2,13 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api.js";
 import type { Doc, Id } from "./_generated/dataModel.js";
 import { files_MOVE_WAIT_CODE, type files_PendingParent } from "../shared/files.ts";
-import { test_convex, test_finish_transfer_run, test_mocks_fill_db_with, test_run_with_flush } from "./setup.test.ts";
+import {
+	test_create_space,
+	test_convex,
+	test_finish_transfer_run,
+	test_mocks_fill_db_with,
+	test_run_with_flush,
+} from "./setup.test.ts";
 import {
 	mock_pending_updates_storage,
 	read_file_markdown_from_yjs,
@@ -25,7 +31,7 @@ afterEach(() => {
 	vi.useRealTimers();
 });
 
-async function fixture(collaborative = true) {
+async function fixture(collaborative = true, privateSpace = false) {
 	const t = test_convex({ transactionLimits: true });
 	const db = await t.run(async (ctx) => {
 		const userId = await ctx.db.insert("users", { clerkUserId: "f2-mover" });
@@ -62,7 +68,9 @@ async function fixture(collaborative = true) {
 		if (created._nay) throw new Error(created._nay.message);
 		return created._yay.nodeId;
 	};
-	const sourceId = await folder("source");
+	const space = privateSpace ? await test_create_space(t, db, "team") : null;
+	await space?.set(userId, "manage");
+	const sourceId = await folder(space ? "team/source" : "source");
 	const destinationId = await folder("destination");
 	const otherId = await folder("other");
 	const created = await mover.action(api.files_nodes_content.create_text_node, {
@@ -249,6 +257,7 @@ async function fixture(collaborative = true) {
 		nodeId,
 		target,
 		sourceId,
+		space,
 		otherId,
 		proposal,
 		edit,
@@ -618,12 +627,10 @@ test("no-change commit checks removal before expiring its batch", async () => {
 test.each(["full", "structural", "content"] as const)(
 	"%s Discard remains allowed after source access loss",
 	async (kind) => {
-		const f = await fixture();
+		const f = await fixture(true, true);
 		if (kind === "structural") expect((await f.move({ kind: "saved", id: f.otherId }))._nay).toBeUndefined();
 		else expect((await f.edit())._nay).toBeUndefined();
-		expect(
-			await f.mover.mutation(api.files_sharing.restrict_node, { membershipId: f.db.membershipId, nodeId: f.sourceId }),
-		).toEqual({ _yay: null });
+		await f.space!.set(f.membership.userId, null);
 		expect(
 			await f.editor.query(api.files_pending_target.get_file_pending_target, {
 				membershipId: f.membership._id,

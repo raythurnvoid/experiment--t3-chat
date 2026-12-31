@@ -1,8 +1,9 @@
+import { files_subtree_ops_db_start_rebuild } from "./files_subtree_ops_rebuild.ts";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api.js";
 import type { Doc, Id } from "./_generated/dataModel.js";
 import type { MutationCtx } from "./_generated/server.js";
-import { test_convex, test_mocks, test_mocks_fill_db_with } from "./setup.test.ts";
+import { test_create_space, test_convex, test_mocks, test_mocks_fill_db_with } from "./setup.test.ts";
 import {
 	files_subtree_ops_db_delete,
 	files_subtree_ops_db_find_blocker,
@@ -93,22 +94,18 @@ async function step_to_end(args: {
 	throw new Error("The op did not finish");
 }
 
-/**
- * Restrict `nodeId`, then run the steps of its scope op to the end (`step_to_end`).
- */
-async function restrict_to_end(args: {
-	f: Fixture;
-	nodeId: Id<"files_nodes">;
-	afterStep: (queued: Array<Id<"files_nodes">>) => void | Promise<void>;
-}) {
-	const { f, afterStep, nodeId } = args;
-
-	const restricted = await f.asOwner.mutation(api.files_sharing.restrict_node, {
-		membershipId: f.db.membershipId,
-		nodeId,
-	});
-	expect(restricted._nay).toBeUndefined();
-	await step_to_end({ f, afterStep });
+// The Move already updated the live root. Its archived children still have their old scope.
+async function start_rebuild(f: Fixture, root: Doc<"files_nodes">) {
+	await f.t.run((ctx) =>
+		files_subtree_ops_db_start_rebuild(ctx, {
+			...f.scope,
+			membership: null,
+			roots: [root],
+			budget: { nodes: 0, hasPaginated: false },
+			deferWalk: true,
+			now: Date.now(),
+		}),
+	);
 }
 
 /**
@@ -330,12 +327,9 @@ describe("advance", () => {
 
 	test("walks into the folders of a page before their siblings' folders, so the queue stays small", async () => {
 		const f = await fixture();
+		const space = await test_create_space(f.t, f.db, "top");
 		const top = await f.t.run(async (ctx) => {
-			const top = await insert_node({
-				ctx,
-				f,
-				fields: { parent: null, name: "top", kind: "folder", archiveOperationId: null },
-			});
+			const top = (await ctx.db.get("files_nodes", space.nodeId))!;
 			for (let index = 0; index < 4; index++) {
 				const child = await insert_node({
 					ctx,
@@ -344,7 +338,7 @@ describe("advance", () => {
 						parent: top,
 						name: `d${index}`,
 						kind: "folder",
-						archiveOperationId: null,
+						archiveOperationId: "old",
 					},
 				});
 				for (let grandchildIndex = 0; grandchildIndex < 60; grandchildIndex++) {
@@ -355,7 +349,7 @@ describe("advance", () => {
 							parent: child,
 							name: `e${grandchildIndex}`,
 							kind: "folder",
-							archiveOperationId: null,
+							archiveOperationId: "old",
 						},
 					});
 				}
@@ -367,9 +361,9 @@ describe("advance", () => {
 		// If the walk took the oldest row first, it would finish `/top/d0` before it walks into its folders,
 		// so the queue would hold all 60 folders of `/top/d0` and the other `/top/d*` folders.
 		let largestQueue = 0;
-		await restrict_to_end({
+		await start_rebuild(f, top);
+		await step_to_end({
 			f,
-			nodeId: top._id,
 			afterStep: (queued) => {
 				largestQueue = Math.max(largestQueue, queued.length);
 			},
@@ -468,30 +462,20 @@ describe("advance", () => {
 describe("files_subtree_ops_db_count_recover", () => {
 	test("a scope step that keeps failing marks its Activity stuck and goes on, and a new step takes the notice away", async () => {
 		const f = await fixture();
+		const space = await test_create_space(f.t, f.db, "big");
 		const folderNode = await f.t.run(async (ctx) => {
-			const top = await insert_node({
-				ctx,
-				f,
-				fields: { parent: null, name: "big", kind: "folder", archiveOperationId: null },
-			});
+			const top = (await ctx.db.get("files_nodes", space.nodeId))!;
 			// More children than one step takes, so the op is still running after the request.
 			for (let index = 0; index < 200; index++) {
 				await insert_node({
 					ctx,
 					f,
-					fields: { parent: top, name: `f${index}.md`, kind: "file", archiveOperationId: null },
+					fields: { parent: top, name: `f${index}.md`, kind: "file", archiveOperationId: "old" },
 				});
 			}
 			return top;
 		});
-		expect(
-			(
-				await f.asOwner.mutation(api.files_sharing.restrict_node, {
-					membershipId: f.db.membershipId,
-					nodeId: folderNode._id,
-				})
-			)._nay,
-		).toBeUndefined();
+		await start_rebuild(f, folderNode);
 		const activityId = (await f.t.run((ctx) => ctx.db.query("activities").collect())).find(
 			(activity) => activity.source.kind === "files_subtree_op",
 		)!._id;

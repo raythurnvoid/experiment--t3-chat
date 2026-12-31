@@ -1,8 +1,14 @@
 import { describe, expect, test } from "vitest";
 import { internal } from "./_generated/api.js";
-import type { Doc } from "./_generated/dataModel.js";
 import { access_control_db_ensure_role_assignment } from "./access_control.ts";
-import { test_convex, test_mocks, test_mocks_fill_db_with, test_LIMITS_AT_75_PERCENT } from "./setup.test.ts";
+import {
+	test_create_space,
+	test_seed_folder_chain,
+	test_convex,
+	test_mocks,
+	test_mocks_fill_db_with,
+	test_LIMITS_AT_75_PERCENT,
+} from "./setup.test.ts";
 import type { files_type_queries_Request } from "./files_type_queries.ts";
 import { create_bash_runner, drain_scheduled_continuations, get_seeded_node_id } from "../server/bash.setup.test.ts";
 import { files_content_heads_db_wrap } from "../server/files-content-heads.ts";
@@ -26,7 +32,7 @@ function request(runner: Runner, overrides: Partial<files_type_queries_Request> 
 }
 
 describe("file type query scale and retries", () => {
-	test("resumes a 64-area walk and owner path within transaction limits", async () => {
+	test("resumes a 64-level walk inside a space within transaction limits", async () => {
 		const t = test_convex({ transactionLimits: true });
 		const scope = await t.run((ctx) => test_mocks_fill_db_with.membership(ctx));
 		const userId = await t.run(async (ctx) => {
@@ -50,48 +56,17 @@ describe("file type query scale and retries", () => {
 			});
 			return id;
 		});
-		let parent: Doc<"files_nodes"> | null = null;
-		// Files tests use at most 64 nested folders. Each folder is its own restricted area.
-		for (let start = 0; start < 64; start += 32) {
-			parent = await t.run(async (ctx) => {
-				let above = parent;
-				for (let depth = start + 1; depth <= start + 32; depth++) {
-					const path = `${above?.path ?? ""}/a`;
-					const id = await ctx.db.insert("files_nodes", {
-						...test_mocks.files.base(),
-						organizationId: scope.organizationId,
-						workspaceId: scope.workspaceId,
-						createdBy: scope.userId,
-						updatedBy: scope.userId,
-						parentId: above?._id ?? "root",
-						name: "a",
-						sortName: "a",
-						path,
-						treePath: `${path}/`,
-						pathDepth: depth,
-					});
-					await ctx.db.patch("files_nodes", id, {
-						isRestrictedScopeRoot: true,
-						restrictedScopeNodeId: id,
-						parentScopeNodeId: above?._id ?? null,
-					});
-					await ctx.db.insert("access_control_permission_grants", {
-						organizationId: scope.organizationId,
-						workspaceId: scope.workspaceId,
-						resourceKind: "file",
-						resourceId: String(id),
-						principalKind: "user",
-						userId,
-						permission: "content.read",
-						createdAt: 1,
-						updatedAt: 1,
-					});
-					above = (await ctx.db.get("files_nodes", id))!;
-				}
-				return above;
-			});
-		}
-		const deepest = parent!;
+		const space = await test_create_space(t, scope, "a");
+		await space.set(userId, "read");
+		const deepest = await test_seed_folder_chain(t, {
+			scope,
+			createdBy: scope.userId,
+			parentId: space.nodeId,
+			parentPath: "/a",
+			startDepth: 2,
+			depth: 64,
+			restrictedScopeNodeId: space.nodeId,
+		});
 		const path = `${deepest.path}/hit.txt`;
 		expect(path.length).toBeLessThanOrEqual(1024);
 		// Give the saved file the content head a save makes.
@@ -102,7 +77,7 @@ describe("file type query scale and retries", () => {
 				workspaceId: scope.workspaceId,
 				createdBy: scope.userId,
 				updatedBy: scope.userId,
-				parentId: deepest._id,
+				parentId: deepest.id,
 				name: "hit.txt",
 				sortName: "hit.txt",
 				path,
@@ -111,7 +86,8 @@ describe("file type query scale and retries", () => {
 				kind: "file",
 				contentType: "text/plain",
 				...files_content_type_index_fields("text/plain"),
-				restrictedScopeNodeId: deepest._id,
+				restrictedScopeNodeId: space.nodeId,
+				nameSpaceId: space.nodeId,
 			}),
 		);
 		const input: files_type_queries_Request = {
@@ -142,7 +118,6 @@ describe("file type query scale and retries", () => {
 				return result;
 			});
 		expect((await advance())._yay?.state).toBe("working");
-		// Start with empty work so every boundary and owner-path step uses real continuation.
 		let paths: string[] = [];
 		for (let step = 0; step < 2_000; step++) {
 			const result = await advance();
@@ -154,7 +129,7 @@ describe("file type query scale and retries", () => {
 			}
 		}
 		expect(paths).toEqual([path]);
-		expect(checked).toBeGreaterThan(64);
+		expect(checked).toBeGreaterThan(1);
 	}, 120_000);
 
 	test("pages all 257 moved subtrees in exact alphabetical order", async () => {

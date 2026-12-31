@@ -147,7 +147,7 @@ describe("search box doors", () => {
 
 	test("folder maps follow read and write grants in every metadata door", async () => {
 		const t = test_convex();
-		const seeded = await seed_search_box_fixture(t);
+		const seeded = await seed_search_box_fixture(t, true);
 		const member = await seed_grant_only_member({ t, db: seeded.db, suffix: "folder-map" });
 		await reset_file_write_rate_limits(t, seeded.db.userId);
 		expect(
@@ -158,14 +158,6 @@ describe("search box doors", () => {
 			}),
 		).toEqual({ _yay: null });
 		await test_finish_file_index(t, seeded.tasksFolderId);
-		expect(
-			(
-				await seeded.asOwner.mutation(api.files_sharing.restrict_node, {
-					membershipId: seeded.db.membershipId,
-					nodeId: seeded.tasksFolderId,
-				})
-			)._nay,
-		).toBeUndefined();
 		const plans: files_metadata_SearchPlan[] = [{ op: "exists", fieldPath: "metadata.folder-secret" }];
 		const entries = () =>
 			member.asMember.query(api.files_metadata.get_entries, {
@@ -219,10 +211,10 @@ describe("search box doors", () => {
 		await reset_file_write_rate_limits(t, seeded.db.userId);
 		expect(
 			(
-				await seeded.asOwner.mutation(api.files_sharing.set_node_share_grant, {
+				await seeded.asOwner.mutation(api.files_sharing.set_space_member, {
 					membershipId: seeded.db.membershipId,
 					nodeId: seeded.tasksFolderId,
-					principal: { kind: "user", userId: member.userId },
+					userId: member.userId,
 					level: "read",
 				})
 			)._nay,
@@ -242,10 +234,10 @@ describe("search box doors", () => {
 		await reset_file_write_rate_limits(t, seeded.db.userId);
 		expect(
 			(
-				await seeded.asOwner.mutation(api.files_sharing.set_node_share_grant, {
+				await seeded.asOwner.mutation(api.files_sharing.set_space_member, {
 					membershipId: seeded.db.membershipId,
 					nodeId: seeded.tasksFolderId,
-					principal: { kind: "user", userId: member.userId },
+					userId: member.userId,
 					level: "write",
 				})
 			)._nay,
@@ -566,7 +558,7 @@ describe("search box doors", () => {
 
 	test("a member with workspace read still needs the grant for a restricted folder, and never gets suggestions", async () => {
 		const t = test_convex();
-		const seeded = await seed_search_box_fixture(t);
+		const seeded = await seed_search_box_fixture(t, true);
 		const member = await seed_grant_only_member({ t, db: seeded.db, suffix: "reader" });
 		await t.run(async (ctx) =>
 			access_control_db_ensure_role_assignment(ctx, {
@@ -577,15 +569,6 @@ describe("search box doors", () => {
 				now: Date.now(),
 			}),
 		);
-		await reset_file_write_rate_limits(t, seeded.db.userId);
-		const restricted = await seeded.asOwner.mutation(api.files_sharing.restrict_node, {
-			membershipId: seeded.db.membershipId,
-			nodeId: seeded.tasksFolderId,
-		});
-		if (restricted._nay) throw new Error(restricted._nay.message);
-		// The docs inside `/tasks` move to its area in the walk, or in a saved scope job for a big file.
-		await test_finish_saved_scope_jobs(t);
-
 		const search = () =>
 			search_saved_plans({ asWho: member.asMember, membershipId: member.membershipId, plans: statusOpenPlans });
 		const keys = () => list_keys({ t, asWho: member.asMember, membershipId: member.membershipId });
@@ -605,10 +588,10 @@ describe("search box doors", () => {
 		expect(await statusValues()).toEqual([]);
 
 		await reset_file_write_rate_limits(t, seeded.db.userId);
-		const granted = await seeded.asOwner.mutation(api.files_sharing.set_node_share_grant, {
+		const granted = await seeded.asOwner.mutation(api.files_sharing.set_space_member, {
 			membershipId: seeded.db.membershipId,
 			nodeId: seeded.tasksFolderId,
-			principal: { kind: "user", userId: member.userId },
+			userId: member.userId,
 			level: "read",
 		});
 		if (granted._nay) throw new Error(granted._nay.message);

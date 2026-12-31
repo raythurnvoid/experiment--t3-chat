@@ -44,9 +44,9 @@ describe("pending type entries", () => {
 	test("move-only saved files keep no MIME copy and keep structural entries after access changes", async () => {
 		const f = await fixture();
 		const file = await f.saved(null, "saved.md");
-		const folder = await f.saved(null, "destination", "folder");
+		const { node: folder, space } = await f.space("destination");
 		await f.draft_move(target(file), parent(folder), "renamed.md", f.v);
-		await f.restrict(folder);
+		await space.set(f.v.userId, null);
 		const entries = await f.t.run((ctx) => ctx.db.query("files_pending_type_entries").collect());
 		expect(entries).toHaveLength(1);
 		expect(entries[0]).toMatchObject({

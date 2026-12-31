@@ -359,14 +359,9 @@ test("Restore before a ready Move keeps complete search fields until its index c
 		membershipId: f.db.membershipId,
 		parentId: "root",
 		path: "dest",
+		privateSpace: true,
 	});
 	if (folder._nay) throw new Error(folder._nay.message);
-	expect(
-		await f.asUser.mutation(api.files_sharing.restrict_node, {
-			membershipId: f.db.membershipId,
-			nodeId: folder._yay.nodeId,
-		}),
-	).toEqual({ _yay: null });
 	await f.edit("---\nphase: later\n---\n\nLater text\n", true);
 	expect(
 		(

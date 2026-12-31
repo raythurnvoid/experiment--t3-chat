@@ -6,7 +6,7 @@ import { expect, vi } from "vitest";
 import { api, internal } from "./_generated/api.js";
 import type { Doc, Id } from "./_generated/dataModel.js";
 import { activities_is_active } from "./activities_db.ts";
-import { test_convex, test_mocks_fill_db_with } from "./setup.test.ts";
+import { test_create_space, test_convex, test_mocks_fill_db_with } from "./setup.test.ts";
 
 export const r2Objects = new Map<string, BodyInit>();
 
@@ -43,12 +43,16 @@ export function mock_transfer_storage() {
 	);
 }
 
-export async function create_folder_fixture(paths: string[]) {
+export async function create_folder_fixture(paths: string[], spacePath?: string) {
 	const t = test_convex({ transactionLimits: true });
 	const db = await t.run((ctx) => test_mocks_fill_db_with.membership(ctx));
 	const asUser = t.withIdentity({ issuer: "https://clerk.test", external_id: db.userId });
 	const folders = new Map<string, Id<"files_nodes">>();
 	for (const path of new Set(["/target", ...paths])) {
+		if (path === spacePath) {
+			folders.set(path, (await test_create_space(t, db, path.slice(1))).nodeId);
+			continue;
+		}
 		const created = await t.mutation(internal.files_nodes.create_folder_node_by_path, {
 			organizationId: db.organizationId,
 			workspaceId: db.workspaceId,

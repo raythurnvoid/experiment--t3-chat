@@ -10,6 +10,7 @@ import {
 	test_convex,
 	test_create_saved_text_file,
 	test_mocks_fill_db_with,
+	test_create_space,
 } from "./setup.test.ts";
 import type { Id } from "./_generated/dataModel.js";
 import { quotas_db_ensure } from "./quotas.ts";
@@ -570,6 +571,7 @@ describe("get_file_read_source", () => {
 	test("keeps pending files owner-only and uses current saved grants through the old private ID", async () => {
 		const t = test_convex();
 		const scope = await seed_browser_file_scope(t);
+		const reports = await test_create_space(t, scope, "reports");
 		const path = "/reports/shared.bin";
 		const prepared = await prepare_browser_file({ t, scope, changes: { path } });
 		const finalized = await t.mutation(internal.files_browser.finalize_file_output, {
@@ -601,6 +603,7 @@ describe("get_file_read_source", () => {
 			await access_control_db_ensure_role_assignment(ctx, { ...scope, userId, role: "member", now: Date.now() });
 			return { userId, membershipId };
 		});
+		await reports.set(member.userId, "read");
 		const memberThread = await authed(t, member.userId).mutation(api.ai_chat.thread_create, {
 			membershipId: member.membershipId,
 			clientGeneratedId: "member-image-reader",
@@ -654,31 +657,11 @@ describe("get_file_read_source", () => {
 			saved._yay.target,
 		);
 
-		const folderId = (await t.run((ctx) => ctx.db.get("files_nodes", nodeId)))!.parentId as Id<"files_nodes">;
-		expect(
-			await asOwner.mutation(api.files_sharing.restrict_node, { membershipId: scope.membershipId, nodeId: folderId }),
-		).toEqual({ _yay: null });
+		await reports.set(member.userId, null);
 		expect((await t.query(internal.files_nodes_content.get_file_read_source, memberRead))._nay).toBeDefined();
-		expect(
-			(
-				await asOwner.mutation(api.files_sharing.set_node_share_grant, {
-					membershipId: scope.membershipId,
-					nodeId,
-					principal: { kind: "user", userId: member.userId },
-					level: "read",
-				})
-			)._nay,
-		).toBeUndefined();
+		await reports.set(member.userId, "read");
 		expect((await t.query(internal.files_nodes_content.get_file_read_source, memberRead))._yay).toBeDefined();
-		expect(
-			(
-				await asOwner.mutation(api.files_sharing.remove_node_share_grant, {
-					membershipId: scope.membershipId,
-					nodeId,
-					principal: { kind: "user", userId: member.userId },
-				})
-			)._nay,
-		).toBeUndefined();
+		await reports.set(member.userId, null);
 		expect((await t.query(internal.files_nodes_content.get_file_read_source, memberRead))._nay).toBeDefined();
 
 		// A user from another tenant never reads the file, whatever the sharing says.
@@ -997,17 +980,13 @@ describe("fill_browser_chooser_from_files", () => {
 	test("refuses the whole call when one file is not readable", async () => {
 		const t = test_convex();
 		const { owner, first } = await seed_chooser_files(t);
+		await test_create_space(t, owner, "locked");
 		const hidden = await test_create_saved_text_file(t, {
 			membershipId: owner.membershipId,
 			path: "/locked/hidden.txt",
 			textContent: "hidden",
 		});
 		const member = await add_workspace_member({ t, owner, role: "member", plan: "Pro" });
-		const restricted = await authed(t, owner.userId).mutation(api.files_sharing.restrict_node, {
-			membershipId: owner.membershipId,
-			nodeId: await saved_node_id_by_path({ t, fixture: owner, path: "/locked" }),
-		});
-		expect(restricted._nay).toBeUndefined();
 		const started = await start_web_session({ t, fixture: member });
 		if (started._nay) throw new Error(started._nay.message);
 

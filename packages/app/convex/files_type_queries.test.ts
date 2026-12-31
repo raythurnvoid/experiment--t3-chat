@@ -70,19 +70,22 @@ describe("file type query pages", () => {
 			await write(runner, async (ctx) => {
 				for (const node of await ctx.db.query("files_nodes").collect())
 					if (node.path.startsWith(`${path}/`))
-						await ctx.db.patch("files_nodes", node._id, { restrictedScopeNodeId: folderId });
+						await ctx.db.patch("files_nodes", node._id, { restrictedScopeNodeId: folderId, nameSpaceId: folderId });
 				await ctx.db.patch("files_nodes", folderId, {
 					restrictedScopeNodeId: folderId,
 					isRestrictedScopeRoot: true,
-					parentScopeNodeId: null,
 				});
 			});
 		};
-		await restrict("/docs/nested");
-		const input = request(runner, { userId });
+		await restrict("/reports");
+		const input = request(runner, { userId, rootPath: "/" });
 		const page = await files_type_query_page(runner.ctx, input, null);
 		expect(page._nay).toBeUndefined();
-		expect(page._yay?.items.map((item) => item.path)).toEqual(["/docs/readme.md", "/docs/tutorial.md"]);
+		expect(page._yay?.items.map((item) => item.path)).toEqual([
+			"/docs/nested/deep.md",
+			"/docs/readme.md",
+			"/docs/tutorial.md",
+		]);
 		expect(page._yay?.isDone).toBe(true);
 		await restrict("/docs");
 		const replay = await files_type_query_page(

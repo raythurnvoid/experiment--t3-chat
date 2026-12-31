@@ -23,13 +23,7 @@ import {
 } from "./files_archive_runs.setup.test.ts";
 import { files_subtree_ops_db_delete, files_subtree_ops_db_insert } from "./files_subtree_ops_db.ts";
 import { proposal_doc } from "./files_pending_overlay.setup.test.ts";
-import {
-	test_finish_saved_scope_jobs,
-	test_mocks,
-	test_move_nodes,
-	test_rename_node,
-	test_run_with_flush,
-} from "./setup.test.ts";
+import { test_create_space, test_mocks, test_move_nodes, test_rename_node, test_run_with_flush } from "./setup.test.ts";
 import { files_archive_operation_id_new } from "../shared/files.ts";
 import { files_sort_text_key } from "../shared/files-sort.ts";
 import { files_trash_entries_db_insert } from "../server/files-trash-entries.ts";
@@ -218,46 +212,20 @@ describe("files_nodes.purge_nodes", () => {
 	test("keeps a restricted folder that the person cannot manage", async () => {
 		const f = await fixture();
 		const member = await add_member(f);
-		const tree = await seed_tree(f, { name: "shared", folderCount: 2, filesPerFolder: 1 });
-		const [deniedId, allowedId] = tree.folderIds as [Id<"files_nodes">, Id<"files_nodes">];
-		// The member can manage `/shared`, but can only edit its restricted folder `/shared/d0`.
-		await f.t.run(async (ctx) => {
-			const nodes = await ctx.db.query("files_nodes").collect();
-			for (const node of nodes) {
-				const isDenied = node._id === deniedId || node.parentId === deniedId;
-				await ctx.db.patch("files_nodes", node._id, {
-					restrictedScopeNodeId: isDenied ? deniedId : tree.topId,
-					isRestrictedScopeRoot: node._id === deniedId || node._id === tree.topId,
-					parentScopeNodeId: node._id === tree.topId ? null : node._id === deniedId ? tree.topId : undefined,
-				});
-			}
-			for (const [resourceId, permissions] of [
-				[tree.topId, ["content.read", "content.write", "content.permissions.manage"]],
-				[deniedId, ["content.read", "content.write"]],
-			] as const) {
-				for (const permission of permissions) {
-					await ctx.db.insert("access_control_permission_grants", {
-						organizationId: f.db.organizationId,
-						workspaceId: f.db.workspaceId,
-						resourceKind: "file",
-						resourceId,
-						principalKind: "user",
-						userId: member.userId,
-						permission,
-						createdAt: Date.now(),
-						updatedAt: Date.now(),
-					});
-				}
-			}
+		const space = await test_create_space(f.t, f.db, "shared");
+		await space.set(member.userId, "write");
+		const deniedId = await folder(f, "/shared/d0");
+		await folder(f, "/shared/d0/f000");
+		const allowedId = await folder(f, "/other");
+		await archive_to_end(f, deniedId);
+		expect(await archive(f, [allowedId])).toEqual({ _yay: null });
+
+		const refused = await member.asUser.mutation(api.files_nodes.purge_nodes, {
+			membershipId: member.membershipId,
+			nodeIds: [deniedId, allowedId],
 		});
-		await archive_to_end(f, tree.topId);
-
-		const started = await purge(f, [tree.topId], member);
-		const ended = await step_to_end(f, await purge_job(f, started.runId));
-
-		expect(ended.status).toBe("partial");
-		expect(await list_workspace_paths(f)).toEqual(["/shared", "/shared/d0", "/shared/d0/f000.md"]);
-		expect(await f.t.run((ctx) => ctx.db.get("files_nodes", allowedId))).toBeNull();
+		expect(refused._nay?.message).toBe("Permission denied");
+		expect(await list_workspace_paths(f)).toEqual(["/other", "/shared", "/shared/d0", "/shared/d0/f000"]);
 	});
 
 	test("Stop finishes the file it is deleting, then keeps the rest", async () => {
@@ -547,7 +515,6 @@ describe("files_nodes.purge_nodes", () => {
 				treePath: "/private/",
 				pathDepth: 1,
 				isRestrictedScopeRoot: true,
-				parentScopeNodeId: null,
 			});
 			await ctx.db.patch("files_nodes", restrictedId, { restrictedScopeNodeId: restrictedId });
 			const innerId = await ctx.db.insert("files_nodes", {
@@ -678,31 +645,13 @@ describe("files_nodes.purge_nodes", () => {
 		expect(await list_workspace_paths(f)).toEqual([]);
 	});
 
-	test.each([false, true])("a deleted restricted folder leaves the item's own sharing (%s)", async (shared) => {
+	test("a deleted space gives no access to a Trash item still waiting for repair", async () => {
 		const f = await fixture();
 		const member = await add_member(f);
-		const restrictedId = await folder(f, "/r");
+		const { nodeId: restrictedId } = await test_create_space(f.t, f.db, "r");
 		const liveId = await folder(f, "/r/a");
 		const itemId = await folder(f, "/r/a/x");
 		const outsideId = await folder(f, "/out");
-		expect(
-			await f.asOwner.mutation(api.files_sharing.restrict_node, {
-				membershipId: f.db.membershipId,
-				nodeId: restrictedId,
-			}),
-		).toEqual({ _yay: null });
-		await test_finish_saved_scope_jobs(f.t);
-		if (shared) {
-			expect(
-				await f.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-					membershipId: f.db.membershipId,
-					nodeId: itemId,
-					principal: { kind: "user", userId: member.userId },
-					level: "read",
-				}),
-			).toEqual({ _yay: null });
-			await test_finish_saved_scope_jobs(f.t);
-		}
 		expect(await archive(f, [itemId])).toEqual({ _yay: null });
 		// The live folder leaves `/r`, and its scope job gives the Trash item the open scope too. Put the
 		// item back as it is before that job reaches it: it still points at `/r`. Then `/r` is empty and
@@ -731,37 +680,23 @@ describe("files_nodes.purge_nodes", () => {
 		expect(await rows(f.asOwner, f.db.membershipId), "the owner finds the item in the live folder").toEqual([
 			`${itemId}:open`,
 		]);
-		expect(await rows(member.asUser, member.membershipId), "only the item's own sharing still grants access").toEqual([
-			`${itemId}:${shared ? "open" : "locked"}`,
-		]);
+		expect(await rows(member.asUser, member.membershipId)).toEqual([`${itemId}:locked`]);
 		expect(
 			await f.asOwner.query(api.files_sharing.get_node_share_state, {
 				membershipId: f.db.membershipId,
 				nodeId: itemId,
 			}),
-			"the share dialog must name the deleted restricted folder instead of workspace access",
-		).toMatchObject({
-			trash: { restrictedFolderDeleted: true },
-			canRestrict: false,
-			canAddPeople: false,
-			callerCoverage: { base: null },
-		});
+		).toMatchObject({ inTrash: true, space: null, canCreateSpace: false });
 	});
 
 	test("an older Trash item stays in its moved folder when the old ancestors are gone", async () => {
 		const f = await fixture();
-		const outerId = await folder(f, "/p");
+		const { nodeId: outerId } = await test_create_space(f.t, f.db, "p");
 		const middleId = await folder(f, "/p/q");
 		const innerId = await folder(f, "/p/q/r");
 		const liveId = await folder(f, "/p/q/r/a");
 		const itemId = await folder(f, "/p/q/r/a/y");
 		const outsideId = await folder(f, "/out");
-		for (const nodeId of [outerId, innerId]) {
-			expect(
-				await f.asOwner.mutation(api.files_sharing.restrict_node, { membershipId: f.db.membershipId, nodeId }),
-			).toEqual({ _yay: null });
-			await test_finish_saved_scope_jobs(f.t);
-		}
 		const move_out = async (itemIds: Array<Id<"files_nodes">>) =>
 			expect(
 				await test_move_nodes(f.t, f.asOwner, {

@@ -49,7 +49,10 @@ export async function add_member(f: Fixture) {
  * Insert `/<name>` with `folderCount` folders of `filesPerFolder` files. Each file has one text chunk
  * and one metadata doc, so a test can check that the side docs follow their node.
  */
-export async function seed_tree(f: Fixture, args: { name: string; folderCount: number; filesPerFolder: number }) {
+export async function seed_tree(
+	f: Fixture,
+	args: { name: string; folderCount: number; filesPerFolder: number; spaceId?: Id<"files_nodes"> },
+) {
 	return await f.t.run(async (ctx) => {
 		ctx = { ...ctx, ...files_content_heads_db_wrap(ctx) };
 		const insert_node = (fields: {
@@ -70,11 +73,13 @@ export async function seed_tree(f: Fixture, args: { name: string; folderCount: n
 				kind: fields.kind,
 				path: fields.path,
 				treePath: fields.kind === "folder" ? `${fields.path}/` : fields.path,
+				restrictedScopeNodeId: args.spaceId ?? null,
 				pathDepth: fields.path.split("/").length - 1,
 			});
 
 		const topPath = `/${args.name}`;
-		const topId = await insert_node({ parentId: "root", name: args.name, kind: "folder", path: topPath });
+		const topId =
+			args.spaceId ?? (await insert_node({ parentId: "root", name: args.name, kind: "folder", path: topPath }));
 		const folderIds = [];
 		const fileIds = [];
 		for (let folderIndex = 0; folderIndex < args.folderCount; folderIndex++) {
@@ -119,6 +124,7 @@ export async function seed_tree(f: Fixture, args: { name: string; folderCount: n
 					lineEnd: 1,
 					chunkFlags: 0,
 					hasChunkBelow: false,
+					restrictedScopeNodeId: args.spaceId,
 				});
 				await ctx.db.insert("files_metadata_docs", {
 					organizationId: f.db.organizationId,
@@ -127,7 +133,7 @@ export async function seed_tree(f: Fixture, args: { name: string; folderCount: n
 					sourceKind: "committed",
 					yjsSequence: 1,
 					treePath: path,
-					restrictedScopeNodeId: null,
+					restrictedScopeNodeId: args.spaceId ?? null,
 					fieldPath: "frontmatter.tag",
 					docKind: "field",
 				});

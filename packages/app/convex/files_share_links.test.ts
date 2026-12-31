@@ -9,8 +9,7 @@ import {
 	test_run_with_flush,
 	test_spy_handler,
 } from "./setup.test.ts";
-import { files_nodes_db_set_restricted_scope } from "./files_sharing_db.ts";
-import { files_share_links_db_delete_for_scope, files_share_links_MAX_PER_WORKSPACE } from "./files_share_links_db.ts";
+import { files_share_links_MAX_PER_WORKSPACE } from "./files_share_links_db.ts";
 import { files_subtree_ops_STEP_MAX_NODES } from "./files_subtree_ops_rebuild.ts";
 import { set_node_share_link } from "./files_share_links.ts";
 import { organizations_db_create_workspace } from "./organizations.ts";
@@ -544,29 +543,6 @@ describe("set_node_share_link during a Move", () => {
 	}, 120_000);
 });
 
-describe("files_nodes_db_set_restricted_scope", () => {
-	test("a scope write that changes nothing keeps the link, and a real change ends it", async () => {
-		const f = await fixture();
-		const link = await link_on(f, f.nodeId);
-		const set_scope = (restrictedScopeNodeId: Id<"files_nodes"> | null) =>
-			f.t.run((ctx) =>
-				files_nodes_db_set_restricted_scope({
-					ctx,
-					organizationId: f.db.organizationId,
-					workspaceId: f.db.workspaceId,
-					nodeId: f.nodeId,
-					restrictedScopeNodeId,
-				}),
-			);
-
-		await set_scope(null);
-		expect(await read_links(f.t, f.nodeId)).toEqual([link]);
-
-		await set_scope(f.nodeId);
-		expect(await read_links(f.t, f.nodeId)).toEqual([]);
-	});
-});
-
 describe("create_upload_nodes", () => {
 	test("a replacing batch ends the replaced links, and a locked file keeps its link", async () => {
 		const f = await fixture();
@@ -644,53 +620,6 @@ describe("create_upload_node", () => {
 		});
 		expect(uploaded._nay).toBeUndefined();
 		expect(await read_links(f.t, f.nodeId)).toEqual([]);
-	});
-});
-
-describe("files_share_links_db_delete_for_scope", () => {
-	test("deletes every link a workspace may hold in one scope, and only that scope", async () => {
-		const f = await fixture();
-		const folderId = await insert_restricted_folder(f, "team");
-		const kept = await link_on(f, f.nodeId);
-		// Seeded directly: 500 links through `set_node_share_link` would also pay its rate limit.
-		await f.t.run(async (ctx) => {
-			for (let index = 0; index < files_share_links_MAX_PER_WORKSPACE; index++) {
-				const name = `f${index}.md`;
-				const nodeId = await ctx.db.insert("files_nodes", {
-					...test_mocks.files.base(),
-					organizationId: f.db.organizationId,
-					workspaceId: f.db.workspaceId,
-					createdBy: f.db.userId,
-					updatedBy: f.db.userId,
-					parentId: folderId,
-					kind: "file",
-					name,
-					sortName: files_sort_text_key(name),
-					path: `/team/${name}`,
-					treePath: `/team/${name}`,
-					pathDepth: 2,
-					restrictedScopeNodeId: folderId,
-				});
-				await ctx.db.insert("files_share_links", {
-					organizationId: f.db.organizationId,
-					workspaceId: f.db.workspaceId,
-					nodeId,
-					token: index.toString(16).padStart(64, "0"),
-					restrictedScopeNodeId: folderId,
-					createdBy: f.db.userId,
-					createdAt: Date.now(),
-				});
-			}
-		});
-
-		await f.t.run((ctx) =>
-			files_share_links_db_delete_for_scope(ctx, {
-				organizationId: f.db.organizationId,
-				workspaceId: f.db.workspaceId,
-				scopeNodeId: folderId,
-			}),
-		);
-		expect(await f.t.run((ctx) => ctx.db.query("files_share_links").collect())).toEqual([kept]);
 	});
 });
 

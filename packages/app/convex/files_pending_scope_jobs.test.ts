@@ -6,7 +6,6 @@ import type { Doc, Id } from "./_generated/dataModel.js";
 import { advance as advance_cohort } from "./files_move_cohorts.ts";
 import { pending_chunks, pending_metadata } from "./files_move_pages.ts";
 import { files_nodes_db_archive_nodes } from "./files_nodes.ts";
-import { run_job } from "./files_pending_overlay.ts";
 import { accept_input, advance as advance_transfer } from "./files_transfer.ts";
 import {
 	test_convex,
@@ -16,6 +15,8 @@ import {
 	test_mocks_fill_db_with,
 	test_rename_node,
 	test_spy_handler,
+	test_create_space,
+	test_move_nodes,
 } from "./setup.test.ts";
 import { r2_confirmed_object_delete } from "./r2_client.ts";
 import { files_u8_to_array_buffer } from "../server/files.ts";
@@ -567,7 +568,7 @@ test("a Restore starts a saved scope job again when its run was lost", async () 
 	expect(stale_docs(restored)).toEqual([]);
 }, 60_000);
 
-test("an area change copies few metadata docs at once, and walks many in a job without the text chunks", async () => {
+test("a Move updates small and large metadata sets and text chunks together", async () => {
 	const t = test_convex({ transactionLimits: true });
 	const db = await t.run((ctx) => test_mocks_fill_db_with.membership(ctx));
 	const asUser = t.withIdentity({ issuer: "https://clerk.test", external_id: db.userId });
@@ -593,23 +594,14 @@ test("an area change copies few metadata docs at once, and walks many in a job w
 	expect(note.metadata.length).toBeGreaterThan(0);
 	const big = await read_saved_docs(t, bigId);
 	expect(big.metadata.length, "more docs than the step copies itself").toBeGreaterThan(16);
-	// Only a walk of the chunks would fix these stale chunks.
-	const staleChunkIds = [note.chunks[0]!._id, big.chunks[0]!._id];
-	await t.run(async (ctx) => {
-		for (const chunkId of staleChunkIds)
-			await ctx.db.patch("files_plain_text_chunks", chunkId, { archiveOperationId: "stale" });
-	});
-	const jobKeys: string[] = [];
-	test_spy_handler(run_job, async (handler, ctx, args) => {
-		const { kind, key } = args as { kind: string; key: string };
-		if (kind === "saved_scope") jobKeys.push(key);
-		return await handler(ctx, args);
-	});
-
-	const folderId = note.node.parentId as Id<"files_nodes">;
+	const { nodeId: folderId } = await test_create_space(t, db, "private");
 	expect(
-		(await asUser.mutation(api.files_sharing.restrict_node, { membershipId: db.membershipId, nodeId: folderId }))._nay,
-	).toBeUndefined();
+		await test_move_nodes(t, asUser, {
+			membershipId: db.membershipId,
+			itemIds: [note.node.parentId as Id<"files_nodes">],
+			targetParentId: folderId,
+		}),
+	).toEqual({ _yay: null });
 	const areas = (docs: Doc<"files_metadata_docs">[]) =>
 		docs.map((doc) => doc.sourceKind === "committed" && doc.restrictedScopeNodeId);
 	const noteRestricted = await read_saved_docs(t, noteId);
@@ -617,18 +609,12 @@ test("an area change copies few metadata docs at once, and walks many in a job w
 	expect(areas(noteRestricted.metadata), "its metadata docs follow the area in the request").toEqual(
 		noteRestricted.metadata.map(() => folderId),
 	);
-	expect(JSON.parse((await read_saved_docs(t, bigId)).job!.cursor!)).toMatchObject({ metadataOnly: true });
-
-	await t.finishAllScheduledFunctions(() => vi.advanceTimersByTime(1_000), 5_000);
-	expect(new Set(jobKeys), "only the file with many metadata docs runs a job").toEqual(new Set([bigId]));
 	const bigRestricted = await read_saved_docs(t, bigId);
 	expect(bigRestricted.job).toBeNull();
-	expect(areas(bigRestricted.metadata), "the job moves the metadata docs to the area").toEqual(
+	expect(areas(bigRestricted.metadata), "the Move takes the metadata docs to the area").toEqual(
 		bigRestricted.metadata.map(() => folderId),
 	);
 	const chunks = [...(await read_saved_docs(t, noteId)).chunks, ...bigRestricted.chunks];
-	expect(
-		staleChunkIds.map((chunkId) => chunks.find((chunk) => chunk._id === chunkId)?.archiveOperationId),
-		"an area change skips the text chunks",
-	).toEqual(["stale", "stale"]);
+	expect(chunks.length).toBeGreaterThan(0);
+	expect(chunks.every((chunk) => chunk.restrictedScopeNodeId === folderId)).toBe(true);
 }, 60_000);

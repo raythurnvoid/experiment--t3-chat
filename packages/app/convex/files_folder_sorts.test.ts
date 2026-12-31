@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { api, internal } from "./_generated/api.js";
 import { access_control_db_ensure_role_assignment } from "./access_control.ts";
-import { test_convex, test_mocks, test_mocks_fill_db_with } from "./setup.test.ts";
+import { test_create_space, test_convex, test_mocks, test_mocks_fill_db_with } from "./setup.test.ts";
 import { files_content_heads_db_wrap } from "../server/files-content-heads.ts";
 import { files_ROOT_ID } from "../shared/files.ts";
 
@@ -237,19 +237,13 @@ describe("get_folder_sort", () => {
 		expect(await read_rows()).toEqual([]);
 	});
 	test("returns null for a restricted folder the member cannot read and for another workspace's folder", async () => {
-		const { t, scope, asOwner, viewer, asViewer, create_folder } = await fixture();
-		const folderId = await create_folder("/private");
+		const { t, scope, asOwner, viewer, asViewer } = await fixture();
+		const { nodeId: folderId } = await test_create_space(t, scope, "private");
 		await asOwner.mutation(api.files_folder_sorts.set_folder_sort, {
 			membershipId: scope.membershipId,
 			folderId,
 			sort: [{ field: "updated", direction: "desc" }],
 		});
-		const restricted = await asOwner.mutation(api.files_sharing.restrict_node, {
-			membershipId: scope.membershipId,
-			nodeId: folderId,
-		});
-		expect(restricted._nay).toBeUndefined();
-
 		expect(
 			await asViewer.query(api.files_folder_sorts.get_folder_sort, { membershipId: viewer.membershipId, folderId }),
 		).toBeNull();

@@ -1,9 +1,8 @@
 // Each flow writes drafts and saved changes through the real mutations, runs the overlay jobs, then
 // compares the stored derived docs with `check_user` and checks the window bound (every hide matches
-// one active saved node with the same copied facts). The share row flows compare the share rows with
-// `check_share_rows`, and the ancestor flows the saved nodes' ancestors with `check_ancestors`.
+// one active saved node with the same copied facts). Check ancestors with `check_ancestors`.
 //
-// The later flush tests and the job, share row and ancestor tests are in files_pending_overlay.jobs.test.ts,
+// The later flush tests and the job, and ancestor tests are in files_pending_overlay.jobs.test.ts,
 // so the two files can run at the same time.
 
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";

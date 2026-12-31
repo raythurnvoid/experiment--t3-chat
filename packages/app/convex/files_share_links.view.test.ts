@@ -162,18 +162,6 @@ describe("get_share_link_view", () => {
 			contentType: "image/svg+xml",
 			public: true,
 		});
-		// An image restricted by itself, with no restricted folder above it.
-		const selfRestrictedImageId = await insert_media_file(f, {
-			parentId: "root",
-			path: "/restricted.png",
-			contentType: "image/png",
-		});
-		await f.t.run(async (ctx) => {
-			await ctx.db.patch("files_nodes", selfRestrictedImageId, {
-				isRestrictedScopeRoot: true,
-				restrictedScopeNodeId: selfRestrictedImageId,
-			});
-		});
 		// A public image at the root of another workspace. Only the tenant check can refuse it.
 		const otherImageId = await insert_media_file(f, {
 			parentId: "root",
@@ -201,7 +189,6 @@ describe("get_share_link_view", () => {
 				`![Other](bonobo-file://${otherImageId})`,
 				// A video tag that points at an image.
 				`<video src="bonobo-file://${openImageId}"></video>`,
-				`![Restricted](bonobo-file://${selfRestrictedImageId})`,
 			].join("\n\n"),
 		});
 		const link = await insert_link(f, nodeId);
@@ -214,21 +201,11 @@ describe("get_share_link_view", () => {
 			{ index: 3, available: false },
 			{ index: 4, available: false },
 			{ index: 5, available: false },
-			{ index: 6, available: false },
 		]);
 		// Only the shown image keeps its alt text. The editor often fills alt with a private file name.
 		const json = view?.content.kind === "rich_text" ? view.content.json : "";
 		expect(json).toContain('"alt":"Photo"');
-		for (const hidden of [
-			"Secret",
-			"Logo",
-			"Missing",
-			"Other",
-			"Restricted",
-			"bonobo-file",
-			openImageId,
-			privateImageId,
-		]) {
+		for (const hidden of ["Secret", "Logo", "Missing", "Other", "bonobo-file", openImageId, privateImageId]) {
 			expect(json).not.toContain(hidden);
 		}
 	});
@@ -286,16 +263,6 @@ describe("get_share_link_view", () => {
 			{ index: 1, available: false },
 			{ index: 2, available: true, kind: "image" },
 		]);
-	});
-
-	test("shows a file that is restricted by itself", async () => {
-		const f = await fixture();
-		await f.t.run(async (ctx) => {
-			await ctx.db.patch("files_nodes", f.nodeId, { isRestrictedScopeRoot: true, restrictedScopeNodeId: f.nodeId });
-		});
-		const link = await link_on(f, f.nodeId);
-
-		expect(await view_of(f, link.token)).not.toBeNull();
 	});
 
 	test("shows a public image whatever another writer can read", async () => {

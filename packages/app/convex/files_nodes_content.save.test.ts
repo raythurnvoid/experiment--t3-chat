@@ -19,6 +19,7 @@ import {
 	test_paged_index_entries,
 	test_paged_index_text,
 	test_spy_handler,
+	test_create_space,
 } from "./setup.test.ts";
 import { search_saved_metadata_all, seed_billing_snapshot_for_user } from "./files_nodes.setup.test.ts";
 import { upsert_file_pending_update_public_for_test } from "./files_pending_updates.setup.test.ts";
@@ -48,8 +49,12 @@ afterEach(() => {
 	vi.useRealTimers();
 });
 
-async function create_file(path = "/save.md", text = "Original text\n") {
+async function create_file(path = "/save.md", text = "Original text\n", privateSpace = false) {
 	const f = await fixture(true);
+	if (privateSpace) {
+		const space = await test_create_space(f.t, f.db, "locked");
+		await space.set(f.v.userId, "read");
+	}
 	const nodeId = await test_create_saved_text_file(f.t, {
 		membershipId: f.db.membershipId,
 		path,
@@ -1951,9 +1956,8 @@ test("custom metadata is frozen during a build and catches up after clear and re
 	});
 });
 
-test.each([false, true])("a restriction survives index publication and cleanup: after flip %s", async (afterFlip) => {
-	// Only a folder can be restricted, so the file sits in `/locked` and the test restricts that folder.
-	const f = await create_file("/locked/save.md");
+test.each([false, true])("space removal survives index publication and cleanup: after flip %s", async (afterFlip) => {
+	const f = await create_file("/locked/save.md", undefined, true);
 	const folderId = (await f.t.run((ctx) => ctx.db.get("files_nodes", f.nodeId)))!.parentId as Id<"files_nodes">;
 	const text = `---\ntopic: secret\n---\nPrivate text\n${test_paged_index_text()}`;
 	expect(
@@ -1972,7 +1976,9 @@ test.each([false, true])("a restriction survives index publication and cleanup: 
 			generation: publishing.generation,
 		});
 	expect(
-		await f.asU.mutation(api.files_sharing.restrict_node, {
+		await f.asU.mutation(api.files_sharing.set_space_member, {
+			userId: f.v.userId,
+			level: null,
 			membershipId: f.db.membershipId,
 			nodeId: folderId,
 		}),
@@ -1984,7 +1990,7 @@ test.each([false, true])("a restriction survives index publication and cleanup: 
 				nodeId: f.nodeId,
 			})
 		)._nay,
-		"the member loses access as soon as the folder is restricted",
+		"the member loses access as soon as they are removed",
 	).toBeDefined();
 	await test_finish_file_index(f.t, f.nodeId);
 	await test_finish_saved_scope_jobs(f.t);

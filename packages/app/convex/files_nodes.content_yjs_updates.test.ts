@@ -811,7 +811,6 @@ describe("restore_snapshot_r2 whole-file restore", () => {
 				contentShapeMismatchAt: null,
 				contentYjsStateTooLargeByteSize: null,
 				restrictedScopeNodeId: null,
-				extendedScopeNodeId: null,
 				isRestrictedScopeRoot: false,
 				readOnly: false,
 				readOnlyDecisionId: null,

@@ -12,6 +12,7 @@ import {
 	test_create_saved_text_file,
 	test_mocks,
 	test_mocks_fill_db_with,
+	test_create_space,
 } from "./setup.test.ts";
 import { files_ROOT_ID } from "../shared/files.ts";
 import { files_sort_text_key } from "../shared/files-sort.ts";
@@ -344,23 +345,11 @@ describe("files_updated_by_docs sync", () => {
 		).toEqual([]);
 	});
 
-	test("restrict and unrestrict set the doc's flag", async () => {
-		const { db, asOwner, create_folder, read_doc } = await fixture();
-		const folderId = await create_folder("/restricted");
-
-		const restricted = await asOwner.mutation(api.files_sharing.restrict_node, {
-			membershipId: db.membershipId,
-			nodeId: folderId,
-		});
-		expect(restricted._nay).toBeUndefined();
+	test("a space and an ordinary folder copy their root flag to the doc", async () => {
+		const { t, db, create_folder, read_doc } = await fixture();
+		const { nodeId: folderId } = await test_create_space(t, db, "restricted");
 		expect(await read_doc(folderId)).toMatchObject({ isRestrictedScopeRoot: true });
-
-		const unrestricted = await asOwner.mutation(api.files_sharing.unrestrict_node, {
-			membershipId: db.membershipId,
-			nodeId: folderId,
-		});
-		expect(unrestricted._nay).toBeUndefined();
-		expect(await read_doc(folderId)).toMatchObject({ isRestrictedScopeRoot: false });
+		expect(await read_doc(await create_folder("/open"))).toMatchObject({ isRestrictedScopeRoot: false });
 	});
 
 	test("an upload that replaces a file archives the old file's doc", async () => {

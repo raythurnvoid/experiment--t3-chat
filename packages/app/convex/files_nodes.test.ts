@@ -18,6 +18,8 @@ import {
 	test_mocks_fill_db_with,
 	test_run_with_flush,
 	test_seed_folder_chain,
+	test_create_space,
+	test_create_saved_text_file,
 } from "./setup.test.ts";
 import { files_MAX_UPLOADS_BYTES, files_ROOT_ID, files_UPLOAD_PATH_TAKEN_MESSAGE } from "../server/files.ts";
 import { test_create_saved_placement_fixture } from "../server/files-saved-placement.test-fixtures.ts";
@@ -373,33 +375,35 @@ describe("list_tree_children", () => {
 		expect("readOnlyDecisionId" in activeFiles.page[0]).toBe(false);
 	});
 
-	test("a folder whose only child is restricted shows it locked to a member and open to the owner", async () => {
+	test("a space is locked to a nonmember and open to the owner", async () => {
 		const t = test_convex();
 		const f = await seed_tree_access_fixture(t);
 		const list = (as: typeof f.asAdmin, membershipId: Id<"organizations_workspaces_users">, restricted: boolean) =>
 			as.query(api.files_tree.list_tree_children, {
 				stream: "normal" as const,
 				membershipId,
-				parentId: f.nodes.boxId,
+				parentId: "root",
 				kind: "folder",
 				restricted,
 				paginationOpts: { numItems: 50, cursor: null },
 			});
 
 		const adminPage = await list(f.asAdmin, f.admin.membershipId, false);
-		expect(adminPage.page).toEqual([]);
+		expect(adminPage.page.map((row) => row._id)).not.toContain(f.nodes.hiddenId);
 		expect(adminPage.isDone).toBe(true);
 		const adminTwin = await list(f.asAdmin, f.admin.membershipId, true);
-		expect(adminTwin.page.map((row) => [row._id, row.locked])).toEqual([[f.nodes.boxSecretId, true]]);
+		expect(adminTwin.page).toContainEqual(expect.objectContaining({ _id: f.nodes.hiddenId, locked: true }));
 
 		// The open stream never holds a restricted root, so both get it from the twin only.
-		expect((await list(f.asOwner, f.owner.membershipId, false)).page).toEqual([]);
+		expect((await list(f.asOwner, f.owner.membershipId, false)).page.map((row) => row._id)).not.toContain(
+			f.nodes.hiddenId,
+		);
 		const ownerPage = await list(f.asOwner, f.owner.membershipId, true);
-		expect(ownerPage.page.map((row) => [row._id, row.locked])).toEqual([[f.nodes.boxSecretId, false]]);
+		expect(ownerPage.page).toContainEqual(expect.objectContaining({ _id: f.nodes.hiddenId, locked: false }));
 	});
 
 	test("leaves an archived restricted child out of both live streams", async () => {
-		const { t, db, asOwner, parentId, insert_child } = await seed_folder_table();
+		const { t, db, asOwner, parentId, insert_child } = await seed_folder_table({}, true);
 		const nodeId = await insert_child({ name: "gone", kind: "folder", updatedAt: 1, restricted: true });
 		await t.run((ctx) => ctx.db.patch("files_nodes", nodeId, { archiveOperationId: "archive-1" }));
 		const list = (restricted: boolean) =>
@@ -419,7 +423,7 @@ describe("list_tree_children", () => {
 	// convex-test marks any page that reads more than `numItems` + 1 rows, so this proves the split
 	// runs before any row read, not the 1,000 guard: a page asks for at most 200 rows.
 	test("an owner restricted page whose end cursor holds more rows than it asks for asks for a split and reads no row", async () => {
-		const { t, db, asOwner, parentId, insert_children } = await seed_folder_table();
+		const { t, db, asOwner, parentId, insert_children } = await seed_folder_table({}, true);
 		const ids = await insert_children(
 			Array.from({ length: 103 }, (_, index) => ({
 				name: `r-${String(index).padStart(4, "0")}`,
@@ -474,8 +478,6 @@ describe("list_tree_children", () => {
 		// A readable parent lists its children, so the empty answers below come from the gate.
 		expect((await list(f.nodes.openId)).page.map((row) => row._id)).toEqual([f.nodes.openSubId]);
 
-		// The admin can read `/top/hidden/granted` but not its parent. Listing the parent must not
-		// show the granted child, or it would confirm what the hidden folder holds.
 		expect(await list(f.nodes.hiddenId)).toEqual(REFUSED);
 		expect(await list(f.nodes.foreignFolderId)).toEqual(REFUSED);
 		expect(await list(f.nodes.missingNodeId)).toEqual(REFUSED);
@@ -494,7 +496,7 @@ describe("list_tree_children", () => {
 				paginationOpts: { numItems: 50, cursor: null },
 			});
 
-		// `/shared` is a root child shared with this member. It comes from `list_tree_shared_roots`.
+		// `/shared` is a root child shared with this member. It comes from `list_my_spaces`.
 		expect(await list(files_ROOT_ID, "folder")).toEqual(REFUSED);
 		expect(await list(files_ROOT_ID, "file")).toEqual(REFUSED);
 		// An open folder needs workspace read, which this member lacks.
@@ -549,7 +551,7 @@ describe("get_tree_ancestors", () => {
 		expect(result?.ancestors.map((row) => row.path)).toEqual(["/open", "/open/sub"]);
 	});
 
-	test("stops at the granted scope and never returns the hidden folder or anything above it", async () => {
+	test("returns the space for its members", async () => {
 		const t = test_convex();
 		const f = await seed_tree_access_fixture(t);
 		const ancestors_of = async (args: {
@@ -564,17 +566,15 @@ describe("get_tree_ancestors", () => {
 			)?.ancestors.map((row) => row.path);
 		};
 
-		// The owner shows the full walk, so the shorter answers below come from the stop.
 		expect(
 			await ancestors_of({ as: f.asOwner, membershipId: f.owner.membershipId, nodeId: f.nodes.grantedFileId }),
-		).toEqual(["/top", "/top/hidden", "/top/hidden/granted"]);
-		// `/top` is readable for the admin, but it sits above the hidden folder, so it stays out too.
+		).toEqual(["/granted"]);
 		expect(
 			await ancestors_of({ as: f.asAdmin, membershipId: f.admin.membershipId, nodeId: f.nodes.grantedFileId }),
-		).toEqual(["/top/hidden/granted"]);
+		).toEqual(["/granted"]);
 		expect(
 			await ancestors_of({ as: f.asGrantOnly, membershipId: f.grantOnly.membershipId, nodeId: f.nodes.grantedFileId }),
-		).toEqual(["/top/hidden/granted"]);
+		).toEqual(["/granted"]);
 		expect(
 			await ancestors_of({ as: f.asGrantOnly, membershipId: f.grantOnly.membershipId, nodeId: f.nodes.sharedFileId }),
 		).toEqual(["/shared"]);
@@ -587,7 +587,6 @@ describe("get_tree_ancestors", () => {
 			f.asAdmin.query(api.files_tree.get_tree_ancestors, { membershipId: f.admin.membershipId, nodeId });
 
 		expect(await get(String(f.nodes.hiddenId))).toBeNull();
-		expect(await get(String(f.nodes.boxSecretId))).toBeNull();
 		expect(await get(String(f.nodes.foreignFolderId))).toBeNull();
 		expect(await get(String(f.nodes.missingNodeId))).toBeNull();
 		// The client passes the route's `?nodeId` as is, so a bad id must not throw.
@@ -602,222 +601,71 @@ describe("get_tree_ancestors", () => {
 	});
 });
 
-describe("list_tree_shared_roots", () => {
-	/**
-	 * Read every page of each principal stream, like the "Shared with you" group. Returns the paths of
-	 * each stream: the member's own shares, then the shares of their 2 roles.
-	 */
-	const read_shared_roots = async (args: {
-		as: ReturnType<ReturnType<typeof test_convex>["withIdentity"]>;
-		membershipId: Id<"organizations_workspaces_users">;
-		numItems?: number;
-	}) => {
-		const streams: string[][] = [];
-		for (const principalIndex of [0, 1, 2] as const) {
-			const paths: string[] = [];
+describe("list_my_spaces", () => {
+	test("a guest pages their spaces and loses a space on removal", async () => {
+		const t = test_convex();
+		const f = await seed_tree_access_fixture(t);
+		const list = async () => {
+			const ids: Id<"files_nodes">[] = [];
 			let cursor: string | null = null;
-			for (let index = 0; index < 100; index++) {
-				const result: FunctionReturnType<typeof api.files_tree.list_tree_shared_roots> = await args.as.query(
-					api.files_tree.list_tree_shared_roots,
+			do {
+				const page: FunctionReturnType<typeof api.files_tree.list_my_spaces> = await f.asGrantOnly.query(
+					api.files_tree.list_my_spaces,
 					{
-						membershipId: args.membershipId,
-						principalIndex,
-						paginationOpts: { numItems: args.numItems ?? 50, cursor },
+						membershipId: f.grantOnly.membershipId,
+						paginationOpts: { cursor, numItems: 1 },
 					},
 				);
-				paths.push(...result.page.map((row) => row.path));
-				if (result.isDone) break;
-				cursor = result.continueCursor;
-			}
-			streams.push(paths);
-		}
-		return streams;
-	};
-
-	test("lists every share of a member, by principal and in name order, across pages", async () => {
-		const t = test_convex();
-		const f = await seed_tree_access_fixture(t);
-
-		// `granted`, `inner` and `/shared` come from user grants, `ops` from the workspace role and
-		// `team` from the organization role. `inner` sits under the readable `granted`, and `/shared` is
-		// a root child the admin also reads at the root: the group lists every share all the same.
-		// `plugin` has a grant from an old membership lifetime, so it is not readable.
-		const active = [
-			["/top/hidden/granted", "/top/hidden/granted/inner", "/shared"],
-			["/top/hidden/ops"],
-			["/top/hidden/team"],
-		];
-		expect(await read_shared_roots({ as: f.asAdmin, membershipId: f.admin.membershipId })).toEqual(active);
-		// One row per page walks the same rows.
-		expect(await read_shared_roots({ as: f.asAdmin, membershipId: f.admin.membershipId, numItems: 1 })).toEqual(active);
-	});
-
-	test("gives a grant-only member their shares, root children included", async () => {
-		const t = test_convex();
-		const f = await seed_tree_access_fixture(t);
-
-		expect(await read_shared_roots({ as: f.asGrantOnly, membershipId: f.grantOnly.membershipId })).toEqual([
-			["/top/hidden/granted", "/shared"],
-			[],
-			[],
-		]);
-	});
-
-	test("pages live shares without their Trash items", async () => {
-		const t = test_convex();
-		const f = await seed_tree_access_fixture(t);
-		const paths = await test_run_with_flush(t, async (ctx) => {
-			const livePaths: string[] = [];
-			const now = Date.now();
-			for (let index = 0; index < 120; index++) {
-				const path = `/open/s-${String(index).padStart(3, "0")}`;
-				const archived = index % 2 === 0;
-				const nodeId = await insert_tree_node({
-					ctx,
-					owner: f.owner,
-					parentId: f.nodes.openId,
-					path,
-					kind: "folder",
-					scope: "self",
-					archiveOperationId: archived ? "old-delete" : undefined,
-				});
-				await ctx.db.insert("access_control_permission_grants", {
-					organizationId: f.owner.organizationId,
-					workspaceId: f.owner.workspaceId,
-					resourceKind: "file",
-					resourceId: String(nodeId),
-					principalKind: "user",
-					userId: f.grantOnly.userId,
-					permission: "content.read",
-					createdAt: now,
-					updatedAt: now,
-				});
-				if (!archived) livePaths.push(path);
-			}
-			return livePaths;
-		});
+				expect(page.general).toBe(false);
+				ids.push(...page.page.map((row) => row._id));
+				cursor = page.isDone ? null : page.continueCursor;
+			} while (cursor);
+			return ids.sort();
+		};
+		expect(await list()).toEqual([f.nodes.grantedId, f.nodes.sharedId].sort());
 		expect(
-			await read_shared_roots({ as: f.asGrantOnly, membershipId: f.grantOnly.membershipId }),
-			"live shared items page once and Trash items stay out",
-		).toEqual([["/top/hidden/granted", ...paths, "/shared"], [], []]);
-	});
-
-	test("gives the owner, a missing role and refused callers nothing", async () => {
-		const t = test_convex();
-		const f = await seed_tree_access_fixture(t);
-		const REFUSED = { page: [], isDone: true, continueCursor: "" };
-		const args = { principalIndex: 0 as const, paginationOpts: { numItems: 50, cursor: null } };
-		// The owner shares a node with themselves, so their own stream has a share row to skip.
-		await test_run_with_flush(t, async (ctx) => {
-			const now = Date.now();
-			await ctx.db.insert("access_control_permission_grants", {
-				organizationId: f.owner.organizationId,
-				workspaceId: f.owner.workspaceId,
-				resourceKind: "file",
-				resourceId: String(f.nodes.sharedId),
-				principalKind: "user",
-				userId: f.owner.userId,
-				permission: "content.read",
-				createdAt: now,
-				updatedAt: now,
-			});
-		});
-
-		expect(
-			await f.asOwner.query(api.files_tree.list_tree_shared_roots, { ...args, membershipId: f.owner.membershipId }),
-		).toEqual(REFUSED);
-		// Another user's membership.
-		expect(
-			await f.asAdmin.query(api.files_tree.list_tree_shared_roots, {
-				...args,
-				membershipId: f.grantOnly.membershipId,
+			await f.asOwner.mutation(api.files_sharing.set_space_member, {
+				membershipId: f.owner.membershipId,
+				nodeId: f.nodes.sharedId,
+				userId: f.grantOnly.userId,
+				level: null,
 			}),
-		).toEqual(REFUSED);
-		// The grant-only member has no role.
-		expect(
-			await f.asGrantOnly.query(api.files_tree.list_tree_shared_roots, {
-				...args,
-				principalIndex: 1,
-				membershipId: f.grantOnly.membershipId,
-			}),
-		).toEqual(REFUSED);
-		await expect(
-			t.query(api.files_tree.list_tree_shared_roots, { ...args, membershipId: f.admin.membershipId }),
-		).rejects.toThrow("Unauthenticated");
+		).toEqual({ _yay: null });
+		expect(await list()).toEqual([f.nodes.grantedId]);
 	});
 
-	test("a share row whose node was archived, made open or unshared shows nothing", async () => {
-		const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
-		const t = test_convex();
-		const f = await seed_tree_access_fixture(t);
-		// Plain `t.run` skips the flush, so the share rows keep the old copy.
-		await t.run(async (ctx) => {
-			await ctx.db.patch("files_nodes", f.nodes.innerId, { archiveOperationId: "archive-stale" });
-			await ctx.db.patch("files_nodes", f.nodes.sharedId, { restrictedScopeNodeId: null });
-			const grants = await ctx.db.query("access_control_permission_grants").collect();
-			const grant = grants.find((doc) => doc.resourceId === String(f.nodes.grantedId) && doc.userId === f.admin.userId);
-			await ctx.db.delete("access_control_permission_grants", grant!._id);
-		});
-
-		expect(await read_shared_roots({ as: f.asAdmin, membershipId: f.admin.membershipId })).toEqual([
-			[],
-			["/top/hidden/ops"],
-			["/top/hidden/team"],
-		]);
-		expect(consoleError).toHaveBeenCalledWith("files_share_rows copy is mismatched", {
-			shareRowId: expect.any(String),
-			nodeId: f.nodes.innerId,
-		});
-	});
-
-	// convex-test marks any page that reads more than `numItems` + 1 rows, so this proves the split
-	// runs before any row read, not the 176 guard. A cost test in
-	// `files_nodes.tree_children_shared.test.ts` checks the guard number.
 	test("a page whose end cursor holds more rows than it asks for asks for a split and reads no row", async () => {
 		const t = test_convex();
-		const f = await seed_tree_access_fixture(t);
+		const owner = await t.run((ctx) => test_mocks_fill_db_with.membership(ctx));
+		const asOwner = t.withIdentity({ issuer: "https://clerk.test", external_id: owner.userId });
 		const ids = await test_run_with_flush(t, async (ctx) => {
-			const now = Date.now();
 			const nodeIds: Array<Id<"files_nodes">> = [];
-			for (let index = 0; index < 102; index++) {
+			for (let index = 0; index < 103; index++) {
 				const nodeId = await insert_tree_node({
 					ctx,
-					owner: f.owner,
-					parentId: f.nodes.openId,
-					path: `/open/s-${String(index).padStart(3, "0")}`,
+					owner,
+					parentId: files_ROOT_ID,
+					path: `/s-${String(index).padStart(3, "0")}`,
 					kind: "folder",
 					scope: "self",
-				});
-				await ctx.db.insert("access_control_permission_grants", {
-					organizationId: f.owner.organizationId,
-					workspaceId: f.owner.workspaceId,
-					resourceKind: "file",
-					resourceId: String(nodeId),
-					principalKind: "user",
-					userId: f.grantOnly.userId,
-					permission: "content.read",
-					createdAt: now,
-					updatedAt: now,
 				});
 				nodeIds.push(nodeId);
 			}
 			return nodeIds;
 		});
 		const read_page = (paginationOpts: { numItems: number; cursor: string | null; endCursor?: string }) =>
-			f.asGrantOnly.query(api.files_tree.list_tree_shared_roots, {
-				membershipId: f.grantOnly.membershipId,
-				principalIndex: 0,
+			asOwner.query(api.files_tree.list_my_spaces, {
+				membershipId: owner.membershipId,
 				paginationOpts,
 			});
 
-		// The member's shares by name: `granted`, the 102 new ones, then `shared`. Read 100 rows and 2
-		// more to get the cursor right after row 102: one more than `numItems` + 1.
+		// Pin the end after row 102 so the first page must split.
 		const first = await read_page({ numItems: 100, cursor: null });
 		const endCursor = (await read_page({ numItems: 2, cursor: first.continueCursor })).continueCursor;
 
 		// A SYSTEM author makes the tree rows throw, so this page proves the guard runs before any row read.
 		await t.run((ctx) => ctx.db.patch("files_nodes", ids[100]!, { createdBy: users_SYSTEM_AUTHOR }));
-		expect(await read_page({ numItems: 100, cursor: null, endCursor })).toEqual({
+		expect(await read_page({ numItems: 100, cursor: null, endCursor })).toMatchObject({
 			page: [],
 			isDone: false,
 			continueCursor: endCursor,
@@ -891,43 +739,19 @@ describe("get_folder_readme", () => {
 		expect(await get(f.nodes.openSubId)).toBeNull();
 	});
 
-	test("skips a hidden README and refuses a hidden folder like a missing one", async () => {
+	test("refuses a README in a locked space like a missing one", async () => {
 		const t = test_convex();
 		const f = await seed_tree_access_fixture(t);
 		const ids = await t.run(async (ctx) => {
 			const node = (args: Omit<Parameters<typeof insert_tree_node>[0], "ctx" | "owner">) =>
 				insert_tree_node({ ctx, owner: f.owner, ...args });
-			const hiddenReadmeId = await node({
-				parentId: f.nodes.boxId,
-				path: "/box/README.md",
-				kind: "file",
-				scope: f.nodes.boxSecretId,
-			});
-			const openReadmeId = await node({ parentId: f.nodes.boxId, path: "/box/readme.md", kind: "file" });
-			// The admin was added on this README, but not on the folder that holds it.
 			const grantedReadmeId = await node({
 				parentId: f.nodes.hiddenId,
-				path: "/top/hidden/README.md",
+				path: "/hidden/README.md",
 				kind: "file",
 				scope: f.nodes.hiddenId,
 			});
-			await ctx.db.patch("files_nodes", grantedReadmeId, {
-				extendedScopeNodeId: grantedReadmeId,
-				parentExtendedScopeNodeId: null,
-			});
-			const now = Date.now();
-			await ctx.db.insert("access_control_permission_grants", {
-				organizationId: f.owner.organizationId,
-				workspaceId: f.owner.workspaceId,
-				resourceKind: "file",
-				resourceId: String(grantedReadmeId),
-				principalKind: "user",
-				userId: f.admin.userId,
-				permission: "content.read",
-				createdAt: now,
-				updatedAt: now,
-			});
-			return { hiddenReadmeId, openReadmeId, grantedReadmeId };
+			return { grantedReadmeId };
 		});
 		const get = (args: {
 			as: typeof f.asAdmin;
@@ -938,13 +762,6 @@ describe("get_folder_readme", () => {
 
 			return as.query(api.files_tree.get_folder_readme, { membershipId, folderId });
 		};
-
-		expect((await get({ as: f.asOwner, membershipId: f.owner.membershipId, folderId: f.nodes.boxId }))?._id).toBe(
-			ids.hiddenReadmeId,
-		);
-		expect((await get({ as: f.asAdmin, membershipId: f.admin.membershipId, folderId: f.nodes.boxId }))?._id).toBe(
-			ids.openReadmeId,
-		);
 
 		expect((await get({ as: f.asOwner, membershipId: f.owner.membershipId, folderId: f.nodes.hiddenId }))?._id).toBe(
 			ids.grantedReadmeId,
@@ -1455,8 +1272,7 @@ describe("get_path_by_id", () => {
 
 	test("says locked for a restricted folder and its child until the member receives a grant", async () => {
 		const t = test_convex();
-		const db = await t.run(async (ctx) => test_mocks_fill_db_with.nested_files(ctx));
-		const asOwner = t.withIdentity({ issuer: "https://clerk.test", external_id: db.userId });
+		const db = await t.run((ctx) => test_mocks_fill_db_with.membership(ctx));
 		const memberId = await t.run(async (ctx) => {
 			const userId = await ctx.db.insert("users", { clerkUserId: "clerk_resolve_member" });
 			const now = Date.now();
@@ -1479,7 +1295,12 @@ describe("get_path_by_id", () => {
 			});
 			return userId;
 		});
-		const nodes = [db.files.file_root_1, db.files.file_root_1_child_1];
+		const space = await test_create_space(t, db, "team");
+		const file = await test_create_saved_text_file(t, { membershipId: db.membershipId, path: "/team/doc.md" });
+		const nodes = [
+			{ _id: space.nodeId, path: "/team" },
+			{ _id: file, path: "/team/doc.md" },
+		];
 		const read = (visibilityUserId: Id<"users">) =>
 			Promise.all(
 				nodes.map((node) =>
@@ -1492,28 +1313,11 @@ describe("get_path_by_id", () => {
 				),
 			);
 
-		expect(
-			(
-				await asOwner.mutation(api.files_sharing.restrict_node, {
-					membershipId: db.membershipId,
-					nodeId: db.files.file_root_1._id,
-				})
-			)._nay,
-		).toBeUndefined();
 		expect(await read(db.userId)).toEqual(nodes.map((node) => node.path));
 		// Both exist, so they are locked, not missing. The child sits below the locked folder.
 		expect(await read(memberId)).toEqual([{ status: "locked" }, { status: "locked" }]);
 
-		expect(
-			(
-				await asOwner.mutation(api.files_sharing.set_node_share_grant, {
-					membershipId: db.membershipId,
-					nodeId: db.files.file_root_1._id,
-					principal: { kind: "user", userId: memberId },
-					level: "read",
-				})
-			)._nay,
-		).toBeUndefined();
+		await space.set(memberId, "read");
 		expect(await read(memberId)).toEqual(nodes.map((node) => node.path));
 	});
 
@@ -2549,20 +2353,9 @@ async function seed_upload_folder_limits(args: { depth: number; move: boolean })
 		if (created._nay) throw new Error(created._nay.message);
 		return created._yay.nodeId;
 	};
-	const lockedId = await folder("/l");
-	expect(
-		(await asOwner.mutation(api.files_sharing.restrict_node, { membershipId: db.membershipId, nodeId: lockedId }))._nay,
-	).toBeUndefined();
-	expect(
-		(
-			await asOwner.mutation(api.files_sharing.set_node_share_grant, {
-				membershipId: db.membershipId,
-				nodeId: lockedId,
-				principal: { kind: "user", userId: member.userId },
-				level: "write",
-			})
-		)._nay,
-	).toBeUndefined();
+	const space = await test_create_space(t, db, "l");
+	const lockedId = space.nodeId;
+	await space.set(member.userId, "write");
 	const { id: deepId } = await test_seed_folder_chain(t, {
 		scope: db,
 		createdBy: db.userId,

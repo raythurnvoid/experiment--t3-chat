@@ -26,6 +26,7 @@ import {
 	test_run_with_flush,
 	test_finish_file_index,
 	test_paged_index_entries,
+	test_create_space,
 } from "./setup.test.ts";
 import { files_pending_update_index_revision, files_ROOT_ID, files_u8_to_array_buffer } from "../server/files.ts";
 import {
@@ -157,7 +158,6 @@ async function test_insert_searchable_markdown_file(args: {
 			contentShapeMismatchAt: null,
 			contentYjsStateTooLargeByteSize: null,
 			restrictedScopeNodeId: null,
-			extendedScopeNodeId: null,
 			isRestrictedScopeRoot: false,
 			readOnly: false,
 			readOnlyDecisionId: null,
@@ -994,7 +994,6 @@ test("metadata search updates indexed scope when files are renamed and moved", a
 			contentShapeMismatchAt: null,
 			contentYjsStateTooLargeByteSize: null,
 			restrictedScopeNodeId: null,
-			extendedScopeNodeId: null,
 			isRestrictedScopeRoot: false,
 			readOnly: false,
 			readOnlyDecisionId: null,
@@ -2115,27 +2114,19 @@ describe("folder table sort fields", () => {
 		expect(restoredRead.fields[0]?.archiveOperationId).toBeUndefined();
 	});
 
-	test("restrict and unrestrict set the flag on the node and on its field docs", async () => {
-		const { t, db, asOwner, create_folder, set_metadata } = await seed_sort_fields();
-		const folderId = await create_folder("/restricted");
+	test("a space and an ordinary folder copy the root flag to their field docs", async () => {
+		const { t, db, create_folder, set_metadata } = await seed_sort_fields();
+		const { nodeId: folderId } = await test_create_space(t, db, "restricted");
 		await set_metadata(folderId, "status: Open\n");
 
-		const restricted = await asOwner.mutation(api.files_sharing.restrict_node, {
-			membershipId: db.membershipId,
-			nodeId: folderId,
-		});
-		expect(restricted._nay).toBeUndefined();
 		const restrictedRead = await read_sort_fields(t, folderId);
 		expect(restrictedRead.node.isRestrictedScopeRoot).toBe(true);
 		expect(restrictedRead.fields).toEqual([expect.objectContaining({ isRestrictedScopeRoot: true })]);
 		expect(restrictedRead.valueDocsWithSortFields).toBe(0);
 
-		const unrestricted = await asOwner.mutation(api.files_sharing.unrestrict_node, {
-			membershipId: db.membershipId,
-			nodeId: folderId,
-		});
-		expect(unrestricted._nay).toBeUndefined();
-		const unrestrictedRead = await read_sort_fields(t, folderId);
+		const openId = await create_folder("/open");
+		await set_metadata(openId, "status: Open\n");
+		const unrestrictedRead = await read_sort_fields(t, openId);
 		expect(unrestrictedRead.node.isRestrictedScopeRoot).toBe(false);
 		expect(unrestrictedRead.fields).toEqual([expect.objectContaining({ isRestrictedScopeRoot: false })]);
 	});
@@ -2684,19 +2675,10 @@ describe("list_tree_children_sorted", () => {
 	});
 
 	test("a member reads the restricted stream as locked rows, and the owner reads it open", async () => {
-		const { t, db, asOwner, read_table, walk, insert_child, parentId } = await seed_folder_table();
+		const { t, db, asOwner, read_table, walk, insert_child } = await seed_folder_table({}, true);
 		for (const name of ["a", "b", "c", "d"]) {
-			await insert_child({ name, kind: "folder", updatedAt: 1 });
+			await insert_child({ name, kind: "folder", updatedAt: 1, restricted: name === "b" });
 		}
-		const restrictedId = await t.run(
-			async (ctx) =>
-				(await ctx.db.query("files_nodes").collect()).find((node) => node.parentId === parentId && node.name === "b")!
-					._id,
-		);
-		expect(
-			await asOwner.mutation(api.files_sharing.restrict_node, { membershipId: db.membershipId, nodeId: restrictedId }),
-		).toEqual({ _yay: null });
-
 		const member = await t.run((ctx) => test_mocks_fill_db_with.membership(ctx, { organizationName: "member-home" }));
 		expect(
 			await asOwner.mutation(api.organizations.invite_user_to_organization_workspace, {
@@ -2742,7 +2724,7 @@ describe("list_tree_children_sorted", () => {
 	});
 
 	test("the owner merges 300 restricted children spread by name, with no repeat or gap", async () => {
-		const { insert_children, read_table } = await seed_folder_table();
+		const { insert_children, read_table } = await seed_folder_table({}, true);
 		const names = Array.from({ length: 600 }, (_, index) => `n-${String(index).padStart(3, "0")}.md`);
 		await insert_children(
 			// Only a folder can be restricted.
@@ -2772,7 +2754,7 @@ describe("list_tree_children_sorted", () => {
 	])(
 		"a page whose end cursor holds more rows than it asks for asks for a split and reads no row ($field, restricted $restricted)",
 		async ({ restricted, field }) => {
-			const { t, insert_children, set_metadata, read_page } = await seed_folder_table();
+			const { t, insert_children, set_metadata, read_page } = await seed_folder_table({}, true);
 			// Only a folder can be restricted.
 			const kind = restricted ? ("folder" as const) : ("file" as const);
 			const names = Array.from({ length: 103 }, (_, index) => `n-${String(index).padStart(4, "0")}.md`);
@@ -2833,7 +2815,7 @@ describe("list_tree_children_sorted", () => {
 	])(
 		"the $guard guard fits the measured reads of the worst row ($field, restricted $restricted)",
 		async ({ restricted, field, guard }) => {
-			const { insert_children, set_metadata, read_page_cost } = await seed_folder_table();
+			const { insert_children, set_metadata, read_page_cost } = await seed_folder_table({}, true);
 			// Only a folder can be restricted.
 			const kind = restricted ? ("folder" as const) : ("file" as const);
 			const ids = await insert_children(
@@ -2862,8 +2844,9 @@ describe("list_tree_children_sorted", () => {
 			});
 			expect([one.rows, six.rows]).toEqual([1, 6]);
 			const perRow = (six.ranges - one.ranges) / 5;
-			expect(perRow).toBeGreaterThan(0);
-			expect(guard).toBeLessThanOrEqual(Math.floor(3000 / perRow));
+			expect(one.ranges).toBeGreaterThan(0);
+			expect(perRow).toBeGreaterThanOrEqual(0);
+			expect(one.ranges + (guard - 1) * perRow).toBeLessThanOrEqual(3000);
 		},
 	);
 
@@ -3038,17 +3021,10 @@ describe("list_tree_children_sorted field mode", () => {
 		}
 	});
 
-	test("the owner and a member get the same files and keys across pages, including a direct share", async () => {
+	test("the owner and a member get the same files and keys across pages", async () => {
 		const f = await seed_folder_table();
 		const member = await f.add_member("clerk_field_order", "member");
 		const ids = await f.insert_children(["a", "c", "b"].map((name) => ({ name, kind: "file", updatedAt: 1 })));
-		const grant = await f.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-			membershipId: f.db.membershipId,
-			nodeId: ids[2]!,
-			principal: { kind: "user", userId: member.userId },
-			level: "read",
-		});
-		expect(grant._nay).toBeUndefined();
 		await f.set_metadata(ids.map((id, i) => [id, [{ key: "status", value: i === 0 ? "pending" : "open" }]]));
 		const args = { kind: "file" as const, sort, numItems: 1 };
 		const keys = (pages: Awaited<ReturnType<typeof f.walk>>) => pages.flat().map(({ _id, sortKey }) => [_id, sortKey]);
@@ -3436,28 +3412,14 @@ describe("list_tree_children_sorted field mode", () => {
 		await f.set_metadata(
 			[...ids, other, sub, color].map((id) => [id, id === color ? [{ key: "color", value: "red" }] : [status]]),
 		);
-		await f.t.run(async (ctx) => {
-			for (const id of ids) {
-				await ctx.db.patch("files_nodes", id, { extendedScopeNodeId: id, parentExtendedScopeNodeId: null });
-			}
-		});
-		await f.grant_read({ userId: member.userId }, ids);
 		const args = { ...member, kind: "file" as const, sort, paginationOpts: first };
 		const start = await f.read_page(args);
 		expect(start.isDone).toBe(false);
 		const next = () => f.read_page({ ...args, paginationOpts: { numItems: 1, cursor: start.continueCursor } });
 		const names = (cursor: string | null) =>
 			f.read_page({ ...args, sort: { field: "name", direction: "asc" }, paginationOpts: { numItems: 1, cursor } });
-		const shares = (cursor: string | null) =>
-			member.as.query(api.files_tree.list_tree_shared_roots, {
-				membershipId: member.membershipId,
-				savedStream: { kind: "normal", generation: 0 },
-				principalIndex: 0,
-				paginationOpts: { numItems: 1, cursor },
-			});
 		const namePage = await names(null);
-		const sharePage = await shares(null);
-		expect([namePage.isDone, sharePage.isDone]).toEqual([false, false]);
+		expect(namePage.isDone).toBe(false);
 		for (const nodeId of [other, sub, color, ids[2]!]) {
 			await test_run_with_flush(f.t, async (ctx) =>
 				files_metadata_db_write_entries(ctx, {
@@ -3487,9 +3449,6 @@ describe("list_tree_children_sorted field mode", () => {
 				const named = await names(namePage.continueCursor);
 				expect(named.directoryView).toBeNull();
 				expect(named.page.map((row) => row._id)).toEqual([ids[1]]);
-				const shared = await shares(sharePage.continueCursor);
-				expect(shared).not.toHaveProperty("directoryView");
-				expect(shared.page.map((row) => row._id)).toEqual([ids[1]]);
 				for (const paginationOpts of [
 					{ ...first, cursor: cohort.continueCursor },
 					{ ...first, endCursor: cohort.continueCursor },
@@ -4070,7 +4029,6 @@ test("text_search_files updates unified search scope when files are renamed and 
 			contentShapeMismatchAt: null,
 			contentYjsStateTooLargeByteSize: null,
 			restrictedScopeNodeId: null,
-			extendedScopeNodeId: null,
 			isRestrictedScopeRoot: false,
 			readOnly: false,
 			readOnlyDecisionId: null,

@@ -4,7 +4,7 @@ import type { Id } from "./_generated/dataModel.js";
 import { r2_server_side_copy } from "./r2_client.ts";
 import { files_media_dependencies_db_create, files_media_dependencies_db_seal } from "./files_media_dependencies.ts";
 import { files_media_validation_db_capture_versions } from "./files_media_validation.ts";
-import { test_create_saved_text_file, test_finish_saved_scope_jobs } from "./setup.test.ts";
+import { test_create_saved_text_file, test_create_space } from "./setup.test.ts";
 import { crypto_sha256_hex } from "../server/crypto-utils.ts";
 import { files_media_build_file_src, files_media_build_private_src } from "../shared/files-media.ts";
 import { start_agent_transfer, start_transfer } from "./files_transfer.setup.test.ts";
@@ -24,15 +24,6 @@ afterEach(() => {
 	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
 });
-
-// Lock a saved file for its creator: the owner restricts the folder that holds it.
-async function restrict_parent(f: Awaited<ReturnType<typeof fixture>>, nodeId: Id<"files_nodes">) {
-	const node = await f.t.run((ctx) => ctx.db.get("files_nodes", nodeId));
-	return await f.asOwner.mutation(api.files_sharing.restrict_node, {
-		membershipId: f.owner.membershipId,
-		nodeId: node!.parentId as Id<"files_nodes">,
-	});
-}
 
 describe("same-workspace document Copy", () => {
 	test("copies a document with a missing image and keeps its exact link", async () => {
@@ -81,6 +72,8 @@ describe("same-workspace document Copy", () => {
 		"keeps a %s video link without copying its media",
 		async (fault) => {
 			const f = await fixture();
+			const space = fault === "hidden" ? await test_create_space(f.t, f.owner, "locked") : null;
+			await space?.set(f.current.userId, "write");
 			const workspace = fault === "wrong workspace" ? "personal" : "current";
 			let src: string;
 			let mediaId: Id<"files_nodes"> | undefined;
@@ -114,10 +107,7 @@ describe("same-workspace document Copy", () => {
 				path: "/document.md",
 				textContent: `Before\n\n<video src="${src}" title="Clip"></video>\n\nAfter\n`,
 			});
-			if (fault === "hidden") {
-				expect(await restrict_parent(f, mediaId!)).toEqual({ _yay: null });
-				await test_finish_saved_scope_jobs(f.t);
-			}
+			await space?.set(f.current.userId, null);
 			let changed = false;
 			if (fault === "changed") {
 				const fetch = vi.mocked(globalThis.fetch).getMockImplementation()!;
@@ -362,11 +352,12 @@ describe("same-workspace document Copy", () => {
 
 	test("refuses an actual selected image the actor cannot read", async () => {
 		const f = await fixture();
+		const space = await test_create_space(f.t, f.owner, "locked");
+		await space.set(f.current.userId, "write");
 		const media = await media_proposal({ f, workspace: "current", path: "/locked/photo.png" });
 		const saved = await save_proposal({ f, workspace: "current", target: media });
 		if (saved._nay || saved._yay.target.kind !== "saved") throw new Error("Expected saved media");
-		expect(await restrict_parent(f, saved._yay.target.id)).toEqual({ _yay: null });
-		await test_finish_saved_scope_jobs(f.t);
+		await space.set(f.current.userId, null);
 		const started = await start_agent_transfer(f.t, {
 			membershipId: f.current.membershipId,
 			threadId: f.threadId,

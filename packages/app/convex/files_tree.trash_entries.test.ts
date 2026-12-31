@@ -1,3 +1,4 @@
+import { files_subtree_ops_db_find_repair } from "./files_subtree_ops_db.ts";
 import { Workpool } from "@convex-dev/workpool";
 import type { FunctionReturnType } from "convex/server";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -65,7 +66,6 @@ async function seed_archive() {
 			scope: "self",
 			archiveOperationId: opNew,
 		});
-		await ctx.db.patch("files_nodes", locked, { parentScopeNodeId: null });
 		const old = await insert({ parentId: "root", path: "/old.md", kind: "file", archiveOperationId: opOld });
 		const oldest = await insert({ parentId: "root", path: "/oldest.md", kind: "file", archiveOperationId: opOldest });
 		await insert_entries(ctx, [big, locked, inActive, old, oldest]);
@@ -416,7 +416,8 @@ describe("list_trash_entries", () => {
 					onStep: async () => {
 						if (targetParentId !== spaceId || checkedOldReaders) return;
 						const parent = await read_node(f, folderId);
-						if (!parent.scopeOpId || parent.moveCohortId) return;
+						if (parent.moveCohortId) return;
+						if ((await f.t.run((ctx) => files_subtree_ops_db_find_repair(ctx, f.db)))?.kind !== "scope") return;
 						const old = await member.asUser.query(api.files_tree.list_all_trash_entries, {
 							membershipId: member.membershipId,
 							spaceId: null,

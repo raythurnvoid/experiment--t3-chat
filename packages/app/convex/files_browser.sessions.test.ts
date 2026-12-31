@@ -409,11 +409,15 @@ describe("start_browser", () => {
 				r2Objects.delete(key);
 			});
 			const t = test_convex();
-			// Keep the page in a folder, so the test can end the member's access by restricting the folder.
-			const fixture = await seed_html_file(t, "/site/page.html");
+			const fixture = await seed_html_file(t, "/site/page.html", "site");
 			const asOwner = authed(t, fixture.userId);
 			const member = await add_workspace_member({ t, owner: fixture, role: "member", plan: "Pro" });
 			const asMember = authed(t, member.userId);
+			const folderId = (await t.run((ctx) => ctx.db.get("files_nodes", fixture.nodeId)))!.parentId as Id<"files_nodes">;
+			const grant = { membershipId: fixture.membershipId, nodeId: folderId, userId: member.userId };
+			expect(await asOwner.mutation(api.files_sharing.set_space_member, { ...grant, level: "write" })).toEqual({
+				_yay: null,
+			});
 			if (operation === "Save") {
 				expect(
 					(
@@ -499,13 +503,9 @@ describe("start_browser", () => {
 			expect(runnerCalls[0]?.body).toMatchObject({ html: proposed, sourceKind: "proposed" });
 			expect(await readDraft()).toEqual(before);
 
-			const folderId = (await t.run((ctx) => ctx.db.get("files_nodes", fixture.nodeId)))!.parentId as Id<"files_nodes">;
-			expect(
-				await asOwner.mutation(api.files_sharing.restrict_node, {
-					membershipId: fixture.membershipId,
-					nodeId: folderId,
-				}),
-			).toEqual({ _yay: null });
+			expect(await asOwner.mutation(api.files_sharing.set_space_member, { ...grant, level: null })).toEqual({
+				_yay: null,
+			});
 			expect(
 				await asMember.query(api.files_browser.browser_source_current_version, {
 					membershipId: member.membershipId,

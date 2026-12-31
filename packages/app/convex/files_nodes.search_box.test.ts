@@ -3,18 +3,16 @@ import { R2 } from "@convex-dev/r2";
 import { MockLanguageModelV3 } from "ai/test";
 import { afterEach, beforeEach, describe, expect, test as baseTest, vi } from "vitest";
 import { api, components, internal } from "./_generated/api.js";
-import type { Id } from "./_generated/dataModel.js";
 import { access_control_db_ensure_role_assignment } from "./access_control.ts";
 import {
 	test_convex,
+	test_create_space,
+	test_seed_folder_chain,
 	test_move_nodes,
 	test_create_saved_text_file,
 	test_finish_file_index,
 	test_mocks_fill_db_with,
-	test_spy_handler,
 } from "./setup.test.ts";
-import { search_saved } from "./files_nodes.ts";
-import { expect_under_convex_limits, transaction_cost } from "./files_pending_overlay_limits.setup.test.ts";
 import { files_metadata_SEARCH_VALUE_MAX_LENGTH, type files_metadata_SearchPlan } from "../shared/files-metadata.ts";
 import {
 	files_search_query_parse,
@@ -34,6 +32,7 @@ import {
 	search_saved_metadata_all,
 	search_saved_page,
 	search_saved_plans,
+	insert_tree_node,
 } from "./files_nodes.setup.test.ts";
 
 const generateTextMock = vi.hoisted(() => vi.fn());
@@ -58,22 +57,9 @@ vi.mock("@ai-sdk/openai", async (importOriginal) => {
 	};
 });
 
-// A test sets this to act as if the listing read budget ran out.
-const overListBudget = vi.hoisted(() => ({ on: false }));
-vi.mock("../server/files-pending-overlay.ts", async (importOriginal) => {
-	const actual = await importOriginal<typeof import("../server/files-pending-overlay.ts")>();
-	return {
-		...actual,
-		files_pending_overlay_list_over_budget: (
-			...args: Parameters<typeof actual.files_pending_overlay_list_over_budget>
-		) => overListBudget.on || actual.files_pending_overlay_list_over_budget(...args),
-	};
-});
-
 const test = baseTest;
 
 beforeEach(() => {
-	overListBudget.on = false;
 	generateTextMock.mockReset();
 	streamTextMock.mockReset();
 	inlineAiProvider.model = null;
@@ -258,9 +244,9 @@ describe("search box doors", () => {
 		expect(await search("/")).toEqual(new Set([seeded.openTaskId, seeded.fixedTaskId, seeded.archivedTaskId]));
 	});
 
-	test("a metadata search during the doc job never returns a locked node", async () => {
+	test("a metadata search never returns the many fields of a locked node", async () => {
 		const t = test_convex();
-		const seeded = await seed_search_box_fixture(t);
+		const seeded = await seed_search_box_fixture(t, true);
 		const member = await seed_grant_only_member({ t, db: seeded.db, suffix: "lag" });
 		await t.run(async (ctx) =>
 			access_control_db_ensure_role_assignment(ctx, {
@@ -271,9 +257,6 @@ describe("search box doors", () => {
 				now: Date.now(),
 			}),
 		);
-		// Nine more keys add 18 docs (a field doc and a value doc each), more than 16, so the scope op leaves
-		// them to a saved scope job. A file with fewer docs gets the new area in the scope op itself, with no
-		// lag.
 		const written = await seeded.asOwner.mutation(api.files_metadata.set_entries, {
 			membershipId: seeded.db.membershipId,
 			fileNodeId: seeded.openTaskId,
@@ -281,23 +264,6 @@ describe("search box doors", () => {
 		});
 		if (written._nay) throw new Error(written._nay.message);
 		await test_finish_file_index(t, seeded.openTaskId);
-		await reset_file_write_rate_limits(t, seeded.db.userId);
-		const restricted = await seeded.asOwner.mutation(api.files_sharing.restrict_node, {
-			membershipId: seeded.db.membershipId,
-			nodeId: seeded.tasksFolderId,
-		});
-		if (restricted._nay) throw new Error(restricted._nay.message);
-		// The scope op moved the file into the folder's area. Its docs wait for the saved scope job.
-		const lag = await t.run(async (ctx) => ({
-			node: (await ctx.db.get("files_nodes", seeded.openTaskId))!.restrictedScopeNodeId,
-			docs: (await ctx.db.query("files_metadata_docs").collect()).flatMap((doc) =>
-				doc.sourceKind === "committed" && doc.fileNodeId === seeded.openTaskId ? [doc.restrictedScopeNodeId] : [],
-			),
-		}));
-		expect(lag.node).toBe(seeded.tasksFolderId);
-		expect(lag.docs.length).toBeGreaterThan(0);
-		expect(lag.docs).not.toContain(seeded.tasksFolderId);
-
 		expect(
 			await search_saved_plans({ asWho: member.asMember, membershipId: member.membershipId, plans: statusOpenPlans }),
 		).toEqual(new Set([seeded.archivedTaskId]));
@@ -345,16 +311,9 @@ describe("search box doors", () => {
 
 	test("a guest's custom-field search is refused at the root and works inside a folder shared with them", async () => {
 		const t = test_convex();
-		const seeded = await seed_search_box_fixture(t);
+		const seeded = await seed_search_box_fixture(t, true);
 		// No role: a guest.
 		const member = await seed_grant_only_member({ t, db: seeded.db, suffix: "search" });
-
-		await reset_file_write_rate_limits(t, seeded.db.userId);
-		const restricted = await seeded.asOwner.mutation(api.files_sharing.restrict_node, {
-			membershipId: seeded.db.membershipId,
-			nodeId: seeded.tasksFolderId,
-		});
-		if (restricted._nay) throw new Error(restricted._nay.message);
 
 		const searchAsMember = (plans: files_metadata_SearchPlan[], folderPath?: string) =>
 			search_saved_plans({ asWho: member.asMember, membershipId: member.membershipId, plans, folderPath });
@@ -376,10 +335,10 @@ describe("search box doors", () => {
 		expect(await searchAsMember(statusOpenPlans, "/tasks")).toEqual(new Set(["Folder not found"]));
 
 		await reset_file_write_rate_limits(t, seeded.db.userId);
-		const granted = await seeded.asOwner.mutation(api.files_sharing.set_node_share_grant, {
+		const granted = await seeded.asOwner.mutation(api.files_sharing.set_space_member, {
 			membershipId: seeded.db.membershipId,
 			nodeId: seeded.tasksFolderId,
-			principal: { kind: "user", userId: member.userId },
+			userId: member.userId,
 			level: "read",
 		});
 		if (granted._nay) throw new Error(granted._nay.message);
@@ -400,19 +359,13 @@ describe("search box doors", () => {
 
 	test("search_saved finds the saved value, never a draft, for the member and the author", async () => {
 		const t = test_convex();
-		const seeded = await seed_search_box_fixture(t);
+		const seeded = await seed_search_box_fixture(t, true);
 		const member = await seed_grant_only_member({ t, db: seeded.db, suffix: "draft" });
 		await reset_file_write_rate_limits(t, seeded.db.userId);
-		const restricted = await seeded.asOwner.mutation(api.files_sharing.restrict_node, {
+		const granted = await seeded.asOwner.mutation(api.files_sharing.set_space_member, {
 			membershipId: seeded.db.membershipId,
 			nodeId: seeded.tasksFolderId,
-		});
-		if (restricted._nay) throw new Error(restricted._nay.message);
-		await reset_file_write_rate_limits(t, seeded.db.userId);
-		const granted = await seeded.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-			membershipId: seeded.db.membershipId,
-			nodeId: seeded.tasksFolderId,
-			principal: { kind: "user", userId: member.userId },
+			userId: member.userId,
 			level: "read",
 		});
 		if (granted._nay) throw new Error(granted._nay.message);
@@ -633,14 +586,14 @@ describe("search box doors", () => {
 				clause: { kind: "content", text: "Body" },
 				folderPath: "/tasks",
 			}),
-		).toEqual(new Set());
+		).toEqual(new Set(["Search contents in General or a private space."]));
 	});
 
-	test("search_saved refuses a folder deeper than 12 levels", async () => {
+	test("search_saved refuses a folder deeper than 11 levels", async () => {
 		const t = test_convex();
 		const db = await t.run(async (ctx) => test_mocks_fill_db_with.membership(ctx));
 		const asUser = t.withIdentity({ issuer: "https://clerk.test", external_id: db.userId });
-		const levels = Array.from({ length: 13 }, (_, index) => `l${index + 1}`);
+		const levels = Array.from({ length: 12 }, (_, index) => `l${index + 1}`);
 		const created = await t.mutation(internal.files_nodes.create_folder_node_by_path, {
 			organizationId: db.organizationId,
 			workspaceId: db.workspaceId,
@@ -648,10 +601,10 @@ describe("search box doors", () => {
 			path: `/${levels.join("/")}`,
 		});
 		if (created._nay) throw new Error(created._nay.message);
-		const twelve = `/${levels.slice(0, 12).join("/")}`;
+		const eleven = `/${levels.slice(0, 11).join("/")}`;
 		const deepId = await test_create_saved_text_file(t, {
 			membershipId: db.membershipId,
-			path: `${twelve}/deep-note.md`,
+			path: `${eleven}/deep-note.md`,
 		});
 		const search = (folderPath: string, childrenOnly = false) =>
 			search_saved_page({
@@ -661,19 +614,19 @@ describe("search box doors", () => {
 				folderPath,
 			});
 
-		expect(await search(twelve)).toEqual(new Set([deepId]));
+		expect(await search(eleven)).toEqual(new Set([deepId]));
 		expect(await search(`/${levels.join("/")}`)).toEqual(
-			new Set(["This folder is too deep to search inside. Search a folder higher up"]),
+			new Set(["Search up to 11 folder levels deep, or 10 for direct children. Choose a folder higher up."]),
 		);
 		// Direct children also read the ancestor field below the folder, so they reach one level less.
-		expect(await search(twelve, true)).toEqual(
-			new Set(["This folder is too deep to search inside. Search a folder higher up"]),
+		expect(await search(eleven, true)).toEqual(
+			new Set(["Search up to 11 folder levels deep, or 10 for direct children. Choose a folder higher up."]),
 		);
 	});
 
 	test("search_saved hides restricted rows and folders from a member", async () => {
 		const t = test_convex();
-		const seeded = await seed_search_box_fixture(t);
+		const seeded = await seed_search_box_fixture(t, true);
 		const member = await seed_grant_only_member({ t, db: seeded.db, suffix: "saved" });
 		await t.run(async (ctx) =>
 			access_control_db_ensure_role_assignment(ctx, {
@@ -684,17 +637,6 @@ describe("search box doors", () => {
 				now: Date.now(),
 			}),
 		);
-		await reset_file_write_rate_limits(t, seeded.db.userId);
-		const restricted = await seeded.asOwner.mutation(api.files_sharing.restrict_node, {
-			membershipId: seeded.db.membershipId,
-			nodeId: seeded.tasksFolderId,
-		});
-		if (restricted._nay) throw new Error(restricted._nay.message);
-		// The scope job moves the custom fields under /tasks into its new area. Let it run.
-		for (let step = 0; step < 20; step++) {
-			await new Promise((resolve) => setTimeout(resolve, 0));
-			await t.finishInProgressScheduledFunctions();
-		}
 		const search = (
 			who: "owner" | "member",
 			clause: Parameters<typeof search_saved_page>[0]["clause"],
@@ -710,12 +652,16 @@ describe("search box doors", () => {
 			kind: "metadata",
 			plan: { op: "eq", fieldPath: "frontmatter.status", value: "open" },
 		} as const;
-		const allTasks = new Set([seeded.openTaskId, seeded.fixedTaskId, seeded.archivedTaskId]);
-
-		// Every task name starts with the year, so it is a word start of each one.
-		expect(await search("owner", { kind: "name", text: "2026" })).toEqual(allTasks);
-		expect(await search("member", { kind: "name", text: "2026" })).toEqual(new Set([seeded.archivedTaskId]));
-		expect(await search("owner", { kind: "content", text: "Body" })).toEqual(allTasks);
+		const general = new Set([seeded.archivedTaskId]);
+		const tasks = new Set([seeded.openTaskId, seeded.fixedTaskId]);
+		for (const clause of [
+			{ kind: "name", text: "2026" },
+			{ kind: "content", text: "Body" },
+		] as const) {
+			expect(await search("owner", clause)).toEqual(general);
+			expect(await search("owner", clause, "/tasks")).toEqual(tasks);
+		}
+		expect(await search("member", { kind: "name", text: "2026" })).toEqual(general);
 		expect(await search("member", { kind: "content", text: "Body" })).toEqual(new Set([seeded.archivedTaskId]));
 		expect(await search("member", statusOpen)).toEqual(new Set([seeded.archivedTaskId]));
 		expect(await search("owner", statusOpen, "/tasks")).toEqual(new Set([seeded.openTaskId]));
@@ -761,9 +707,8 @@ describe("search box doors", () => {
 		});
 		if (archived._nay) throw new Error(archived._nay.message);
 		expect(await search("owner", { kind: "path", path: seeded.archivedTaskId })).toEqual(new Set());
-		expect(await search("owner", { kind: "name", text: "2026" })).toEqual(
-			new Set([seeded.openTaskId, seeded.fixedTaskId]),
-		);
+		expect(await search("owner", { kind: "name", text: "2026" })).toEqual(new Set());
+		expect(await search("owner", { kind: "name", text: "2026" }, "/tasks")).toEqual(tasks);
 	});
 });
 
@@ -787,22 +732,9 @@ describe("search box locked hits", () => {
 		);
 	}
 
-	async function restrict(
-		seeded: Awaited<ReturnType<typeof seed_search_box_fixture>> & { t: ReturnType<typeof test_convex> },
-		nodeId: Id<"files_nodes">,
-	) {
-		await reset_file_write_rate_limits(seeded.t, seeded.db.userId);
-		const restricted = await seeded.asOwner.mutation(api.files_sharing.restrict_node, {
-			membershipId: seeded.db.membershipId,
-			nodeId,
-		});
-		if (restricted._nay) throw new Error(restricted._nay.message);
-	}
-
-	/** The fixture, a member who reads the workspace, and `/tasks` restricted by the owner. */
 	async function seed_locked_task() {
 		const t = test_convex();
-		const seeded = { ...(await seed_search_box_fixture(t)), t };
+		const seeded = { ...(await seed_search_box_fixture(t, true)), t };
 		const member = await seed_grant_only_member({ t, db: seeded.db, suffix: "locked" });
 		await t.run(async (ctx) =>
 			access_control_db_ensure_role_assignment(ctx, {
@@ -813,7 +745,6 @@ describe("search box locked hits", () => {
 				now: Date.now(),
 			}),
 		);
-		await restrict(seeded, seeded.tasksFolderId);
 		const search = (clause: Parameters<typeof search_saved_page>[0]["clause"], folderPath?: string) =>
 			search_locked({ asWho: member.asMember, membershipId: member.membershipId, clause, folderPath });
 		return { t, seeded, member, search };
@@ -882,20 +813,14 @@ describe("search box locked hits", () => {
 
 	test("a guest's name search is refused at the root and works inside a folder they are added to", async () => {
 		const t = test_convex();
-		const seeded = { ...(await seed_search_box_fixture(t)), t };
+		const seeded = { ...(await seed_search_box_fixture(t, true)), t };
 		// No role: a guest, who reads only what they are added to.
 		const member = await seed_grant_only_member({ t, db: seeded.db, suffix: "added" });
-		const privateFileId = await test_create_saved_text_file(t, {
-			membershipId: seeded.db.membershipId,
-			path: "/tasks/2026-private/x.md",
-		});
-		const privateId = (await t.run((ctx) => ctx.db.get("files_nodes", privateFileId)))!.parentId as Id<"files_nodes">;
-		await restrict(seeded, privateId);
 		await reset_file_write_rate_limits(t, seeded.db.userId);
-		const added = await seeded.asOwner.mutation(api.files_sharing.set_node_share_grant, {
+		const added = await seeded.asOwner.mutation(api.files_sharing.set_space_member, {
 			membershipId: seeded.db.membershipId,
 			nodeId: seeded.tasksFolderId,
-			principal: { kind: "user", userId: member.userId },
+			userId: member.userId,
 			level: "read",
 		});
 		if (added._nay) throw new Error(added._nay.message);
@@ -910,113 +835,57 @@ describe("search box locked hits", () => {
 
 		// A guest cannot open the workspace root, so a name search of the whole workspace is refused.
 		expect(await search()).toEqual({ [files_search_query_GUEST_NAME_PROBLEM]: null });
-		// The restricted folder inside the added folder stays locked, and shows because its parent is readable.
 		expect(await search("/tasks")).toEqual({
 			[openTaskPath]: false,
 			[fixedTaskPath]: false,
-			"/tasks/2026-private": true,
 		});
 	});
 
-	test("a name search with deep boundaries stays under the limits", async () => {
-		const t = test_convex();
-		const seeded = { ...(await seed_search_box_fixture(t)), t };
-		const member = await seed_grant_only_member({ t, db: seeded.db, suffix: "deep" });
-		const fileId = await test_create_saved_text_file(t, { membershipId: seeded.db.membershipId, path: "/top/x.md" });
-		const topId = (await t.run((ctx) => ctx.db.get("files_nodes", fileId)))!.parentId as Id<"files_nodes">;
-		await reset_file_write_rate_limits(t, seeded.db.userId);
-		const added = await seeded.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-			membershipId: seeded.db.membershipId,
-			nodeId: topId,
-			principal: { kind: "user", userId: member.userId },
-			level: "read",
-		});
-		if (added._nay) throw new Error(added._nay.message);
-
-		// 500 folders under `/top`, each an extended root with grants that do not name the member, so
-		// every check walks the whole chain. Hits sit at 3 depths: open files the member reads through
-		// the chain, and restricted folders that are locked. Inserted directly: the search and the access
-		// check read only these fields. `ancestor1` puts every node under `/top` for the folder search.
-		const hitPaths = await t.run(async (ctx) => {
-			const { _id, _creationTime, ...top } = (await ctx.db.get("files_nodes", topId))!;
-			const template = { ...top, ancestor1: topId };
-			const strangerId = await ctx.db.insert("users", { clerkUserId: null });
-			const paths = { open: [] as string[], locked: [] as string[] };
-			let parent = { _id, path: template.path };
-			for (let depth = 1; depth <= 500; depth++) {
-				const path = `${parent.path}/a`;
-				const nodeId = await ctx.db.insert("files_nodes", {
-					...template,
-					name: "a",
-					parentId: parent._id,
-					path,
-					treePath: `${path}/`,
-					parentExtendedScopeNodeId: parent._id,
-				});
-				await ctx.db.patch("files_nodes", nodeId, { extendedScopeNodeId: nodeId });
-				await ctx.db.insert("access_control_permission_grants", {
-					organizationId: seeded.db.organizationId,
-					workspaceId: seeded.db.workspaceId,
-					resourceKind: "file",
-					resourceId: String(nodeId),
-					principalKind: "user",
-					userId: strangerId,
-					permission: "content.read",
-					createdAt: 1,
-					updatedAt: 1,
-				});
-				parent = { _id: nodeId, path };
-				if (depth !== 250 && depth !== 400 && depth !== 500) continue;
+	test("a guest can search to the deepest levels of a space within the read budget", async () => {
+		const t = test_convex({ transactionLimits: true });
+		const db = await t.run((ctx) => test_mocks_fill_db_with.membership(ctx));
+		const member = await seed_grant_only_member({ t, db, suffix: "deep" });
+		const space = await test_create_space(t, db, "top");
+		await space.set(member.userId, "read");
+		const hits: string[] = [];
+		let parent: Awaited<ReturnType<typeof test_seed_folder_chain>> = { id: space.nodeId, path: "/top" };
+		let startDepth = 2;
+		for (const depth of [250, 400, 500]) {
+			parent = await test_seed_folder_chain(t, {
+				scope: db,
+				createdBy: db.userId,
+				parentId: parent.id,
+				parentPath: parent.path,
+				startDepth,
+				depth,
+				restrictedScopeNodeId: space.nodeId,
+			});
+			startDepth = depth + 1;
+			await t.run(async (ctx) => {
 				for (let index = 0; index < 5; index++) {
-					for (const locked of [false, true]) {
-						const name = locked ? `deephit locked ${depth} ${index}` : `deephit open ${depth} ${index}.md`;
-						const hitId = await ctx.db.insert("files_nodes", {
-							...template,
-							kind: locked ? "folder" : "file",
-							name,
-							parentId: nodeId,
-							path: `${path}/${name}`,
-							treePath: locked ? `${path}/${name}/` : `${path}/${name}`,
-							extendedScopeNodeId: locked ? null : nodeId,
-							parentExtendedScopeNodeId: undefined,
-						});
-						if (locked)
-							await ctx.db.patch("files_nodes", hitId, { restrictedScopeNodeId: hitId, isRestrictedScopeRoot: true });
-						paths[locked ? "locked" : "open"].push(`${path}/${name}`);
-					}
+					const path = `${parent.path}/deephit-${index}.md`;
+					const id = await insert_tree_node({
+						ctx,
+						owner: db,
+						parentId: parent.id,
+						path,
+						kind: "file",
+						scope: space.nodeId,
+					});
+					await ctx.db.patch("files_nodes", id, { ancestor1: space.nodeId });
+					hits.push(path);
 				}
-			}
-			return paths;
-		});
-
-		let cost: ReturnType<typeof transaction_cost> | null = null;
-		test_spy_handler(search_saved, async (handler, ctx, args) => {
-			const before = await ctx.meta.getTransactionMetrics();
-			const result = await handler(ctx, args);
-			cost = transaction_cost(before, await ctx.meta.getTransactionMetrics());
-			return result;
-		});
-		// The member has no role, so they search inside the folder they are added to.
-		const search = () =>
-			search_locked({
-				asWho: member.asMember,
+			});
+		}
+		await member.asMember.run(async (ctx) => {
+			const result = await ctx.runQuery(api.files_nodes.search_saved, {
 				membershipId: member.membershipId,
 				clause: { kind: "name", text: "deephit" },
 				folderPath: "/top",
+				paginationOpts: { cursor: null, numItems: 50 },
 			});
-		const all = Object.fromEntries([
-			...hitPaths.open.map((path) => [path, false]),
-			...hitPaths.locked.map((path) => [path, true]),
-		]);
-
-		// The hits and their folders share one check, so the chain is walked once.
-		expect(await search()).toEqual(all);
-		console.info("Name search with 500-level boundaries", cost);
-		expect_under_convex_limits(cost!);
-		expect(cost!.databaseQueries).toBeLessThan(3_000);
-
-		// With the budget gone, the folders are not read: the locked hits drop and the open ones stay.
-		overListBudget.on = true;
-		expect(await search()).toEqual(Object.fromEntries(hitPaths.open.map((path) => [path, false])));
+			expect(result.page.map((row) => (row.kind === "problem" ? row.message : row.path)).sort()).toEqual(hits.sort());
+			expect((await ctx.meta.getTransactionMetrics()).databaseQueries.used).toBeLessThan(3_000);
+		});
 	}, 120_000);
 });

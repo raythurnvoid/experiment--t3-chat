@@ -3,11 +3,9 @@ import { R2 } from "@convex-dev/r2";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { FunctionReturnType } from "convex/server";
 import { api } from "./_generated/api.js";
-import { test_convex, test_run_with_flush } from "./setup.test.ts";
+import { test_create_space, test_seed_folder_chain, test_convex, test_run_with_flush } from "./setup.test.ts";
 import type { Doc, Id } from "./_generated/dataModel.js";
-import type { MutationCtx } from "./_generated/server.js";
 import { insert_tree_node, seed_tree_access_fixture, seed_folder_table } from "./files_nodes.setup.test.ts";
-import { expect_under_convex_limits, transaction_cost } from "./files_pending_overlay_limits.setup.test.ts";
 
 beforeEach(() => {
 	vi.spyOn(Workpool.prototype, "enqueueAction").mockResolvedValue("work_file_test_billing_event" as never);
@@ -88,79 +86,23 @@ async function locked_row_of(seeded: Seeded, nodeId: Id<"files_nodes">) {
 	};
 }
 
-/**
- * `/table` is restricted to the owner. The member was added on `/table/d`, and 62 folders nested
- * under it each have added people who are not the member, so a check walks the whole chain. `parent`
- * is the deepest folder; `template` holds the node fields to copy for its children.
- */
-async function seed_deep_chain(seeded: Seeded, member: Member) {
-	const grant = (
-		ctx: MutationCtx,
-		nodeId: Id<"files_nodes">,
-		principal: object,
-		permission: "content.read" | "content.write",
-	) =>
-		ctx.db.insert("access_control_permission_grants", {
-			organizationId: seeded.db.organizationId,
-			workspaceId: seeded.db.workspaceId,
-			resourceKind: "file",
-			resourceId: String(nodeId),
-			...(principal as { principalKind: "user"; userId: Id<"users"> }),
-			permission,
-			createdAt: 1,
-			updatedAt: 1,
-		});
-	const seed = await seeded.t.run(async (ctx) => {
-		const tableId = seeded.parentId;
-		await ctx.db.patch("files_nodes", tableId, {
-			restrictedScopeNodeId: tableId,
-			isRestrictedScopeRoot: true,
-			parentScopeNodeId: null,
-		});
-		const { _id, _creationTime, ...template } = (await ctx.db.get("files_nodes", tableId))!;
-		const strangerId = await ctx.db.insert("users", { clerkUserId: null });
-		let parent = { _id: tableId, path: template.path, parentExtendedScopeNodeId: null as Id<"files_nodes"> | null };
-		for (let depth = 0; depth <= 62; depth++) {
-			const name = depth === 0 ? "d" : "a";
-			const path = `${parent.path}/${name}`;
-			const parentExtendedScopeNodeId = depth === 0 ? null : parent._id;
-			const nodeId = await ctx.db.insert("files_nodes", {
-				...template,
-				parentId: parent._id,
-				name,
-				sortName: name,
-				path,
-				treePath: `${path}/`,
-				pathDepth: depth + 2,
-				isRestrictedScopeRoot: false,
-				parentScopeNodeId: undefined,
-				parentExtendedScopeNodeId,
-			});
-			await ctx.db.patch("files_nodes", nodeId, { extendedScopeNodeId: nodeId });
-			if (depth === 0) {
-				await grant(ctx, nodeId, { principalKind: "user", userId: member.userId }, "content.read");
-			} else {
-				await grant(ctx, nodeId, { principalKind: "user", userId: strangerId }, "content.read");
-				await grant(ctx, nodeId, { principalKind: "role", role: "admin" }, "content.read");
-				await grant(ctx, nodeId, { principalKind: "role", role: "admin" }, "content.write");
-			}
-			parent = { _id: nodeId, path, parentExtendedScopeNodeId };
-		}
-		return { tableId, template, parent };
-	});
-	return { ...seed, grant };
-}
-
 describe("locked rows in folder lists", () => {
 	test("a member sees a restricted child as a locked row with only name, type, size and dates", async () => {
-		const seeded = await seed_folder_table();
+		const seeded = await seed_folder_table({}, true);
 		const [, secretId, sharedId] = await seeded.insert_children([
 			{ name: "notes.md", kind: "file", updatedAt: 1, lowercaseExtension: "md", contentByteSize: 2 },
 			{ name: "secret", kind: "folder", updatedAt: 2, contentByteSize: 8, restricted: true },
 			{ name: "shared", kind: "folder", updatedAt: 3, restricted: true },
 		]);
 		const member = await seeded.add_member("clerk_locked_member", "member");
-		await seeded.grant_read({ userId: member.userId }, [sharedId!]);
+		expect(
+			await seeded.asOwner.mutation(api.files_sharing.set_space_member, {
+				membershipId: seeded.db.membershipId,
+				nodeId: sharedId!,
+				userId: member.userId,
+				level: "read",
+			}),
+		).toEqual({ _yay: null });
 
 		const open = await read_tree(seeded, member, { kind: "file", restricted: false });
 		expect(open.page.map((row) => [row.name, row.locked])).toEqual([["notes.md", false]]);
@@ -176,7 +118,7 @@ describe("locked rows in folder lists", () => {
 	});
 
 	test("a locked row has no metadata, updatedBy or members", async () => {
-		const seeded = await seed_folder_table();
+		const seeded = await seed_folder_table({}, true);
 		const [secretId] = await seeded.insert_children([
 			{ name: "secret", kind: "folder", updatedAt: 2, restricted: true },
 		]);
@@ -192,7 +134,7 @@ describe("locked rows in folder lists", () => {
 
 	// More locked rows than one page: a list that dropped them would give short pages.
 	test("a page is full with 600 locked and 600 open children", { timeout: 120_000 }, async () => {
-		const seeded = await seed_folder_table();
+		const seeded = await seed_folder_table({}, true);
 		await seeded.insert_children(
 			Array.from({ length: 1200 }, (_, index) => ({
 				name: `f-${String(index).padStart(4, "0")}.md`,
@@ -217,7 +159,7 @@ describe("locked rows in folder lists", () => {
 		{ field: "size", direction: "asc" },
 		{ field: "created", direction: "asc" },
 	] as const)("the $field sort mixes locked and open rows like the owner's table", async (sort) => {
-		const seeded = await seed_folder_table();
+		const seeded = await seed_folder_table({}, true);
 		await seeded.insert_children(
 			Array.from({ length: 12 }, (_, index) => ({
 				name: `f-${String(index).padStart(2, "0")}`,
@@ -238,28 +180,29 @@ describe("locked rows in folder lists", () => {
 
 	test("a guest lists a folder shared with them", async () => {
 		const seeded = await seed_folder_table();
-		const [notesId, secretId] = await seeded.insert_children([
-			{ name: "notes.md", kind: "file", updatedAt: 1 },
-			{ name: "secret", kind: "folder", updatedAt: 1, restricted: true },
-		]);
+		const notesId = await seeded.insert_child({ name: "notes.md", kind: "file", updatedAt: 1 });
 		const guest = await seeded.add_member("clerk_locked_guest", null);
-		// `/table` is restricted, as after its scope job, and shared with the guest.
 		await seeded.t.run(async (ctx) => {
 			const tableId = seeded.parentId;
 			await ctx.db.patch("files_nodes", tableId, {
 				restrictedScopeNodeId: tableId,
 				isRestrictedScopeRoot: true,
-				parentScopeNodeId: null,
 			});
 			await ctx.db.patch("files_nodes", notesId!, { restrictedScopeNodeId: tableId });
-			await ctx.db.patch("files_nodes", secretId!, { parentScopeNodeId: tableId });
 		});
-		await seeded.grant_read({ userId: guest.userId }, [seeded.parentId]);
+		expect(
+			await seeded.asOwner.mutation(api.files_sharing.set_space_member, {
+				membershipId: seeded.db.membershipId,
+				nodeId: seeded.parentId,
+				userId: guest.userId,
+				level: "read",
+			}),
+		).toEqual({ _yay: null });
 
 		const open = await read_tree(seeded, guest, { kind: "file", restricted: false });
 		expect(open.page.map((row) => [row._id, row.locked])).toEqual([[notesId, false]]);
 		const twin = await read_tree(seeded, guest, { kind: "folder", restricted: true });
-		expect(twin.page).toEqual([await locked_row_of(seeded, secretId!)]);
+		expect(twin.page).toEqual([]);
 		// The root list stays refused: the guest reads no open node.
 		expect(
 			await guest.as.query(api.files_tree.list_tree_children, {
@@ -273,81 +216,29 @@ describe("locked rows in folder lists", () => {
 		).toEqual({ page: [], isDone: true, continueCursor: "", directoryView: null, refused: true });
 	});
 
-	test("a row the scope job has not reached is checked once per pair", async () => {
-		const seeded = await seed_folder_table();
-		const guest = await seeded.add_member("clerk_locked_lag", null);
-		// The guest was added to `/table`: it is an extended root now. Its children still have the old
-		// pair until the scope job reaches them.
-		await seeded.t.run((ctx) =>
-			ctx.db.patch("files_nodes", seeded.parentId, {
-				extendedScopeNodeId: seeded.parentId,
-				parentExtendedScopeNodeId: null,
-			}),
-		);
-		await seeded.grant_read({ userId: guest.userId }, [seeded.parentId]);
-		const ids = await seeded.insert_children(
-			Array.from({ length: 6 }, (_, index) => ({ name: `f-${index}.md`, kind: "file" as const, updatedAt: 1 })),
-		);
-		await seeded.t.run((ctx) => ctx.db.patch("files_nodes", ids[0]!, { extendedScopeNodeId: seeded.parentId }));
-		const read_cost = (numItems: number) =>
-			guest.as.run(async (ctx) => {
-				const before = await ctx.meta.getTransactionMetrics();
-				const result = await ctx.runQuery(api.files_tree.list_tree_children, {
-					stream: "normal" as const,
-					membershipId: guest.membershipId,
-					parentId: seeded.parentId,
-					kind: "file",
-					restricted: false,
-					paginationOpts: { numItems, cursor: null },
-				});
-				const after = await ctx.meta.getTransactionMetrics();
-				return { result, ranges: after.databaseQueries.used - before.databaseQueries.used };
-			});
-
-		// The job has reached `f-0.md` only. The others come back locked, like their path answers.
-		const all = await read_cost(6);
-		expect(all.result.page.map((row) => [row.name, row.locked])).toEqual([
-			["f-0.md", false],
-			...ids.slice(1).map((_, index) => [`f-${index + 1}.md`, true]),
-		]);
-		// One lagging row or five: the pair is checked once.
-		const one = await read_cost(2);
-		expect(one.result.page.map((row) => row.locked)).toEqual([false, true]);
-		expect(all.ranges).toBe(one.ranges);
-	});
-
-	// Guard = floor(3,000 index ranges / index ranges read by the worst row). The admin holds a
-	// workspace role and an organization role, and each twin row is its own scope. The worst row is
-	// shared with their second role.
-	test.each([{ grant: "none" }, { grant: "user" }, { grant: "role" }] as const)(
+	test.each([{ grant: "none" }, { grant: "user" }] as const)(
 		"the restricted page guard fits the measured reads of the worst row (grant $grant)",
 		async ({ grant }) => {
 			const t = test_convex();
 			const f = await seed_tree_access_fixture(t);
 			await test_run_with_flush(t, async (ctx) => {
-				const now = Date.now();
-				const grant_doc = (resourceId: string, principal: object) =>
-					ctx.db.insert("access_control_permission_grants", {
-						organizationId: f.owner.organizationId,
-						workspaceId: f.owner.workspaceId,
-						resourceKind: "file",
-						resourceId,
-						...(principal as { principalKind: "user"; userId: Id<"users"> }),
-						permission: "content.read",
-						createdAt: now,
-						updatedAt: now,
-					});
 				for (let index = 0; index < 6; index++) {
 					const nodeId = await insert_tree_node({
 						ctx,
 						owner: f.owner,
-						parentId: f.nodes.openId,
-						path: `/open/a-${index}`,
+						parentId: "root",
+						path: `/a-${index}`,
 						kind: "folder",
 						scope: "self",
 					});
-					if (grant === "user") await grant_doc(String(nodeId), { principalKind: "user", userId: f.admin.userId });
-					if (grant === "role") await grant_doc(String(nodeId), { principalKind: "role", role: "member" });
+					if (grant === "user")
+						await ctx.db.insert("files_space_members", {
+							organizationId: f.owner.organizationId,
+							workspaceId: f.owner.workspaceId,
+							spaceId: nodeId,
+							principal: { kind: "user", id: f.admin.userId, lifetime: 2 },
+							level: "read",
+						});
 				}
 			});
 			const read_cost = (numItems: number) =>
@@ -356,7 +247,7 @@ describe("locked rows in folder lists", () => {
 					const result = await ctx.runQuery(api.files_tree.list_tree_children, {
 						stream: "normal" as const,
 						membershipId: f.admin.membershipId,
-						parentId: f.nodes.openId,
+						parentId: "root",
 						kind: "folder",
 						restricted: true,
 						paginationOpts: { numItems, cursor: null },
@@ -375,186 +266,50 @@ describe("locked rows in folder lists", () => {
 		},
 	);
 
-	test("a folder list under a 64-deep extended chain stays under the limits", { timeout: 120_000 }, async () => {
+	test("a folder list 64 levels into a space stays under the limits", async () => {
 		const seeded = await seed_folder_table();
+		const { t, db } = seeded;
 		const member = await seeded.add_member("clerk_locked_deep", "member");
-		// `/table` is restricted to the owner. The member was added on `/table/d`, and 62 folders nested
-		// under it each have added people who are not the member, so a check walks the whole chain.
-		const { template, parent } = await seed_deep_chain(seeded, member);
-		const deepestId = parent._id;
-		await test_run_with_flush(seeded.t, async (ctx) => {
-			// Open children of the deepest folder, and two the scope job has not reached yet. One still
-			// points at the folder above, which the member can open through the chain. The other still
-			// has no added people, so only `/table` people can open it.
-			for (const [index, scope] of (["open", "open", "open", "shared", "locked"] as const).entries()) {
-				const path = `${parent.path}/f-${index}.md`;
-				await ctx.db.insert("files_nodes", {
-					...template,
-					parentId: parent._id,
-					name: `f-${index}.md`,
-					sortName: `f-${index}.md`,
-					kind: "file",
-					path,
-					treePath: path,
-					pathDepth: 65,
-					isRestrictedScopeRoot: false,
-					parentScopeNodeId: undefined,
-					extendedScopeNodeId:
-						scope === "open" ? parent._id : scope === "shared" ? parent.parentExtendedScopeNodeId : null,
-				});
-			}
+		const space = await test_create_space(t, db, "deep");
+		await space.set(member.userId, "read");
+		const parent = await test_seed_folder_chain(t, {
+			scope: db,
+			createdBy: db.userId,
+			parentId: space.nodeId,
+			parentPath: "/deep",
+			startDepth: 2,
+			depth: 64,
+			restrictedScopeNodeId: space.nodeId,
 		});
-
+		const ids = await t.run(async (ctx) => {
+			const ids = [];
+			for (let index = 0; index < 5; index++) {
+				ids.push(
+					await insert_tree_node({
+						ctx,
+						owner: db,
+						parentId: parent.id,
+						path: `${parent.path}/f-${index}.md`,
+						kind: "file",
+						scope: space.nodeId,
+					}),
+				);
+			}
+			return ids;
+		});
 		for (const restricted of [false, true]) {
-			const { page, cost } = await member.as.run(async (ctx) => {
-				const before = await ctx.meta.getTransactionMetrics();
+			await member.as.run(async (ctx) => {
 				const result = await ctx.runQuery(api.files_tree.list_tree_children, {
-					stream: "normal" as const,
+					stream: "normal",
 					membershipId: member.membershipId,
-					parentId: deepestId,
+					parentId: parent.id,
 					kind: "file",
 					restricted,
 					paginationOpts: { numItems: 50, cursor: null },
 				});
-				return { page: result.page, cost: transaction_cost(before, await ctx.meta.getTransactionMetrics()) };
+				expect(result.page.map((row) => [row._id, row.locked])).toEqual(restricted ? [] : ids.map((id) => [id, false]));
+				expect((await ctx.meta.getTransactionMetrics()).databaseQueries.used).toBeLessThan(3_000);
 			});
-			console.info("Folder list under 64 levels", { restricted, cost });
-			// A file is never its own restricted root, so the restricted file stream is empty.
-			expect(page.map((row) => [row.name, row.locked])).toEqual(
-				restricted
-					? []
-					: [
-							["f-0.md", false],
-							["f-1.md", false],
-							["f-2.md", false],
-							["f-3.md", false],
-							["f-4.md", true],
-						],
-			);
-			expect_under_convex_limits(cost);
-			// The read and write checks share one checker, so the chain is read once, inside the
-			// 3,000-range budget of a query.
-			expect(cost.databaseQueries, "databaseQueries").toBeLessThan(3000);
 		}
-	});
-
-	// Guard = floor(3,000 index ranges / index ranges read by the worst row). An open row the scope job
-	// has not reached gets the full check. The worst one is its own "Add people" root, still pointing at
-	// an old root, read by somebody who gets in only through added people on a folder above, through
-	// their second role: it reads its node, then its own read and write grants.
-	test("the open page guard fits the measured reads of the worst row the scope job has not reached", async () => {
-		const t = test_convex();
-		const f = await seed_tree_access_fixture(t);
-		// `/open/lag` is restricted to nobody. The admin's organization role was added on `/open/lag/d`,
-		// and `/open/lag/d/f` has added people of its own. Its children are their own "Add people" roots
-		// but still point at `/open/lag/d`.
-		const folderId = await t.run(async (ctx) => {
-			const now = Date.now();
-			const folder = (parentId: Id<"files_nodes">, path: string, scope: Id<"files_nodes"> | "self") =>
-				insert_tree_node({ ctx, owner: f.owner, parentId, path, kind: "folder", scope });
-			const areaId = await folder(f.nodes.openId, "/open/lag", "self");
-			const addedId = await folder(areaId, "/open/lag/d", areaId);
-			await ctx.db.patch("files_nodes", addedId, { extendedScopeNodeId: addedId, parentExtendedScopeNodeId: null });
-			await ctx.db.insert("access_control_permission_grants", {
-				organizationId: f.owner.organizationId,
-				workspaceId: f.owner.workspaceId,
-				resourceKind: "file",
-				resourceId: String(addedId),
-				principalKind: "role",
-				role: "member",
-				permission: "content.read",
-				createdAt: now,
-				updatedAt: now,
-			});
-			const folderId = await folder(addedId, "/open/lag/d/f", areaId);
-			await ctx.db.patch("files_nodes", folderId, {
-				extendedScopeNodeId: folderId,
-				parentExtendedScopeNodeId: addedId,
-			});
-			for (let index = 0; index < 6; index++) {
-				const childId = await folder(folderId, `/open/lag/d/f/c-${index}`, areaId);
-				await ctx.db.patch("files_nodes", childId, {
-					extendedScopeNodeId: childId,
-					parentExtendedScopeNodeId: addedId,
-				});
-			}
-			return folderId;
-		});
-		const read_cost = (numItems: number) =>
-			f.asAdmin.run(async (ctx) => {
-				const before = await ctx.meta.getTransactionMetrics();
-				const result = await ctx.runQuery(api.files_tree.list_tree_children, {
-					stream: "normal" as const,
-					membershipId: f.admin.membershipId,
-					parentId: folderId,
-					kind: "folder",
-					restricted: false,
-					paginationOpts: { numItems, cursor: null },
-				});
-				const after = await ctx.meta.getTransactionMetrics();
-				return { result, ranges: after.databaseQueries.used - before.databaseQueries.used };
-			});
-
-		// The page cost minus the cost of a one-row page is what the other rows read.
-		const one = await read_cost(1);
-		const six = await read_cost(6);
-		expect(six.result.page.map((row) => row.locked)).toEqual(Array(6).fill(false));
-		const perRow = (six.ranges - one.ranges) / 5;
-		expect(perRow).toBeGreaterThan(0);
-		// File and metadata costs are covered in files_tree.budgets.test.ts.
-		expect(375).toBeLessThanOrEqual(Math.floor(3000 / perRow));
-	});
-
-	test("a page of rows the scope job has not reached splits under a 64-deep chain", { timeout: 120_000 }, async () => {
-		const seeded = await seed_folder_table();
-		const member = await seeded.add_member("clerk_locked_deep_lag", "member");
-		const { template, parent } = await seed_deep_chain(seeded, member);
-		// 200 files of the deepest folder are their own "Add people" roots, but still point at the folder
-		// above it: the scope job has not reached them. So each one gets the full check.
-		await test_run_with_flush(seeded.t, async (ctx) => {
-			for (let index = 0; index < 200; index++) {
-				const name = `f-${String(index).padStart(3, "0")}.md`;
-				const path = `${parent.path}/${name}`;
-				const nodeId = await ctx.db.insert("files_nodes", {
-					...template,
-					parentId: parent._id,
-					name,
-					sortName: name,
-					kind: "file",
-					path,
-					treePath: path,
-					pathDepth: 65,
-					isRestrictedScopeRoot: false,
-					parentScopeNodeId: undefined,
-					parentExtendedScopeNodeId: parent.parentExtendedScopeNodeId,
-				});
-				await ctx.db.patch("files_nodes", nodeId, { extendedScopeNodeId: nodeId });
-			}
-		});
-
-		const names: string[] = [];
-		let cursor: string | null = null;
-		for (let index = 0; index < 400; index++) {
-			const { result, cost } = await member.as.run(async (ctx) => {
-				const before = await ctx.meta.getTransactionMetrics();
-				const result: TreePage = await ctx.runQuery(api.files_tree.list_tree_children, {
-					stream: "normal" as const,
-					pageView: null,
-					membershipId: member.membershipId,
-					parentId: parent._id,
-					kind: "file",
-					restricted: false,
-					paginationOpts: { numItems: 200, cursor },
-				});
-				return { result, cost: transaction_cost(before, await ctx.meta.getTransactionMetrics()) };
-			});
-			expect_under_convex_limits(cost);
-			// The guard shrinks by the folder's read and write checks, so the page splits in time.
-			expect(cost.databaseQueries, "databaseQueries").toBeLessThan(3000);
-			names.push(...result.page.map((row) => row.name));
-			if (result.isDone) break;
-			cursor = result.continueCursor;
-		}
-		expect(new Set(names).size).toBe(200);
 	});
 });

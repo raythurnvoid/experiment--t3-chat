@@ -1,3 +1,4 @@
+import { test_create_space } from "./setup.test.ts";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
@@ -43,11 +44,11 @@ async function key(f: Fixture, member?: Awaited<ReturnType<typeof add_member>>) 
 	return created._yay;
 }
 
-async function force_archive(f: Fixture, credential: string, path: string) {
+async function force_archive(f: Fixture, credential: string, ...paths: string[]) {
 	const response = await f.t.fetch("/api/v1/files/delete", {
 		method: "POST",
 		headers: { Authorization: `Bearer ${credential}`, "Content-Type": "application/json" },
-		body: JSON.stringify({ paths: [path], force: true, requestId: crypto.randomUUID() }),
+		body: JSON.stringify({ paths, force: true, requestId: crypto.randomUUID() }),
 	});
 	expect(response.status).toBe(200);
 	const body = (await response.json()) as { jobId: Id<"activities"> | null };
@@ -75,10 +76,12 @@ describe("archive parent child list", () => {
 		["fast", "permission"],
 		["slow", "read_only"],
 		["slow", "permission"],
-	] as const)("%s check refuses a writable file with a %s parent", async (mode, refusal) => {
+	] as const)("%s check refuses an archive after a %s change", async (mode, refusal) => {
 		const f = await fixture();
 		const member = await add_member(f);
-		const tree = await seed_tree(f, { name: "parent-list", folderCount: 1, filesPerFolder: 1 });
+		const space = await test_create_space(f.t, f.db, "parent-list");
+		await space.set(member.userId, "write");
+		const tree = await seed_tree(f, { name: "parent-list", folderCount: 1, filesPerFolder: 1, spaceId: space.nodeId });
 		const parentId = tree.folderIds[0]!;
 		const fileId = tree.fileIds[0]!;
 		const deny_parent = async () => {
@@ -86,36 +89,7 @@ describe("archive parent child list", () => {
 				await lock({ f, nodeId: parentId, locked: true });
 				return;
 			}
-			// The parent is restricted, and the member may view it. The member was added on the file with
-			// edit.
-			await f.t.run(async (ctx) => {
-				await ctx.db.patch("files_nodes", parentId, {
-					restrictedScopeNodeId: parentId,
-					isRestrictedScopeRoot: true,
-					parentScopeNodeId: null,
-				});
-				await ctx.db.patch("files_nodes", fileId, {
-					restrictedScopeNodeId: parentId,
-					extendedScopeNodeId: fileId,
-					parentExtendedScopeNodeId: null,
-				});
-				for (const nodeId of [parentId, fileId]) {
-					for (const permission of nodeId === parentId
-						? (["content.read"] as const)
-						: (["content.read", "content.write"] as const))
-						await ctx.db.insert("access_control_permission_grants", {
-							organizationId: f.db.organizationId,
-							workspaceId: f.db.workspaceId,
-							resourceKind: "file",
-							resourceId: nodeId,
-							principalKind: "user",
-							userId: member.userId,
-							permission,
-							createdAt: Date.now(),
-							updatedAt: Date.now(),
-						});
-				}
-			});
+			await space.set(member.userId, "read");
 		};
 		const request = (nodeIds: Id<"files_nodes">[]) =>
 			member.asUser.mutation(api.files_nodes.archive_nodes, {
@@ -165,19 +139,11 @@ describe("Trash entries", () => {
 });
 
 describe("forced archive", () => {
-	test("a named allowed child is not refused when its named parent stays active", async () => {
+	test("a named allowed child is not refused when its parent is also named", async () => {
 		const f = await fixture();
 		const member = await add_member(f);
 		const credential = await key(f, member);
 		const tree = await seed_tree(f, { name: "named-child", folderCount: 2, filesPerFolder: 1 });
-		await f.t.run(async (ctx) => {
-			for (const nodeId of [tree.folderIds[0]!, tree.fileIds[0]!])
-				await ctx.db.patch("files_nodes", nodeId, {
-					restrictedScopeNodeId: tree.folderIds[0]!,
-					isRestrictedScopeRoot: nodeId === tree.folderIds[0],
-					parentScopeNodeId: null,
-				});
-		});
 		const response = await f.t.fetch("/api/v1/files/delete", {
 			method: "POST",
 			headers: { Authorization: `Bearer ${credential.credential}`, "Content-Type": "application/json" },
@@ -193,23 +159,21 @@ describe("forced archive", () => {
 		expect(body.refused.map((item) => item.path)).not.toContain("/named-child/d1/f000.md");
 	});
 
-	test("keeps a denied branch and its parents, archives allowed siblings, and pages private outcomes", async () => {
+	test("keeps items after access is revoked, archives allowed items, and pages private outcomes", async () => {
 		const f = await fixture();
 		const member = await add_member(f);
 		const credential = await key(f, member);
-		const tree = await seed_tree(f, { name: "partial", folderCount: 2, filesPerFolder: 2 });
-		await f.t.run(async (ctx) => {
-			for (const nodeId of [tree.folderIds[0]!, ...tree.fileIds.slice(0, 2)]) {
-				await ctx.db.patch("files_nodes", nodeId, {
-					restrictedScopeNodeId: tree.folderIds[0]!,
-					isRestrictedScopeRoot: nodeId === tree.folderIds[0],
-					parentScopeNodeId: null,
-				});
-			}
-			await ctx.db.patch("files_nodes", tree.topId, { readOnly: true, readOnlyDecisionId: "kept-decision" });
-		});
-		const job = await force_archive(f, credential.credential, "/partial");
-		expect((await read_node(f, tree.topId)).archiveOperationId, "a denied child keeps its parent active").toBeNull();
+		const space = await test_create_space(f.t, f.db, "partial");
+		await space.set(member.userId, "write");
+		const tree = await seed_tree(f, { name: "partial", folderCount: 2, filesPerFolder: 2, spaceId: space.nodeId });
+		const allowed = await seed_tree(f, { name: "allowed", folderCount: 1, filesPerFolder: 1 });
+		await f.t.run((ctx) =>
+			ctx.db.patch("files_nodes", tree.topId, { readOnly: true, readOnlyDecisionId: "kept-decision" }),
+		);
+		const job = await with_scope_repair(f, () =>
+			force_archive(f, credential.credential, "/allowed", "/partial/d0", "/partial/d1"),
+		);
+		await space.set(member.userId, null);
 		expect((await run_to_end(f, job)).activity).toMatchObject({
 			status: "partial",
 			progress: { completed: 3, blocked: 2, total: 5 },
@@ -219,23 +183,23 @@ describe("forced archive", () => {
 			readOnly: true,
 			readOnlyDecisionId: "kept-decision",
 		});
-		for (const nodeId of [tree.folderIds[0]!, ...tree.fileIds.slice(0, 2)])
+		for (const nodeId of [...tree.folderIds, ...tree.fileIds])
 			expect((await read_node(f, nodeId)).archiveOperationId).toBeNull();
-		for (const nodeId of [tree.folderIds[1]!, ...tree.fileIds.slice(2)])
+		for (const nodeId of [allowed.topId, ...allowed.folderIds, ...allowed.fileIds])
 			expect((await read_node(f, nodeId)).archiveOperationId).not.toBeNull();
 		const first = await member.asUser.query(api.files_archive_runs.list_outcomes, {
 			membershipId: member.membershipId,
 			runId: job.runId,
 			paginationOpts: { cursor: null, numItems: 1 },
 		});
-		expect(first.page).toEqual([{ order: 0, kind: "refused", path: null, message: "Permission denied" }]);
+		expect(first.page).toEqual([{ order: 3, kind: "refused", path: null, message: "Permission denied" }]);
 		expect(first.isDone).toBe(false);
 		const last = await member.asUser.query(api.files_archive_runs.list_outcomes, {
 			membershipId: member.membershipId,
 			runId: job.runId,
 			paginationOpts: { cursor: first.continueCursor, numItems: 1 },
 		});
-		expect(last.page).toMatchObject([{ kind: "retained_folder", path: "/partial" }]);
+		expect(last.page).toEqual([{ order: 4, kind: "refused", path: null, message: "Permission denied" }]);
 		expect(last.isDone).toBe(true);
 	});
 

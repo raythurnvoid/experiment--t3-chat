@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
 import { activities_is_active } from "./activities_db.ts";
-import { test_db_hold_move_slot, test_mocks_fill_db_with } from "./setup.test.ts";
+import { test_create_space, test_db_hold_move_slot, test_mocks_fill_db_with } from "./setup.test.ts";
 import { files_archive_runs_db_check_fast, files_archive_runs_db_delete_run_batch } from "./files_archive_runs.ts";
 import { files_subtree_ops_db_find_blocker, files_subtree_ops_STUCK_CODE } from "./files_subtree_ops_db.ts";
 import { files_nodes_user_write_context } from "../server/files-write-policy.ts";
@@ -123,18 +123,7 @@ describe("archive_nodes", () => {
 	test("a running scope job makes the archive check first", async () => {
 		const f = await fixture();
 		const tree = await seed_tree(f, { name: "scoped", folderCount: 6, filesPerFolder: 20 });
-		// The scope job rewrites the items inside page by page, so their indexes are not right yet.
-		expect(
-			(
-				await f.asOwner.mutation(api.files_sharing.restrict_node, {
-					membershipId: f.db.membershipId,
-					nodeId: tree.topId,
-				})
-			)._nay,
-		).toBeUndefined();
-		expect((await f.t.run((ctx) => ctx.db.query("files_subtree_ops").unique()))?.status).toBe("running");
-
-		const archived = await archive(f, [tree.topId]);
+		const archived = await archive_with_check(f, [tree.topId]);
 		expect(archived._yay?.waitingNodeIds).toEqual([tree.topId]);
 		expect((await read_node(f, tree.topId)).archiveOperationId).toBeNull();
 	});
@@ -454,23 +443,15 @@ describe("archive_nodes", () => {
 		const f = await fixture();
 		const member = await add_member(f);
 		const kept = await seed_tree(f, { name: "member-kept", folderCount: 1, filesPerFolder: 1 });
-		const locked = await seed_tree(f, { name: "member-locked", folderCount: 1, filesPerFolder: 1 });
-		expect(
-			(
-				await f.asOwner.mutation(api.files_sharing.restrict_node, {
-					membershipId: f.db.membershipId,
-					nodeId: locked.topId,
-				})
-			)._nay,
-		).toBeUndefined();
+		const locked = await test_create_space(f.t, f.db, "member-locked");
 
 		const archived = await member.asUser.mutation(api.files_nodes.archive_nodes, {
 			membershipId: member.membershipId,
-			nodeIds: [locked.topId, kept.topId],
+			nodeIds: [locked.nodeId, kept.topId],
 		});
-		expect(archived._yay).toMatchObject({ isDone: false, notArchivedNodeIds: [locked.topId] });
+		expect(archived._yay).toMatchObject({ isDone: false, notArchivedNodeIds: [locked.nodeId] });
 		await run_to_end(f, archived._yay!);
-		expect((await read_node(f, locked.topId)).archiveOperationId).toBeNull();
+		expect((await read_node(f, locked.nodeId)).archiveOperationId).toBeNull();
 		const activity = await read_activity(f, archived._yay!.activityId);
 		expect(activity).toMatchObject({ status: "partial", errorMessage: null });
 		expect(activity.progress).toMatchObject({ total: 4, completed: 3, blocked: 1 });
@@ -478,7 +459,7 @@ describe("archive_nodes", () => {
 			membershipId: member.membershipId,
 			runId: archived._yay!.runId,
 		});
-		expect(run?.notArchived).toEqual([{ nodeId: locked.topId, path: null, message: "Permission denied" }]);
+		expect(run?.notArchived).toEqual([{ nodeId: locked.nodeId, path: null, message: "Permission denied" }]);
 	});
 
 	test("a page never splits archived items that share a name", async () => {

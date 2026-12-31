@@ -4,7 +4,7 @@ import { R2 } from "@convex-dev/r2";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
-import { test_move_nodes, test_rename_node } from "./setup.test.ts";
+import { test_create_space, test_move_nodes, test_rename_node } from "./setup.test.ts";
 import {
 	fixture,
 	type Fixture,
@@ -155,23 +155,9 @@ describe("unarchive_nodes", () => {
 		test("hides the clash names once the person can no longer read the items", async () => {
 			const f = await fixture();
 			const member = await add_member(f);
-			const tree = await seed_tree(f, { name: "secret", folderCount: 1, filesPerFolder: 1 });
-			// A Trash item keeps the access of its delete time. So restrict the folder first, and let the member
-			// in through a grant that the owner removes later.
-			expect(
-				await f.asOwner.mutation(api.files_sharing.restrict_node, {
-					membershipId: f.db.membershipId,
-					nodeId: tree.topId,
-				}),
-			).toEqual({ _yay: null });
-			const grant = {
-				membershipId: f.db.membershipId,
-				nodeId: tree.topId,
-				principal: { kind: "user" as const, userId: member.userId },
-			};
-			expect(await f.asOwner.mutation(api.files_sharing.set_node_share_grant, { ...grant, level: "write" })).toEqual({
-				_yay: null,
-			});
+			const space = await test_create_space(f.t, f.db, "secret");
+			const tree = await seed_tree(f, { name: "secret", folderCount: 1, filesPerFolder: 1, spaceId: space.nodeId });
+			await space.set(member.userId, "write");
 			expect(await archive(f, [tree.fileIds[0]!])).toEqual({ _yay: null });
 			const occupants = await seed_tree(f, { name: "occupants", folderCount: 1, filesPerFolder: 1 });
 			expect(
@@ -187,7 +173,7 @@ describe("unarchive_nodes", () => {
 			});
 			const job = restored._yay!;
 
-			expect(await f.asOwner.mutation(api.files_sharing.remove_node_share_grant, grant)).toEqual({ _yay: null });
+			await space.set(member.userId, null);
 
 			const view = await member.asUser.query(api.files_archive_runs.get, {
 				membershipId: member.membershipId,

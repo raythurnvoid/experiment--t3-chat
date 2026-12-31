@@ -200,7 +200,6 @@ export async function seed_file_with_markdown(args: {
 		contentShapeMismatchAt: null,
 		contentYjsStateTooLargeByteSize: null,
 		restrictedScopeNodeId: null,
-		extendedScopeNodeId: null,
 		isRestrictedScopeRoot: false,
 		readOnly: false,
 		readOnlyDecisionId: null,
@@ -279,7 +278,6 @@ export async function seed_folder_node(args: {
 		contentShapeMismatchAt: null,
 		contentYjsStateTooLargeByteSize: null,
 		restrictedScopeNodeId: null,
-		extendedScopeNodeId: null,
 		isRestrictedScopeRoot: false,
 		readOnly: false,
 
@@ -410,7 +408,6 @@ export async function seed_non_collaborative_file(args: { ctx: MutationCtx; path
 		contentShapeMismatchAt: null,
 		contentYjsStateTooLargeByteSize: null,
 		restrictedScopeNodeId: null,
-		extendedScopeNodeId: null,
 		isRestrictedScopeRoot: false,
 		readOnly: false,
 

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
-import { test_create_saved_text_file } from "./setup.test.ts";
+import { test_create_space, test_create_saved_text_file } from "./setup.test.ts";
 import type { access_control_Subject } from "./access_control.ts";
 import { files_db_get_path_access } from "../server/files.ts";
 import { fixture, mock_share_storage, reset_rate_limits, type Fixture } from "./files_share_links.setup.test.ts";
@@ -36,17 +36,11 @@ async function node_at(f: Fixture, path: string) {
 	);
 }
 
-async function restrict(f: Fixture, nodeId: Id<"files_nodes">) {
-	await reset_rate_limits(f.t, [f.db.userId]);
-	const result = await f.asOwner.mutation(api.files_sharing.restrict_node, { membershipId: f.db.membershipId, nodeId });
-	expect(result._nay).toBeUndefined();
-}
-
 /** `/r` restricted by the owner, with the file `/r/d/x.md`, and the open file `/open/a.md`. */
 async function seed(f: Fixture) {
+	await test_create_space(f.t, f.db, "r");
 	await test_create_saved_text_file(f.t, { membershipId: f.db.membershipId, path: "/r/d/x.md" });
 	await test_create_saved_text_file(f.t, { membershipId: f.db.membershipId, path: "/open/a.md" });
-	await restrict(f, await node_at(f, "/r"));
 }
 
 test("every path under a locked folder answers locked, whether it exists or not", async () => {
@@ -68,20 +62,19 @@ test("a locked node's entry is shown only when its parent is readable", async ()
 	expect(await member_access(f, "/r/d/x.md")).toEqual({ status: "locked", name: null });
 });
 
-test("a deep share under a locked folder is found", async () => {
+test("a space member finds a deep file", async () => {
 	const f = await fixture();
 	await seed(f);
 	await reset_rate_limits(f.t, [f.db.userId]);
-	const shared = await f.asOwner.mutation(api.files_sharing.set_node_share_grant, {
+	const shared = await f.asOwner.mutation(api.files_sharing.set_space_member, {
 		membershipId: f.db.membershipId,
-		nodeId: await node_at(f, "/r/d"),
-		principal: { kind: "user", userId: f.memberId },
+		nodeId: await node_at(f, "/r"),
+		userId: f.memberId,
 		level: "read",
 	});
 	expect(shared._nay).toBeUndefined();
 
 	expect(await member_access(f, "/r/d/x.md")).toEqual({ status: "found", name: "x.md" });
-	// Below a readable folder, a missing name is missing, even inside a folder the member cannot open.
 	expect((await member_access(f, "/r/d/nope.md")).status).toBe("missing");
 });
 

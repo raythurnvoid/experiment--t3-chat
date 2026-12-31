@@ -2,7 +2,6 @@ import { R2 } from "@convex-dev/r2";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { applyUpdate, Doc as YjsDoc, encodeStateAsUpdate, encodeStateVector } from "yjs";
 import { api, internal } from "./_generated/api.js";
-import type { Id } from "./_generated/dataModel.js";
 import { access_control_db_ensure_role_assignment } from "./access_control.ts";
 import { text_search_files_all_pages } from "./files_nodes.setup.test.ts";
 import {
@@ -85,20 +84,6 @@ async function all_pages(read: (cursor: string | null) => Promise<PageResult>, f
 		expect(cursors.has(cursor), "Each page moves forward").toBe(false);
 		cursors.add(cursor);
 	}
-}
-
-/**
- * Restrict the folder that holds the fixture file. Only a folder can be restricted, so a test that
- * needs a file that only added people can open keeps it in `/locked`.
- */
-async function restrict_parent_folder(fixture: Fixture) {
-	const node = await fixture.t.run((ctx) => ctx.db.get("files_nodes", fixture.nodeId));
-	expect(
-		await fixture.asUser.mutation(api.files_sharing.restrict_node, {
-			membershipId: fixture.db.membershipId,
-			nodeId: node!.parentId as Id<"files_nodes">,
-		}),
-	).toEqual({ _yay: null });
 }
 
 function read_path(fixture: Fixture, field: string, cursor: string | null = null, path = "/restore.md") {
@@ -311,9 +296,14 @@ describe("full metadata reads", () => {
 		}
 	});
 
-	test("removing a normal share during the snapshot fetch withholds the full page", async () => {
+	test("removing a viewer from the space during the snapshot fetch withholds the full page", async () => {
 		vi.useFakeTimers();
-		const fixture = await create_file_fixture("rich_text", "---\nsummary: saved\n---\n\nBody\n", "/locked/restore.md");
+		const fixture = await create_file_fixture(
+			"rich_text",
+			"---\nsummary: saved\n---\n\nBody\n",
+			"/locked/restore.md",
+			"locked",
+		);
 		const { document, snapshotKey } = await load_editor_document(fixture);
 		await push_editor_text(fixture, document, "---\nsummary: private editor text\n---\n\nBody\n");
 		const viewer = await fixture.t.run(async (ctx) => {
@@ -337,14 +327,7 @@ describe("full metadata reads", () => {
 			return { userId, membershipId };
 		});
 		const asViewer = fixture.t.withIdentity({ issuer: "https://clerk.test", external_id: viewer.userId });
-		await restrict_parent_folder(fixture);
-		const grant = {
-			membershipId: fixture.db.membershipId,
-			nodeId: fixture.nodeId,
-			principal: { kind: "user" as const, userId: viewer.userId },
-			level: "read" as const,
-		};
-		expect((await fixture.asUser.mutation(api.files_sharing.set_node_share_grant, grant))._nay).toBeUndefined();
+		await fixture.space!.set(viewer.userId, "read");
 		const pause = pause_snapshot_fetch(snapshotKey);
 		const reading = asViewer.action(api.files_metadata_node.get_full_field_values, {
 			membershipId: viewer.membershipId,
@@ -360,15 +343,7 @@ describe("full metadata reads", () => {
 				}),
 			]);
 			expect(pause.isPaused(), "The shared read reached the snapshot GET").toBe(true);
-			expect(
-				(
-					await fixture.asUser.mutation(api.files_sharing.remove_node_share_grant, {
-						membershipId: grant.membershipId,
-						nodeId: grant.nodeId,
-						principal: grant.principal,
-					})
-				)._nay,
-			).toBeUndefined();
+			await fixture.space!.set(viewer.userId, null);
 			pause.release();
 			expect(await reading, "The full reader withholds values after the share is removed").toEqual({
 				_nay: { message: "File changed or its text is unavailable. Start a new read." },
@@ -487,7 +462,7 @@ describe("full metadata reads", () => {
 
 	test("a retained draft stays private and current access loss blocks every read", async () => {
 		const savedText = "---\nsummary: saved snapshot\n---\n\nSaved body\n";
-		const fixture = await create_file_fixture("rich_text", savedText, "/locked/restore.md");
+		const fixture = await create_file_fixture("rich_text", savedText, "/locked/restore.md", "locked");
 		const member = await fixture.t.run(async (ctx) => {
 			const userId = await ctx.db.insert("users", { clerkUserId: "retained_draft_owner" });
 			const membershipId = await ctx.db.insert("organizations_workspaces_users", {
@@ -508,6 +483,7 @@ describe("full metadata reads", () => {
 			});
 			return { userId, membershipId };
 		});
+		await fixture.space!.set(member.userId, "write");
 		const draftText = "---\nsummary: owner draft\n---\n\nownerneedle Ω\n";
 		const pending = await create_pending_proposal({
 			fixture,
@@ -581,7 +557,7 @@ describe("full metadata reads", () => {
 			).items,
 		).toEqual([]);
 		expect((await test_meta_search(fixture.t, { ...metadataArgs, userId: fixture.db.userId })).items).toEqual([]);
-		await restrict_parent_folder(fixture);
+		await fixture.space!.set(member.userId, null);
 		expect(
 			await fixture.t.action(internal.files_nodes_content.get_file_last_available_text_content_by_path, readArgs),
 		).toBeNull();
@@ -626,11 +602,12 @@ describe("full metadata reads", () => {
 		expect(full_values([ready])).toEqual(["copied"]);
 	});
 
-	test("removing a normal file share refuses a viewer's next page", async () => {
+	test("removing a viewer from the space refuses a viewer's next page", async () => {
 		const fixture = await create_file_fixture(
 			"rich_text",
 			`---\nsummary: ${"x".repeat(100_000)}\n---\n\nBody\n`,
 			"/locked/restore.md",
+			"locked",
 		);
 		const viewer = await fixture.t.run(async (ctx) => {
 			const userId = await ctx.db.insert("users", { clerkUserId: "metadata_full_reader" });
@@ -653,14 +630,7 @@ describe("full metadata reads", () => {
 			return { userId, membershipId };
 		});
 		const asViewer = fixture.t.withIdentity({ issuer: "https://clerk.test", external_id: viewer.userId });
-		await restrict_parent_folder(fixture);
-		const grant = {
-			membershipId: fixture.db.membershipId,
-			nodeId: fixture.nodeId,
-			principal: { kind: "user" as const, userId: viewer.userId },
-			level: "read" as const,
-		};
-		expect((await fixture.asUser.mutation(api.files_sharing.set_node_share_grant, grant))._nay).toBeUndefined();
+		await fixture.space!.set(viewer.userId, "read");
 		const args = {
 			membershipId: viewer.membershipId,
 			target: { kind: "saved" as const, id: fixture.nodeId },
@@ -669,15 +639,7 @@ describe("full metadata reads", () => {
 		};
 		const first = page(await asViewer.action(api.files_metadata_node.get_full_field_values, args));
 		expect(first.continueCursor).not.toBeNull();
-		expect(
-			(
-				await fixture.asUser.mutation(api.files_sharing.remove_node_share_grant, {
-					membershipId: grant.membershipId,
-					nodeId: grant.nodeId,
-					principal: grant.principal,
-				})
-			)._nay,
-		).toBeUndefined();
+		await fixture.space!.set(viewer.userId, null);
 		expect(
 			await asViewer.action(api.files_metadata_node.get_full_field_values, {
 				...args,

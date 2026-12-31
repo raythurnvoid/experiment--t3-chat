@@ -59,20 +59,8 @@ describe("tree page read budgets", () => {
 			const now = Date.now();
 			const folder = (parentId: Id<"files_nodes">, path: string, scope?: Id<"files_nodes"> | "self") =>
 				insert_tree_node({ ctx, owner: f.owner, parentId, path, kind: "folder", scope });
-			const areaId = await folder(f.nodes.openId, "/open/budget", "self");
-			const addedId = await folder(areaId, "/open/budget/d", areaId);
-			await ctx.db.patch("files_nodes", addedId, { extendedScopeNodeId: addedId, parentExtendedScopeNodeId: null });
-			await ctx.db.insert("access_control_permission_grants", {
-				organizationId: f.owner.organizationId,
-				workspaceId: f.owner.workspaceId,
-				resourceKind: "file",
-				resourceId: String(addedId),
-				principalKind: "role",
-				role: "member",
-				permission: "content.read",
-				createdAt: now,
-				updatedAt: now,
-			});
+			const areaId = f.nodes.grantedId;
+			const addedId = await folder(areaId, "/granted/d", areaId);
 			// A service account reads the same folder through its own grant.
 			const serviceAccountId = await ctx.db.insert("access_control_service_accounts", {
 				organizationId: f.owner.organizationId,
@@ -83,16 +71,12 @@ describe("tree page read budgets", () => {
 				updatedAt: now,
 				revokedAt: null,
 			});
-			await ctx.db.insert("access_control_permission_grants", {
+			await ctx.db.insert("files_space_members", {
 				organizationId: f.owner.organizationId,
 				workspaceId: f.owner.workspaceId,
-				resourceKind: "file",
-				resourceId: String(addedId),
-				principalKind: "service_account",
-				serviceAccountId,
-				permission: "content.read",
-				createdAt: now,
-				updatedAt: now,
+				spaceId: areaId,
+				principal: { kind: "service_account", id: serviceAccountId },
+				level: "read",
 			});
 			// A plugin page of the admin reads the same folder through the admin's choice of it.
 			const admin = (await ctx.db.get("organizations_workspaces_users", f.admin.membershipId))!;
@@ -119,49 +103,24 @@ describe("tree page read budgets", () => {
 				createdAt: now,
 				updatedAt: now,
 			});
-			const parentId = await folder(addedId, "/open/budget/d/f", areaId);
-			await ctx.db.patch("files_nodes", parentId, {
-				extendedScopeNodeId: parentId,
-				parentExtendedScopeNodeId: addedId,
-			});
+			const parentId = restricted ? "root" : await folder(addedId, "/granted/d/f", areaId);
 			const ids: Id<"files_nodes">[] = [];
 			for (let index = 0; index < 6; index++) {
 				const nodeId = await insert_tree_node({
 					ctx,
 					owner: f.owner,
 					parentId,
-					path: restricted ? `/open/budget/d/f/a-${index}` : `/open/budget/d/f/a-${index}.md`,
+					path: restricted ? `/a-${index}` : `/granted/d/f/a-${index}.md`,
 					kind: restricted ? "folder" : "file",
 					scope: restricted ? "self" : areaId,
 				});
-				if (restricted) {
-					// Read through the second role.
-					for (const principal of [{ principalKind: "role", role: "member" }] as const) {
-						await ctx.db.insert("access_control_permission_grants", {
-							organizationId: f.owner.organizationId,
-							workspaceId: f.owner.workspaceId,
-							resourceKind: "file",
-							resourceId: String(nodeId),
-							...principal,
-							permission: "content.read",
-							createdAt: now,
-							updatedAt: now,
-						});
-					}
-				} else {
-					// The parent gained added people, but its scope job has not reached these files.
-					await ctx.db.patch("files_nodes", nodeId, {
-						extendedScopeNodeId: nodeId,
-						parentExtendedScopeNodeId: addedId,
-					});
-				}
 				await files_metadata_db_write_entries(ctx, {
 					fileNode: (await ctx.db.get("files_nodes", nodeId))!,
 					entries: [{ key: "status", value: "open" }],
 				});
 				ids.push(nodeId);
 			}
-			return { parentId, ids, serviceAccountId, pairId };
+			return { parentId, ids, serviceAccountId, pairId } as const;
 		});
 		for (const id of ids) await test_finish_file_index(t, id);
 
@@ -173,7 +132,7 @@ describe("tree page read budgets", () => {
 		let cohortId: Id<"files_move_cohorts"> | null = null;
 		let generation: 0 | string = 0;
 		const check = async (
-			field: "tree" | "name" | "metadata.status" | "query" | "query_account" | "query_pair" | "roots",
+			field: "tree" | "name" | "metadata.status" | "query" | "query_account" | "query_pair",
 			stream: "normal" | "cohort",
 			owner = false,
 		) => {
@@ -203,45 +162,31 @@ describe("tree page read budgets", () => {
 					const result =
 						field === "tree"
 							? await ctx.runQuery(api.files_tree.list_tree_children, { ...common, restricted })
-							: field === "roots"
-								? await ctx.runQuery(api.files_tree.list_tree_shared_roots, {
-										membershipId: member.membershipId,
-										principalIndex: 2,
-										paginationOpts: common.paginationOpts,
-										...(cohortId && view
-											? {
-													savedStream:
-														stream === "normal"
-															? { kind: "normal" as const, generation }
-															: { kind: "cohort" as const, generation, cohortId, view },
-												}
-											: {}),
-									})
-								: field === "query" || field === "query_account" || field === "query_pair"
-									? {
-											// The `/api/v1/files/query` folder read uses the same page helper and guard.
-											page: (await ctx.runQuery(internal.files_tree.list_children_by_field, {
-												organizationId: f.owner.organizationId,
-												workspaceId: f.owner.workspaceId,
-												subject:
-													field === "query_account"
-														? { kind: "service_account", serviceAccountId }
-														: field === "query_pair"
-															? { kind: "plugin_pair", pairId }
-															: { kind: "user", userId: member.userId, plugin: null },
-												folderId: parentId,
-												field: "metadata.status",
-												match: null,
-												order: "asc",
-												source:
-													stream === "cohort" && cohortId && view
-														? { kind: "cohort", generation, cohortId, view }
-														: { kind: "normal", generation },
-												seek: { lastKey: null, phase: 0 },
-												numItems,
-											}))!.rows.map((row) => ({ _id: row.nodeId })),
-										}
-									: await ctx.runQuery(api.files_tree.list_tree_children_sorted, { ...sorted, restricted });
+							: field === "query" || field === "query_account" || field === "query_pair"
+								? {
+										// The `/api/v1/files/query` folder read uses the same page helper and guard.
+										page: (await ctx.runQuery(internal.files_tree.list_children_by_field, {
+											organizationId: f.owner.organizationId,
+											workspaceId: f.owner.workspaceId,
+											subject:
+												field === "query_account"
+													? { kind: "service_account", serviceAccountId }
+													: field === "query_pair"
+														? { kind: "plugin_pair", pairId }
+														: { kind: "user", userId: member.userId, plugin: null },
+											folderId: parentId === "root" ? null : parentId,
+											field: "metadata.status",
+											match: null,
+											order: "asc",
+											source:
+												stream === "cohort" && cohortId && view
+													? { kind: "cohort", generation, cohortId, view }
+													: { kind: "normal", generation },
+											seek: { lastKey: null, phase: 0 },
+											numItems,
+										}))!.rows.map((row) => ({ _id: row.nodeId })),
+									}
+								: await ctx.runQuery(api.files_tree.list_tree_children_sorted, { ...sorted, restricted });
 					const after = await ctx.meta.getTransactionMetrics();
 					expect(result.page.map((node) => node._id)).toEqual(ids.slice(0, numItems));
 					expect(split).toHaveBeenCalledOnce();
@@ -251,7 +196,8 @@ describe("tree page read budgets", () => {
 			const six = await read(6);
 			const perFile = (six.ranges - one.ranges) / 5;
 			const fixed = one.ranges - perFile;
-			expect(perFile).toBeGreaterThan(0);
+			expect(one.ranges).toBeGreaterThan(0);
+			expect(perFile).toBeGreaterThanOrEqual(0);
 			expect
 				.soft(
 					fixed + six.guard * perFile,
@@ -271,7 +217,6 @@ describe("tree page read budgets", () => {
 			if (restricted) {
 				await check("tree", stream, true);
 				await check("name", stream, true);
-				await check("roots", stream);
 			}
 		};
 		await check_stream("normal");
@@ -286,7 +231,6 @@ describe("tree page read budgets", () => {
 					readOnly: _readOnly,
 					readOnlyDecisionId: _readOnlyDecisionId,
 					moveCohortId: _moveCohortId,
-					scopeOpId: _scopeOpId,
 					...header
 				} = (await ctx.db.get("files_nodes", nodeId))!;
 				for (const view of ["before", "after"] as const) {
@@ -309,18 +253,12 @@ describe("tree page read budgets", () => {
 			membershipId: f.owner.membershipId,
 		}))!.generation;
 		view = "before";
-		// Move reserves nodes before it copies their metadata and share docs. Normal index docs can
-		// therefore load expensive Move nodes too.
-		if (restricted) await check("roots", "normal");
-		else await check("metadata.status", "normal");
+		if (!restricted) await check("metadata.status", "normal");
 		await t.run(async (ctx) => {
-			for (const table of ["files_metadata_docs", "files_share_rows"] as const) {
-				for (const { _id, _creationTime: _creationTime, ...doc } of await ctx.db.query(table).collect()) {
-					const nodeId = "fileNodeId" in doc ? doc.fileNodeId : "nodeId" in doc ? doc.nodeId : undefined;
-					if (!nodeId || !ids.includes(nodeId)) continue;
-					await ctx.db.patch(table, _id, { moveView: { cohortId: cohortId!, view: "before" } });
-					await ctx.db.insert(table, { ...doc, moveView: { cohortId: cohortId!, view: "after" } });
-				}
+			for (const { _id, _creationTime: _creationTime, ...doc } of await ctx.db.query("files_metadata_docs").collect()) {
+				if (!("fileNodeId" in doc) || !ids.includes(doc.fileNodeId)) continue;
+				await ctx.db.patch("files_metadata_docs", _id, { moveView: { cohortId: cohortId!, view: "before" } });
+				await ctx.db.insert("files_metadata_docs", { ...doc, moveView: { cohortId: cohortId!, view: "after" } });
 			}
 		});
 		await check_stream("cohort");

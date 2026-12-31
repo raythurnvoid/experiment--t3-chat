@@ -4,7 +4,13 @@ import { api } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
 import { access_control_db_ensure_role_assignment } from "./access_control.ts";
 import { files_metadata_db_write_entries } from "./files_metadata_db.ts";
-import { test_convex, test_mocks_fill_db_with, test_mocks, test_run_with_flush } from "./setup.test.ts";
+import {
+	test_create_space,
+	test_convex,
+	test_mocks_fill_db_with,
+	test_mocks,
+	test_run_with_flush,
+} from "./setup.test.ts";
 import { files_ROOT_ID } from "../shared/files.ts";
 import { files_sort_text_key } from "../shared/files-sort.ts";
 
@@ -205,8 +211,9 @@ describe("create_folder_node", () => {
 	});
 
 	test("a restricted-folder grant allows nested creates and preserves the scope", async () => {
-		const { t, db, asOwner, folder, readState } = await fixture();
-		const parentId = await folder("shared");
+		const { t, db, readState } = await fixture();
+		const space = await test_create_space(t, db, "shared");
+		const parentId = space.nodeId;
 		const member = await t.run(async (ctx) => {
 			const userId = await ctx.db.insert("users", { clerkUserId: "folder_viewer" });
 			const membershipId = await ctx.db.insert("organizations_workspaces_users", {
@@ -222,11 +229,6 @@ describe("create_folder_node", () => {
 			await access_control_db_ensure_role_assignment(ctx, { ...db, userId, role: "viewer", now: Date.now() });
 			return { userId, membershipId };
 		});
-		const restricted = await asOwner.mutation(api.files_sharing.restrict_node, {
-			membershipId: db.membershipId,
-			nodeId: parentId,
-		});
-		expect(restricted._nay).toBeUndefined();
 		const asMember = t.withIdentity({ issuer: "https://clerk.test", external_id: member.userId });
 		const before = await readState();
 		const hidden = await asMember.mutation(api.files_nodes.create_folder_node, {
@@ -236,13 +238,7 @@ describe("create_folder_node", () => {
 		});
 		expect(hidden._nay?.message).toBe("Permission denied");
 		expect(await readState()).toEqual(before);
-		const granted = await asOwner.mutation(api.files_sharing.set_node_share_grant, {
-			membershipId: db.membershipId,
-			nodeId: parentId,
-			principal: { kind: "user", userId: member.userId },
-			level: "write",
-		});
-		expect(granted._nay).toBeUndefined();
+		await space.set(member.userId, "write");
 		const rootRefused = await asMember.mutation(api.files_nodes.create_folder_node, {
 			membershipId: member.membershipId,
 			parentId: files_ROOT_ID,

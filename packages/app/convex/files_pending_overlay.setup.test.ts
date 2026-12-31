@@ -12,6 +12,7 @@ import {
 	test_mocks,
 	test_mocks_fill_db_with,
 	test_run_with_flush,
+	test_create_space,
 } from "./setup.test.ts";
 import { files_ROOT_ID } from "../server/files.ts";
 import { files_content_heads_db_wrap } from "../server/files-content-heads.ts";
@@ -39,6 +40,8 @@ export async function insert_saved_node(
 		createdBy: scope.userId,
 		updatedBy: scope.userId,
 		parentId: args.parent?._id ?? files_ROOT_ID,
+		restrictedScopeNodeId: args.parent?.restrictedScopeNodeId ?? null,
+		nameSpaceId: args.parent?.restrictedScopeNodeId ?? undefined,
 		name: args.name,
 		sortName: files_sort_text_key(args.name),
 		kind: args.kind,
@@ -363,40 +366,11 @@ export async function fixture(transactionLimits?: NonNullable<Parameters<typeof 
 		await settle();
 	};
 
-	const restrict = (node: Doc<"files_nodes">) =>
-		as_u(() => asU.mutation(api.files_sharing.restrict_node, { membershipId: db.membershipId, nodeId: node._id }));
-
-	const share = (
-		node: Doc<"files_nodes">,
-		principal: { kind: "user"; userId: Id<"users"> } | { kind: "role"; role: "member" },
-		level: "read" | "manage",
-	) =>
-		as_u(() =>
-			asU.mutation(api.files_sharing.set_node_share_grant, {
-				membershipId: db.membershipId,
-				nodeId: node._id,
-				principal,
-				level,
-			}),
-		);
-
-	/**
-	 * Run the jobs, then check that every grant of the workspace has the share row it should have, and
-	 * every row has its grant.
-	 */
-	const expect_share_rows_true = async (workspaceId = u.workspaceId) => {
-		await settle();
-		const differences: string[] = [];
-		let cursor: string | null = null;
-		do {
-			const page: { differences: string[]; cursor: string | null } = await t.query(
-				internal.files_pending_overlay.check_share_rows,
-				{ organizationId: u.organizationId, workspaceId, cursor },
-			);
-			differences.push(...page.differences);
-			cursor = page.cursor;
-		} while (cursor);
-		expect(differences).toEqual([]);
+	const space = async (name: string) => {
+		const created = await test_create_space(t, db, name);
+		await created.set(v.userId, "manage");
+		const node = await t.run((ctx) => ctx.db.get("files_nodes", created.nodeId));
+		return { node: node!, space: created };
 	};
 
 	return {
@@ -425,9 +399,7 @@ export async function fixture(transactionLimits?: NonNullable<Parameters<typeof 
 		v_find,
 		expect_overlay_true,
 		as_u,
-		restrict,
-		share,
-		expect_share_rows_true,
+		space,
 	};
 }
 
@@ -472,44 +444,3 @@ export const target = (node: Doc<"files_nodes">): files_PendingTarget => ({ kind
 export const parent = (node: Doc<"files_nodes">): files_PendingParent => ({ kind: "saved", id: node._id });
 
 export type Fixture = Awaited<ReturnType<typeof fixture>>;
-
-/**
- * A node's share rows by principal. Each row must copy the live node.
- */
-export async function share_rows(f: Fixture, nodeId: Id<"files_nodes">) {
-	const { node, rows } = await f.t.run(async (ctx) => ({
-		node: await ctx.db.get("files_nodes", nodeId),
-		rows: await ctx.db
-			.query("files_share_rows")
-			.withIndex("by_node", (q) => q.eq("nodeId", nodeId))
-			.collect(),
-	}));
-	for (const row of rows)
-		expect({
-			parentId: row.parentId,
-			kind: row.kind,
-			archiveOperationId: row.archiveOperationId,
-			sortName: row.sortName,
-			name: row.name,
-			treePath: row.treePath,
-			updatedAt: row.updatedAt,
-			lowercaseExtension: row.lowercaseExtension,
-			contentByteSize: row.contentByteSize,
-			nodeCreationTime: row.nodeCreationTime,
-		}).toEqual({
-			parentId: node?.parentId,
-			kind: node?.kind,
-			archiveOperationId: node?.archiveOperationId,
-			sortName: node?.sortName,
-			name: node?.name,
-			treePath: node?.treePath,
-			updatedAt: node?.updatedAt,
-			lowercaseExtension: node?.lowercaseExtension ?? null,
-			contentByteSize: node?.contentByteSize ?? null,
-			nodeCreationTime: node?._creationTime,
-		});
-	return rows.toSorted((a, b) => (a.principalKey < b.principalKey ? -1 : 1));
-}
-
-export const share_keys = async (f: Fixture, nodeId: Id<"files_nodes">) =>
-	(await share_rows(f, nodeId)).map((row) => row.principalKey);

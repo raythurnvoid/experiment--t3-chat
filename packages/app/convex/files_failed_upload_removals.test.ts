@@ -670,14 +670,14 @@ test.each(["ready", "publish"])("index ownership keeps proof at %s", async (paus
 	expect(await fields()).toEqual([]);
 });
 
-test("the last grant releases the role and leaves the replacement and other sequences alone", async () => {
+test("cleanup leaves the replacement and its saved sequence alone", async () => {
 	const f = await fixture();
 	const file = await upload(f, "shared.pdf");
 	const id = await remove(f, file);
 	const live = await upload(f, "shared.pdf");
 	const { organizationId, workspaceId, userId } = f.db;
 	const scope = { organizationId, workspaceId };
-	const roleId = await f.t.run(async (ctx) => {
+	await f.t.run(async (ctx) => {
 		for (const fileNodeId of [file.nodeId, live.nodeId])
 			await ctx.db.insert("files_pending_updates_last_sequence_saved", {
 				...scope,
@@ -687,90 +687,13 @@ test("the last grant releases the role and leaves the replacement and other sequ
 				pendingContentVersion: 1,
 				updatedAt: Date.now(),
 			});
-		const times = { createdAt: Date.now(), updatedAt: Date.now() };
-		const roles = [];
-		for (let i = 0; i < 8; i++) {
-			const name = "test" + i;
-			const role = await ctx.db.insert("access_control_roles", {
-				organizationId,
-				name,
-				normalizedName: name,
-				description: "",
-				permissions: [],
-				createdBy: userId,
-				...times,
-			});
-			roles.push(role);
-			const grant = {
-				...scope,
-				...times,
-				resourceKind: "file" as const,
-				resourceId: file.nodeId,
-				principalKind: "role" as const,
-				role,
-			};
-			await ctx.db.insert("access_control_permission_grants", { ...grant, permission: "content.read" });
-			if (i === 7) await ctx.db.insert("access_control_permission_grants", { ...grant, permission: "content.write" });
-		}
-		return roles[7]!;
 	});
-	const grants = () =>
-		f.t.run((ctx) =>
-			ctx.db
-				.query("access_control_permission_grants")
-				.withIndex("by_organization_role_workspace_resource", (q) =>
-					q.eq("organizationId", organizationId).eq("principalKind", "role").eq("role", roleId),
-				)
-				.collect(),
-		);
-	for (let i = 0; i < 4 && (await grants()).length === 2; i++) await advance(f, id);
-	expect(await grants()).toHaveLength(1);
-	expect((await f.asOwner.mutation(api.access_control.delete_role, { roleId }))._nay?.message).toBe(
-		"This role is still used to share a file or folder",
-	);
-	const node = (await f.t.run((ctx) => ctx.db.get("files_nodes", live.nodeId)))!;
-	const share = {
-		membershipId: f.db.membershipId,
-		nodeId: live.nodeId,
-		principal: { kind: "role" as const, role: roleId },
-	};
-	const invite = () =>
-		f.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-			...share,
-			level: "read",
-			acknowledgedInvitationName: { name: node.name, updatedAt: node.updatedAt },
-		});
-	const others = await f.t.run(async (ctx) => {
-		const ids = [];
-		for (let i = 0; i < 49; i++)
-			ids.push(
-				await ctx.db.insert("access_control_permission_grants", {
-					...scope,
-					resourceKind: "file",
-					resourceId: `filled-file-${i}`,
-					principalKind: "role",
-					role: roleId,
-					permission: "content.read",
-					createdAt: Date.now(),
-					updatedAt: Date.now(),
-				}),
-			);
-		return ids;
-	});
-	expect((await invite())._nay?.message).toContain("This role is already on 50 share lists");
 	await finish(f, id);
-	expect((await grants()).map((row) => row._id).sort()).toEqual([...others].sort());
 	expect(await f.t.run((ctx) => ctx.db.query("files_pending_updates_last_sequence_saved").unique())).toMatchObject({
 		fileNodeId: live.nodeId,
 	});
-	expect((await invite())._nay).toBeUndefined();
-	await f.t.run(async (ctx) => {
-		for (const grant of others) await ctx.db.delete("access_control_permission_grants", grant);
-	});
 	await advance(f, id);
-	expect((await grants()).map((row) => row.resourceId)).toEqual([live.nodeId]);
-	expect((await f.asOwner.mutation(api.files_sharing.remove_node_share_grant, share))._nay).toBeUndefined();
-	expect((await f.asOwner.mutation(api.access_control.delete_role, { roleId }))._nay).toBeUndefined();
+	expect(await f.t.run((ctx) => ctx.db.get("files_nodes", live.nodeId))).not.toBeNull();
 });
 
 test.each(["inline", "leftover"])("pending and committed chunks drain by ID with their bodies (%s)", async (mode) => {

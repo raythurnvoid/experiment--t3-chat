@@ -148,7 +148,6 @@ describe("prepare_file_pending_update_for_agent upload in flight", () => {
 				contentShapeMismatchAt: null,
 				contentYjsStateTooLargeByteSize: null,
 				restrictedScopeNodeId: null,
-				extendedScopeNodeId: null,
 				isRestrictedScopeRoot: false,
 				readOnly: false,
 				archiveOperationId: null,

@@ -937,15 +937,18 @@ describe("files_pending_nodes_db_publish", () => {
 					path: "moved",
 				}),
 			).toMatchObject({ _yay: { runId: expect.any(String), activityId: expect.any(String) } });
-		if (change === "acl")
+		if (change === "acl") {
+			const organization = await t.run((ctx) => ctx.db.get("organizations", owner.organizationId));
+			if (!organization?.defaultWorkspaceId) throw new Error("Expected the organization home");
 			expect(
-				(
-					await asOwner.mutation(api.files_sharing.restrict_node, {
-						membershipId: owner.membershipId,
-						nodeId: saved._yay.target.id,
-					})
-				)._nay,
-			).toBeUndefined();
+				await asOwner.mutation(api.access_control.set_user_role, {
+					organizationId: owner.organizationId,
+					workspaceId: organization.defaultWorkspaceId,
+					userId: author.userId,
+					role: "viewer",
+				}),
+			).toEqual({ _yay: null });
+		}
 		const caller = change === "owner" ? asOwner : asUser;
 		const membershipId = change === "owner" ? owner.membershipId : db.membershipId;
 		const before = await t.run(async (ctx) => ({

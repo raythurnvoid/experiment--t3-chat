@@ -2,7 +2,7 @@ import { Workpool } from "@convex-dev/workpool";
 import { getFunctionName, type FunctionArgs } from "convex/server";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api.js";
-import type { Doc } from "./_generated/dataModel.js";
+import type { Doc, Id } from "./_generated/dataModel.js";
 import { advance } from "./files_move_cohorts.ts";
 import { advance_stage, files_move_content_action_prepare } from "./files_move_content.ts";
 import { run } from "./files_move_run.ts";
@@ -22,6 +22,7 @@ import {
 	test_mocks_fill_db_with,
 	test_progress_guard,
 	test_spy_handler,
+	test_create_space,
 } from "./setup.test.ts";
 
 beforeEach(mock_review_storage);
@@ -72,13 +73,22 @@ async function member_fixture() {
 	return { f, owner, asOwner };
 }
 
-async function start_group(f: Awaited<ReturnType<typeof fixture>>, childCount = 0, singleText = "selected text\n") {
-	const target = await f.asUser.mutation(api.files_nodes.create_folder_node, {
-		membershipId: f.db.membershipId,
-		parentId: "root",
-		path: "/target",
-	});
-	if (target._nay) throw new Error(target._nay.message);
+async function start_group(
+	f: Awaited<ReturnType<typeof fixture>>,
+	childCount = 0,
+	singleText = "selected text\n",
+	spaceId?: Id<"files_nodes">,
+) {
+	let targetId = spaceId;
+	if (!targetId) {
+		const target = await f.asUser.mutation(api.files_nodes.create_folder_node, {
+			membershipId: f.db.membershipId,
+			parentId: "root",
+			path: "/target",
+		});
+		if (target._nay) throw new Error(target._nay.message);
+		targetId = target._yay.nodeId;
+	}
 	const drafts: Array<{ proposal: Doc<"files_pending_updates">; path: string; text?: string }> = [];
 	if (childCount) {
 		const path = "/target/parent";
@@ -113,7 +123,7 @@ async function start_group(f: Awaited<ReturnType<typeof fixture>>, childCount = 
 		unitId: unit._id,
 		cohortId: unit.cohortId,
 		activityId: review.activity._id,
-		targetId: target._yay.nodeId,
+		targetId: targetId,
 		drafts,
 	};
 }
@@ -419,7 +429,9 @@ describe("Move content stage route", () => {
 		"content stage checks fresh public authority (%s)",
 		async (change) => {
 			const member = await member_fixture();
-			const s = await ready_stage(await start_group(member.f));
+			const space = change === "scope" ? await test_create_space(member.f.t, member.owner, "target") : null;
+			await space?.set(member.f.db.userId, "write");
+			const s = await ready_stage(await start_group(member.f, 0, undefined, space?.nodeId));
 			if (change === "stop") {
 				expect(
 					await s.f.asUser.mutation(api.activities.request_stop, {
@@ -486,13 +498,8 @@ describe("Move content stage route", () => {
 						permission: "content.write",
 					}),
 				).toBe(true);
-			} else if (change === "scope") {
-				expect(
-					await member.asOwner.mutation(api.files_sharing.restrict_node, {
-						membershipId: member.owner.membershipId,
-						nodeId: s.targetId,
-					}),
-				).toEqual({ _yay: null });
+			} else if (space) {
+				await space.set(member.f.db.userId, null);
 				expect((await s.f.t.run((ctx) => ctx.db.get("files_nodes", s.targetId)))?.restrictedScopeNodeId).toBe(
 					s.targetId,
 				);

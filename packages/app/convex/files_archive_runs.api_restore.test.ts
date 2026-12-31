@@ -6,6 +6,8 @@ import { files_archive_runs_db_delete_run_batch, files_archive_runs_db_request_s
 import { restore_items } from "./public_api_files_organize.ts";
 import { quotas_db_ensure } from "./quotas.ts";
 import {
+	test_create_space,
+	test_move_nodes,
 	test_db_hold_move_slot,
 	test_finish_saved_scope_jobs,
 	test_mocks,
@@ -322,7 +324,6 @@ describe("files/restore", () => {
 					readOnly: _readOnly,
 					readOnlyDecisionId: _readOnlyDecisionId,
 					moveCohortId: _moveCohortId,
-					scopeOpId: _scopeOpId,
 					...header
 				} = (await ctx.db.get("files_nodes", nodeId))!;
 				const place = {
@@ -434,7 +435,6 @@ describe("files/restore", () => {
 					treePath: "/hidden.md/",
 					restrictedScopeNodeId: lockedId,
 					isRestrictedScopeRoot: true,
-					parentScopeNodeId: null,
 				}),
 			);
 		}
@@ -894,32 +894,16 @@ describe("files/restore", () => {
 		async ({ mode, other }) => {
 			const f = await fixture();
 			const member = await add_member(f);
-			// 40 folders with a file each, more than one apply step changes. The member edits the restricted
-			// `d1` through a share.
-			const tree = await seed_tree(f, { name: "top", folderCount: 40, filesPerFolder: 1 });
-			const restrictedId = tree.folderIds[1]!;
-			await f.asOwner.mutation(api.files_sharing.restrict_node, {
-				membershipId: f.db.membershipId,
-				nodeId: restrictedId,
-			});
-			await test_finish_saved_scope_jobs(f.t);
-			expect(
-				(
-					await f.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-						membershipId: f.db.membershipId,
-						nodeId: restrictedId,
-						principal: { kind: "user", userId: member.userId },
-						level: "write",
-					})
-				)._nay,
-			).toBeUndefined();
+			// More folders than one apply step changes.
+			const tree = await seed_tree(f, { name: "top", folderCount: 50, filesPerFolder: 1 });
+			const branchId = tree.folderIds[9]!;
 			// Older deletes inside: a file, and a folder with its file. They keep their own stamps.
 			for (const nodeId of [tree.fileIds[5]!, tree.folderIds[7]!]) {
 				const archived = await archive(f, [nodeId]);
 				if (archived._yay) await run_to_end(f, archived._yay);
 			}
 			const otherTop = await folder(f, "/top-2");
-			const otherChild = other === "empty" ? null : await folder(f, "/top-2/d1");
+			const otherChild = other === "empty" ? null : await folder(f, "/top-2/d9");
 			const archived = await archive(f, [tree.topId, other === "equal" ? otherChild! : otherTop]);
 			await run_to_end(f, archived._yay!);
 			if (other === "equal") {
@@ -957,14 +941,6 @@ describe("files/restore", () => {
 				const activityId = (response.body.jobIds as Array<Id<"activities">>)[0]!;
 				job = { runId: (await read_activity(f, activityId)).source.id as Id<"files_archive_runs">, activityId };
 			}
-			// The request checked `d1`. Now the member loses its share, so the apply brings back `d0` and then
-			// refuses `d1` in the same page.
-			await f.t.run(async (ctx) => {
-				for (const grant of await ctx.db.query("access_control_permission_grants").collect()) {
-					if (grant.resourceId === String(restrictedId) && grant.userId === member.userId)
-						await ctx.db.delete("access_control_permission_grants", grant._id);
-				}
-			});
 			for (let count = 0; (await read_activity(f, job.activityId)).status !== "stopping"; count++) {
 				if (count === 5) throw new Error("The restore did not stop");
 				if ((await read_activity(f, job.activityId)).status === "awaiting_input") {
@@ -979,10 +955,13 @@ describe("files/restore", () => {
 						}),
 					).toEqual({ _yay: null });
 				}
+				if ((await read_node(f, tree.topId)).archiveOperationId === null)
+					await lock({ f, nodeId: tree.topId, locked: true });
 				await step(f, job.runId);
 			}
+			await lock({ f, nodeId: tree.topId, locked: false });
 			expect(await read_node(f, tree.folderIds[0]!)).toMatchObject({ archiveOperationId: null, path: "/top-2/d0" });
-			expect((await read_node(f, restrictedId)).archiveOperationId).not.toBeNull();
+			expect((await read_node(f, branchId)).archiveOperationId).not.toBeNull();
 
 			const read_all = () =>
 				f.t.run(async (ctx) => ({
@@ -1059,9 +1038,6 @@ describe("files/restore", () => {
 				"treePath",
 				"pathDepth",
 				"restrictedScopeNodeId",
-				"parentScopeNodeId",
-				"extendedScopeNodeId",
-				"parentExtendedScopeNodeId",
 				"isPublic",
 			]);
 			const without_derived = (nodes: typeof atEnd.nodes) =>
@@ -1086,16 +1062,15 @@ describe("files/restore", () => {
 						node._id !== otherChild &&
 						parent_of(node)?.archiveOperationId === null,
 				);
-				// The member cannot open `d1` any more, so its row has no path.
 				expect(
 					await read_left_paths(f, credential, job.activityId),
 					"job history names each branch once, also the two at overlapping paths",
-				).toEqual(branches.map((node) => (node._id === restrictedId ? null : node.path)).sort());
+				).toEqual(branches.map((node) => node.path).sort());
 			}
-			const detached = nodeById.get(restrictedId)!;
+			const detached = nodeById.get(branchId)!;
 			expect(detached.archiveOperationId, "the detached branch has its own delete id").not.toBe(topOperationId);
-			expect(nodeById.get(tree.fileIds[1]!)!.archiveOperationId).toBe(detached.archiveOperationId);
-			expect(detached.treePath).toBe("/top-2/d1/");
+			expect(nodeById.get(tree.fileIds[9]!)!.archiveOperationId).toBe(detached.archiveOperationId);
+			expect(detached.treePath).toBe("/top-2/d9/");
 			const sibling = await restore(f, [other === "equal" ? otherChild! : otherTop]);
 			if (sibling._yay) {
 				const run = (await f.t.run((ctx) => ctx.db.get("files_archive_runs", sibling._yay!.runId)))!;
@@ -1109,13 +1084,10 @@ describe("files/restore", () => {
 				await run_to_end(f, sibling._yay);
 			}
 			expect((await read_node(f, otherChild ?? otherTop)).archiveOperationId).toBeNull();
-			expect(
-				(await read_node(f, restrictedId)).archiveOperationId,
-				"the other restore leaves d1 in Trash",
-			).not.toBeNull();
-			const own = await restore(f, [restrictedId]);
+			expect((await read_node(f, branchId)).archiveOperationId, "the other restore leaves d9 in Trash").not.toBeNull();
+			const own = await restore(f, [branchId]);
 			if (own._yay) await run_to_end(f, own._yay);
-			expect(await read_node(f, restrictedId)).toMatchObject({ parentId: tree.topId, archiveOperationId: null });
+			expect(await read_node(f, branchId)).toMatchObject({ parentId: tree.topId, archiveOperationId: null });
 			if (otherChild) expect((await read_node(f, otherChild)).parentId).toBe(otherTop);
 		},
 	);
@@ -1258,7 +1230,6 @@ describe("files/restore", () => {
 					treePath: `/${name}/`,
 					restrictedScopeNodeId: lockedId,
 					isRestrictedScopeRoot: true,
-					parentScopeNodeId: null,
 				}),
 			);
 			lockedIds.push(lockedId);
@@ -1395,7 +1366,6 @@ describe("files/trash/list", () => {
 				treePath: "/team/",
 				restrictedScopeNodeId: teamId,
 				isRestrictedScopeRoot: true,
-				parentScopeNodeId: null,
 			});
 			const team = (await ctx.db.get("files_nodes", teamId))!;
 			await files_trash_entries_db_insert(ctx, team);
@@ -1507,7 +1477,6 @@ describe("files/trash/list", () => {
 				readOnly: _readOnly,
 				readOnlyDecisionId: _readOnlyDecisionId,
 				moveCohortId: _moveCohortId,
-				scopeOpId: _scopeOpId,
 				...header
 			} = (await ctx.db.get("files_nodes", nodeId))!;
 			const place = {
@@ -1674,17 +1643,11 @@ describe("files/trash/list", () => {
 		});
 	});
 
-	test("after an unrestrict, Trash items stay in their folder", async () => {
+	test("after a Move to General, Trash items stay in their folder", async () => {
 		const f = await fixture();
 		const ownerKey = await create_owner_key(f);
-		const restrictedId = await folder(f, "/r");
-		const set_restricted = async (restricted: boolean) =>
-			expect(
-				await f.asOwner.mutation(restricted ? api.files_sharing.restrict_node : api.files_sharing.unrestrict_node, {
-					membershipId: f.db.membershipId,
-					nodeId: restrictedId,
-				}),
-			).toEqual({ _yay: null });
+		await test_create_space(f.t, f.db, "team");
+		const restrictedId = await folder(f, "/team/r");
 		const listed = async (folderNodeId: Id<"files_nodes"> | null) => {
 			const response = await post(
 				f,
@@ -1695,14 +1658,20 @@ describe("files/trash/list", () => {
 			expect(response.status).toBe(200);
 			return (response.body.items as Array<{ path: string }>).map((item) => item.path);
 		};
-		await set_restricted(true);
-		const itemId = await folder(f, "/r/x");
+		const itemId = await folder(f, "/team/r/x");
 		expect(await archive(f, [itemId])).toEqual({ _yay: null });
-		expect(await listed(restrictedId)).toEqual(["/r/x"]);
+		expect(await listed(restrictedId)).toEqual(["/team/r/x"]);
 
-		await set_restricted(false);
+		expect(
+			await test_move_nodes(f.t, f.asOwner, {
+				membershipId: f.db.membershipId,
+				itemIds: [restrictedId],
+				targetParentId: "root",
+			}),
+		).toEqual({ _yay: null });
+		await test_finish_saved_scope_jobs(f.t);
 		expect((await read_node(f, itemId)).restrictedScopeNodeId).toBeNull();
 		expect(await listed(null)).toEqual([]);
-		expect(await listed(restrictedId)).toEqual(["/r/x"]);
+		expect(await listed(restrictedId)).toEqual(["/team/r/x"]);
 	});
 });

@@ -14,6 +14,7 @@ import {
 	test_finish_archive_jobs,
 	test_create_saved_text_file,
 	test_mocks_fill_db_with,
+	test_create_space,
 } from "./setup.test.ts";
 import {
 	files_media_validation_db_advance_version,
@@ -226,12 +227,7 @@ describe("saved file media validation clocks", () => {
 		const parent = await folder({ f, path: "parent" });
 		const child = await folder({ f, path: "child", parentId: parent });
 		const nested = await folder({ f, path: "restricted", parentId: parent });
-		const destination = await folder({ f, path: "destination" });
-		for (const nodeId of [nested, destination]) {
-			expect(
-				await f.asUser.mutation(api.files_sharing.restrict_node, { membershipId: f.db.membershipId, nodeId }),
-			).toEqual({ _yay: null });
-		}
+		const { nodeId: destination } = await test_create_space(f.t, f.db, "destination");
 		const before = await snapshot(f);
 		expect(
 			(
@@ -255,7 +251,7 @@ describe("saved file media validation clocks", () => {
 		});
 		expect(await f.t.run((ctx) => ctx.db.get("files_nodes", nested))).toMatchObject({
 			path: "/destination/parent/restricted",
-			restrictedScopeNodeId: nested,
+			restrictedScopeNodeId: destination,
 		});
 		await expect_clock({ f, before, changed: true });
 	});
@@ -558,14 +554,9 @@ describe("saved file media validation clocks", () => {
 
 	test("advances the workspace clock when Unarchive restores after its parent", async () => {
 		const f = await fixture();
-		const parent = await folder({ f, path: "parent" });
+		const { nodeId: parent } = await test_create_space(f.t, f.db, "parent");
 		const child = await folder({ f, path: "child", parentId: parent });
 		const nested = await folder({ f, path: "nested", parentId: child });
-		const restricted = await folder({ f, path: "restricted", parentId: child });
-		for (const nodeId of [parent, restricted])
-			expect(
-				await f.asUser.mutation(api.files_sharing.restrict_node, { membershipId: f.db.membershipId, nodeId }),
-			).toEqual({ _yay: null });
 		// Archive the child first, so it has a separate delete.
 		// The child has items, so its archive is a job.
 		for (const nodeId of [child, parent]) {
@@ -597,11 +588,6 @@ describe("saved file media validation clocks", () => {
 			parentId: child,
 			path: "/parent/child/nested",
 			restrictedScopeNodeId: parent,
-			archiveOperationId: null,
-		});
-		expect(await f.t.run((ctx) => ctx.db.get("files_nodes", restricted))).toMatchObject({
-			path: "/parent/child/restricted",
-			restrictedScopeNodeId: restricted,
 			archiveOperationId: null,
 		});
 		await expect_clock({ f, before, changed: true });
@@ -899,7 +885,8 @@ describe("saved file media validation clocks", () => {
 
 	test("keeps files and the workspace clock when descendant authority is missing: restore", async () => {
 		const f = await fixture();
-		const parent = await folder({ f, path: "parent" });
+		const space = await test_create_space(f.t, f.db, "parent");
+		const parent = space.nodeId;
 		const child = await folder({ f, path: "child", parentId: parent });
 		await folder({ f, path: "other", parentId: parent });
 		const member = await f.t.run(async (ctx) => {
@@ -918,20 +905,7 @@ describe("saved file media validation clocks", () => {
 			return { userId, membershipId };
 		});
 		const asMember = f.t.withIdentity({ issuer: "https://clerk.test", external_id: member.userId });
-		expect(
-			await f.asUser.mutation(api.files_sharing.restrict_node, {
-				membershipId: f.db.membershipId,
-				nodeId: parent,
-			}),
-		).toEqual({ _yay: null });
-		expect(
-			await f.asUser.mutation(api.files_sharing.set_node_share_grant, {
-				membershipId: f.db.membershipId,
-				nodeId: parent,
-				principal: { kind: "user", userId: member.userId },
-				level: "write",
-			}),
-		).toEqual({ _yay: null });
+		await space.set(member.userId, "write");
 		// Archive the child first, so its restore has to leave the archived restricted parent.
 		// The parent still has an item, so its archive is a job.
 		for (const nodeId of [child, parent]) {
@@ -953,10 +927,10 @@ describe("saved file media validation clocks", () => {
 		await expect_clock({ f, before, changed: false });
 	});
 
-	test("bulk policy skips a hidden restricted child and advances the clock for the rest", async () => {
+	test("bulk policy leaves a private space alone and advances the clock", async () => {
 		const f = await fixture();
 		const parent = await folder({ f, path: "parent" });
-		const child = await folder({ f, path: "child", parentId: parent });
+		const { nodeId: child } = await test_create_space(f.t, f.db, "private");
 		const other = await folder({ f, path: "other", parentId: parent });
 		const member = await f.t.run(async (ctx) => {
 			const userId = await ctx.db.insert("users", { clerkUserId: "clock-admin" });
@@ -974,10 +948,6 @@ describe("saved file media validation clocks", () => {
 			return { userId, membershipId };
 		});
 		const asMember = f.t.withIdentity({ issuer: "https://clerk.test", external_id: member.userId });
-		expect(
-			await f.asUser.mutation(api.files_sharing.restrict_node, { membershipId: f.db.membershipId, nodeId: child }),
-		).toEqual({ _yay: null });
-		// The admin cannot see the restricted child, so the job must neither change nor count it.
 		expect(
 			await asMember.query(api.files_tree.get_file_node_for_membership, {
 				membershipId: member.membershipId,

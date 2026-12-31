@@ -10,6 +10,7 @@ import {
 	test_create_saved_text_file,
 	test_finish_pending_update_run,
 	test_mocks_fill_db_with,
+	test_create_space,
 } from "./setup.test.ts";
 import { files_transfer_db_prepare_copy_item } from "./files_transfer.ts";
 import { files_transfer_media_db_map_refs } from "./files_transfer_media.ts";
@@ -190,7 +191,7 @@ export async function fixture(
 		documentText?: (src: string) => string;
 		mediaCount?: number;
 		aliases?: boolean;
-		// Put the first media file in `/locked`, so `lock_media` can restrict that folder.
+		// Use a space so the owner can remove the reader later.
 		mediaInFolder?: boolean;
 	} = {},
 ) {
@@ -222,6 +223,10 @@ export async function fixture(
 	const sourceWorkspace = options.sourceWorkspace ?? "current";
 	const source = sourceWorkspace === "current" ? current : personal;
 	const destination = sourceWorkspace === "current" ? personal : current;
+	if (options.mediaInFolder) {
+		const space = await test_create_space(t, owner, "locked");
+		await space.set(source.userId, "write");
+	}
 	const media = await create_media({
 		t,
 		scope: source,
@@ -406,14 +411,16 @@ export async function fixture(
 }
 
 /**
- * Take the first media file away from its creator: the owner restricts its folder, `/locked`.
+ * Remove the media creator from the space.
  * The fixture must use `mediaInFolder`.
  */
 export async function lock_media(f: Awaited<ReturnType<typeof fixture>>) {
 	const media = await f.t.run((ctx) => ctx.db.get("files_nodes", f.media.target.id as Id<"files_nodes">));
-	return await f.asOwner.mutation(api.files_sharing.restrict_node, {
+	return await f.asOwner.mutation(api.files_sharing.set_space_member, {
 		membershipId: f.owner.membershipId,
 		nodeId: media!.parentId as Id<"files_nodes">,
+		userId: f.current.userId,
+		level: null,
 	});
 }
 

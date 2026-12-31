@@ -15,6 +15,7 @@ import {
 	test_mocks,
 	test_mocks_fill_db_with,
 	test_run_with_flush,
+	test_create_space,
 } from "./setup.test.ts";
 import { r2_create_asset_key } from "./r2_assets.ts";
 import { files_ROOT_ID, files_u8_to_array_buffer } from "../server/files.ts";
@@ -56,6 +57,7 @@ export async function insert_tree_node(args: {
 		pathDepth: args.path.split("/").length - 1,
 		lowercaseExtension: args.kind === "file" ? "md" : null,
 		restrictedScopeNodeId: args.scope && args.scope !== "self" ? args.scope : null,
+		nameSpaceId: args.scope && args.scope !== "self" ? args.scope : undefined,
 		archiveOperationId: args.archiveOperationId ?? null,
 		...(args.archiveOperationId ? { archivedPath: args.path } : {}),
 	});
@@ -70,11 +72,9 @@ export async function insert_tree_node(args: {
  *
  * The admin has workspace read through a workspace `admin` role, and `member` as organization role.
  * The grant-only member has no role, so they read only what is shared with them.
- * `/top/hidden` and `/box/secret` are restricted and shared with nobody. Scopes inside `/top/hidden`
- * are shared with the admin or the grant-only member.
+ * The admin and the guest can read /shared and /granted.
  */
 export async function seed_tree_access_fixture(t: ReturnType<typeof test_convex>) {
-	// The flush writes the share rows of the grants below.
 	const db = await test_run_with_flush(t, async (ctx) => {
 		const owner = await test_mocks_fill_db_with.membership(ctx);
 		const foreign = await test_mocks_fill_db_with.membership(ctx, { organizationName: "other-organization" });
@@ -115,24 +115,6 @@ export async function seed_tree_access_fixture(t: ReturnType<typeof test_convex>
 			now,
 		});
 
-		const grant = async (
-			nodeId: Id<"files_nodes">,
-			principal: { userId: Id<"users"> } | { role: "admin" | "member" },
-		) => {
-			await ctx.db.insert("access_control_permission_grants", {
-				organizationId: owner.organizationId,
-				workspaceId: owner.workspaceId,
-				resourceKind: "file",
-				resourceId: String(nodeId),
-				...("role" in principal
-					? { principalKind: "role" as const, ...principal }
-					: { principalKind: "user" as const, ...principal }),
-				permission: "content.read",
-				createdAt: now,
-				updatedAt: now,
-			});
-		};
-
 		const node = (args: Omit<Parameters<typeof insert_tree_node>[0], "ctx" | "owner">) =>
 			insert_tree_node({ ctx, owner, ...args });
 		const openId = await node({ parentId: files_ROOT_ID, path: "/open", kind: "folder" });
@@ -153,43 +135,17 @@ export async function seed_tree_access_fixture(t: ReturnType<typeof test_convex>
 		});
 
 		const boxId = await node({ parentId: files_ROOT_ID, path: "/box", kind: "folder" });
-		const boxSecretId = await node({ parentId: boxId, path: "/box/secret", kind: "folder", scope: "self" });
-
-		const topId = await node({ parentId: files_ROOT_ID, path: "/top", kind: "folder" });
-		const hiddenId = await node({ parentId: topId, path: "/top/hidden", kind: "folder", scope: "self" });
-		const grantedId = await node({ parentId: hiddenId, path: "/top/hidden/granted", kind: "folder", scope: "self" });
+		const hiddenId = await node({ parentId: files_ROOT_ID, path: "/hidden", kind: "folder", scope: "self" });
+		const grantedId = await node({ parentId: files_ROOT_ID, path: "/granted", kind: "folder", scope: "self" });
 		const grantedFileId = await node({
 			parentId: grantedId,
-			path: "/top/hidden/granted/doc.md",
+			path: "/granted/doc.md",
 			kind: "file",
 			scope: grantedId,
 		});
-		const innerId = await node({
-			parentId: grantedId,
-			path: "/top/hidden/granted/inner",
-			kind: "folder",
-			scope: "self",
-		});
-		const teamId = await node({ parentId: hiddenId, path: "/top/hidden/team", kind: "folder", scope: "self" });
-		const opsId = await node({ parentId: hiddenId, path: "/top/hidden/ops", kind: "folder", scope: "self" });
-		const pluginId = await node({ parentId: hiddenId, path: "/top/hidden/plugin", kind: "folder", scope: "self" });
-		const oldId = await node({
-			parentId: hiddenId,
-			path: "/top/hidden/old",
-			kind: "folder",
-			scope: "self",
-			archiveOperationId: "archive-operation-old",
-		});
-
 		const sharedId = await node({ parentId: files_ROOT_ID, path: "/shared", kind: "folder", scope: "self" });
 		const sharedFileId = await node({ parentId: sharedId, path: "/shared/note.md", kind: "file", scope: sharedId });
 
-		await grant(grantedId, { userId: admin.userId });
-		await grant(grantedId, { userId: grantOnly.userId });
-		await grant(innerId, { userId: admin.userId });
-		// `member` is the admin's organization role and `admin` their workspace role. Both must count.
-		await grant(teamId, { role: "member" });
-		await grant(opsId, { role: "admin" });
 		await ctx.db.insert("organizations_membership_lifetimes", {
 			organizationId: owner.organizationId,
 			workspaceId: owner.workspaceId,
@@ -198,10 +154,6 @@ export async function seed_tree_access_fixture(t: ReturnType<typeof test_convex>
 			lifetime: 2,
 			active: true,
 		});
-		await grant(oldId, { userId: admin.userId });
-		await grant(sharedId, { userId: admin.userId });
-		await grant(sharedId, { userId: grantOnly.userId });
-
 		const foreignFolderId = await insert_tree_node({
 			ctx,
 			owner: foreign,
@@ -224,16 +176,9 @@ export async function seed_tree_access_fixture(t: ReturnType<typeof test_convex>
 				archivedFileId,
 				archivedFolderId,
 				boxId,
-				boxSecretId,
-				topId,
 				hiddenId,
 				grantedId,
 				grantedFileId,
-				innerId,
-				teamId,
-				opsId,
-				pluginId,
-				oldId,
 				sharedId,
 				sharedFileId,
 				foreignFolderId,
@@ -243,6 +188,18 @@ export async function seed_tree_access_fixture(t: ReturnType<typeof test_convex>
 	});
 
 	const as = (userId: Id<"users">) => t.withIdentity({ issuer: "https://clerk.test", external_id: userId });
+	for (const nodeId of [db.nodes.grantedId, db.nodes.sharedId]) {
+		for (const { userId } of [db.admin, db.grantOnly]) {
+			expect(
+				await as(db.owner.userId).mutation(api.files_sharing.set_space_member, {
+					membershipId: db.owner.membershipId,
+					nodeId,
+					userId,
+					level: "read",
+				}),
+			).toEqual({ _yay: null });
+		}
+	}
 	return {
 		...db,
 		asOwner: as(db.owner.userId),
@@ -256,18 +213,23 @@ type Page = FunctionReturnType<typeof api.files_tree.list_tree_children_sorted>;
 /**
  * A folder `/table` for the folder table queries, with helpers that add children and read its sorted pages.
  */
-export async function seed_folder_table(options: Parameters<typeof test_convex>[0] = {}) {
+export async function seed_folder_table<AtRoot extends boolean = false>(
+	options: Parameters<typeof test_convex>[0] = {},
+	atRoot?: AtRoot,
+) {
 	const t = test_convex(options);
 	const db = await t.run(async (ctx) => test_mocks_fill_db_with.membership(ctx));
 	const asOwner = t.withIdentity({ issuer: "https://clerk.test", external_id: db.userId });
-	const created = await t.mutation(internal.files_nodes.create_folder_node_by_path, {
-		organizationId: db.organizationId,
-		workspaceId: db.workspaceId,
-		userId: db.userId,
-		path: "/table",
-	});
-	if (created._nay) throw new Error(created._nay.message);
-	const parentId = created._yay.nodeId;
+	const table = atRoot
+		? null
+		: await t.mutation(internal.files_nodes.create_folder_node_by_path, {
+				organizationId: db.organizationId,
+				workspaceId: db.workspaceId,
+				userId: db.userId,
+				path: "/table",
+			});
+	if (table?._nay) throw new Error(table._nay.message);
+	const parentId = table?._yay.nodeId ?? files_ROOT_ID;
 
 	type Child = {
 		name: string;
@@ -275,12 +237,10 @@ export async function seed_folder_table(options: Parameters<typeof test_convex>[
 		updatedAt: number;
 		lowercaseExtension?: string;
 		contentByteSize?: number;
-		/**
-		 * Make the child its own restricted root, like `files_sharing.restrict_node`.
-		 */
 		restricted?: boolean;
 	};
 	const db_insert_child = async (ctx: MutationCtx, args: Child) => {
+		const path = `${atRoot ? "" : "/table"}/${args.name}`;
 		const nodeId = await ctx.db.insert("files_nodes", {
 			...test_mocks.files.base(),
 			organizationId: db.organizationId,
@@ -292,9 +252,9 @@ export async function seed_folder_table(options: Parameters<typeof test_convex>[
 			name: args.name,
 			sortName: files_sort_text_key(args.name),
 			kind: args.kind,
-			path: `/table/${args.name}`,
-			treePath: args.kind === "folder" ? `/table/${args.name}/` : `/table/${args.name}`,
-			pathDepth: 2,
+			path,
+			treePath: args.kind === "folder" ? `${path}/` : path,
+			pathDepth: atRoot ? 1 : 2,
 			lowercaseExtension: args.lowercaseExtension ?? null,
 			contentByteSize: args.contentByteSize ?? null,
 			isRestrictedScopeRoot: args.restricted ?? false,
@@ -475,33 +435,11 @@ export async function seed_folder_table(options: Parameters<typeof test_convex>[
 		return { ...member, as: t.withIdentity({ issuer: "https://clerk.test", external_id: member.userId }) };
 	};
 
-	/**
-	 * Give a user or a role the grant doc of a Can view share on each node, and write its share row.
-	 * Many shares through the sharing mutation would run into its rate limit.
-	 */
-	const grant_read = (principal: { userId: Id<"users"> } | { role: "member" }, nodeIds: Array<Id<"files_nodes">>) =>
-		test_run_with_flush(t, async (ctx) => {
-			for (const nodeId of nodeIds) {
-				await ctx.db.insert("access_control_permission_grants", {
-					organizationId: db.organizationId,
-					workspaceId: db.workspaceId,
-					resourceKind: "file",
-					resourceId: String(nodeId),
-					...("role" in principal
-						? { principalKind: "role" as const, ...principal }
-						: { principalKind: "user" as const, ...principal }),
-					permission: "content.read",
-					createdAt: Date.now(),
-					updatedAt: Date.now(),
-				});
-			}
-		});
-
 	return {
 		t,
 		db,
 		asOwner,
-		parentId,
+		parentId: parentId as AtRoot extends true ? typeof files_ROOT_ID : Id<"files_nodes">,
 		insert_child,
 		insert_children,
 		set_metadata,
@@ -510,7 +448,6 @@ export async function seed_folder_table(options: Parameters<typeof test_convex>[
 		walk,
 		read_table,
 		add_member,
-		grant_read,
 	};
 }
 
@@ -760,7 +697,7 @@ export async function reset_file_write_rate_limits(t: ReturnType<typeof test_con
  * Three tasks with frontmatter, one of them with metadata-map keys too, and a look-alike folder
  * `/tasks-archive` that a tree-path bound with the wrong end character would include in `/tasks`.
  */
-export async function seed_search_box_fixture(t: ReturnType<typeof test_convex>) {
+export async function seed_search_box_fixture(t: ReturnType<typeof test_convex>, privateSpace = false) {
 	const db = await t.run(async (ctx) => test_mocks_fill_db_with.membership(ctx));
 	await t.run(async (ctx) => seed_billing_snapshot_for_user(ctx, db.userId));
 	const asOwner = t.withIdentity({
@@ -770,6 +707,7 @@ export async function seed_search_box_fixture(t: ReturnType<typeof test_convex>)
 		email: "search-box-owner@example.com",
 	});
 	test_setup_r2_capture();
+	if (privateSpace) await test_create_space(t, db, "tasks");
 
 	const openTaskId = await test_materialize_markdown_file({
 		t,
@@ -824,7 +762,7 @@ export async function seed_search_box_fixture(t: ReturnType<typeof test_convex>)
 		membershipId: db.membershipId,
 		parentId: files_ROOT_ID,
 		kind: "folder",
-		restricted: false,
+		restricted: privateSpace,
 		paginationOpts: { numItems: 50, cursor: null },
 	});
 	const tasksFolderId = rootFolders.find((fileNode) => fileNode.path === "/tasks")!._id;

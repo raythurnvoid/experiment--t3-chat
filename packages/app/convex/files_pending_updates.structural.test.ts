@@ -12,6 +12,7 @@ import {
 	test_get_file_yjs_pointers,
 	test_mocks_fill_db_with,
 	test_run_with_flush,
+	test_create_space,
 } from "./setup.test.ts";
 import type { Id } from "./_generated/dataModel.js";
 import { access_control_db_ensure_role_assignment } from "./access_control.ts";
@@ -244,7 +245,6 @@ describe("upsert_file_pending_move_in_db", () => {
 				contentShapeMismatchAt: null,
 				contentYjsStateTooLargeByteSize: null,
 				restrictedScopeNodeId: null,
-				extendedScopeNodeId: null,
 				isRestrictedScopeRoot: false,
 				readOnly: false,
 
@@ -2222,9 +2222,8 @@ describe("apply_file_pending_move", () => {
 			workspaceId: seeded.workspaceId,
 			membershipId: seeded.membershipId,
 		};
-		// The partner sits in a folder, so the owner can restrict that folder later. Only a folder can be
-		// restricted.
-		const closedId = await t.run((ctx) => seed_folder_node({ ctx, ...membership, path: "/closed", name: "closed" }));
+		const space = await test_create_space(t, membership, "closed");
+		const closedId = space.nodeId;
 		const other = await t.run(async (ctx) => {
 			const partner = await seed_file_with_markdown({
 				ctx,
@@ -2233,7 +2232,11 @@ describe("apply_file_pending_move", () => {
 				markdown: "# Cycle b",
 				membership,
 			});
-			await ctx.db.patch("files_nodes", partner.nodeId, { parentId: closedId });
+			await ctx.db.patch("files_nodes", partner.nodeId, {
+				parentId: closedId,
+				restrictedScopeNodeId: closedId,
+				nameSpaceId: closedId,
+			});
 			return partner;
 		});
 
@@ -2262,6 +2265,7 @@ describe("apply_file_pending_move", () => {
 			});
 			return { userId, membershipId };
 		});
+		await space.set(mover.userId, "manage");
 
 		// mv a→tmp, mv closed/b→a, mv a→closed/b leaves the two rows that form the cycle.
 		for (const move of [
@@ -2282,10 +2286,7 @@ describe("apply_file_pending_move", () => {
 		}
 
 		// Only now is the swap partner closed off. The proposals outlived the access that made them.
-		const asOwner = t.withIdentity({ issuer: "https://clerk.test", external_id: seeded.userId, name: "Owner" });
-		expect(
-			await asOwner.mutation(api.files_sharing.restrict_node, { membershipId: seeded.membershipId, nodeId: closedId }),
-		).toEqual({ _yay: null });
+		await space.set(mover.userId, null);
 
 		const asMover = t.withIdentity({
 			issuer: "https://clerk.test",
@@ -6409,7 +6410,6 @@ describe("pending path overlay reads", () => {
 				contentShapeMismatchAt: null,
 				contentYjsStateTooLargeByteSize: null,
 				restrictedScopeNodeId: null,
-				extendedScopeNodeId: null,
 				isRestrictedScopeRoot: false,
 				readOnly: false,
 
@@ -9196,7 +9196,7 @@ describe("pending update read-only checks", () => {
 		});
 	});
 
-	test("an approved delete still needs Can edit on every item inside", async () => {
+	test("an approved delete still needs Can edit after a change of role", async () => {
 		const t = test_convex();
 		const { seeded, asUser } = await seed_read_only_tree(t);
 		// The owner passes every permission check, so a member makes and accepts the delete.
@@ -9233,27 +9233,16 @@ describe("pending update read-only checks", () => {
 		});
 		expect(proposed._nay).toBeUndefined();
 
-		// After the proposal, the folder becomes Read-only and a folder inside is closed to the member.
+		// Approval bypasses Read-only, but it does not restore lost write access.
 		await set_pending_test_read_only({ asUser, membershipId: seeded.membershipId, nodeId: seeded.folderId });
-		await t.run(async (ctx) => {
-			const closedId = await seed_folder_node({
-				ctx,
+		expect(
+			await asUser.mutation(api.access_control.set_user_role, {
 				organizationId: seeded.organizationId,
 				workspaceId: seeded.workspaceId,
-				userId: seeded.userId,
-				parentId: seeded.folderId,
-				path: "/ro-parent/target/closed",
-				name: "closed",
-			});
-			await ctx.db.patch("files_nodes", closedId, { restrictedScopeNodeId: closedId, isRestrictedScopeRoot: true });
-			await ctx.db.patch("files_nodes", seeded.childNodeId, {
-				parentId: closedId,
-				path: "/ro-parent/target/closed/child.md",
-				treePath: "/ro-parent/target/closed/child.md",
-				pathDepth: 4,
-				restrictedScopeNodeId: closedId,
-			});
-		});
+				userId: member.userId,
+				role: "viewer",
+			}),
+		).toEqual({ _yay: null });
 
 		const asMember = t.withIdentity({ issuer: "https://clerk.test", external_id: member.userId, name: "Member" });
 		const refused = await test_apply_file_pending_move(asMember, {

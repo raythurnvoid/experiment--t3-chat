@@ -2,7 +2,7 @@
 // files_transfer_scopes_content.pinned.test.ts, so the two files can run at the same time.
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api.js";
-import { test_create_saved_text_file } from "./setup.test.ts";
+import { test_create_space, test_create_saved_text_file } from "./setup.test.ts";
 import {
 	mock_scope_copy_storage,
 	fixture,
@@ -77,67 +77,8 @@ describe("cross-workspace Move refusal", () => {
 });
 
 describe("complete folder Copy", () => {
-	test("skips an unreadable saved child and creates nothing for it", async () => {
-		const f = await fixture();
-		const created = await f.asOwner.mutation(api.files_nodes.create_folder_node, {
-			membershipId: f.owner.membershipId,
-			parentId: "root",
-			path: "source/hidden-name",
-		});
-		if (created._nay) throw new Error(created._nay.message);
-		expect(
-			await f.asOwner.mutation(api.files_sharing.restrict_node, {
-				membershipId: f.owner.membershipId,
-				nodeId: created._yay.nodeId,
-			}),
-		).toEqual({ _yay: null });
-		const source = await f.asUser.query(api.files_nodes.get_visible_target_by_path, {
-			membershipId: f.current.membershipId,
-			path: "/source",
-		});
-		if (!source) throw new Error("Missing source folder");
-		const started = await f.t.mutation(internal.files_transfer.start_for_agent, {
-			membershipId: f.current.membershipId,
-			threadId: f.threadId,
-			sourceWorkspace: "current",
-			destinationWorkspace: "personal",
-			requestId: "complete-folder",
-			kind: "copy",
-			expectedSourceCount: 1,
-			sources: [source.target],
-			targetParent: { kind: "root" },
-			targetPath: "/",
-			targetName: null,
-			missingParentNames: [],
-			conflictPolicy: { file: "replace", folder: "error" },
-		});
-		if (started._nay) throw new Error(started._nay.message);
-		expect(
-			await f.t.mutation(internal.files_transfer.seal_for_agent, {
-				membershipId: f.current.membershipId,
-				threadId: f.threadId,
-				runId: started._yay.runId,
-			}),
-		).toEqual({ _yay: null });
-		for (let step = 0; step < 10; step++)
-			await f.t.mutation(internal.files_transfer.advance, { runId: started._yay.runId });
-		const view = await f.asUser.query(api.files_transfer_status.get, {
-			membershipId: f.current.membershipId,
-			runId: started._yay.runId,
-		});
-		expect(view).toMatchObject({
-			activity: { status: "succeeded", progress: { completed: 1, skipped: 1 }, errorMessage: null },
-		});
-		await f.t.run(async (ctx) => {
-			expect((await ctx.db.query("files_pending_nodes").collect()).map((node) => node.name)).toEqual(["source"]);
-			expect(await ctx.db.query("files_r2_assets").collect()).toEqual([]);
-			expect((await ctx.db.get("files_nodes", created._yay.nodeId))?.archiveOperationId).toBeNull();
-		});
-	});
-
 	// With 50 readable children the refusal comes on the second discovery page, after the first page
-	// was already added to the manifest. A locked saved child is skipped now, so the refusal comes from
-	// the user's own draft move of a node into the folder that they can no longer open.
+	// was already added to the manifest. The user lost access to a draft move's source.
 	test.each([1, 50])("refuses Retry after discovery stopped with %i readable children", async (readableCount) => {
 		const f = await fixture();
 		for (let index = 0; index < readableCount; index++) {
@@ -149,10 +90,12 @@ describe("complete folder Copy", () => {
 			});
 			if (created._nay) throw new Error(created._nay.message);
 		}
+		const space = await test_create_space(f.t, f.owner, "elsewhere");
+		await space.set(f.current.userId, "manage");
 		const hidden = await f.asOwner.mutation(api.files_nodes.create_folder_node, {
 			membershipId: f.owner.membershipId,
-			parentId: "root",
-			path: "elsewhere/zz-hidden",
+			parentId: space.nodeId,
+			path: "zz-hidden",
 		});
 		if (hidden._nay) throw new Error(hidden._nay.message);
 		const sourceFolder = await f.asUser.query(api.files_nodes.get_visible_target_by_path, {
@@ -169,12 +112,7 @@ describe("complete folder Copy", () => {
 			destName: "zz-hidden",
 		});
 		if (moved._nay) throw new Error(moved._nay.message);
-		expect(
-			await f.asOwner.mutation(api.files_sharing.restrict_node, {
-				membershipId: f.owner.membershipId,
-				nodeId: hidden._yay.nodeId,
-			}),
-		).toEqual({ _yay: null });
+		await space.set(f.current.userId, null);
 		const source = await f.asUser.query(api.files_nodes.get_visible_target_by_path, {
 			membershipId: f.current.membershipId,
 			path: "/source",

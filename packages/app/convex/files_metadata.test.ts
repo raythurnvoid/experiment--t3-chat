@@ -14,6 +14,7 @@ import {
 	test_mocks,
 	test_mocks_fill_db_with,
 	test_run_with_flush,
+	test_create_space,
 } from "./setup.test.ts";
 import { files_sort_text_key } from "../shared/files-sort.ts";
 import {
@@ -62,6 +63,8 @@ async function fixture(options: Parameters<typeof test_convex>[0] = { transactio
 				createdBy: scope.userId,
 				updatedBy: scope.userId,
 				parentId: folderId,
+				restrictedScopeNodeId: parent.restrictedScopeNodeId,
+				nameSpaceId: parent.restrictedScopeNodeId ?? undefined,
 				name,
 				sortName: files_sort_text_key(name),
 				kind: "file",
@@ -229,23 +232,19 @@ describe("list_folder_fields", () => {
 	});
 
 	test("lists folder keys only to the owner, with restricted children in the restricted twin", async () => {
-		const { t, scope, owner, asOwner, viewer, asViewer, parentId, child, catalog } = await fixture();
-		await child({ name: "public.md", entries: [{ key: "public", value: true }] });
-		// Only a folder can be its own restricted root, so the restricted child is a folder.
-		const created = await t.mutation(internal.files_nodes.create_folder_node_by_path, {
-			...owner,
-			path: "/table/hidden",
-		});
-		if (created._nay) throw new Error(created._nay.message);
-		const hidden = created._yay.nodeId;
-		await test_run_with_flush(t, async (ctx) => {
-			const fileNode = (await ctx.db.get("files_nodes", hidden))!;
-			await files_metadata_db_write_entries(ctx, { fileNode, entries: [{ key: "hidden", value: "secret" }] });
-		});
-		await test_finish_file_index(t, hidden);
-		expect(
-			await asOwner.mutation(api.files_sharing.restrict_node, { membershipId: scope.membershipId, nodeId: hidden }),
-		).toEqual({ _yay: null });
+		const { t, scope, asOwner, viewer, asViewer, parentId } = await fixture();
+		const { nodeId: hidden } = await test_create_space(t, scope, "hidden");
+		for (const [fileNodeId, key] of [
+			[parentId, "public"],
+			[hidden, "hidden"],
+		] as const) {
+			await test_run_with_flush(t, async (ctx) => {
+				const fileNode = (await ctx.db.get("files_nodes", fileNodeId))!;
+				await files_metadata_db_write_entries(ctx, { fileNode, entries: [{ key, value: true }] });
+			});
+			await test_finish_file_index(t, fileNodeId);
+		}
+		await test_compact_metadata_catalog(t);
 		const read = async (
 			asWho: typeof asOwner,
 			membershipId: Id<"organizations_workspaces_users">,
@@ -254,14 +253,14 @@ describe("list_folder_fields", () => {
 			(
 				await asWho.query(api.files_metadata.list_folder_fields, {
 					membershipId,
-					parentId,
+					parentId: "root",
 					restricted,
 					prefix: "",
 					paginationOpts: { numItems: 50, cursor: null },
 				})
 			).page;
 
-		expect((await catalog()).page).toEqual(["metadata.public"]);
+		expect(await read(asOwner, scope.membershipId, false)).toEqual(["metadata.public"]);
 		expect(await read(asOwner, scope.membershipId, true)).toEqual(["metadata.hidden"]);
 		// A viewer reads the folder, but suggestions are owner-only.
 		expect(await read(asViewer, viewer.membershipId, false)).toEqual([]);
@@ -517,14 +516,10 @@ describe("get_field_values", () => {
 	});
 
 	test("returns null for a hidden target, grants access, then removes it on revocation", async () => {
-		const { t, scope, owner, asOwner, viewer, asViewer, child } = await fixture();
-		const created = await t.mutation(internal.files_nodes.create_folder_node_by_path, { ...owner, path: "/locked" });
-		if (created._nay) throw new Error(created._nay.message);
-		const folderId = created._yay.nodeId;
+		const { t, scope, viewer, asViewer, child } = await fixture();
+		const space = await test_create_space(t, scope, "locked");
+		const folderId = space.nodeId;
 		const nodeId = await child({ name: "hidden.md", entries: [{ key: "status", value: "secret" }], folderId });
-		expect(
-			await asOwner.mutation(api.files_sharing.restrict_node, { membershipId: scope.membershipId, nodeId: folderId }),
-		).toEqual({ _yay: null });
 		const args = {
 			membershipId: viewer.membershipId,
 			target: { kind: "saved" as const, id: nodeId },
@@ -539,21 +534,11 @@ describe("get_field_values", () => {
 				cursor: null,
 			}),
 		).toBeNull();
-		const grant = {
-			membershipId: scope.membershipId,
-			nodeId,
-			principal: { kind: "user" as const, userId: viewer.userId },
-			level: "read" as const,
-		};
-		expect((await asOwner.mutation(api.files_sharing.set_node_share_grant, grant))._nay).toBeUndefined();
+		await space.set(viewer.userId, "read");
 		expect((await asViewer.query(api.files_metadata.get_field_values, args))?.values).toEqual([
 			{ field: "metadata.status", value: "secret", isPreview: false },
 		]);
-		await asOwner.mutation(api.files_sharing.remove_node_share_grant, {
-			membershipId: grant.membershipId,
-			nodeId,
-			principal: grant.principal,
-		});
+		await space.set(viewer.userId, null);
 		expect(await asViewer.query(api.files_metadata.get_field_values, args)).toBeNull();
 	});
 

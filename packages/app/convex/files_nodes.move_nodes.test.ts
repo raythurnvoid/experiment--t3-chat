@@ -1,4 +1,5 @@
 // Move and rename tests, split from files_nodes.test.ts so the two files can run at the same time.
+import { files_subtree_ops_db_find_repair } from "./files_subtree_ops_db.ts";
 import { Workpool } from "@convex-dev/workpool";
 import { R2 } from "@convex-dev/r2";
 import { MockLanguageModelV3 } from "ai/test";
@@ -1010,26 +1011,39 @@ describe("paged folder moves and scope jobs", () => {
 		const { runId } = started._yay;
 		expect(await f.asOwner.mutation(api.files_transfer.seal, { membershipId, runId })).toEqual({ _yay: null });
 		// Stop the driver between committed steps. A new driver only knows the run ID.
-		await expect(test_finish_transfer_run(f.asOwner, runId, async () => {
-			const cohort = await f.t.run((ctx) => ctx.db.query("files_move_cohorts").first());
-			if (cohort?.workPhase === "sides" && cohort.stagingCursor) throw new Error("Move paused");
-		}, { stepwise: true })).rejects.toThrow("Move paused");
-		await expect(test_finish_transfer_run(f.asOwner, runId, async () => {
-			const parent = await read_node(f, folderId);
-			if (!parent.scopeOpId) return;
-			const first = await read_node(f, tree.fileIds[0]!);
-			const last = await read_node(f, tree.fileIds[79]!);
-			if (first.restrictedScopeNodeId === space && last.restrictedScopeNodeId === null) throw new Error("Trash paused");
-		})).rejects.toThrow("Trash paused");
+		await expect(
+			test_finish_transfer_run(
+				f.asOwner,
+				runId,
+				async () => {
+					const cohort = await f.t.run((ctx) => ctx.db.query("files_move_cohorts").first());
+					if (cohort?.workPhase === "sides" && cohort.stagingCursor) throw new Error("Move paused");
+				},
+				{ stepwise: true },
+			),
+		).rejects.toThrow("Move paused");
+		await expect(
+			test_finish_transfer_run(f.asOwner, runId, async () => {
+				if ((await f.t.run((ctx) => files_subtree_ops_db_find_repair(ctx, f.db)))?.kind !== "scope") return;
+				const first = await read_node(f, tree.fileIds[0]!);
+				const last = await read_node(f, tree.fileIds[79]!);
+				if (first.restrictedScopeNodeId === space && last.restrictedScopeNodeId === null)
+					throw new Error("Trash paused");
+			}),
+		).rejects.toThrow("Trash paused");
 		await test_finish_transfer_run(f.asOwner, runId);
 		const children = await f.t.run((ctx) => ctx.db.query("files_nodes").collect());
-		expect(children.filter((node) => node.parentId === folderId && node.restrictedScopeNodeId === space)).toHaveLength(120);
+		expect(children.filter((node) => node.parentId === folderId && node.restrictedScopeNodeId === space)).toHaveLength(
+			120,
+		);
 		expect(await f.t.run((ctx) => ctx.db.query("files_subtree_ops").first())).toBeNull();
 		expect(
 			await test_move_nodes(f.t, f.asOwner, { membershipId, itemIds: [folderId], targetParentId: "root" }),
 		).toEqual({ _yay: null });
 		const returned = await f.t.run((ctx) => ctx.db.query("files_nodes").collect());
-		expect(returned.filter((node) => node.parentId === folderId && node.restrictedScopeNodeId === null)).toHaveLength(120);
+		expect(returned.filter((node) => node.parentId === folderId && node.restrictedScopeNodeId === null)).toHaveLength(
+			120,
+		);
 	}, 120_000);
 
 	test("Restore during a Move's Trash walk uses the live folder's space", async () => {
@@ -1058,15 +1072,16 @@ describe("paged folder moves and scope jobs", () => {
 			targetParentId: space,
 			onStep: async () => {
 				const parent = await read_node(f, folderId);
+				const repairing = (await f.t.run((ctx) => files_subtree_ops_db_find_repair(ctx, f.db)))?.kind === "scope";
 				if (request) {
-					if (request._yay && !completed && !parent.scopeOpId) {
+					if (request._yay && !completed && !repairing) {
 						const ended = await run_to_end(f, request._yay);
 						expect(ended.activity.status).toBe("succeeded");
 						completed = true;
 					}
 					return;
 				}
-				if (!parent.scopeOpId || parent.moveCohortId) return;
+				if (!repairing || parent.moveCohortId) return;
 				expect(parent.restrictedScopeNodeId).toBe(space);
 				expect((await read_node(f, fileId)).restrictedScopeNodeId).toBeNull();
 				request = await restore(f, [fileId]);
@@ -1754,7 +1769,6 @@ test("home file can be renamed and moved like any file", async () => {
 			contentShapeMismatchAt: null,
 			contentYjsStateTooLargeByteSize: null,
 			restrictedScopeNodeId: null,
-			extendedScopeNodeId: null,
 			isRestrictedScopeRoot: false,
 			readOnly: false,
 			readOnlyDecisionId: null,
@@ -1826,7 +1840,6 @@ test("home file can be archived like any file", async () => {
 			contentShapeMismatchAt: null,
 			contentYjsStateTooLargeByteSize: null,
 			restrictedScopeNodeId: null,
-			extendedScopeNodeId: null,
 			isRestrictedScopeRoot: false,
 			readOnly: false,
 			readOnlyDecisionId: null,

@@ -1,13 +1,11 @@
-// The later flush tests and the job, share row and ancestor tests, split from files_pending_overlay.test.ts so
+// The later flush tests and the job, and ancestor tests, split from files_pending_overlay.test.ts so
 // the two files can run at the same time. See the comment at the top of that file.
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api.js";
 import type { Doc, Id } from "./_generated/dataModel.js";
-import type { ActionCtx, MutationCtx } from "./_generated/server.js";
-import { access_control_db_set_service_account_grant } from "./access_control.ts";
+import type { ActionCtx } from "./_generated/server.js";
 import { files_nodes_db_hard_delete_node } from "./files_nodes.ts";
 import { files_visible_db_create_reader } from "./files_visible_db.ts";
-import { quotas_db_ensure } from "./quotas.ts";
 import {
 	test_rename_node,
 	test_move_nodes,
@@ -35,8 +33,6 @@ import {
 	proposal_doc,
 	target,
 	parent,
-	share_rows,
-	share_keys,
 } from "./files_pending_overlay.setup.test.ts";
 
 beforeEach(() => vi.useFakeTimers());
@@ -48,23 +44,9 @@ afterEach(() => {
 describe("files_pending_overlay flush", () => {
 	test("a place stores the saved node whose access decides if its owner sees it", async () => {
 		const f = await fixture();
-		const r = await f.saved(null, "r", "folder");
+		const { node: r, space } = await f.space("r");
 		const open = await f.saved(null, "open", "folder");
 		const plan = await f.saved(r, "plan.md");
-		const restricted = await f.asU.mutation(api.files_sharing.restrict_node, {
-			membershipId: f.db.membershipId,
-			nodeId: r._id,
-		});
-		expect(restricted._nay).toBeUndefined();
-		const share = {
-			membershipId: f.db.membershipId,
-			nodeId: r._id,
-			principal: { kind: "user", userId: f.v.userId },
-		} as const;
-		expect((await f.asU.mutation(api.files_sharing.set_node_share_grant, { ...share, level: "write" }))._nay).toBe(
-			undefined,
-		);
-
 		// V drafts `mv /r/plan.md /open/` while a grant lets V read and write restricted /r.
 		await f.draft_move(target(plan), parent(open), "plan.md", f.v);
 		expect((await f.overlay(target(plan), f.v)).place).toMatchObject({
@@ -93,7 +75,7 @@ describe("files_pending_overlay flush", () => {
 
 		// V loses the grant. The place stays, since derived docs do not check access, and the read check
 		// now drops it.
-		expect((await f.asU.mutation(api.files_sharing.remove_node_share_grant, share))._nay).toBeUndefined();
+		await space.set(f.v.userId, null);
 		expect((await f.overlay(target(plan), f.v)).place).toMatchObject({ isVisible: true, accessNodeId: plan._id });
 		expect(await v_can_read_place()).toBe(false);
 		await f.expect_overlay_true();
@@ -102,7 +84,7 @@ describe("files_pending_overlay flush", () => {
 	test("a draft move into a folder the member can no longer read hides the moved nodes from path reads", async () => {
 		const f = await fixture();
 		const team = await f.saved(null, "team", "folder");
-		const hr = await f.saved(null, "hr", "folder");
+		const { node: hr, space } = await f.space("hr");
 		const notes = await f.saved(null, "notes.md");
 		const proj = await f.saved(null, "proj", "folder");
 		const plan = await f.saved(proj, "plan.md");
@@ -136,8 +118,8 @@ describe("files_pending_overlay flush", () => {
 		]);
 		expect(await pending_view(target(notes))).toMatchObject({ canAccept: true, moveDestinationUnreadable: false });
 
-		// The owner restricts /hr without sharing it with V, then moves /team into it and renames it.
-		await f.restrict(hr);
+		// The owner removes V from /hr, then moves /team into it and renames it.
+		await space.set(f.v.userId, null);
 		await f.as_u(() =>
 			test_move_nodes(f.t, f.asU, {
 				membershipId: f.db.membershipId,
@@ -233,7 +215,7 @@ describe("files_pending_overlay flush", () => {
 	test("a full listing refuses a saved node whose draft moves it into a folder the member can no longer read", async () => {
 		const f = await fixture();
 		const docs = await f.saved(null, "docs", "folder");
-		const team = await f.saved(null, "team", "folder");
+		const { node: team, space } = await f.space("team");
 		const notes = await f.saved(docs, "notes.md");
 		await f.saved(docs, "readme.md");
 		await f.draft_move(target(notes), parent(team), "notes.md", f.v);
@@ -254,9 +236,9 @@ describe("files_pending_overlay flush", () => {
 			});
 		expect((await list_docs())._yay?.items.map((item) => item.path)).toEqual(["/docs/readme.md"]);
 
-		// The owner restricts /team. Path reads now hide notes.md, and its hide and its dropped place would
+		// The owner removes V from /team. Path reads now hide notes.md, and its hide and its dropped place would
 		// leave it out of the copy, so the listing refuses.
-		await f.restrict(team);
+		await space.set(f.v.userId, null);
 		expect(
 			await f.asV.query(api.files_visible.get_path, { membershipId: f.vMember.membershipId, target: target(notes) }),
 		).toBe(null);
@@ -271,7 +253,7 @@ describe("files_pending_overlay flush", () => {
 	test("a blocked draft move resolves at its destination again once the member can read it", async () => {
 		const f = await fixture();
 		const docs = await f.saved(null, "docs", "folder");
-		const team = await f.saved(null, "team", "folder");
+		const { node: team, space } = await f.space("team");
 		const notes = await f.saved(docs, "notes.md");
 		await f.draft_move(target(notes), parent(team), "notes.md", f.v);
 		const membershipId = f.vMember.membershipId;
@@ -286,7 +268,7 @@ describe("files_pending_overlay flush", () => {
 		expect(await get_path(target(notes))).toBe("/team/notes.md");
 		expect(await v_path_read("/team/notes.md")).toEqual(target(notes));
 
-		await f.restrict(team);
+		await space.set(f.v.userId, null);
 		expect(await get_path(target(notes))).toBe(null);
 		expect(await v_path_read("/docs/notes.md")).toBe(null);
 		// Like any moved-away node, the saved path is free in V's view: the agent's write there makes a
@@ -295,7 +277,7 @@ describe("files_pending_overlay flush", () => {
 		expect(await v_path_read("/docs/notes.md")).toEqual(draft);
 
 		// The owner shares /team with V again.
-		await f.share(team, { kind: "user", userId: f.v.userId }, "read");
+		await space.set(f.v.userId, "read");
 		expect(await get_path(target(notes))).toBe("/team/notes.md");
 		expect(await v_path_read("/team/notes.md")).toEqual(target(notes));
 		expect(await v_path_read("/docs/notes.md")).toEqual(draft);
@@ -303,7 +285,7 @@ describe("files_pending_overlay flush", () => {
 
 	test("a draft move into a saved draft folder that is itself blocked is hidden too", async () => {
 		const f = await fixture();
-		const team = await f.saved(null, "team", "folder");
+		const { node: team, space } = await f.space("team");
 		const notes = await f.saved(null, "notes.md");
 		// V drafts a folder /new and `mv /notes.md /new/`, then saves the folder first. The move still
 		// points at the draft folder. V then drafts `mv /new /team/`.
@@ -321,9 +303,9 @@ describe("files_pending_overlay flush", () => {
 		const get_path = () => f.asV.query(api.files_visible.get_path, { membershipId, target: target(notes) });
 		expect(await get_path()).toBe("/team/new/notes.md");
 
-		// The owner restricts /team. The saved folder's move is blocked, so the draft folder it came from
+		// The owner removes V from /team. The saved folder's move is blocked, so the draft folder it came from
 		// is blocked too, and so is notes.md.
-		await f.restrict(team);
+		await space.set(f.v.userId, null);
 		expect(await get_path()).toBe(null);
 		expect(
 			await f.asV.query(api.files_pending_target.get_file_pending_target, { membershipId, target: target(notes) }),
@@ -332,7 +314,7 @@ describe("files_pending_overlay flush", () => {
 
 	test("find -mmin, find -name and meta search leave out the saved children of a blocked moved folder", async () => {
 		const f = await fixture();
-		const team = await f.saved(null, "team", "folder");
+		const { node: team, space } = await f.space("team");
 		const proj = await f.saved(null, "proj", "folder");
 		await f.saved(proj, "plan.md");
 		await f.set_metadata("/proj/plan.md", [{ key: "status", value: "open" }], f.v);
@@ -384,8 +366,8 @@ describe("files_pending_overlay flush", () => {
 		expect(await find_name()).toEqual(["/team/proj/plan.md"]);
 		expect(await meta_search()).toEqual(["/team/proj/plan.md"]);
 
-		// The owner restricts /team. No listing shows plan.md, at the destination or at its saved place.
-		await f.restrict(team);
+		// The owner removes V from /team. No listing shows plan.md, at the destination or at its saved place.
+		await space.set(f.v.userId, null);
 		expect(await find_mmin()).toEqual([]);
 		expect(await find_name()).toEqual([]);
 		expect(await meta_search()).toEqual([]);
@@ -393,7 +375,7 @@ describe("files_pending_overlay flush", () => {
 
 	test("a draft move into a saved draft folder the member can no longer read cannot be accepted", async () => {
 		const f = await fixture();
-		const team = await f.saved(null, "team", "folder");
+		const { space } = await f.space("team");
 		const notes = await f.saved(null, "notes.md");
 		// V drafts a folder /team/new and `mv /notes.md /team/new/`, then saves the folder first. The move
 		// still points at the draft folder, which now leads to the saved one.
@@ -411,7 +393,7 @@ describe("files_pending_overlay flush", () => {
 			moveDestinationUnreadable: false,
 		});
 
-		await f.restrict(team);
+		await space.set(f.v.userId, null);
 		expect(await pending_view()).toMatchObject({
 			entry: { path: "/notes.md" },
 			canAccept: false,
@@ -422,7 +404,7 @@ describe("files_pending_overlay flush", () => {
 	test("a draft move inside another draft move checks both destinations", async () => {
 		const f = await fixture();
 		const team = await f.saved(null, "team", "folder");
-		const pub = await f.saved(null, "pub", "folder");
+		const { node: pub, space } = await f.space("pub");
 		const notes = await f.saved(null, "notes.md");
 		// V drafts `mv /notes.md /team/`, then `mv /team /pub/`: the path of notes goes through both.
 		await f.draft_move(target(notes), parent(team), "notes.md", f.v);
@@ -433,9 +415,9 @@ describe("files_pending_overlay flush", () => {
 		});
 		expect((await f.v_find()).paths).toEqual(["/pub", "/pub/team", "/pub/team/notes.md"]);
 
-		// The owner restricts /pub without sharing it with V. V can still read /team, but path reads hide
+		// The owner removes V from /pub. V can still read /team, but path reads hide
 		// both: the move of /team is blocked, and so is notes.md, whose path goes through it.
-		await f.restrict(pub);
+		await space.set(f.v.userId, null);
 		await f.expect_overlay_true();
 		// `find` shows /pub locked and reads nothing under it.
 		expect((await f.v_find()).paths).toEqual(["/pub"]);
@@ -455,7 +437,7 @@ describe("files_pending_overlay flush", () => {
 
 	test("a moved-in folder's next page stops when its destination is unreadable", async () => {
 		const f = await fixture();
-		const team = await f.saved(null, "team", "folder");
+		const { node: team, space } = await f.space("team");
 		const proj = await f.saved(null, "proj", "folder");
 		await f.saved(proj, "a.md");
 		await f.saved(proj, "b.md");
@@ -465,7 +447,7 @@ describe("files_pending_overlay flush", () => {
 
 		// The cursor keeps the moved-in folder's stream open. The path does not change, so only the
 		// access check on the next page stops it.
-		await f.restrict(team);
+		await space.set(f.v.userId, null);
 		await expect(f.v_find({ kind: "file", cursor: first.cursor })).rejects.toThrow(
 			"The open folder changed since the last page.",
 		);
@@ -1369,348 +1351,6 @@ describe("files_pending_overlay jobs", () => {
 	}, 120_000);
 });
 
-describe("files_share_rows", () => {
-	test("share dialog writes keep one row per shared user or role", async () => {
-		const f = await fixture();
-		const s = await f.saved(null, "s", "folder");
-		await f.restrict(s);
-		// The owner holds no grant, so the new restricted folder has no row.
-		expect(await share_keys(f, s._id)).toEqual([]);
-
-		await f.share(s, { kind: "user", userId: f.v.userId }, "read");
-		expect(await share_keys(f, s._id)).toEqual([`user:${f.v.userId}`]);
-		// "manage" adds more grants, but only the read grant has a row.
-		await f.share(s, { kind: "user", userId: f.v.userId }, "manage");
-		expect(await share_keys(f, s._id)).toEqual([`user:${f.v.userId}`]);
-		// A role share is one row, not one row per member.
-		await f.share(s, { kind: "role", role: "member" }, "read");
-		expect(await share_keys(f, s._id)).toEqual(["role:member", `user:${f.v.userId}`]);
-
-		await f.as_u(() =>
-			f.asU.mutation(api.files_sharing.remove_node_share_grant, {
-				membershipId: f.db.membershipId,
-				nodeId: s._id,
-				principal: { kind: "user", userId: f.v.userId },
-			}),
-		);
-		expect(await share_keys(f, s._id)).toEqual(["role:member"]);
-		await f.expect_share_rows_true();
-	});
-
-	test("rows follow a rename, move, archive and restore of the shared folder and of its parent", async () => {
-		const f = await fixture();
-		const a = await f.saved(null, "a", "folder");
-		const s = await f.saved(a, "s", "folder");
-		const b = await f.saved(null, "b", "folder");
-		await f.restrict(s);
-		await f.share(s, { kind: "user", userId: f.v.userId }, "read");
-		const membershipId = f.db.membershipId;
-
-		await f.as_u(() => test_rename_node(f.t, f.asU, { membershipId, nodeId: s._id, path: "t" }));
-		expect(await share_rows(f, s._id)).toMatchObject([{ name: "t", parentId: a._id, treePath: "/a/t/" }]);
-		// The parent's rename writes the shared folder's new `treePath`.
-		await f.as_u(() => test_rename_node(f.t, f.asU, { membershipId, nodeId: a._id, path: "a2" }));
-		expect(await share_rows(f, s._id)).toMatchObject([{ name: "t", parentId: a._id, treePath: "/a2/t/" }]);
-		await f.as_u(() => test_move_nodes(f.t, f.asU, { membershipId, itemIds: [s._id], targetParentId: b._id }));
-		expect(await share_rows(f, s._id)).toMatchObject([{ name: "t", parentId: b._id, treePath: "/b/t/" }]);
-		await f.expect_share_rows_true();
-
-		// Archiving the parent archives the shared folder too. Archived rows stay.
-		await f.as_u(() => f.asU.mutation(api.files_nodes.archive_nodes, { membershipId, nodeIds: [b._id] }));
-		expect((await share_rows(f, s._id))[0]?.archiveOperationId).not.toBe(null);
-		await f.as_u(() => f.asU.mutation(api.files_nodes.unarchive_nodes, { membershipId, nodeIds: [b._id] }));
-		expect(await share_rows(f, s._id)).toMatchObject([{ archiveOperationId: null, treePath: "/b/t/" }]);
-		await f.as_u(() => f.asU.mutation(api.files_nodes.archive_nodes, { membershipId, nodeIds: [s._id] }));
-		expect((await share_rows(f, s._id))[0]?.archiveOperationId).not.toBe(null);
-		await f.as_u(() => f.asU.mutation(api.files_nodes.unarchive_nodes, { membershipId, nodeIds: [s._id] }));
-		expect(await share_rows(f, s._id)).toMatchObject([{ archiveOperationId: null }]);
-		await f.expect_share_rows_true();
-	});
-
-	test("rows of a shared folder in Trash keep its delete-time path", async () => {
-		const f = await fixture();
-		const a = await f.saved(null, "a", "folder");
-		const b = await f.saved(a, "b", "folder");
-		const s = await f.saved(b, "s", "folder");
-		await f.restrict(s);
-		await f.share(s, { kind: "user", userId: f.v.userId }, "read");
-		const membershipId = f.db.membershipId;
-
-		// The older delete keeps its path when the parent comes back under /a2.
-		for (const node of [s, b])
-			await f.as_u(() => f.asU.mutation(api.files_nodes.archive_nodes, { membershipId, nodeIds: [node._id] }));
-		await f.as_u(() => test_rename_node(f.t, f.asU, { membershipId, nodeId: a._id, path: "a2" }));
-		expect(await share_rows(f, s._id)).toMatchObject([{ treePath: "/a/b/s/" }]);
-		await f.as_u(() => f.asU.mutation(api.files_nodes.unarchive_nodes, { membershipId, nodeIds: [b._id] }));
-		expect(await share_rows(f, s._id)).toMatchObject([{ treePath: "/a/b/s/", archiveOperationId: expect.any(String) }]);
-		await f.expect_share_rows_true();
-	});
-
-	test("rows live only while their node is a restricted or extended root", async () => {
-		const f = await fixture();
-		const s = await f.saved(null, "s", "folder");
-		await f.restrict(s);
-		await f.share(s, { kind: "user", userId: f.v.userId }, "read");
-		await f.share(s, { kind: "role", role: "member" }, "read");
-
-		// A node write alone ends and brings back the rows, while the grants stay.
-		await test_run_with_flush(f.t, (ctx) =>
-			ctx.db.patch("files_nodes", s._id, { restrictedScopeNodeId: null, isRestrictedScopeRoot: false }),
-		);
-		expect(await share_keys(f, s._id)).toEqual([]);
-		await f.expect_share_rows_true();
-		await test_run_with_flush(f.t, (ctx) =>
-			ctx.db.patch("files_nodes", s._id, { restrictedScopeNodeId: s._id, isRestrictedScopeRoot: true }),
-		);
-		expect(await share_keys(f, s._id)).toEqual(["role:member", `user:${f.v.userId}`]);
-
-		await f.as_u(() =>
-			f.asU.mutation(api.files_sharing.unrestrict_node, { membershipId: f.db.membershipId, nodeId: s._id }),
-		);
-		// Unrestrict keeps the list as added people, so the rows stay.
-		expect(await share_keys(f, s._id)).toEqual(["role:member", `user:${f.v.userId}`]);
-		await f.expect_share_rows_true();
-	});
-
-	test("a hard deleted shared file leaves no row", async () => {
-		const f = await fixture();
-		const x = await f.saved(null, "x.md");
-		await f.share(x, { kind: "user", userId: f.v.userId }, "read");
-		expect(await share_rows(f, x._id)).toMatchObject([{ kind: "file", lowercaseExtension: "md" }]);
-
-		await test_run_with_flush(f.t, (ctx) => files_nodes_db_hard_delete_node(ctx, { ...f.u, nodeId: x._id }));
-		expect(await share_keys(f, x._id)).toEqual([]);
-		await f.expect_share_rows_true();
-	});
-
-	test("removing a member from the organization removes the member's rows", async () => {
-		const f = await fixture();
-		const s = await f.saved(null, "s", "folder");
-		await f.restrict(s);
-		await f.share(s, { kind: "user", userId: f.v.userId }, "read");
-		await f.share(s, { kind: "role", role: "member" }, "read");
-
-		// The fixture inserts V's membership directly. Removal also needs V's credential quota.
-		await f.t.run((ctx) => quotas_db_ensure(ctx, { quotaName: "active_api_credentials", ...f.v, now: Date.now() }));
-		await f.as_u(() =>
-			f.asU.mutation(api.organizations.remove_user_from_organization, {
-				organizationId: f.u.organizationId,
-				userIdToRemove: f.v.userId,
-			}),
-		);
-		expect(await share_keys(f, s._id)).toEqual(["role:member"]);
-		await f.expect_share_rows_true();
-	});
-
-	test("a grant of another workspace on the node gets no row, also after the node changes", async () => {
-		const f = await fixture();
-		const s = await f.saved(null, "s", "folder");
-		await f.restrict(s);
-		const secondWorkspaceId = await f.t.run((ctx) =>
-			ctx.db.insert("organizations_workspaces", {
-				organizationId: f.u.organizationId,
-				name: "second",
-				description: "",
-				default: false,
-				pluginInstallAccess: "owner",
-				updatedAt: Date.now(),
-			}),
-		);
-		await test_run_with_flush(f.t, (ctx) =>
-			ctx.db.insert("access_control_permission_grants", {
-				organizationId: f.u.organizationId,
-				workspaceId: secondWorkspaceId,
-				resourceKind: "file",
-				resourceId: String(s._id),
-				principalKind: "user",
-				userId: f.v.userId,
-				permission: "content.read",
-				createdAt: Date.now(),
-				updatedAt: Date.now(),
-			}),
-		);
-		expect(await share_keys(f, s._id)).toEqual([]);
-
-		await f.as_u(() => test_rename_node(f.t, f.asU, { membershipId: f.db.membershipId, nodeId: s._id, path: "t" }));
-		expect(await share_keys(f, s._id)).toEqual([]);
-		await f.expect_share_rows_true();
-		await f.expect_share_rows_true(secondWorkspaceId);
-	});
-
-	test("a service account grant gets a row on a shared folder and on an extended node, a public grant none", async () => {
-		const f = await fixture();
-		const s = await f.saved(null, "s", "folder");
-		const o = await f.saved(null, "o", "folder");
-		const x = await f.saved(o, "x.md");
-		await f.restrict(s);
-		await f.share(s, { kind: "user", userId: f.v.userId }, "read");
-		const serviceAccountId = await test_run_with_flush(f.t, async (ctx) => {
-			const serviceAccountId = await ctx.db.insert("access_control_service_accounts", {
-				organizationId: f.u.organizationId,
-				workspaceId: f.u.workspaceId,
-				name: "bot",
-				createdBy: f.u.userId,
-				createdAt: Date.now(),
-				updatedAt: Date.now(),
-				revokedAt: null,
-			});
-			for (const principal of [
-				{ principalKind: "service_account" as const, serviceAccountId },
-				{ principalKind: "public" as const },
-			])
-				await ctx.db.insert("access_control_permission_grants", {
-					organizationId: f.u.organizationId,
-					workspaceId: f.u.workspaceId,
-					resourceKind: "file",
-					resourceId: String(s._id),
-					...principal,
-					permission: "content.read",
-					createdAt: Date.now(),
-					updatedAt: Date.now(),
-				});
-			// An account grant makes the open node an extended root, which has share rows.
-			const granted = await access_control_db_set_service_account_grant(ctx, {
-				...f.u,
-				serviceAccountId,
-				resource: { kind: "file", nodeId: x._id },
-				level: "read",
-			});
-			if (granted._nay) throw new Error(granted._nay.message);
-			return serviceAccountId;
-		});
-		const accountKey = `service_account:${serviceAccountId}`;
-		expect(await share_keys(f, s._id)).toEqual([accountKey, `user:${f.v.userId}`]);
-		expect(await share_rows(f, x._id)).toMatchObject([{ principalKey: accountKey, treePath: "/o/x.md" }]);
-
-		// The open node's row follows a rename of the node and above it and an archive. It stays when the
-		// node moves into a restricted folder: an item keeps its added people there.
-		await f.as_u(() => test_rename_node(f.t, f.asU, { membershipId: f.db.membershipId, nodeId: x._id, path: "y.md" }));
-		expect(await share_rows(f, x._id)).toMatchObject([{ principalKey: accountKey, treePath: "/o/y.md" }]);
-		await f.as_u(() => test_rename_node(f.t, f.asU, { membershipId: f.db.membershipId, nodeId: o._id, path: "o2" }));
-		expect(await share_rows(f, x._id)).toMatchObject([{ principalKey: accountKey, treePath: "/o2/y.md" }]);
-		await f.as_u(() =>
-			f.asU.mutation(api.files_nodes.archive_nodes, { membershipId: f.db.membershipId, nodeIds: [x._id] }),
-		);
-		expect((await share_rows(f, x._id))[0]?.archiveOperationId).not.toBe(null);
-		await f.as_u(() =>
-			f.asU.mutation(api.files_nodes.unarchive_nodes, { membershipId: f.db.membershipId, nodeIds: [x._id] }),
-		);
-		expect(await share_rows(f, x._id)).toMatchObject([{ archiveOperationId: null }]);
-		await f.as_u(() =>
-			test_move_nodes(f.t, f.asU, { membershipId: f.db.membershipId, itemIds: [x._id], targetParentId: s._id }),
-		);
-		expect(await share_keys(f, x._id)).toEqual([accountKey]);
-		await f.expect_share_rows_true();
-	});
-
-	test("a grant write that is not a file grant marks nothing", async () => {
-		const f = await fixture();
-		const s = await f.saved(null, "s", "folder");
-		const grant = (resourceKind: "workspace" | "plugin_scope" | "file", resourceId: string) => ({
-			organizationId: f.u.organizationId,
-			workspaceId: f.u.workspaceId,
-			resourceKind,
-			resourceId,
-			principalKind: "user" as const,
-			userId: f.v.userId,
-			permission: "content.read" as const,
-			createdAt: Date.now(),
-			updatedAt: Date.now(),
-		});
-		const flush_ranges = async (write: (ctx: MutationCtx) => Promise<unknown>) =>
-			await test_run_with_flush(f.t, async (ctx) => {
-				await write(ctx);
-				const before = await ctx.meta.getTransactionMetrics();
-				await files_pending_overlay_db_flush(ctx);
-				return (await ctx.meta.getTransactionMetrics()).databaseQueries.used - before.databaseQueries.used;
-			});
-
-		expect(
-			await flush_ranges(async (ctx) => {
-				const workspaceGrantId = await ctx.db.insert(
-					"access_control_permission_grants",
-					grant("workspace", f.u.workspaceId),
-				);
-				const scopeGrantId = await ctx.db.insert(
-					"access_control_permission_grants",
-					grant("plugin_scope", "plugin:scope"),
-				);
-				await ctx.db.patch("access_control_permission_grants", workspaceGrantId, { updatedAt: Date.now() + 1 });
-				await ctx.db.delete("access_control_permission_grants", scopeGrantId);
-			}),
-		).toBe(0);
-		// A file grant write still syncs its row.
-		expect(
-			await flush_ranges((ctx) => ctx.db.insert("access_control_permission_grants", grant("file", String(s._id)))),
-		).toBeGreaterThan(0);
-		expect(await f.t.run((ctx) => ctx.db.query("files_share_rows").collect())).toEqual([]);
-		await f.expect_share_rows_true();
-	});
-
-	test("a size patch and a content save of a shared file update its rows", async () => {
-		const f = await fixture();
-		const x = await f.saved(null, "x.md");
-		await f.share(x, { kind: "user", userId: f.v.userId }, "read");
-
-		// A materialization patches the size alone. A content save also patches `updatedAt`.
-		await test_run_with_flush(f.t, (ctx) => ctx.db.patch("files_nodes", x._id, { contentByteSize: 42 }));
-		expect(await share_rows(f, x._id)).toMatchObject([{ contentByteSize: 42 }]);
-		const savedAt = Date.now() + 1000;
-		await test_run_with_flush(f.t, (ctx) =>
-			ctx.db.patch("files_nodes", x._id, { contentByteSize: 99, updatedBy: f.u.userId, updatedAt: savedAt }),
-		);
-		expect(await share_rows(f, x._id)).toMatchObject([{ contentByteSize: 99, updatedAt: savedAt }]);
-		await f.expect_share_rows_true();
-	});
-
-	test("a shared folder keeps its rows when its parent is restricted and when it moves into another restricted folder", async () => {
-		const f = await fixture();
-		const a = await f.saved(null, "a", "folder");
-		const s = await f.saved(a, "s", "folder");
-		const r = await f.saved(null, "r", "folder");
-		await f.restrict(s);
-		await f.share(s, { kind: "user", userId: f.v.userId }, "read");
-		await f.restrict(r);
-		await f.share(r, { kind: "role", role: "member" }, "read");
-
-		await f.restrict(a);
-		expect(await share_keys(f, s._id)).toEqual([`user:${f.v.userId}`]);
-		await f.as_u(() =>
-			test_move_nodes(f.t, f.asU, {
-				membershipId: f.db.membershipId,
-				itemIds: [s._id],
-				targetParentId: r._id,
-			}),
-		);
-		expect(await share_rows(f, s._id)).toMatchObject([{ principalKey: `user:${f.v.userId}`, parentId: r._id }]);
-		expect(await share_keys(f, r._id)).toEqual(["role:member"]);
-		await f.expect_share_rows_true();
-	});
-
-	test("a node write that changes only its workspace drops its rows", async () => {
-		const f = await fixture();
-		const s = await f.saved(null, "s", "folder");
-		await f.restrict(s);
-		await f.share(s, { kind: "user", userId: f.v.userId }, "read");
-		const secondWorkspaceId = await f.t.run((ctx) =>
-			ctx.db.insert("organizations_workspaces", {
-				organizationId: f.u.organizationId,
-				name: "second",
-				description: "",
-				default: false,
-				pluginInstallAccess: "owner",
-				updatedAt: Date.now(),
-			}),
-		);
-
-		// No app code moves a node to another workspace. The rows must still never copy such a node.
-		await test_run_with_flush(f.t, (ctx) => ctx.db.patch("files_nodes", s._id, { workspaceId: secondWorkspaceId }));
-		expect(await share_keys(f, s._id)).toEqual([]);
-		await f.expect_share_rows_true();
-		await f.expect_share_rows_true(secondWorkspaceId);
-	});
-});
-
 describe("files_nodes ancestors", () => {
 	/**
 	 * The active node at a path, with its stored ancestor ids.
@@ -1828,16 +1468,16 @@ describe("files_nodes ancestors", () => {
 		await expect_ancestors_true(f);
 	});
 
-	test("a node more than 12 folders deep keeps the top 12", async () => {
+	test("a node more than 11 folders deep keeps the top 11", async () => {
 		const f = await fixture();
 		const folders: Doc<"files_nodes">[] = [];
 		for (let depth = 1; depth <= 14; depth++)
 			folders.push(await f.saved(folders.at(-1) ?? null, `f${depth}`, "folder"));
 		const deep = await f.saved(folders.at(-1)!, "deep.md");
-		const top12 = folders.slice(0, 12).map((folder) => folder._id);
-		expect((await node_at(f, deep.path)).ancestors).toEqual(top12);
-		expect((await node_at(f, folders[12]!.path)).ancestors).toEqual(top12);
-		expect((await node_at(f, folders[11]!.path)).ancestors).toEqual(top12.slice(0, 11));
+		const top11 = folders.slice(0, 11).map((folder) => folder._id);
+		expect((await node_at(f, deep.path)).ancestors).toEqual(top11);
+		expect((await node_at(f, folders[12]!.path)).ancestors).toEqual(top11);
+		expect((await node_at(f, folders[10]!.path)).ancestors).toEqual(top11.slice(0, 10));
 		await expect_ancestors_true(f);
 	});
 
@@ -1869,9 +1509,9 @@ describe("files_nodes restricted scopes", () => {
 		return { differences: differences.sort(), busyWorkspaceIds };
 	};
 
-	test("the check reports a wrong scope, root flag or boundary, a missing parent and an active node in an archived folder", async () => {
+	test("the check reports a wrong scope, or root flag, a missing parent and an active node in an archived folder", async () => {
 		const f = await fixture();
-		const r = await f.saved(null, "r", "folder");
+		const { node: r } = await f.space("r");
 		const inner = await f.saved(r, "inner", "folder");
 		const x = await f.saved(inner, "x.md");
 		const m = await f.saved(null, "m", "folder");
@@ -1884,7 +1524,6 @@ describe("files_nodes restricted scopes", () => {
 		});
 		const a = await f.saved(null, "a", "folder");
 		const y = await f.saved(a, "y.md");
-		await f.restrict(r);
 		// An idle Move slot does not make the workspace busy.
 		await f.t.run((ctx) =>
 			ctx.db.insert("files_move_workspace_slots", {
@@ -1898,14 +1537,13 @@ describe("files_nodes restricted scopes", () => {
 		await test_run_with_flush(f.t, async (ctx) => {
 			await ctx.db.patch("files_nodes", x._id, { restrictedScopeNodeId: null });
 			await ctx.db.patch("files_nodes", inner._id, { isRestrictedScopeRoot: true });
-			await ctx.db.patch("files_nodes", r._id, { isRestrictedScopeRoot: false, parentScopeNodeId: undefined });
+			await ctx.db.patch("files_nodes", r._id, { isRestrictedScopeRoot: false });
 			await ctx.db.delete("files_nodes", m._id);
 			await ctx.db.patch("files_nodes", a._id, { archiveOperationId: "op" });
 		});
 		expect(await scope_differences(f)).toEqual({
 			differences: [
 				`active ${y._id} is in archived folder ${a._id} (archive op op)`,
-				`boundary of ${r._id}: stored undefined, expected null`,
 				`parent of ${z._id} is missing`,
 				`root flag of ${inner._id}: stored true, expected false`,
 				`root flag of ${r._id}: stored false, expected true`,
@@ -1935,19 +1573,18 @@ describe("files_nodes restricted scopes", () => {
 			await ctx.db.patch("files_nodes", r._id, { archiveOperationId: "op" });
 			await ctx.db.patch("files_nodes", q._id, { workspaceId: secondWorkspaceId, restrictedScopeNodeId: r._id });
 		});
-		// More children than one job step, and no job run, so the restrict's scope op stays.
-		const s = await f.saved(null, "s", "folder");
-		await test_run_with_flush(f.t, async (ctx) => {
-			for (let index = 0; index < 100; index++)
-				await insert_saved_node(ctx, f.u, { parent: s, name: `${index}.md`, kind: "file" });
-		});
-		const restricted = await f.asU.mutation(api.files_sharing.restrict_node, {
-			membershipId: f.db.membershipId,
-			nodeId: s._id,
-		});
-		expect(restricted._nay).toBeUndefined();
-		const op = await f.t.run((ctx) => ctx.db.query("files_subtree_ops").first());
-		expect(op?.workspaceId).toBe(f.u.workspaceId);
+		await f.t.run((ctx) =>
+			ctx.db.insert("files_subtree_ops", {
+				organizationId: f.u.organizationId,
+				workspaceId: f.u.workspaceId,
+				userId: f.u.userId,
+				kind: "scope",
+				status: "running",
+				rootNodeIds: [r._id],
+				treePaths: [r.treePath],
+				blockedByOpId: null,
+			}),
+		);
 
 		expect(await scope_differences(f)).toEqual({
 			differences: [`scope of ${q._id}: stored ${r._id}, expected null`],

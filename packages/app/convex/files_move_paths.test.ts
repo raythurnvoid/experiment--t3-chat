@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api.js";
 import type { Doc } from "./_generated/dataModel.js";
 import { add_member, create_folder_fixture, mock_transfer_storage } from "./files_transfer.setup.test.ts";
-import { test_create_saved_text_file, test_finish_saved_scope_jobs } from "./setup.test.ts";
+import { test_create_saved_text_file } from "./setup.test.ts";
 import { files_db_create_path_lookups, files_db_get_path_access } from "../server/files.ts";
 import * as overlay from "../server/files-pending-overlay.ts";
 import { archive, seed_tree } from "./files_archive_runs.setup.test.ts";
@@ -17,7 +17,7 @@ afterEach(() => {
 test.each(["finish", "replace", "stop-before", "stop-after"] as const)(
 	"saved paths keep identity and locked replies through Move and partial repair (%s)",
 	async (ending) => {
-		const f = await create_folder_fixture(["/moving", "/moving/open", "/moving/locked", "/outside"]);
+		const f = await create_folder_fixture(["/moving", "/moving/open", "/moving/locked", "/outside"], "/target");
 		const replaced =
 			ending === "replace"
 				? await f.asUser.mutation(api.files_nodes.create_folder_node, {
@@ -36,13 +36,6 @@ test.each(["finish", "replace", "stop-before", "stop-after"] as const)(
 			membershipId: f.db.membershipId,
 			path: "/moving/locked/a.md",
 		});
-		expect(
-			await f.asUser.mutation(api.files_sharing.restrict_node, {
-				membershipId: f.db.membershipId,
-				nodeId: f.folders.get("/moving/locked")!,
-			}),
-		).toEqual({ _yay: null });
-		await test_finish_saved_scope_jobs(f.t);
 		const canJoin = overlay.files_pending_overlay_db_can_join_step;
 		vi.spyOn(overlay, "files_pending_overlay_db_can_join_step").mockImplementation(async (ctx, factor) => {
 			const allowed = await canJoin(ctx, factor);
@@ -150,25 +143,23 @@ test.each(["finish", "replace", "stop-before", "stop-after"] as const)(
 					).toBeLessThan(25);
 				}
 				const subject = { kind: "user", userId: member.userId, plugin: null } as const;
+				const inSpace = prefix === "/target/moving";
 				for (const suffix of [
 					"/locked/a.md",
 					"/locked/missing",
 					"/locked/a.md/child",
 					"/locked/missing/deeper/child",
+					"/open/missing/deeper/child",
+					"/open/a.md/child",
 				]) {
 					const access = await files_db_get_path_access(ctx, { ...scope, subject, path: `${prefix}${suffix}` });
-					expect(access, suffix).toEqual({ status: "locked", node: null });
+					if (inSpace) expect(access, suffix).toEqual({ status: "locked", node: null });
+					else expect(access.status).toBe(suffix === "/locked/a.md" ? "found" : "missing");
 				}
-				expect(
-					await files_db_get_path_access(ctx, { ...scope, subject, path: `${prefix}/open/missing/deeper/child` }),
-				).toEqual({ status: "missing" });
-				expect(await files_db_get_path_access(ctx, { ...scope, subject, path: `${prefix}/open/a.md/child` })).toEqual({
-					status: "missing",
-				});
-				const locked = await files_db_get_path_access(ctx, { ...scope, subject, path: `${prefix}/locked` });
+				const locked = await files_db_get_path_access(ctx, { ...scope, subject, path: "/target" });
 				expect(locked.status).toBe("locked");
 				if (locked.status !== "locked") throw new Error("Expected the visible locked folder");
-				expect(locked.node?._id).toBe(f.folders.get("/moving/locked"));
+				expect(locked.node?._id).toBe(f.folders.get("/target"));
 				const hiddenPrefix = prefix === "/moving" ? "/target/moving" : "/moving";
 				expect(await lookups.get(`${hiddenPrefix}/open/a.md`), "the other view's path stays empty").toBeNull();
 			});

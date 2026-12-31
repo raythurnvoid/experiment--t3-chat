@@ -1381,7 +1381,6 @@ describe("agent_open_browser", () => {
 			await ctx.db.patch("files_nodes", folderId, {
 				restrictedScopeNodeId: folderId,
 				isRestrictedScopeRoot: true,
-				parentScopeNodeId: null,
 			});
 			await ctx.db.patch("files_nodes", lockedId, { restrictedScopeNodeId: folderId });
 		});

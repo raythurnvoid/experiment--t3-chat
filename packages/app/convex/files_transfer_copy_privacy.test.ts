@@ -231,60 +231,6 @@ describe("cross-workspace Copy privacy", () => {
 		);
 	});
 
-	test("an agent Copy of a folder skips a child the actor cannot read and copies the rest", async () => {
-		const f = await fixture("current");
-		const created: Id<"files_nodes">[] = [];
-		for (const path of ["/folder", "/folder/open", "/folder/secret-name"]) {
-			const folder = await f.asOwner.mutation(api.files_nodes.create_folder_node, {
-				membershipId: f.owner.membershipId,
-				parentId: "root",
-				path,
-			});
-			if (folder._nay) throw new Error(folder._nay.message);
-			created.push(folder._yay.nodeId);
-		}
-		expect(
-			await f.asOwner.mutation(api.files_sharing.restrict_node, {
-				membershipId: f.owner.membershipId,
-				nodeId: created[2]!,
-			}),
-		).toEqual({ _yay: null });
-		// Draft-view discovery lists the locked child, like GNU `cp -r`: it is skipped, nothing is
-		// created for it, and the rest is copied.
-		const { runId, items } = await copy(f, [{ kind: "saved", id: created[0]! }]);
-		expect(
-			items.map((item) => [item.sourcePath, item.state, item.skipReason ?? null, item.outputTarget !== null]),
-		).toEqual([
-			["/folder", "completed", null, true],
-			["/folder/open", "completed", null, true],
-			["/folder/secret-name", "skipped", "permission_denied", false],
-		]);
-		// The receipt cannot read the locked source, so it gets the path from the item.
-		const page = await f.asUser.query(api.files_transfer_status.list_items, {
-			membershipId: f.current.membershipId,
-			runId,
-			paginationOpts: { numItems: 10, cursor: null },
-		});
-		expect(page?.page.map((item) => [item.source?.path ?? null, item.lockedPath])).toEqual([
-			["/folder", null],
-			["/folder/open", null],
-			[null, "/folder/secret-name"],
-		]);
-		expect(
-			await f.asOwner.mutation(api.files_sharing.restrict_node, {
-				membershipId: f.owner.membershipId,
-				nodeId: created[0]!,
-			}),
-		).toEqual({ _yay: null });
-		expect(
-			await f.asUser.query(api.files_transfer_status.list_items, {
-				membershipId: f.current.membershipId,
-				runId,
-				paginationOpts: { numItems: 10, cursor: null },
-			}),
-		).toEqual(page);
-	});
-
 	test("account finalization removes transfer history and keeps the saved team copy", async () => {
 		const f = await fixture();
 		const sourceId = await test_create_saved_text_file(f.t, {

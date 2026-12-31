@@ -10,6 +10,7 @@ import {
 	test_finish_pending_update_run,
 	test_get_file_yjs_pointers,
 	test_mocks_fill_db_with,
+	test_create_space,
 } from "./setup.test.ts";
 import { r2_create_asset_key } from "./r2_assets.ts";
 import { files_ROOT_ID } from "../shared/files.ts";
@@ -51,11 +52,13 @@ export async function create_file_fixture(
 	rootKind: "plain_text" | "rich_text" = "plain_text",
 	text = "Original text\n",
 	path = rootKind === "rich_text" ? "/restore.md" : "/restore.txt",
+	spaceName?: string,
 ) {
 	const t = test_convex();
 	const db = await t.run(async (ctx) => test_mocks_fill_db_with.membership(ctx));
 	const asUser = t.withIdentity({ issuer: "https://clerk.test", external_id: db.userId });
 	const scope = { organizationId: db.organizationId, workspaceId: db.workspaceId, userId: db.userId };
+	const space = spaceName ? await test_create_space(t, db, spaceName) : null;
 	const nodeId = await test_create_saved_text_file(t, {
 		membershipId: db.membershipId,
 		path,
@@ -67,7 +70,7 @@ export async function create_file_fixture(
 		if (!snapshot) throw new Error("Missing created snapshot");
 		return snapshot._id;
 	});
-	return { t, db, asUser, scope, nodeId, pointers, snapshotId };
+	return { t, db, asUser, scope, nodeId, space, pointers, snapshotId };
 }
 
 export async function create_private_text_fixture(collaborationEnabled: boolean) {

@@ -1,3 +1,4 @@
+import { test_create_space } from "./setup.test.ts";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
@@ -270,34 +271,20 @@ describe("archive_nodes while path records are pending", () => {
 	test.each([false, true])("rechecks a restricted folder grant after waiting (removed: %s)", async (removed) => {
 		const f = await fixture();
 		const member = await add_member(f);
-		const tree = await seed_tree(f, { name: "restricted", folderCount: 0, filesPerFolder: 0 });
-		expect(
-			await f.asOwner.mutation(api.files_sharing.restrict_node, {
-				membershipId: f.db.membershipId,
-				nodeId: tree.topId,
-			}),
-		).toEqual({ _yay: null });
-		const grant = {
-			membershipId: f.db.membershipId,
-			nodeId: tree.topId,
-			principal: { kind: "user" as const, userId: member.userId },
-		};
-		expect(await f.asOwner.mutation(api.files_sharing.set_node_share_grant, { ...grant, level: "write" })).toEqual({
-			_yay: null,
-		});
+		const space = await test_create_space(f.t, f.db, "restricted");
+		await space.set(member.userId, "manage");
 		await insert_copy(f, { treePaths: ["/unrelated/"], indexPending: true });
 		const archived = await member.asUser.mutation(api.files_nodes.archive_nodes, {
 			membershipId: member.membershipId,
-			nodeIds: [tree.topId],
+			nodeIds: [space.nodeId],
 		});
-		expect(archived._yay).toMatchObject({ isChecking: true, waitingNodeIds: [tree.topId] });
+		expect(archived._yay).toMatchObject({ isChecking: true, waitingNodeIds: [space.nodeId] });
 		const job = archived._yay!;
 		// Membership and write access on the parent stay valid. Only this folder's grant changes.
-		if (removed)
-			expect(await f.asOwner.mutation(api.files_sharing.remove_node_share_grant, grant)).toEqual({ _yay: null });
+		if (removed) await space.set(member.userId, null);
 		await finish_path_jobs(f);
 		const ended = await run_to_end(f, job);
-		const node = await read_node(f, tree.topId);
+		const node = await read_node(f, space.nodeId);
 		if (removed) {
 			expect(node.archiveOperationId, "a removed grant must prevent the deferred stamp").toBeNull();
 			expect(ended.activity).toMatchObject({ status: "failed", errorMessage: "Permission denied" });

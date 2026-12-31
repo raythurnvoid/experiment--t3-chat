@@ -16,6 +16,7 @@ import {
 	test_mocks_fill_db_with,
 	test_move_nodes,
 	test_run_with_flush,
+	test_create_space,
 } from "./setup.test.ts";
 import { files_metadata_catalog_value_is_short } from "../server/files-metadata-catalog.ts";
 import { files_pending_overlay_db_flush } from "../server/files-pending-overlay.ts";
@@ -606,10 +607,10 @@ describe("catalog doors", () => {
 
 	async function share(t: T, owner: Who & { userId: Id<"users"> }, nodeId: Id<"files_nodes">, userId: Id<"users">) {
 		await t.mutation(components.rate_limiter.lib.resetRateLimit, { name: "files_sharing_write", key: owner.userId });
-		const granted = await owner.as.mutation(api.files_sharing.set_node_share_grant, {
+		const granted = await owner.as.mutation(api.files_sharing.set_space_member, {
 			membershipId: owner.membershipId,
 			nodeId,
-			principal: { kind: "user", userId },
+			userId,
 			level: "read",
 		});
 		expect(granted._nay).toBeUndefined();
@@ -651,22 +652,18 @@ describe("catalog doors", () => {
 		const { t, db, asOwner, scope } = await seed();
 		const ana = { as: asOwner, membershipId: db.membershipId, userId: db.userId };
 		await create_folder(t, scope, "/Clients");
-		const acme = await create_folder(t, scope, "/Clients/Acme");
-		const plan = await create_folder(t, scope, "/Clients/Acme/plan");
+		const { nodeId: acme } = await test_create_space(t, db, "Acme");
+		const plan = await create_folder(t, scope, "/Acme/plan");
 		const open = await create_folder(t, scope, "/Clients/open");
 		await set_metadata(t, ana, plan, "status: Done\n");
 		await set_metadata(t, ana, open, "status: Open\n");
-		expect(
-			(await asOwner.mutation(api.files_sharing.restrict_node, { membershipId: db.membershipId, nodeId: acme }))._nay,
-		).toBeUndefined();
-		// Mia reads the open area, Bob also /Clients/Acme, and Gus only the file shared with him. Ada is an
-		// admin, who still cannot open /Clients/Acme.
+		// Bob and Gus can read Acme. Even the admin needs membership.
 		const mia = await seed_member(t, db, "mia", "member");
 		const ada = await seed_member(t, db, "ada", "admin");
 		const bob = await seed_member(t, db, "bob", "member");
 		const gus = await seed_member(t, db, "gus", null);
 		await share(t, ana, acme, bob.userId);
-		await share(t, ana, open, gus.userId);
+		await share(t, ana, acme, gus.userId);
 		await settle_catalog(t);
 
 		const empty = { page: [], isDone: true, continueCursor: "" };
@@ -701,14 +698,10 @@ describe("catalog doors", () => {
 	});
 
 	test("a grant change writes no catalog delta", async () => {
-		const { t, db, asOwner, scope } = await seed();
+		const { t, db, asOwner } = await seed();
 		const ana = { as: asOwner, membershipId: db.membershipId, userId: db.userId };
-		await create_folder(t, scope, "/Clients");
-		const acme = await create_folder(t, scope, "/Clients/Acme");
+		const { nodeId: acme } = await test_create_space(t, db, "Acme");
 		await set_metadata(t, ana, acme, "status: Done\n");
-		expect(
-			(await asOwner.mutation(api.files_sharing.restrict_node, { membershipId: db.membershipId, nodeId: acme }))._nay,
-		).toBeUndefined();
 		const bob = await seed_member(t, db, "bob", "member");
 		await settle_catalog(t);
 		expect(await list_deltas(t)).toEqual([]);
@@ -716,10 +709,11 @@ describe("catalog doors", () => {
 		await share(t, ana, acme, bob.userId);
 		expect(await list_deltas(t)).toEqual([]);
 		await t.mutation(components.rate_limiter.lib.resetRateLimit, { name: "files_sharing_write", key: db.userId });
-		const removed = await asOwner.mutation(api.files_sharing.remove_node_share_grant, {
+		const removed = await asOwner.mutation(api.files_sharing.set_space_member, {
 			membershipId: db.membershipId,
 			nodeId: acme,
-			principal: { kind: "user", userId: bob.userId },
+			userId: bob.userId,
+			level: null,
 		});
 		expect(removed._nay).toBeUndefined();
 		await t.finishAllScheduledFunctions(vi.runAllTimers);
@@ -896,10 +890,9 @@ describe("catalog rebuild and check", () => {
 		expect(await list_rows(t)).toEqual(rows);
 	});
 
-	test("a restrict and an unrestrict move a child's keys between parent and parent_restricted, and the check stays clean", async () => {
+	test("the catalog keeps a space's keys in the restricted root rows", async () => {
 		const { t, db, asOwner, scope } = await seed();
-		const src = await create_folder(t, scope, "/src");
-		const a = await create_folder(t, scope, "/src/a");
+		const { nodeId: a } = await test_create_space(t, db, "a");
 		await t.mutation(components.rate_limiter.lib.resetRateLimit, { name: "files_tree_write", key: db.userId });
 		expect(
 			await asOwner.mutation(api.files_metadata.set_entries, {
@@ -915,20 +908,7 @@ describe("catalog rebuild and check", () => {
 				.filter((row) => row.family.startsWith("parent"))
 				.map((row) => `${row.family}:${row.parentId}:${row.count}`);
 		};
-		expect(await parentRows()).toEqual([`parent:${src}:1`]);
-
-		expect(
-			(await asOwner.mutation(api.files_sharing.restrict_node, { membershipId: db.membershipId, nodeId: a }))._nay,
-		).toBeUndefined();
-		expect(await parentRows()).toEqual([`parent_restricted:${src}:1`]);
-		await rebuild(t, scope, "check");
-		expect(await check(t, scope)).toEqual([]);
-		await rebuild(t, scope, "clear_check");
-
-		expect(
-			(await asOwner.mutation(api.files_sharing.unrestrict_node, { membershipId: db.membershipId, nodeId: a }))._nay,
-		).toBeUndefined();
-		expect(await parentRows()).toEqual([`parent:${src}:1`]);
+		expect(await parentRows()).toEqual(["parent_restricted:root:1"]);
 		await rebuild(t, scope, "check");
 		expect(await check(t, scope)).toEqual([]);
 	});
@@ -1302,56 +1282,12 @@ describe("catalog lifecycle", () => {
 		expect(await door_rows(asOwner, db.membershipId, [src, dst])).toEqual(doorsAfter);
 	});
 
-	test("a Move of a restricted folder moves its parent_restricted rows, and the owner sees its key at every step", async () => {
-		const { t, db, asOwner, scope } = await seed();
-		const src = await create_folder(t, scope, "/src");
-		const a = await create_folder(t, scope, "/src/a");
-		const dst = await create_folder(t, scope, "/dst");
-		await set_status(t, db, a);
-		expect(
-			(await asOwner.mutation(api.files_sharing.restrict_node, { membershipId: db.membershipId, nodeId: a }))._nay,
-		).toBeUndefined();
-		const rows = (parentId: Id<"files_nodes">) => [
-			"key::metadata.status:=1",
-			`parent_restricted:${parentId}:metadata.status:=1`,
-			"value::metadata.status:open=1",
-		];
-		expect(await visible_rows(t, scope)).toEqual(rows(src));
-		const doors = (parentId: Id<"files_nodes">) =>
-			[
-				"field:string",
-				"key:metadata.status:string",
-				`parent_restricted:${parentId}:metadata.status`,
-				"value:open",
-			].sort();
-		expect(await door_rows(asOwner, db.membershipId, [src, dst])).toEqual(doors(src));
-
-		await reset_tree_write_limit(t, db.userId);
-		const moved = await test_move_nodes(t, asOwner, {
-			membershipId: db.membershipId,
-			itemIds: [a],
-			targetParentId: dst,
-			onStep: async () => {
-				await visible_rows(t, scope);
-				expect([JSON.stringify(doors(src)), JSON.stringify(doors(dst))]).toContain(
-					JSON.stringify(await door_rows(asOwner, db.membershipId, [src, dst])),
-				);
-			},
-		});
-		expect(moved._nay).toBeUndefined();
-		expect(await visible_rows(t, scope)).toEqual(rows(dst));
-		expect(await door_rows(asOwner, db.membershipId, [src, dst])).toEqual(doors(dst));
-	});
-
 	test("a Move into a restricted folder moves the parent rows in the after view and keeps the values for the owner at every step", async () => {
 		const { t, db, asOwner, scope } = await seed();
 		const src = await create_folder(t, scope, "/src");
 		const a = await create_folder(t, scope, "/src/a");
-		const dst = await create_folder(t, scope, "/dst");
+		const { nodeId: dst } = await test_create_space(t, db, "dst");
 		await set_status(t, db, a);
-		expect(
-			(await asOwner.mutation(api.files_sharing.restrict_node, { membershipId: db.membershipId, nodeId: dst }))._nay,
-		).toBeUndefined();
 		const rows = (parentId: Id<"files_nodes">) =>
 			["key::metadata.status:=1", `parent:${parentId}:metadata.status:=1`, "value::metadata.status:open=1"].sort();
 		expect(await visible_rows(t, scope)).toEqual(rows(src));
