@@ -1,21 +1,20 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api.js";
 import { test_convex, test_mocks_cancel_pending_home_file_seeds, test_mocks_fill_db_with } from "./setup.test.ts";
-import { access_control_FILE_SHARE_LEVELS } from "../shared/access-control.ts";
 import { files_sort_text_key } from "../shared/files-sort.ts";
 
 afterEach(() => {
 	vi.useRealTimers();
 });
 
-describe("tenant deletion with many direct file grants", () => {
+describe("tenant deletion with many space members", () => {
 	for (const { scope, nativeLimits } of [
 		{ scope: "workspace", nativeLimits: false },
 		{ scope: "organization", nativeLimits: false },
 		{ scope: "workspace", nativeLimits: true },
 		{ scope: "organization", nativeLimits: true },
 	] as const) {
-		test(`delete_${scope} accepts a tenant with more file grants than one transaction can write${nativeLimits ? " at native limits" : ""}`, async () => {
+		test(`delete_${scope} accepts a tenant with more space memberships than one transaction can write${nativeLimits ? " at native limits" : ""}`, async () => {
 			vi.useFakeTimers();
 			// Convex allows 16,000 written docs and 4,096 index ranges per transaction. Lower both limits,
 			// so 2,400 grants cross them the same way 16,200 grants cross the real ones, without a slow fixture.
@@ -55,9 +54,8 @@ describe("tenant deletion with many direct file grants", () => {
 				}),
 			).toEqual({ _yay: null });
 
-			// Each folder has one direct member share. The 50-file role cap does not apply.
-			// Seed in small transactions, with the same three docs as a real Can manage share.
-			for (let start = 0; start < 800; start += 25) {
+			// Give the member Can manage in enough spaces to exceed both lowered limits.
+			for (let start = 0; start < 2400; start += 25) {
 				await t.run(async (ctx) => {
 					for (let index = start; index < start + 25; index += 1) {
 						const name = `shared-${index}`;
@@ -88,36 +86,27 @@ describe("tenant deletion with many direct file grants", () => {
 							contentShapeMismatchAt: null,
 							contentYjsStateTooLargeByteSize: null,
 							restrictedScopeNodeId: null,
-							extendedScopeNodeId: null,
-							isRestrictedScopeRoot: false,
+							isRestrictedScopeRoot: true,
 							readOnly: false,
 							readOnlyDecisionId: null,
 
 							archiveOperationId: null,
 						});
 						await ctx.db.patch("files_nodes", nodeId, { restrictedScopeNodeId: nodeId });
-						for (const permission of access_control_FILE_SHARE_LEVELS.manage.permissions) {
-							await ctx.db.insert("access_control_permission_grants", {
-								organizationId: fixture.organizationId,
-								workspaceId: fixture.workspaceId,
-								resourceKind: "file",
-								resourceId: String(nodeId),
-								principalKind: "user",
-								userId: fixture.memberId,
-								permission,
-								createdAt: Date.now(),
-								updatedAt: Date.now(),
-							});
-						}
+						await ctx.db.insert("files_space_members", {
+							organizationId: fixture.organizationId,
+							workspaceId: fixture.workspaceId,
+							spaceId: nodeId,
+							principal: { kind: "user", id: fixture.memberId, lifetime: 1 },
+							level: "manage",
+						});
 					}
 				});
 			}
 			const { grantCount, firstGrant } = await t.run(async (ctx) => {
 				const grants = await ctx.db
-					.query("access_control_permission_grants")
-					.withIndex("by_organization_user_workspace_resource_permission", (q) =>
-						q.eq("organizationId", fixture.organizationId).eq("userId", fixture.memberId),
-					)
+					.query("files_space_members")
+					.withIndex("by_principal", (q) => q.eq("principal.id", fixture.memberId))
 					.collect();
 				return { grantCount: grants.length, firstGrant: grants[0]! };
 			});
@@ -126,27 +115,26 @@ describe("tenant deletion with many direct file grants", () => {
 				// Deleting every grant in one transaction, like phase 1 once did, goes over the limit.
 				await expect(
 					t.run(async (ctx) => {
-						const grants = await ctx.db.query("access_control_permission_grants").collect();
-						for (const grant of grants) await ctx.db.delete("access_control_permission_grants", grant._id);
+						const grants = await ctx.db.query("files_space_members").collect();
+						for (const grant of grants) await ctx.db.delete("files_space_members", grant._id);
 					}),
 				).rejects.toThrow("Wrote too many documents");
 				// Reading every grant one by one in one transaction goes over the lowered range limit too.
 				await expect(
 					t.run(async (ctx) => {
-						const grants = await ctx.db.query("access_control_permission_grants").collect();
-						for (const grant of grants) await ctx.db.get("access_control_permission_grants", grant._id);
+						const grants = await ctx.db.query("files_space_members").collect();
+						for (const grant of grants) await ctx.db.get("files_space_members", grant._id);
 					}),
 				).rejects.toThrow("Too many index ranges");
 			}
 
 			// The public sharing door accepts this exact seeded shape.
-			const nodeId = await t.run(async (ctx) => ctx.db.normalizeId("files_nodes", firstGrant.resourceId));
-			if (!nodeId) throw new Error("Expected a real shared folder");
+			const nodeId = firstGrant.spaceId;
 			expect(
-				await owner.mutation(api.files_sharing.set_node_share_grant, {
+				await owner.mutation(api.files_sharing.set_space_member, {
 					membershipId: fixture.membershipId,
 					nodeId,
-					principal: { kind: "user", userId: fixture.memberId },
+					userId: fixture.memberId,
 					level: "manage",
 				}),
 			).toEqual({ _yay: null });
@@ -169,12 +157,12 @@ describe("tenant deletion with many direct file grants", () => {
 					? owner.mutation(api.organizations.delete_workspace, { workspaceId: fixture.workspaceId })
 					: owner.mutation(api.organizations.delete_organization, { organizationId: fixture.organizationId }),
 			).resolves.toEqual({ _yay: null });
-			expect(await t.run((ctx) => ctx.db.get("access_control_permission_grants", firstGrant._id))).not.toBeNull();
+			expect(await t.run((ctx) => ctx.db.get("files_space_members", firstGrant._id))).not.toBeNull();
 			expect(await member.query(api.files_sharing.get_node_share_state, shareArgs)).toBeNull();
 			expect(
-				await member.mutation(api.files_sharing.set_node_share_grant, {
+				await member.mutation(api.files_sharing.set_space_member, {
 					...shareArgs,
-					principal: { kind: "user", userId: fixture.memberId },
+					userId: fixture.memberId,
 					level: "manage",
 				}),
 			).toMatchObject({ _nay: { message: "Unauthorized" } });
@@ -200,8 +188,8 @@ describe("tenant deletion with many direct file grants", () => {
 			expect(
 				await t.run((ctx) =>
 					ctx.db
-						.query("access_control_permission_grants")
-						.withIndex("by_organization_workspace_resource_user_permission", (q) =>
+						.query("files_space_members")
+						.withIndex("by_organization_workspace_node", (q) =>
 							q.eq("organizationId", fixture.organizationId).eq("workspaceId", fixture.workspaceId),
 						)
 						.first(),

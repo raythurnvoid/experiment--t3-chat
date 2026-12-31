@@ -23,7 +23,6 @@ import {
 	access_control_db_can_act_on_file_node,
 	access_control_db_has_permission,
 	access_control_db_resolve_effective_permissions,
-	access_control_db_role_file_grant_caller_cannot_give,
 	access_control_db_set_service_account_grant,
 	type access_control_Subject,
 } from "./access_control.ts";
@@ -43,6 +42,7 @@ import {
 } from "../shared/access-control.ts";
 import { files_ROOT_ID } from "../shared/files.ts";
 import { files_u8_to_array_buffer } from "../server/files.ts";
+import { files_search_query_GUEST_NAME_PROBLEM } from "../shared/files-search-query.ts";
 import { files_chunk_markdown } from "../server/files-markdown-chunking-mastra.ts";
 import { Doc as YDoc, encodeStateAsUpdate } from "yjs";
 import { files_sort_text_key } from "../shared/files-sort.ts";
@@ -1854,31 +1854,13 @@ describe("plugin role grant ceilings", () => {
 		expect(await t.run((ctx) => ctx.db.get("access_control_roles", role._yay!.roleId))).not.toBeNull();
 	});
 
-	test("the role limit counts both plugin resource kinds and keeps Files separate", async () => {
+	test("the role limit counts both plugin resource kinds", async () => {
 		const t = test_convex();
 		const fixture = await access_control_test_seed_enforcement_fixture(t, {
 			name: "plugin-role-cap",
 			suffix: "plugin-role-cap",
 		});
 		const installationId = await access_control_test_seed_plugin_installation({ t, fixture });
-		// Fill counts directly, like the existing Files cap test. The writer is the boundary under test.
-		await t.run(async (ctx) => {
-			for (let index = 0; index < 50; index++) {
-				for (const permission of ["content.read", "content.write", "content.permissions.manage"] as const) {
-					await ctx.db.insert("access_control_permission_grants", {
-						organizationId: fixture.organizationId,
-						workspaceId: fixture.defaultWorkspaceId,
-						resourceKind: "file",
-						resourceId: `filled-file-${index}`,
-						principalKind: "role",
-						role: "member",
-						permission,
-						createdAt: Date.now(),
-						updatedAt: Date.now(),
-					});
-				}
-			}
-		});
 		const settings = {
 			membershipId: fixture.ownerMembershipId,
 			mode: "selected" as const,
@@ -3286,25 +3268,14 @@ describe("enforcement", () => {
 		expect(thread._nay?.message).toBe("Unauthenticated");
 	});
 
-	test("a restricted file answers from its own grants and never falls back to workspace access", async () => {
+	test("a private space checks its members and never falls back to workspace access", async () => {
 		const t = test_convex();
 		const fixture = await access_control_test_seed_enforcement_fixture(t, {
 			name: "restricted-org",
 			suffix: "restricted",
 		});
 
-		const folder = await fixture.asOwner.mutation(api.files_nodes.create_folder_node, {
-			membershipId: fixture.ownerMembershipId,
-			parentId: files_ROOT_ID,
-			path: "private",
-		});
-		expect(folder._nay).toBeUndefined();
-		const nodeId = folder._yay!.nodeId;
-
-		// Nothing writes this pointer yet; the file-sharing milestone will. Setting it by hand is the only way to test
-		// the rule the whole file-sharing design rests on: once a node is restricted, workspace-wide
-		// `content.read` no longer opens it, and only a grant on the scope node gets in.
-		await t.run((ctx) => ctx.db.patch("files_nodes", nodeId, { restrictedScopeNodeId: nodeId }));
+		const nodeId = await access_control_test_seed_space(fixture, { name: "private" });
 
 		const readable = () =>
 			t.run(async (ctx) => {
@@ -3327,21 +3298,14 @@ describe("enforcement", () => {
 		// The member holds workspace-wide `content.read` and still cannot see it.
 		expect(await readable()).toBe(false);
 
-		// File sharing does not write these grants yet, so the test inserts the doc straight into the
-		// table. `resourceId` is the restricted scope node, never the file that was opened.
-		await t.run((ctx) =>
-			ctx.db.insert("access_control_permission_grants", {
-				organizationId: fixture.organizationId,
-				workspaceId: fixture.defaultWorkspaceId,
-				resourceKind: "file",
-				resourceId: String(nodeId),
-				principalKind: "user",
+		expect(
+			await fixture.asOwner.mutation(api.files_sharing.set_space_member, {
+				membershipId: fixture.ownerMembershipId,
+				nodeId,
 				userId: fixture.memberId,
-				permission: "content.read",
-				createdAt: Date.now(),
-				updatedAt: Date.now(),
+				level: "read",
 			}),
-		);
+		).toEqual({ _yay: null });
 
 		expect(await readable()).toBe(true);
 	});
@@ -3888,52 +3852,6 @@ describe("custom roles", () => {
 		});
 
 		expect(result._nay?.message).toBe('You cannot grant "Manage billing"');
-	});
-
-	test("blocks deleting a role that is still used to share a file", async () => {
-		const t = test_convex();
-		const ownerId = await access_control_test_bootstrap_user(t, { clerkUserId: "clerk-role-grant-owner" });
-		const memberId = await access_control_test_bootstrap_user(t, { clerkUserId: "clerk-role-grant-member" });
-		const organization = await access_control_test_seed_organization(t, {
-			ownerId,
-			memberId,
-			name: "role-grant-org",
-		});
-		const asOwner = access_control_test_identity(t, ownerId);
-
-		const created = await asOwner.mutation(api.access_control.create_role, {
-			organizationId: organization.organizationId,
-			name: "Auditor",
-			description: "Read-only reviewer",
-			permissions: ["content.read"],
-		});
-		expect(created._nay).toBeUndefined();
-		const roleId = created._yay!.roleId;
-
-		// Nobody has this role, so the "somebody still holds it" error cannot be what we get here. File
-		// sharing does not write these grants yet, so we insert the doc straight into the table.
-		await t.run(async (ctx) => {
-			const now = Date.now();
-			await ctx.db.insert("access_control_permission_grants", {
-				organizationId: organization.organizationId,
-				workspaceId: organization.defaultWorkspaceId,
-				resourceKind: "file",
-				resourceId: "files_nodes_role_grant_scope",
-				principalKind: "role",
-				role: roleId,
-				permission: "content.read",
-				createdAt: now,
-				updatedAt: now,
-			});
-		});
-
-		await access_control_test_reset_write_rate_limit(t, ownerId);
-
-		const deleted = await asOwner.mutation(api.access_control.delete_role, { roleId });
-		expect(deleted._nay?.message).toBe("This role is still used to share a file or folder");
-
-		const stillThere = await t.run((ctx) => ctx.db.get("access_control_roles", roleId));
-		expect(stillThere).not.toBeNull();
 	});
 
 	test("blocks deleting a role that is still assigned", async () => {
@@ -5899,7 +5817,6 @@ describe("file sharing", () => {
 				contentShapeMismatchAt: null,
 				contentYjsStateTooLargeByteSize: null,
 				restrictedScopeNodeId: args.restrictedScopeNodeId ?? null,
-				extendedScopeNodeId: null,
 				isRestrictedScopeRoot: false,
 				readOnly: false,
 				readOnlyDecisionId: null,
@@ -5923,9 +5840,11 @@ describe("file sharing", () => {
 		asWho: ReturnType<TestConvex["withIdentity"]>;
 		membershipId: Id<"organizations_workspaces_users">;
 		text: string;
+		folderPath?: string;
 	}) {
 		const result = await args.asWho.query(api.files_nodes.search_saved, {
 			membershipId: args.membershipId,
+			folderPath: args.folderPath,
 			clause: { kind: "content", text: args.text },
 			paginationOpts: { numItems: 50, cursor: null },
 		});
@@ -5958,27 +5877,10 @@ describe("file sharing", () => {
 		});
 		expect(box._nay).toBeUndefined();
 
-		// And a folder of its own inside that one, carrying its own restriction. The grant below stops at
-		// this folder, so it is a destination the caller may reach but may not write into.
-		await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
-		const vault = await fixture.asOwner.mutation(api.files_nodes.create_folder_node, {
-			membershipId: fixture.ownerMembershipId,
-			parentId: box._yay!.nodeId,
-			path: "vault",
-		});
-		expect(vault._nay).toBeUndefined();
-
-		await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
-		const vaultRestricted = await fixture.asOwner.mutation(api.files_sharing.restrict_node, {
-			membershipId: fixture.ownerMembershipId,
-			nodeId: vault._yay!.nodeId,
-		});
-		expect(vaultRestricted._nay).toBeUndefined();
-
-		const granted = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
+		const granted = await fixture.asOwner.mutation(api.files_sharing.set_space_member, {
 			membershipId: fixture.ownerMembershipId,
 			nodeId: folderId,
-			principal: { kind: "user", userId: fixture.memberId },
+			userId: fixture.memberId,
 			level: "write",
 		});
 		expect(granted._nay).toBeUndefined();
@@ -6070,39 +5972,6 @@ describe("file sharing", () => {
 		});
 		expect(inside._nay).toBeUndefined();
 
-		// A destination two segments deep, where the first one is theirs and the second one is not. Each
-		// segment has to answer for itself: asking the folder that holds it instead would wave this
-		// through, because `box` is inside the grant.
-		await access_control_test_reset_write_rate_limit(t, fixture.memberId);
-		const intoVault = await test_rename_node(t, fixture.asMember, {
-			membershipId: fixture.memberMembershipId,
-			nodeId: childId,
-			path: "box/vault/inside",
-		});
-		if (!intoVault._yay) throw new Error("Rename was not accepted", { cause: intoVault._nay });
-		expect(await t.run((ctx) => ctx.db.get("activities", intoVault._yay!.activityId))).toMatchObject({
-			status: "awaiting_input",
-			progress: { completed: 0, blocked: 1 },
-		});
-		expect(
-			await t.run((ctx) =>
-				ctx.db
-					.query("files_move_cohorts")
-					.withIndex("by_origin_run", (q) => q.eq("origin.kind", "transfer").eq("origin.runId", intoVault._yay!.runId))
-					.first(),
-			),
-		).toMatchObject({ phase: "complete", publishedAt: null, errorMessage: "Permission denied" });
-		expect(
-			await fixture.asMember.mutation(api.files_transfer.stop, {
-				membershipId: fixture.memberMembershipId,
-				runId: intoVault._yay.runId,
-			}),
-		).toEqual({ _yay: null });
-
-		// A path-like rename that lands where the grant does reach. The rename above has no slash in it,
-		// so on its own it would still pass for a handler that refused every path-like rename. The path
-		// is read from the node's own parent, so this walks both new checks in the allowed direction at
-		// once: `box` is a folder that already exists, and `deep` is one that has to be created.
 		await access_control_test_reset_write_rate_limit(t, fixture.memberId);
 		const deeper = await test_rename_node(t, fixture.asMember, {
 			membershipId: fixture.memberMembershipId,
@@ -6115,7 +5984,7 @@ describe("file sharing", () => {
 		expect(childNode?.path).toBe("/renamed-closed/box/deep/inside");
 	});
 
-	test("restricting something does not hand the caller a permission they never had", async () => {
+	test("managing sharing without write cannot turn a folder into a space", async () => {
 		const t = test_convex();
 		const fixture = await access_control_test_seed_enforcement_fixture(t, {
 			name: "curator-org",
@@ -6147,21 +6016,18 @@ describe("file sharing", () => {
 		});
 		expect(assigned._nay).toBeUndefined();
 
-		// Restricting keeps the person who did it in, as a `manage` grant, and `manage` carries write. So
-		// this caller would walk out of the call holding write on a folder they could only read. Same
-		// ceiling as handing the level to somebody else: nobody gives away what they do not have.
-		const restricted = await fixture.asMember.mutation(api.files_sharing.restrict_node, {
+		const restricted = await fixture.asMember.mutation(api.files_sharing.create_space_from_node, {
+			name: "private",
+			requestId: "curator",
 			membershipId: fixture.memberMembershipId,
 			nodeId: folderId,
 		});
-		expect(restricted._nay?.message).toBe(
-			'You cannot give "Can manage" here: you do not have "Edit workspace content" on it',
-		);
+		expect(restricted._nay?.message).toBe("Permission denied");
 
 		const folderNode = await t.run(async (ctx) => await ctx.db.get("files_nodes", folderId));
 		expect(folderNode?.restrictedScopeNodeId).toBeNull();
 
-		const grants = await t.run(async (ctx) => await ctx.db.query("access_control_permission_grants").collect());
+		const grants = await t.run(async (ctx) => await ctx.db.query("files_space_members").collect());
 		expect(grants).toEqual([]);
 
 		// The other way round, write and manage without read, cannot exist: Edit and Manage sharing always
@@ -6186,18 +6052,17 @@ describe("file sharing", () => {
 		const roleCount = await t.run(async (ctx) => (await ctx.db.query("access_control_roles").collect()).length);
 		expect(roleCount).toBe(1);
 
-		// The owner can still restrict it, so the refusal is the ceiling and not a broken mutation.
 		await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
-		const byOwner = await fixture.asOwner.mutation(api.files_sharing.restrict_node, {
+		const byOwner = await fixture.asOwner.mutation(api.files_sharing.create_space_from_node, {
+			name: "private",
+			requestId: "owner",
 			membershipId: fixture.ownerMembershipId,
 			nodeId: folderId,
 		});
 		expect(byOwner._nay).toBeUndefined();
 
-		// And it really restricted it. `_nay` being undefined would also hold for a mutation that
-		// returned early and wrote nothing.
-		const restrictedNode = await t.run(async (ctx) => await ctx.db.get("files_nodes", folderId));
-		expect(restrictedNode?.restrictedScopeNodeId).toBe(folderId);
+		const space = await t.run((ctx) => ctx.db.get("files_nodes", byOwner._yay!.spaceId));
+		expect(space?.restrictedScopeNodeId).toBe(byOwner._yay!.spaceId);
 	});
 
 	test("a restricted folder is locked for a member who was not given it", async () => {
@@ -6218,9 +6083,6 @@ describe("file sharing", () => {
 					membershipId: fixture.memberMembershipId,
 					fileNodeId: String(folderId),
 				}),
-				// The child holds no grant of its own. It is locked because the folder above it is restricted,
-				// which is what the cascade writes into `restrictedScopeNodeId`. `memberChild` being null checks
-				// this. `memberFolderChildren` is empty only because the list refuses the locked folder.
 				fixture.asMember.query(api.files_tree.get_file_node_for_membership, {
 					membershipId: fixture.memberMembershipId,
 					fileNodeId: String(childId),
@@ -6246,10 +6108,10 @@ describe("file sharing", () => {
 		});
 		const { folderId, childId } = await seed_restricted_folder({ t, fixture, name: "team-space" });
 
-		const granted = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
+		const granted = await fixture.asOwner.mutation(api.files_sharing.set_space_member, {
 			membershipId: fixture.ownerMembershipId,
 			nodeId: folderId,
-			principal: { kind: "user", userId: fixture.memberId },
+			userId: fixture.memberId,
 			level: "write",
 		});
 		expect(granted._nay).toBeUndefined();
@@ -6294,10 +6156,10 @@ describe("file sharing", () => {
 		});
 		expect(shareState?.canManage).toBe(false);
 
-		const reshared = await fixture.asMember.mutation(api.files_sharing.set_node_share_grant, {
+		const reshared = await fixture.asMember.mutation(api.files_sharing.set_space_member, {
 			membershipId: fixture.memberMembershipId,
 			nodeId: folderId,
-			principal: { kind: "role", role: "member" },
+			userId: fixture.memberId,
 			level: "read",
 		});
 		expect(reshared._nay?.message).toBe("Permission denied");
@@ -6311,10 +6173,10 @@ describe("file sharing", () => {
 		});
 		const { folderId, childId } = await seed_restricted_folder({ t, fixture, name: "read-only-space" });
 
-		const granted = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
+		const granted = await fixture.asOwner.mutation(api.files_sharing.set_space_member, {
 			membershipId: fixture.ownerMembershipId,
 			nodeId: folderId,
-			principal: { kind: "user", userId: fixture.memberId },
+			userId: fixture.memberId,
 			level: "read",
 		});
 		expect(granted._nay).toBeUndefined();
@@ -6348,294 +6210,12 @@ describe("file sharing", () => {
 		expect(folderWrite).toBe(false);
 	});
 
-	test("a role grant works the same way a person grant does", async () => {
-		const t = test_convex();
-		const fixture = await access_control_test_seed_enforcement_fixture(t, {
-			name: "grant-role-org",
-			suffix: "grant-role",
-		});
-		const { folderId } = await seed_restricted_folder({ t, fixture, name: "role-space" });
-
-		const granted = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-			membershipId: fixture.ownerMembershipId,
-			nodeId: folderId,
-			principal: { kind: "role", role: "viewer" },
-			level: "write",
-		});
-		expect(granted._nay).toBeUndefined();
-
-		// The member does not match the grant yet, so the folder is still hidden from them.
-		const memberRoot = { membershipId: fixture.memberMembershipId, parentId: files_ROOT_ID };
-		expect(await access_control_test_read_tree_child_ids(fixture.asMember, memberRoot)).not.toContain(folderId);
-
-		// Lowering them to `viewer` takes workspace power away and, at the same time, matches the grant.
-		// So the folder appears exactly because of the share list, not because of the role's own rights.
-		await access_control_test_demote_to_viewer(fixture);
-
-		expect(await access_control_test_read_tree_child_ids(fixture.asMember, memberRoot)).toContain(folderId);
-	});
-
-	test("handing out a role does not hand out the files shared with it", async () => {
-		const t = test_convex();
-		const fixture = await access_control_test_seed_enforcement_fixture(t, {
-			name: "role-ceiling-org",
-			suffix: "role-ceiling",
-		});
-		const { folderId } = await seed_restricted_folder({ t, fixture, name: "payroll" });
-
-		// A third member, so the fixture's member can act as the assigner and somebody else receives.
-		const eveId = await access_control_test_bootstrap_user(t, { clerkUserId: "clerk-role-ceiling-eve" });
-		await t.run(async (ctx) => {
-			const now = Date.now();
-			await ctx.db.insert("organizations_workspaces_users", {
-				organizationId: fixture.organizationId,
-				workspaceId: fixture.defaultWorkspaceId,
-				userId: eveId,
-				active: true,
-				pendingOrganizationRemoval: false,
-				updatedAt: now,
-				displayName: "",
-				sortDisplayName: "",
-			});
-			await access_control_db_ensure_role_assignment(ctx, {
-				organizationId: fixture.organizationId,
-				workspaceId: fixture.defaultWorkspaceId,
-				userId: eveId,
-				role: "member",
-				now,
-			});
-		});
-
-		// The role the payroll folder is shared with. Its own permission list says nothing about files,
-		// so the assigner clears the normal ceiling on it without ever seeing the folder.
-		const payrollRole = await fixture.asOwner.mutation(api.access_control.create_role, {
-			organizationId: fixture.organizationId,
-			name: "Payroll",
-			description: "",
-			permissions: ["workspace.create"],
-		});
-		expect(payrollRole._nay).toBeUndefined();
-
-		const granted = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-			membershipId: fixture.ownerMembershipId,
-			nodeId: folderId,
-			principal: { kind: "role", role: payrollRole._yay!.roleId },
-			level: "manage",
-		});
-		expect(granted._nay).toBeUndefined();
-
-		// The assigner may manage members and may create workspaces, and has no payroll access at all.
-		const assignerRole = await fixture.asOwner.mutation(api.access_control.create_role, {
-			organizationId: fixture.organizationId,
-			name: "People manager",
-			description: "",
-			permissions: ["organization.members.manage", "workspace.create"],
-		});
-		expect(assignerRole._nay).toBeUndefined();
-
-		const assignerAssigned = await fixture.asOwner.mutation(api.access_control.set_user_role, {
-			organizationId: fixture.organizationId,
-			workspaceId: fixture.defaultWorkspaceId,
-			userId: fixture.memberId,
-			role: assignerRole._yay!.roleId,
-		});
-		expect(assignerAssigned._nay).toBeUndefined();
-
-		const eveMembershipId = await access_control_test_read_membership_id(t, {
-			organizationId: fixture.organizationId,
-			workspaceId: fixture.defaultWorkspaceId,
-			userId: eveId,
-		});
-		const eveRoot = { membershipId: eveMembershipId, parentId: files_ROOT_ID };
-		const asEve = access_control_test_identity(t, eveId);
-		expect(await access_control_test_read_tree_child_ids(asEve, eveRoot)).not.toContain(folderId);
-
-		await access_control_test_reset_write_rate_limit(t, fixture.memberId);
-
-		// The role's own permissions pass the ceiling, so only the grant check can stop this.
-		const escalated = await fixture.asMember.mutation(api.access_control.set_user_role, {
-			organizationId: fixture.organizationId,
-			workspaceId: fixture.defaultWorkspaceId,
-			userId: eveId,
-			role: payrollRole._yay!.roleId,
-		});
-		expect(escalated._nay?.message).toContain("shared on a file");
-
-		expect(await access_control_test_read_tree_child_ids(asEve, eveRoot)).not.toContain(folderId);
-
-		// The same caller, once the folder is shared with them, may hand the role out — and doing so
-		// really does open the folder for Eve.
-		//
-		// This arm has to be a non-owner. An owner arm proves the mutation is not refusing everybody,
-		// but it cannot prove the refusal depended on the caller: the ceiling is only reached inside
-		// `if (callerPermissions !== "all")`, so an owner never runs the code under test at all.
-		await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
-		const sharedWithAssigner = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-			membershipId: fixture.ownerMembershipId,
-			nodeId: folderId,
-			principal: { kind: "user", userId: fixture.memberId },
-			level: "manage",
-		});
-		expect(sharedWithAssigner._nay).toBeUndefined();
-
-		await access_control_test_reset_write_rate_limit(t, fixture.memberId);
-		const byGrantHolder = await fixture.asMember.mutation(api.access_control.set_user_role, {
-			organizationId: fixture.organizationId,
-			workspaceId: fixture.defaultWorkspaceId,
-			userId: eveId,
-			role: payrollRole._yay!.roleId,
-		});
-		expect(byGrantHolder._nay).toBeUndefined();
-
-		expect(await access_control_test_read_tree_child_ids(asEve, eveRoot)).toContain(folderId);
-	});
-
-	test("deleting a role does not hand out the files shared with the role it falls back to", async () => {
-		const t = test_convex();
-		const fixture = await access_control_test_seed_enforcement_fixture(t, {
-			name: "del-role-ceiling",
-			suffix: "delete-ceiling",
-		});
-		const { folderId } = await seed_restricted_folder({ t, fixture, name: "payroll" });
-
-		// The folder is shared with `viewer`, the role `delete_role` falls back to. Nothing in
-		// `viewer`'s permission list mentions it.
-		const granted = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-			membershipId: fixture.ownerMembershipId,
-			nodeId: folderId,
-			principal: { kind: "role", role: "viewer" },
-			level: "read",
-		});
-		expect(granted._nay).toBeUndefined();
-
-		// The caller manages roles and can read, so `viewer`'s permission list clears the normal
-		// ceiling. Only the grant check can stop the delete.
-		const managerRole = await fixture.asOwner.mutation(api.access_control.create_role, {
-			organizationId: fixture.organizationId,
-			name: "Role manager",
-			description: "",
-			permissions: ["organization.roles.manage", "content.read"],
-		});
-		expect(managerRole._nay).toBeUndefined();
-		const managerAssigned = await fixture.asOwner.mutation(api.access_control.set_user_role, {
-			organizationId: fixture.organizationId,
-			workspaceId: fixture.defaultWorkspaceId,
-			userId: fixture.memberId,
-			role: managerRole._yay!.roleId,
-		});
-		expect(managerAssigned._nay).toBeUndefined();
-
-		// The role to delete. Its holder's membership is inactive, which is the only case
-		// `delete_role` demotes instead of refusing.
-		const doomedRole = await fixture.asOwner.mutation(api.access_control.create_role, {
-			organizationId: fixture.organizationId,
-			name: "Leaving",
-			description: "",
-			permissions: ["content.read"],
-		});
-		expect(doomedRole._nay).toBeUndefined();
-
-		const charlieId = await access_control_test_bootstrap_user(t, { clerkUserId: "clerk-delete-ceiling-charlie" });
-		await t.run(async (ctx) => {
-			const now = Date.now();
-			await ctx.db.insert("organizations_workspaces_users", {
-				organizationId: fixture.organizationId,
-				workspaceId: fixture.defaultWorkspaceId,
-				userId: charlieId,
-				active: false,
-				pendingOrganizationRemoval: false,
-				updatedAt: now,
-				displayName: "",
-				sortDisplayName: "",
-			});
-			await access_control_db_ensure_role_assignment(ctx, {
-				organizationId: fixture.organizationId,
-				workspaceId: fixture.defaultWorkspaceId,
-				userId: charlieId,
-				role: doomedRole._yay!.roleId,
-				now,
-			});
-		});
-
-		await access_control_test_reset_write_rate_limit(t, fixture.memberId);
-		const deleted = await fixture.asMember.mutation(api.access_control.delete_role, {
-			roleId: doomedRole._yay!.roleId,
-		});
-		expect(deleted._nay?.message).toContain("shared on a file");
-
-		// Nothing moved: the role is still there and Charlie still holds it, so restoring his account
-		// could not give him the folder.
-		const stillDoomed = await t.run(async (ctx) => {
-			const assignment = await ctx.db
-				.query("access_control_role_assignments")
-				.withIndex("by_organization_workspace_user", (q) =>
-					q
-						.eq("organizationId", fixture.organizationId)
-						.eq("workspaceId", fixture.defaultWorkspaceId)
-						.eq("userId", charlieId),
-				)
-				.first();
-			return {
-				role: assignment?.role,
-				roleStillExists: (await ctx.db.get("access_control_roles", doomedRole._yay!.roleId)) !== null,
-			};
-		});
-		expect(stillDoomed.role).toBe(doomedRole._yay!.roleId);
-		expect(stillDoomed.roleStillExists).toBe(true);
-
-		// The same caller, once the folder is shared with them, may hand `viewer` out, so the delete goes
-		// through and Charlie really does land on `viewer`. It has to be a non-owner: the ceiling is only
-		// reached inside `if (callerPermissions !== "all")`, so an owner arm never runs it and could not
-		// show that the refusal above depended on the caller.
-		await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
-		const sharedWithManager = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-			membershipId: fixture.ownerMembershipId,
-			nodeId: folderId,
-			principal: { kind: "user", userId: fixture.memberId },
-			level: "read",
-		});
-		expect(sharedWithManager._nay).toBeUndefined();
-
-		await access_control_test_reset_write_rate_limit(t, fixture.memberId);
-		const byGrantHolder = await fixture.asMember.mutation(api.access_control.delete_role, {
-			roleId: doomedRole._yay!.roleId,
-		});
-		expect(byGrantHolder._nay).toBeUndefined();
-
-		const demoted = await t.run(async (ctx) => {
-			const assignment = await ctx.db
-				.query("access_control_role_assignments")
-				.withIndex("by_organization_workspace_user", (q) =>
-					q
-						.eq("organizationId", fixture.organizationId)
-						.eq("workspaceId", fixture.defaultWorkspaceId)
-						.eq("userId", charlieId),
-				)
-				.first();
-			return assignment?.role;
-		});
-		expect(demoted).toBe("viewer");
-	});
-
-	test("inviting someone who already has a role is not judged by the role they will not get", async () => {
+	test("inviting someone into another workspace keeps their existing role", async () => {
 		const t = test_convex();
 		const fixture = await access_control_test_seed_enforcement_fixture(t, {
 			name: "invite-ceiling",
 			suffix: "invite-ceiling",
 		});
-		const { folderId } = await seed_restricted_folder({ t, fixture, name: "payroll" });
-
-		// The folder is shared with the system `member` role, which is the role an invite hands out.
-		const granted = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-			membershipId: fixture.ownerMembershipId,
-			nodeId: folderId,
-			principal: { kind: "role", role: "member" },
-			level: "read",
-		});
-		expect(granted._nay).toBeUndefined();
-
-		// The inviter holds every `member` permission plus member management, so the permission-list
-		// check passes. No grant on the folder, so only the file-grant ceiling can refuse.
 		const inviterRole = await fixture.asOwner.mutation(api.access_control.create_role, {
 			organizationId: fixture.organizationId,
 			name: "People ops",
@@ -6660,7 +6240,7 @@ describe("file sharing", () => {
 		expect(inviterAssigned._nay).toBeUndefined();
 
 		const bobId = await access_control_test_bootstrap_user(t, { clerkUserId: "clerk-invite-ceiling-bob" });
-		const sideWorkspaceId = await t.run(async (ctx) => {
+		const { workspaceId: sideWorkspaceId, bobRoleId } = await t.run(async (ctx) => {
 			const now = Date.now();
 
 			// Bob already has an organization role, so the invite keeps it and never writes `member`.
@@ -6703,7 +6283,7 @@ describe("file sharing", () => {
 				throw new Error(workspace._nay.message);
 			}
 			await test_mocks_cancel_pending_home_file_seeds(ctx);
-			return workspace._yay.workspaceId;
+			return { workspaceId: workspace._yay.workspaceId, bobRoleId };
 		});
 
 		await access_control_test_reset_write_rate_limit(t, fixture.memberId);
@@ -6714,8 +6294,6 @@ describe("file sharing", () => {
 		});
 		expect(invitedBob._nay).toBeUndefined();
 
-		// Bob kept his own role: the invite really did hand out nothing, which is why weighing `member`
-		// would have been wrong.
 		const bobRole = await t.run(async (ctx) => {
 			const assignment = await ctx.db
 				.query("access_control_role_assignments")
@@ -6728,10 +6306,8 @@ describe("file sharing", () => {
 				.first();
 			return assignment?.role;
 		});
-		expect(bobRole).not.toBe("member");
+		expect(bobRole).toBe(bobRoleId);
 
-		// The ceiling still bites when the invite really does hand out `member`. Without this the test
-		// would pass just as well against an invite that checks nothing at all.
 		const newcomerId = await access_control_test_bootstrap_user(t, { clerkUserId: "clerk-invite-ceiling-new" });
 		await access_control_test_reset_write_rate_limit(t, fixture.memberId);
 		const invitedNewcomer = await fixture.asMember.mutation(api.organizations.invite_user_to_organization_workspace, {
@@ -6739,710 +6315,10 @@ describe("file sharing", () => {
 			workspaceId: sideWorkspaceId,
 			userIdToAdd: newcomerId,
 		});
-		expect(invitedNewcomer._nay?.message).toContain("shared on a file");
-
-		// Read the database back. A mutation that returns `_nay` still commits everything it wrote
-		// before the refusal, so the error message alone does not prove the newcomer stayed out.
-		const newcomerMemberships = await t.run((ctx) =>
-			ctx.db
-				.query("organizations_workspaces_users")
-				.withIndex("by_active_user_organization_workspace", (q) =>
-					q.eq("active", true).eq("userId", newcomerId).eq("organizationId", fixture.organizationId),
-				)
-				.collect(),
-		);
-		expect(newcomerMemberships).toHaveLength(0);
-
-		// The same caller, once the folder is shared with them, may invite the newcomer after all.
-		//
-		// This arm has to be a non-owner. An owner arm proves the invite is not refusing everybody, but
-		// it cannot prove the refusal depended on the caller: the ceiling is only reached inside
-		// `if (callerPermissions !== "all")`, so an owner never runs the code under test at all.
-		await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
-		const sharedWithInviter = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-			membershipId: fixture.ownerMembershipId,
-			nodeId: folderId,
-			principal: { kind: "user", userId: fixture.memberId },
-			level: "read",
-		});
-		expect(sharedWithInviter._nay).toBeUndefined();
-
-		await access_control_test_reset_write_rate_limit(t, fixture.memberId);
-		const invitedAfterShare = await fixture.asMember.mutation(api.organizations.invite_user_to_organization_workspace, {
-			organizationId: fixture.organizationId,
-			workspaceId: sideWorkspaceId,
-			userIdToAdd: newcomerId,
-		});
-		expect(invitedAfterShare._nay).toBeUndefined();
+		expect(invitedNewcomer._nay).toBeUndefined();
 	});
 
-	test("an invite is weighed against the files the invitee's own role already carries", async () => {
-		const t = test_convex();
-		const fixture = await access_control_test_seed_enforcement_fixture(t, {
-			name: "invite-held-role",
-			suffix: "invite-held-role",
-		});
-
-		const bobId = await access_control_test_bootstrap_user(t, { clerkUserId: "clerk-invite-held-role-bob" });
-		const sideWorkspaceId = await t.run(async (ctx) => {
-			const now = Date.now();
-			const workspace = await organizations_db_create_workspace(ctx, {
-				userId: fixture.ownerId,
-				organizationId: fixture.organizationId,
-				name: "payroll-side",
-				description: "",
-				now,
-			});
-			if (workspace._nay) {
-				throw new Error(workspace._nay.message);
-			}
-			// Bob is in the organization but not in the side workspace: that membership is what the
-			// invite writes, and what switches his role's grant on there.
-			await ctx.db.insert("organizations_workspaces_users", {
-				organizationId: fixture.organizationId,
-				workspaceId: fixture.defaultWorkspaceId,
-				userId: bobId,
-				active: true,
-				pendingOrganizationRemoval: false,
-				updatedAt: now,
-				displayName: "",
-				sortDisplayName: "",
-			});
-			// The inviter IS in the side workspace, so the refusal below is about the folder and not
-			// about her being a stranger to that workspace.
-			await ctx.db.insert("organizations_workspaces_users", {
-				organizationId: fixture.organizationId,
-				workspaceId: workspace._yay.workspaceId,
-				userId: fixture.memberId,
-				active: true,
-				pendingOrganizationRemoval: false,
-				updatedAt: now,
-				displayName: "",
-				sortDisplayName: "",
-			});
-			await test_mocks_cancel_pending_home_file_seeds(ctx);
-			return workspace._yay.workspaceId;
-		});
-
-		const ownerSideMembershipId = await access_control_test_read_membership_id(t, {
-			organizationId: fixture.organizationId,
-			workspaceId: sideWorkspaceId,
-			userId: fixture.ownerId,
-		});
-
-		const folder = await fixture.asOwner.mutation(api.files_nodes.create_folder_node, {
-			membershipId: ownerSideMembershipId,
-			parentId: files_ROOT_ID,
-			path: "payroll",
-		});
-		expect(folder._nay).toBeUndefined();
-		const restricted = await fixture.asOwner.mutation(api.files_sharing.restrict_node, {
-			membershipId: ownerSideMembershipId,
-			nodeId: folder._yay!.nodeId,
-		});
-		expect(restricted._nay).toBeUndefined();
-
-		const auditorsRole = await fixture.asOwner.mutation(api.access_control.create_role, {
-			organizationId: fixture.organizationId,
-			name: "Auditors",
-			description: "",
-			permissions: ["content.read"],
-		});
-		expect(auditorsRole._nay).toBeUndefined();
-
-		await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
-		const shared = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-			membershipId: ownerSideMembershipId,
-			nodeId: folder._yay!.nodeId,
-			principal: { kind: "role", role: auditorsRole._yay!.roleId },
-			level: "read",
-		});
-		expect(shared._nay).toBeUndefined();
-
-		// Bob already holds that role, so the invite hands out no role at all and the `member` ceiling
-		// never runs. His own role is the thing the membership switches on.
-		await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
-		const bobAssigned = await fixture.asOwner.mutation(api.access_control.set_user_role, {
-			organizationId: fixture.organizationId,
-			workspaceId: fixture.defaultWorkspaceId,
-			userId: bobId,
-			role: auditorsRole._yay!.roleId,
-		});
-		expect(bobAssigned._nay).toBeUndefined();
-
-		// The inviter can manage members and holds everything Bob's role holds, so the permission-list
-		// comparison passes and only the file-grant ceiling can refuse.
-		const inviterRole = await fixture.asOwner.mutation(api.access_control.create_role, {
-			organizationId: fixture.organizationId,
-			name: "People ops",
-			description: "",
-			permissions: ["organization.members.manage", "content.read", "content.write"],
-		});
-		expect(inviterRole._nay).toBeUndefined();
-		await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
-		const inviterAssigned = await fixture.asOwner.mutation(api.access_control.set_user_role, {
-			organizationId: fixture.organizationId,
-			workspaceId: fixture.defaultWorkspaceId,
-			userId: fixture.memberId,
-			role: inviterRole._yay!.roleId,
-		});
-		expect(inviterAssigned._nay).toBeUndefined();
-
-		await access_control_test_reset_write_rate_limit(t, fixture.memberId);
-		const invited = await fixture.asMember.mutation(api.organizations.invite_user_to_organization_workspace, {
-			organizationId: fixture.organizationId,
-			workspaceId: sideWorkspaceId,
-			userIdToAdd: bobId,
-		});
-		expect(invited._nay?.message).toContain("shared on a file");
-
-		// Read the database back. A refusal that returns `_nay` still commits whatever it wrote first.
-		const bobSideMembership = await t.run((ctx) =>
-			ctx.db
-				.query("organizations_workspaces_users")
-				.withIndex("by_active_user_organization_workspace", (q) =>
-					q
-						.eq("active", true)
-						.eq("userId", bobId)
-						.eq("organizationId", fixture.organizationId)
-						.eq("workspaceId", sideWorkspaceId),
-				)
-				.first(),
-		);
-		expect(bobSideMembership).toBeNull();
-
-		// Control, and a non-owner one: once the inviter can open the folder herself, the same invite
-		// goes through. An owner arm would prove nothing, because the ceiling only runs for a caller
-		// who is not the owner.
-		await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
-		const sharedWithInviter = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-			membershipId: ownerSideMembershipId,
-			nodeId: folder._yay!.nodeId,
-			principal: { kind: "user", userId: fixture.memberId },
-			level: "read",
-		});
-		expect(sharedWithInviter._nay).toBeUndefined();
-
-		await access_control_test_reset_write_rate_limit(t, fixture.memberId);
-		const invitedAfterShare = await fixture.asMember.mutation(api.organizations.invite_user_to_organization_workspace, {
-			organizationId: fixture.organizationId,
-			workspaceId: sideWorkspaceId,
-			userIdToAdd: bobId,
-		});
-		expect(invitedAfterShare._nay).toBeUndefined();
-	});
-
-	// Called directly, because no handler can reach this branch: every call site already excluded the
-	// owner. Without this test the owner short-circuit is unexercised, and deleting it would break
-	// nothing here while breaking the owner in production — the membership check it stands in front of
-	// is not owner-aware.
-	test("the role file-grant ceiling lets the owner through a workspace they are not a member of", async () => {
-		const t = test_convex();
-		const fixture = await access_control_test_seed_enforcement_fixture(t, {
-			name: "owner-ceiling-org",
-			suffix: "owner-ceiling",
-		});
-
-		const sideWorkspaceId = await t.run(async (ctx) => {
-			const now = Date.now();
-			const workspace = await organizations_db_create_workspace(ctx, {
-				userId: fixture.ownerId,
-				organizationId: fixture.organizationId,
-				name: "payroll-side",
-				description: "",
-				now,
-			});
-			if (workspace._nay) {
-				throw new Error(workspace._nay.message);
-			}
-			await test_mocks_cancel_pending_home_file_seeds(ctx);
-			return workspace._yay.workspaceId;
-		});
-
-		const ownerSideMembershipId = await access_control_test_read_membership_id(t, {
-			organizationId: fixture.organizationId,
-			workspaceId: sideWorkspaceId,
-			userId: fixture.ownerId,
-		});
-
-		const folder = await fixture.asOwner.mutation(api.files_nodes.create_folder_node, {
-			membershipId: ownerSideMembershipId,
-			parentId: files_ROOT_ID,
-			path: "payroll",
-		});
-		expect(folder._nay).toBeUndefined();
-		const restricted = await fixture.asOwner.mutation(api.files_sharing.restrict_node, {
-			membershipId: ownerSideMembershipId,
-			nodeId: folder._yay!.nodeId,
-		});
-		expect(restricted._nay).toBeUndefined();
-
-		await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
-		const shared = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-			membershipId: ownerSideMembershipId,
-			nodeId: folder._yay!.nodeId,
-			principal: { kind: "role", role: "member" },
-			level: "read",
-		});
-		expect(shared._nay).toBeUndefined();
-
-		// The owner leaves that workspace. Owners never need a membership to own the organization, and
-		// this is the state the guard exists for.
-		await t.run(async (ctx) => {
-			await ctx.db.delete("organizations_workspaces_users", ownerSideMembershipId);
-		});
-
-		const blockingGrant = await t.run(async (ctx) => {
-			const organization = await ctx.db.get("organizations", fixture.organizationId);
-			return await access_control_db_role_file_grant_caller_cannot_give(ctx, {
-				organization: organization!,
-				defaultWorkspaceId: fixture.defaultWorkspaceId,
-				reach: { kind: "organization" },
-				role: "member",
-				userId: fixture.ownerId,
-			});
-		});
-		expect(blockingGrant).toBeNull();
-	});
-
-	test("a share in a workspace the invite does not join does not refuse the invite", async () => {
-		const t = test_convex();
-		const fixture = await access_control_test_seed_enforcement_fixture(t, {
-			name: "invite-reach-org",
-			suffix: "invite-reach",
-		});
-
-		const bobId = await access_control_test_bootstrap_user(t, { clerkUserId: "clerk-invite-reach-bob" });
-
-		// A side workspace the inviter is never put into. That is the whole test.
-		const sideWorkspaceId = await t.run(async (ctx) => {
-			const now = Date.now();
-			const workspace = await organizations_db_create_workspace(ctx, {
-				userId: fixture.ownerId,
-				organizationId: fixture.organizationId,
-				name: "payroll-side",
-				description: "",
-				now,
-			});
-			if (workspace._nay) {
-				throw new Error(workspace._nay.message);
-			}
-			await test_mocks_cancel_pending_home_file_seeds(ctx);
-			return workspace._yay.workspaceId;
-		});
-
-		const ownerSideMembershipId = await access_control_test_read_membership_id(t, {
-			organizationId: fixture.organizationId,
-			workspaceId: sideWorkspaceId,
-			userId: fixture.ownerId,
-		});
-
-		const folder = await fixture.asOwner.mutation(api.files_nodes.create_folder_node, {
-			membershipId: ownerSideMembershipId,
-			parentId: files_ROOT_ID,
-			path: "payroll",
-		});
-		expect(folder._nay).toBeUndefined();
-		const restricted = await fixture.asOwner.mutation(api.files_sharing.restrict_node, {
-			membershipId: ownerSideMembershipId,
-			nodeId: folder._yay!.nodeId,
-		});
-		expect(restricted._nay).toBeUndefined();
-
-		// Shared with `member`, the role every invite of a new person hands out. Weighed organization-wide
-		// this one grant would make `member` unassignable by anybody without access to this folder, which
-		// is every admin — and the refusal names no node to go and fix.
-		await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
-		const shared = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-			membershipId: ownerSideMembershipId,
-			nodeId: folder._yay!.nodeId,
-			principal: { kind: "role", role: "member" },
-			level: "read",
-		});
-		expect(shared._nay).toBeUndefined();
-
-		// An ordinary admin, which is who this used to lock out. `admin` holds everything `member` holds,
-		// so the permission-list ceiling passes and only the file-grant ceiling can refuse.
-		await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
-		const inviterAssigned = await fixture.asOwner.mutation(api.access_control.set_user_role, {
-			organizationId: fixture.organizationId,
-			workspaceId: fixture.defaultWorkspaceId,
-			userId: fixture.memberId,
-			role: "admin",
-		});
-		expect(inviterAssigned._nay).toBeUndefined();
-
-		// Bob is new, so this invite really does hand out `member`. It joins the default workspace only,
-		// where nothing is shared, so the folder above can never reach him through it.
-		await access_control_test_reset_write_rate_limit(t, fixture.memberId);
-		const invited = await fixture.asMember.mutation(api.organizations.invite_user_to_organization_workspace, {
-			organizationId: fixture.organizationId,
-			workspaceId: fixture.defaultWorkspaceId,
-			userIdToAdd: bobId,
-		});
-		expect(invited._nay).toBeUndefined();
-
-		// Positive control: the same share still refuses an invite that does join that workspace.
-		// Without this the test would pass against a ceiling that had stopped refusing anything.
-		await access_control_test_reset_write_rate_limit(t, fixture.memberId);
-		const invitedIntoSide = await fixture.asMember.mutation(api.organizations.invite_user_to_organization_workspace, {
-			organizationId: fixture.organizationId,
-			workspaceId: sideWorkspaceId,
-			userIdToAdd: bobId,
-		});
-		expect(invitedIntoSide._nay?.message).toContain("shared on a file");
-	});
-
-	test("a default role assignment checks file grants only in workspaces the target has joined", async () => {
-		const t = test_convex();
-		const fixture = await access_control_test_seed_enforcement_fixture(t, {
-			name: "assignment-reach-org",
-			suffix: "assignment-reach",
-		});
-		const targetId = await access_control_test_bootstrap_user(t, {
-			clerkUserId: "clerk-assignment-reach-target",
-		});
-
-		const invited = await fixture.asOwner.mutation(api.organizations.invite_user_to_organization_workspace, {
-			organizationId: fixture.organizationId,
-			workspaceId: fixture.defaultWorkspaceId,
-			userIdToAdd: targetId,
-		});
-		expect(invited._nay).toBeUndefined();
-
-		const sideWorkspaceId = await t.run(async (ctx) => {
-			const workspace = await organizations_db_create_workspace(ctx, {
-				userId: fixture.ownerId,
-				organizationId: fixture.organizationId,
-				name: "assign-side",
-				description: "",
-				now: Date.now(),
-			});
-			if (workspace._nay) {
-				throw new Error(workspace._nay.message);
-			}
-			await test_mocks_cancel_pending_home_file_seeds(ctx);
-			return workspace._yay.workspaceId;
-		});
-		const ownerSideMembershipId = await access_control_test_read_membership_id(t, {
-			organizationId: fixture.organizationId,
-			workspaceId: sideWorkspaceId,
-			userId: fixture.ownerId,
-		});
-
-		const folder = await fixture.asOwner.mutation(api.files_nodes.create_folder_node, {
-			membershipId: ownerSideMembershipId,
-			parentId: files_ROOT_ID,
-			path: "assign-secret",
-		});
-		expect(folder._nay).toBeUndefined();
-		const restricted = await fixture.asOwner.mutation(api.files_sharing.restrict_node, {
-			membershipId: ownerSideMembershipId,
-			nodeId: folder._yay!.nodeId,
-		});
-		expect(restricted._nay).toBeUndefined();
-		await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
-		const shared = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-			membershipId: ownerSideMembershipId,
-			nodeId: folder._yay!.nodeId,
-			principal: { kind: "role", role: "member" },
-			level: "read",
-		});
-		expect(shared._nay).toBeUndefined();
-
-		await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
-		const managerAssigned = await fixture.asOwner.mutation(api.access_control.set_user_role, {
-			organizationId: fixture.organizationId,
-			workspaceId: fixture.defaultWorkspaceId,
-			userId: fixture.memberId,
-			role: "admin",
-		});
-		expect(managerAssigned._nay).toBeUndefined();
-		await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
-		const targetLowered = await fixture.asOwner.mutation(api.access_control.set_user_role, {
-			organizationId: fixture.organizationId,
-			workspaceId: fixture.defaultWorkspaceId,
-			userId: targetId,
-			role: "viewer",
-		});
-		expect(targetLowered._nay).toBeUndefined();
-
-		// The role is shared in the side workspace, but the target is not a member there. Assigning it
-		// in the default workspace cannot switch that share on, so the unrelated grant must not block the assignment.
-		await access_control_test_reset_write_rate_limit(t, fixture.memberId);
-		const assignedOutsideShareReach = await fixture.asMember.mutation(api.access_control.set_user_role, {
-			organizationId: fixture.organizationId,
-			workspaceId: fixture.defaultWorkspaceId,
-			userId: targetId,
-			role: "member",
-		});
-		expect(assignedOutsideShareReach._nay).toBeUndefined();
-
-		await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
-		const loweredAgain = await fixture.asOwner.mutation(api.access_control.set_user_role, {
-			organizationId: fixture.organizationId,
-			workspaceId: fixture.defaultWorkspaceId,
-			userId: targetId,
-			role: "viewer",
-		});
-		expect(loweredAgain._nay).toBeUndefined();
-		await t.run(async (ctx) => {
-			await ctx.db.insert("organizations_workspaces_users", {
-				organizationId: fixture.organizationId,
-				workspaceId: sideWorkspaceId,
-				userId: targetId,
-				active: true,
-				pendingOrganizationRemoval: false,
-				updatedAt: Date.now(),
-				displayName: "",
-				sortDisplayName: "",
-			});
-		});
-
-		// Once the target joins the side workspace, the same organization role opens the shared folder.
-		// The manager is not a member there, so they may not hand that access out.
-		await access_control_test_reset_write_rate_limit(t, fixture.memberId);
-		const refusedInsideShareReach = await fixture.asMember.mutation(api.access_control.set_user_role, {
-			organizationId: fixture.organizationId,
-			workspaceId: fixture.defaultWorkspaceId,
-			userId: targetId,
-			role: "member",
-		});
-		expect(refusedInsideShareReach._nay?.message).toContain("shared on a file");
-	});
-
-	test("someone given Can manage on a folder cannot share it with a role", async () => {
-		const t = test_convex();
-		const fixture = await access_control_test_seed_enforcement_fixture(t, {
-			name: "share-role-ceil",
-			suffix: "share-role",
-		});
-		const { folderId } = await seed_restricted_folder({ t, fixture, name: "payroll" });
-
-		// A plain `member` is given "Can manage" on the folder. That is the ordinary way to let somebody
-		// run a shared folder, and it hands them `content.permissions.manage` on this node — everything
-		// `set_node_share_grant` asks for — without making them an admin.
-		const sharedWithMallory = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-			membershipId: fixture.ownerMembershipId,
-			nodeId: folderId,
-			principal: { kind: "user", userId: fixture.memberId },
-			level: "manage",
-		});
-		expect(sharedWithMallory._nay).toBeUndefined();
-
-		// Adding `member` to the list would poison that role for the whole organization: the invite hands
-		// out `member`, so every non-owner admin would fail the ceiling and could invite nobody, with no
-		// way in the product to find this folder.
-		await access_control_test_reset_write_rate_limit(t, fixture.memberId);
-		const sharedWithRole = await fixture.asMember.mutation(api.files_sharing.set_node_share_grant, {
-			membershipId: fixture.memberMembershipId,
-			nodeId: folderId,
-			principal: { kind: "role", role: "member" },
-			level: "read",
-		});
-		expect(sharedWithRole._nay?.message).toContain("cannot share with a role");
-
-		// Read the grants back: the refusal has to land before the write, or the role is poisoned anyway.
-		const roleGrants = await t.run((ctx) =>
-			ctx.db
-				.query("access_control_permission_grants")
-				.withIndex("by_organization_role_workspace_resource", (q) =>
-					q.eq("organizationId", fixture.organizationId).eq("principalKind", "role").eq("role", "member"),
-				)
-				.collect(),
-		);
-		expect(roleGrants).toHaveLength(0);
-
-		// Somebody who may hand `member` out may share with it. Without this arm the test would pass
-		// against a check that refused every role share, and role sharing is a supported feature.
-		const roleManager = await fixture.asOwner.mutation(api.access_control.create_role, {
-			organizationId: fixture.organizationId,
-			name: "Role manager",
-			description: "",
-			permissions: ["organization.roles.manage", ...access_control_SYSTEM_ROLE_MATRIX.member.permissions],
-		});
-		expect(roleManager._nay).toBeUndefined();
-
-		const managerAssigned = await fixture.asOwner.mutation(api.access_control.set_user_role, {
-			organizationId: fixture.organizationId,
-			workspaceId: fixture.defaultWorkspaceId,
-			userId: fixture.memberId,
-			role: roleManager._yay!.roleId,
-		});
-		expect(managerAssigned._nay).toBeUndefined();
-
-		await access_control_test_reset_write_rate_limit(t, fixture.memberId);
-		const sharedByRoleManager = await fixture.asMember.mutation(api.files_sharing.set_node_share_grant, {
-			membershipId: fixture.memberMembershipId,
-			nodeId: folderId,
-			principal: { kind: "role", role: "member" },
-			level: "read",
-		});
-		expect(sharedByRoleManager._nay).toBeUndefined();
-	});
-
-	test("someone given Can manage may lower a role's level but not raise it", async () => {
-		const t = test_convex();
-		const fixture = await access_control_test_seed_enforcement_fixture(t, {
-			name: "share-role-lower",
-			suffix: "share-role-lower",
-		});
-		const { folderId } = await seed_restricted_folder({ t, fixture, name: "payroll" });
-
-		// The role on the list. Its permission list does not matter here; only its level on this
-		// folder does.
-		const payrollRole = await fixture.asOwner.mutation(api.access_control.create_role, {
-			organizationId: fixture.organizationId,
-			name: "Payroll",
-			description: "",
-			permissions: ["workspace.create"],
-		});
-		expect(payrollRole._nay).toBeUndefined();
-
-		const sharedWithRole = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-			membershipId: fixture.ownerMembershipId,
-			nodeId: folderId,
-			principal: { kind: "role", role: payrollRole._yay!.roleId },
-			level: "write",
-		});
-		expect(sharedWithRole._nay).toBeUndefined();
-
-		// A plain member given "Can manage" on the folder: they may run its list, but they cannot
-		// manage roles, so they may not raise what a role gets.
-		await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
-		const sharedWithMallory = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-			membershipId: fixture.ownerMembershipId,
-			nodeId: folderId,
-			principal: { kind: "user", userId: fixture.memberId },
-			level: "manage",
-		});
-		expect(sharedWithMallory._nay).toBeUndefined();
-
-		// Lowering an existing role row hands out nothing, so it asks for no role management, the same
-		// way removing the row asks for none.
-		await access_control_test_reset_write_rate_limit(t, fixture.memberId);
-		const lowered = await fixture.asMember.mutation(api.files_sharing.set_node_share_grant, {
-			membershipId: fixture.memberMembershipId,
-			nodeId: folderId,
-			principal: { kind: "role", role: payrollRole._yay!.roleId },
-			level: "read",
-		});
-		expect(lowered._nay).toBeUndefined();
-
-		// Setting the level the role already has changes nothing either.
-		await access_control_test_reset_write_rate_limit(t, fixture.memberId);
-		const repeated = await fixture.asMember.mutation(api.files_sharing.set_node_share_grant, {
-			membershipId: fixture.memberMembershipId,
-			nodeId: folderId,
-			principal: { kind: "role", role: payrollRole._yay!.roleId },
-			level: "read",
-		});
-		expect(repeated._nay).toBeUndefined();
-
-		// Raising it is handing the role out, and still needs role management.
-		await access_control_test_reset_write_rate_limit(t, fixture.memberId);
-		const raised = await fixture.asMember.mutation(api.files_sharing.set_node_share_grant, {
-			membershipId: fixture.memberMembershipId,
-			nodeId: folderId,
-			principal: { kind: "role", role: payrollRole._yay!.roleId },
-			level: "write",
-		});
-		expect(raised._nay?.message).toContain("cannot share with a role");
-
-		// The grants hold the lowered level: read only.
-		const roleGrants = await t.run((ctx) =>
-			ctx.db
-				.query("access_control_permission_grants")
-				.withIndex("by_organization_role_workspace_resource", (q) =>
-					q
-						.eq("organizationId", fixture.organizationId)
-						.eq("principalKind", "role")
-						.eq("role", payrollRole._yay!.roleId),
-				)
-				.collect(),
-		);
-		expect(roleGrants.map((grant) => grant.permission)).toEqual(["content.read"]);
-	});
-
-	test("editing a role does not hand out the files shared with it", async () => {
-		const t = test_convex();
-		const fixture = await access_control_test_seed_enforcement_fixture(t, {
-			name: "edit-role-ceil",
-			suffix: "edit-ceiling",
-		});
-		const { folderId } = await seed_restricted_folder({ t, fixture, name: "payroll" });
-
-		// The role the folder is shared with. Its permission list says nothing about files, so the
-		// caller clears the normal ceiling on it without ever seeing the folder.
-		const payrollRole = await fixture.asOwner.mutation(api.access_control.create_role, {
-			organizationId: fixture.organizationId,
-			name: "Payroll",
-			description: "",
-			permissions: ["workspace.create"],
-		});
-		expect(payrollRole._nay).toBeUndefined();
-
-		const granted = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-			membershipId: fixture.ownerMembershipId,
-			nodeId: folderId,
-			principal: { kind: "role", role: payrollRole._yay!.roleId },
-			level: "read",
-		});
-		expect(granted._nay).toBeUndefined();
-
-		// The editor manages roles and may create workspaces, and has no payroll access at all.
-		const editorRole = await fixture.asOwner.mutation(api.access_control.create_role, {
-			organizationId: fixture.organizationId,
-			name: "Role manager",
-			description: "",
-			permissions: ["organization.roles.manage", "workspace.create"],
-		});
-		expect(editorRole._nay).toBeUndefined();
-
-		const editorAssigned = await fixture.asOwner.mutation(api.access_control.set_user_role, {
-			organizationId: fixture.organizationId,
-			workspaceId: fixture.defaultWorkspaceId,
-			userId: fixture.memberId,
-			role: editorRole._yay!.roleId,
-		});
-		expect(editorAssigned._nay).toBeUndefined();
-
-		// Renaming is the trick: "Read-only auditor" is what the next person hands out, and it carries a
-		// payroll folder the editor cannot open.
-		await access_control_test_reset_write_rate_limit(t, fixture.memberId);
-		const renamed = await fixture.asMember.mutation(api.access_control.update_role, {
-			roleId: payrollRole._yay!.roleId,
-			name: "Read-only auditor",
-		});
-		expect(renamed._nay?.message).toContain("shared on a file");
-
-		const unchanged = await t.run((ctx) => ctx.db.get("access_control_roles", payrollRole._yay!.roleId));
-		expect(unchanged?.name).toBe("Payroll");
-
-		// The same caller, once the folder is shared with them, may edit the role. It has to be a
-		// non-owner: the ceiling is only reached inside `if (callerPermissions !== "all")`, so an owner
-		// arm never runs it and could not show that the refusal depended on the caller.
-		await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
-		const sharedWithEditor = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-			membershipId: fixture.ownerMembershipId,
-			nodeId: folderId,
-			principal: { kind: "user", userId: fixture.memberId },
-			level: "read",
-		});
-		expect(sharedWithEditor._nay).toBeUndefined();
-
-		await access_control_test_reset_write_rate_limit(t, fixture.memberId);
-		const renamedByGrantHolder = await fixture.asMember.mutation(api.access_control.update_role, {
-			roleId: payrollRole._yay!.roleId,
-			name: "Read-only auditor",
-		});
-		expect(renamedByGrantHolder._nay).toBeUndefined();
-
-		const afterEdit = await t.run((ctx) => ctx.db.get("access_control_roles", payrollRole._yay!.roleId));
-		expect(afterEdit?.name).toBe("Read-only auditor");
-	});
-
-	test("a role that only carries a shared folder can still be given in another workspace", async () => {
+	test("a role that adds no permissions is refused in another workspace", async () => {
 		const t = test_convex();
 		const fixture = await access_control_test_seed_enforcement_fixture(t, {
 			name: "adds-nothing-org",
@@ -7475,71 +6351,6 @@ describe("file sharing", () => {
 			return workspace._yay.workspaceId;
 		});
 
-		const [ownerSideMembershipId, memberSideMembershipId] = await Promise.all([
-			access_control_test_read_membership_id(t, {
-				organizationId: fixture.organizationId,
-				workspaceId: sideWorkspaceId,
-				userId: fixture.ownerId,
-			}),
-			access_control_test_read_membership_id(t, {
-				organizationId: fixture.organizationId,
-				workspaceId: sideWorkspaceId,
-				userId: fixture.memberId,
-			}),
-		]);
-
-		// A restricted folder in a non-default workspace, shared with a role whose permission list is a
-		// subset of `member`. So the role's own permissions add nothing and only the share list does.
-		const folder = await fixture.asOwner.mutation(api.files_nodes.create_folder_node, {
-			membershipId: ownerSideMembershipId,
-			parentId: files_ROOT_ID,
-			path: "audit",
-		});
-		expect(folder._nay).toBeUndefined();
-
-		const restricted = await fixture.asOwner.mutation(api.files_sharing.restrict_node, {
-			membershipId: ownerSideMembershipId,
-			nodeId: folder._yay!.nodeId,
-		});
-		expect(restricted._nay).toBeUndefined();
-
-		const auditorsRole = await fixture.asOwner.mutation(api.access_control.create_role, {
-			organizationId: fixture.organizationId,
-			name: "Auditors",
-			description: "",
-			permissions: ["content.read"],
-		});
-		expect(auditorsRole._nay).toBeUndefined();
-
-		await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
-		const shared = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-			membershipId: ownerSideMembershipId,
-			nodeId: folder._yay!.nodeId,
-			principal: { kind: "role", role: auditorsRole._yay!.roleId },
-			level: "read",
-		});
-		expect(shared._nay).toBeUndefined();
-
-		const memberSideRoot = { membershipId: memberSideMembershipId, parentId: files_ROOT_ID };
-		expect(await access_control_test_read_tree_child_ids(fixture.asMember, memberSideRoot)).not.toContain(
-			folder._yay!.nodeId,
-		);
-
-		await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
-		const assigned = await fixture.asOwner.mutation(api.access_control.set_user_role, {
-			organizationId: fixture.organizationId,
-			workspaceId: sideWorkspaceId,
-			userId: fixture.memberId,
-			role: auditorsRole._yay!.roleId,
-		});
-		expect(assigned._nay).toBeUndefined();
-
-		// The assignment really did open the folder, which is why refusing it as "adds nothing" was wrong.
-		expect(await access_control_test_read_tree_child_ids(fixture.asMember, memberSideRoot)).toContain(
-			folder._yay!.nodeId,
-		);
-
-		// The rule still bites for a role that carries no file, so this is not a check that stopped working.
 		const uselessRole = await fixture.asOwner.mutation(api.access_control.create_role, {
 			organizationId: fixture.organizationId,
 			name: "Useless",
@@ -7556,339 +6367,6 @@ describe("file sharing", () => {
 			role: uselessRole._yay!.roleId,
 		});
 		expect(refused._nay?.message).toContain("adds nothing");
-	});
-
-	test("the role ceiling weighs each grant's own permission, not just read", async () => {
-		const t = test_convex();
-		const fixture = await access_control_test_seed_enforcement_fixture(t, {
-			name: "ceiling-perm-org",
-			suffix: "ceiling-perm",
-		});
-		const { folderId } = await seed_restricted_folder({ t, fixture, name: "payroll" });
-
-		const eveId = await access_control_test_bootstrap_user(t, { clerkUserId: "clerk-ceiling-perm-eve" });
-		await t.run(async (ctx) => {
-			const now = Date.now();
-			await ctx.db.insert("organizations_workspaces_users", {
-				organizationId: fixture.organizationId,
-				workspaceId: fixture.defaultWorkspaceId,
-				userId: eveId,
-				active: true,
-				pendingOrganizationRemoval: false,
-				updatedAt: now,
-				displayName: "",
-				sortDisplayName: "",
-			});
-			await access_control_db_ensure_role_assignment(ctx, {
-				organizationId: fixture.organizationId,
-				workspaceId: fixture.defaultWorkspaceId,
-				userId: eveId,
-				role: "member",
-				now,
-			});
-		});
-
-		// The folder is shared with the role at `manage`, so the role carries all three file permissions.
-		const payrollRole = await fixture.asOwner.mutation(api.access_control.create_role, {
-			organizationId: fixture.organizationId,
-			name: "Payroll",
-			description: "",
-			permissions: ["workspace.create"],
-		});
-		expect(payrollRole._nay).toBeUndefined();
-
-		const granted = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-			membershipId: fixture.ownerMembershipId,
-			nodeId: folderId,
-			principal: { kind: "role", role: payrollRole._yay!.roleId },
-			level: "manage",
-		});
-		expect(granted._nay).toBeUndefined();
-
-		const assignerRole = await fixture.asOwner.mutation(api.access_control.create_role, {
-			organizationId: fixture.organizationId,
-			name: "People manager",
-			description: "",
-			permissions: ["organization.members.manage", "workspace.create"],
-		});
-		expect(assignerRole._nay).toBeUndefined();
-
-		const assignerAssigned = await fixture.asOwner.mutation(api.access_control.set_user_role, {
-			organizationId: fixture.organizationId,
-			workspaceId: fixture.defaultWorkspaceId,
-			userId: fixture.memberId,
-			role: assignerRole._yay!.roleId,
-		});
-		expect(assignerAssigned._nay).toBeUndefined();
-
-		// The assigner gets "Can edit": read and write on the folder, but not "Manage file sharing".
-		// So the only permission they are missing is the one the ceiling has to ask about by name. A
-		// ceiling that asked "can you read this?" for every grant would let this through.
-		await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
-		const sharedWithAssigner = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-			membershipId: fixture.ownerMembershipId,
-			nodeId: folderId,
-			principal: { kind: "user", userId: fixture.memberId },
-			level: "write",
-		});
-		expect(sharedWithAssigner._nay).toBeUndefined();
-
-		await access_control_test_reset_write_rate_limit(t, fixture.memberId);
-		const escalated = await fixture.asMember.mutation(api.access_control.set_user_role, {
-			organizationId: fixture.organizationId,
-			workspaceId: fixture.defaultWorkspaceId,
-			userId: eveId,
-			role: payrollRole._yay!.roleId,
-		});
-		expect(escalated._nay?.message).toContain(access_control_PERMISSION_CATALOG["content.permissions.manage"].label);
-
-		// Raise them to "Can manage" and the same call goes through, so the refusal was about the one
-		// missing permission and not about the caller being a non-owner.
-		await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
-		const raised = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-			membershipId: fixture.ownerMembershipId,
-			nodeId: folderId,
-			principal: { kind: "user", userId: fixture.memberId },
-			level: "manage",
-		});
-		expect(raised._nay).toBeUndefined();
-
-		await access_control_test_reset_write_rate_limit(t, fixture.memberId);
-		const allowed = await fixture.asMember.mutation(api.access_control.set_user_role, {
-			organizationId: fixture.organizationId,
-			workspaceId: fixture.defaultWorkspaceId,
-			userId: eveId,
-			role: payrollRole._yay!.roleId,
-		});
-		expect(allowed._nay).toBeUndefined();
-	});
-
-	test("a manager without write cannot give Can edit on a shared folder", async () => {
-		const t = test_convex();
-		const fixture = await access_control_test_seed_enforcement_fixture(t, {
-			name: "share-level-org",
-			suffix: "share-level",
-		});
-		const { folderId } = await seed_restricted_folder({ t, fixture, name: "payroll" });
-
-		// Read plus manage, with no write. The share dialog cannot produce this state — its levels are
-		// nested — so it is built by hand. The guard exists for exactly the state the UI cannot reach.
-		await t.run(async (ctx) => {
-			const now = Date.now();
-			for (const permission of ["content.read", "content.permissions.manage"] as const) {
-				await ctx.db.insert("access_control_permission_grants", {
-					organizationId: fixture.organizationId,
-					workspaceId: fixture.defaultWorkspaceId,
-					resourceKind: "file",
-					resourceId: String(folderId),
-					principalKind: "user",
-					userId: fixture.memberId,
-					permission,
-					createdAt: now,
-					updatedAt: now,
-				});
-			}
-		});
-
-		const eveId = await access_control_test_bootstrap_user(t, { clerkUserId: "clerk-share-level-eve" });
-		await t.run(async (ctx) => {
-			await ctx.db.insert("organizations_workspaces_users", {
-				organizationId: fixture.organizationId,
-				workspaceId: fixture.defaultWorkspaceId,
-				userId: eveId,
-				active: true,
-				pendingOrganizationRemoval: false,
-				updatedAt: Date.now(),
-				displayName: "",
-				sortDisplayName: "",
-			});
-		});
-
-		await access_control_test_reset_write_rate_limit(t, fixture.memberId);
-		const gaveEdit = await fixture.asMember.mutation(api.files_sharing.set_node_share_grant, {
-			membershipId: fixture.memberMembershipId,
-			nodeId: folderId,
-			principal: { kind: "user", userId: eveId },
-			level: "write",
-		});
-		expect(gaveEdit._nay?.message).toContain(access_control_PERMISSION_CATALOG["content.write"].label);
-
-		// Nothing was written, so Eve really did not get write.
-		const eveGrants = await t.run((ctx) =>
-			ctx.db
-				.query("access_control_permission_grants")
-				.withIndex("by_organization_workspace_resource_user_permission", (q) =>
-					q
-						.eq("organizationId", fixture.organizationId)
-						.eq("workspaceId", fixture.defaultWorkspaceId)
-						.eq("resourceKind", "file")
-						.eq("resourceId", String(folderId))
-						.eq("principalKind", "user")
-						.eq("userId", eveId),
-				)
-				.collect(),
-		);
-		expect(eveGrants).toHaveLength(0);
-
-		// The same caller may still hand out "Can view", which they do hold. Without this the test would
-		// pass against a check that refused every share.
-		await access_control_test_reset_write_rate_limit(t, fixture.memberId);
-		const gaveView = await fixture.asMember.mutation(api.files_sharing.set_node_share_grant, {
-			membershipId: fixture.memberMembershipId,
-			nodeId: folderId,
-			principal: { kind: "user", userId: eveId },
-			level: "read",
-		});
-		expect(gaveView._nay).toBeUndefined();
-	});
-
-	test("a role grant in a workspace the caller cannot enter does not let them hand it out", async () => {
-		const t = test_convex();
-		const fixture = await access_control_test_seed_enforcement_fixture(t, {
-			name: "outsider-ceiling-org",
-			suffix: "outsider-ceiling",
-		});
-
-		// Alice manages roles for the organization. Bob is an ordinary member. Neither is the owner,
-		// and only Bob is put in the side workspace below.
-		const [aliceId, bobId] = await Promise.all([
-			access_control_test_bootstrap_user(t, { clerkUserId: "clerk-outsider-ceiling-alice" }),
-			access_control_test_bootstrap_user(t, { clerkUserId: "clerk-outsider-ceiling-bob" }),
-		]);
-
-		const sideWorkspaceId = await t.run(async (ctx) => {
-			const now = Date.now();
-			const workspace = await organizations_db_create_workspace(ctx, {
-				userId: fixture.ownerId,
-				organizationId: fixture.organizationId,
-				name: "payroll-side",
-				description: "",
-				now,
-			});
-			if (workspace._nay) {
-				throw new Error(workspace._nay.message);
-			}
-			for (const userId of [aliceId, bobId]) {
-				await ctx.db.insert("organizations_workspaces_users", {
-					organizationId: fixture.organizationId,
-					workspaceId: fixture.defaultWorkspaceId,
-					userId,
-					active: true,
-					pendingOrganizationRemoval: false,
-					updatedAt: now,
-					displayName: "",
-					sortDisplayName: "",
-				});
-			}
-			// Bob is in the side workspace. Alice is not, and that is the whole test.
-			await ctx.db.insert("organizations_workspaces_users", {
-				organizationId: fixture.organizationId,
-				workspaceId: workspace._yay.workspaceId,
-				userId: bobId,
-				active: true,
-				pendingOrganizationRemoval: false,
-				updatedAt: now,
-				displayName: "",
-				sortDisplayName: "",
-			});
-			await test_mocks_cancel_pending_home_file_seeds(ctx);
-			return workspace._yay.workspaceId;
-		});
-
-		const ownerSideMembershipId = await access_control_test_read_membership_id(t, {
-			organizationId: fixture.organizationId,
-			workspaceId: sideWorkspaceId,
-			userId: fixture.ownerId,
-		});
-
-		const folder = await fixture.asOwner.mutation(api.files_nodes.create_folder_node, {
-			membershipId: ownerSideMembershipId,
-			parentId: files_ROOT_ID,
-			path: "payroll",
-		});
-		expect(folder._nay).toBeUndefined();
-		const restricted = await fixture.asOwner.mutation(api.files_sharing.restrict_node, {
-			membershipId: ownerSideMembershipId,
-			nodeId: folder._yay!.nodeId,
-		});
-		expect(restricted._nay).toBeUndefined();
-
-		// The role Alice holds is also the role the folder is shared with. So the permission check,
-		// asked about Alice directly, finds her own role grant and answers yes — even though no screen
-		// in the product would ever show her that folder, because she cannot enter that workspace.
-		const auditorsRole = await fixture.asOwner.mutation(api.access_control.create_role, {
-			organizationId: fixture.organizationId,
-			name: "Auditors",
-			description: "",
-			permissions: ["content.read", "organization.members.manage"],
-		});
-		expect(auditorsRole._nay).toBeUndefined();
-
-		await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
-		const shared = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-			membershipId: ownerSideMembershipId,
-			nodeId: folder._yay!.nodeId,
-			principal: { kind: "role", role: auditorsRole._yay!.roleId },
-			level: "read",
-		});
-		expect(shared._nay).toBeUndefined();
-
-		await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
-		const aliceGotRole = await fixture.asOwner.mutation(api.access_control.set_user_role, {
-			organizationId: fixture.organizationId,
-			workspaceId: fixture.defaultWorkspaceId,
-			userId: aliceId,
-			role: auditorsRole._yay!.roleId,
-		});
-		expect(aliceGotRole._nay).toBeUndefined();
-
-		const asAlice = access_control_test_identity(t, aliceId);
-		await access_control_test_reset_write_rate_limit(t, aliceId);
-		const handedOut = await asAlice.mutation(api.access_control.set_user_role, {
-			organizationId: fixture.organizationId,
-			workspaceId: fixture.defaultWorkspaceId,
-			userId: bobId,
-			role: auditorsRole._yay!.roleId,
-		});
-		expect(handedOut._nay?.message).toContain(access_control_PERMISSION_CATALOG["content.read"].label);
-
-		// Nothing was written, so Bob really did not get the role.
-		const bobAssignment = await t.run((ctx) =>
-			ctx.db
-				.query("access_control_role_assignments")
-				.withIndex("by_organization_workspace_user", (q) =>
-					q
-						.eq("organizationId", fixture.organizationId)
-						.eq("workspaceId", fixture.defaultWorkspaceId)
-						.eq("userId", bobId),
-				)
-				.first(),
-		);
-		expect(bobAssignment).toBeNull();
-
-		// Control: put Alice in that workspace and the same call goes through. Without this the test
-		// would pass against a check that refused every role carrying a file.
-		await t.run(async (ctx) => {
-			await ctx.db.insert("organizations_workspaces_users", {
-				organizationId: fixture.organizationId,
-				workspaceId: sideWorkspaceId,
-				userId: aliceId,
-				active: true,
-				pendingOrganizationRemoval: false,
-				updatedAt: Date.now(),
-				displayName: "",
-				sortDisplayName: "",
-			});
-		});
-
-		await access_control_test_reset_write_rate_limit(t, aliceId);
-		const handedOutAsMember = await asAlice.mutation(api.access_control.set_user_role, {
-			organizationId: fixture.organizationId,
-			workspaceId: fixture.defaultWorkspaceId,
-			userId: bobId,
-			role: auditorsRole._yay!.roleId,
-		});
-		expect(handedOutAsMember._nay).toBeUndefined();
 	});
 
 	test("a node from another workspace is not found, even for the owner", async () => {
@@ -7928,7 +6406,9 @@ describe("file sharing", () => {
 
 		// The owner passes every permission check, so only the workspace identity check can refuse this.
 		await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
-		const crossWorkspace = await fixture.asOwner.mutation(api.files_sharing.restrict_node, {
+		const crossWorkspace = await fixture.asOwner.mutation(api.files_sharing.create_space_from_node, {
+			name: "new-space",
+			requestId: "cross-workspace",
 			membershipId: fixture.ownerMembershipId,
 			nodeId: folder._yay!.nodeId,
 		});
@@ -7940,7 +6420,9 @@ describe("file sharing", () => {
 		// The same call with the membership of the node's own workspace works, so the refusal was about
 		// the workspace and not about the node or the caller.
 		await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
-		const sameWorkspace = await fixture.asOwner.mutation(api.files_sharing.restrict_node, {
+		const sameWorkspace = await fixture.asOwner.mutation(api.files_sharing.create_space_from_node, {
+			name: "new-space",
+			requestId: "cross-workspace",
 			membershipId: ownerSideMembershipId,
 			nodeId: folder._yay!.nodeId,
 		});
@@ -8092,7 +6574,6 @@ describe("file sharing", () => {
 				parentId: folderId,
 				// Inside the restricted folder, which is what makes the grant decide.
 				restrictedScopeNodeId: folderId,
-				extendedScopeNodeId: null,
 				isRestrictedScopeRoot: false,
 				createdBy: fixture.ownerId,
 				updatedBy: fixture.ownerId,
@@ -8142,10 +6623,10 @@ describe("file sharing", () => {
 
 		// "Can view" on the folder: the member may read the file and not edit it.
 		await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
-		const shared = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
+		const shared = await fixture.asOwner.mutation(api.files_sharing.set_space_member, {
 			membershipId: fixture.ownerMembershipId,
 			nodeId: folderId,
-			principal: { kind: "user", userId: fixture.memberId },
+			userId: fixture.memberId,
 			level: "read",
 		});
 		expect(shared._nay).toBeUndefined();
@@ -8170,10 +6651,10 @@ describe("file sharing", () => {
 		// Raise them to "Can edit" and the same call goes through, so this is not a path that refuses
 		// everybody.
 		await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
-		const raised = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
+		const raised = await fixture.asOwner.mutation(api.files_sharing.set_space_member, {
 			membershipId: fixture.ownerMembershipId,
 			nodeId: folderId,
-			principal: { kind: "user", userId: fixture.memberId },
+			userId: fixture.memberId,
 			level: "write",
 		});
 		expect(raised._nay).toBeUndefined();
@@ -8201,10 +6682,10 @@ describe("file sharing", () => {
 		// Now take the edit right away again. Withdrawing your own proposal hands nobody anything, so
 		// it must not need write — otherwise the person is stuck with a move they cannot cancel.
 		await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
-		const lowered = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
+		const lowered = await fixture.asOwner.mutation(api.files_sharing.set_space_member, {
 			membershipId: fixture.ownerMembershipId,
 			nodeId: folderId,
-			principal: { kind: "user", userId: fixture.memberId },
+			userId: fixture.memberId,
 			level: "read",
 		});
 		expect(lowered._nay).toBeUndefined();
@@ -8265,7 +6746,7 @@ describe("file sharing", () => {
 
 		const { folderId } = await seed_restricted_folder({ t, fixture, name: "owner-only" });
 
-		const [tree, shareState, unrestricted] = await Promise.all([
+		const [tree, shareState, changed] = await Promise.all([
 			access_control_test_read_tree_child_ids(fixture.asMember, {
 				membershipId: fixture.memberMembershipId,
 				parentId: files_ROOT_ID,
@@ -8274,7 +6755,9 @@ describe("file sharing", () => {
 				membershipId: fixture.memberMembershipId,
 				nodeId: folderId,
 			}),
-			fixture.asMember.mutation(api.files_sharing.unrestrict_node, {
+			fixture.asMember.mutation(api.files_sharing.set_space_member, {
+				userId: fixture.memberId,
+				level: "manage",
 				membershipId: fixture.memberMembershipId,
 				nodeId: folderId,
 			}),
@@ -8282,10 +6765,10 @@ describe("file sharing", () => {
 
 		expect(tree).not.toContain(folderId);
 		expect(shareState).toBeNull();
-		expect(unrestricted._nay?.message).toBe("Permission denied");
+		expect(changed._nay?.message).toBe("Permission denied");
 	});
 
-	test("restricting keeps the person who did it in the list", async () => {
+	test("creating a private space makes its creator a manager", async () => {
 		const t = test_convex();
 		const fixture = await access_control_test_seed_enforcement_fixture(t, {
 			name: "restrict-self-org",
@@ -8303,39 +6786,21 @@ describe("file sharing", () => {
 		const folder = await fixture.asMember.mutation(api.files_nodes.create_folder_node, {
 			membershipId: fixture.memberMembershipId,
 			parentId: files_ROOT_ID,
+			privateSpace: true,
 			path: "admin-space",
 		});
 		expect(folder._nay).toBeUndefined();
-
-		// An admin restricting a folder would lose it in the same click, because a role gives nothing
-		// inside a restricted scope. The mutation writes them a `manage` grant to stop that.
-		const restricted = await fixture.asMember.mutation(api.files_sharing.restrict_node, {
-			membershipId: fixture.memberMembershipId,
-			nodeId: folder._yay!.nodeId,
-		});
-		expect(restricted._nay).toBeUndefined();
 
 		const shareState = await fixture.asMember.query(api.files_sharing.get_node_share_state, {
 			membershipId: fixture.memberMembershipId,
 			nodeId: folder._yay!.nodeId,
 		});
 		expect(shareState?.canManage).toBe(true);
-		expect(shareState?.entries).toEqual([
-			{
-				principal: { kind: "user", userId: fixture.memberId },
-				level: "manage",
-				serviceAccountName: null,
-				servicePluginName: null,
-				// Their admin role gives manage again only if the workspace access comes back.
-				coverage: { base: "manage", folder: null, role: null, workspace: null },
-			},
-		]);
-
-		// The owner holds no grant doc anywhere, so they are reported as a fixed row instead.
+		expect(shareState?.space?.callerLevel).toBe("manage");
 		expect(shareState?.organizationOwnerUserId).toBe(fixture.ownerId);
 	});
 
-	test("a role that manages permissions but cannot write is not offered the restrict button", async () => {
+	test("a role that manages permissions but cannot write is not offered the new space button", async () => {
 		const t = test_convex();
 		const fixture = await access_control_test_seed_enforcement_fixture(t, {
 			name: "half-manager-org",
@@ -8368,16 +6833,16 @@ describe("file sharing", () => {
 		});
 		expect(assigned._nay).toBeUndefined();
 
-		// Restricting hands the caller a `manage` grant, and `manage` includes write. So the dialog must
-		// not offer a button that `restrict_node` always refuses.
 		const shareState = await fixture.asMember.query(api.files_sharing.get_node_share_state, {
 			membershipId: fixture.memberMembershipId,
 			nodeId: folder._yay!.nodeId,
 		});
 		expect(shareState?.canManage).toBe(true);
-		expect(shareState?.canRestrict).toBe(false);
+		expect(shareState?.canCreateSpace).toBe(false);
 
-		const restricted = await fixture.asMember.mutation(api.files_sharing.restrict_node, {
+		const restricted = await fixture.asMember.mutation(api.files_sharing.create_space_from_node, {
+			requestId: "half-managed",
+			name: "private",
 			membershipId: fixture.memberMembershipId,
 			nodeId: folder._yay!.nodeId,
 		});
@@ -8402,53 +6867,20 @@ describe("file sharing", () => {
 		const folder = await fixture.asMember.mutation(api.files_nodes.create_folder_node, {
 			membershipId: fixture.memberMembershipId,
 			parentId: files_ROOT_ID,
+			privateSpace: true,
 			path: "managed-space",
 		});
 		expect(folder._nay).toBeUndefined();
 
-		const restricted = await fixture.asMember.mutation(api.files_sharing.restrict_node, {
-			membershipId: fixture.memberMembershipId,
-			nodeId: folder._yay!.nodeId,
-		});
-		expect(restricted._nay).toBeUndefined();
-
-		const noManagerMessage = "Somebody has to be able to manage this. Give another person or role Can manage first.";
-
-		// The only manager cannot lower themselves, and cannot take themselves off either. Otherwise the
-		// folder would be left with a share list nobody but the organization owner could ever repair.
-		const [lowered, removed] = await Promise.all([
-			fixture.asMember.mutation(api.files_sharing.set_node_share_grant, {
+		for (const level of ["read", null] as const) {
+			const changed = await fixture.asMember.mutation(api.files_sharing.set_space_member, {
 				membershipId: fixture.memberMembershipId,
 				nodeId: folder._yay!.nodeId,
-				principal: { kind: "user", userId: fixture.memberId },
-				level: "read",
-			}),
-			fixture.asMember.mutation(api.files_sharing.remove_node_share_grant, {
-				membershipId: fixture.memberMembershipId,
-				nodeId: folder._yay!.nodeId,
-				principal: { kind: "user", userId: fixture.memberId },
-			}),
-		]);
-		expect(lowered._nay?.message).toBe(noManagerMessage);
-		expect(removed._nay?.message).toBe(noManagerMessage);
-
-		await access_control_test_reset_write_rate_limit(t, fixture.memberId);
-
-		// With a second manager in the list, the same two calls go through.
-		const secondManager = await fixture.asMember.mutation(api.files_sharing.set_node_share_grant, {
-			membershipId: fixture.memberMembershipId,
-			nodeId: folder._yay!.nodeId,
-			principal: { kind: "role", role: "admin" },
-			level: "manage",
-		});
-		expect(secondManager._nay).toBeUndefined();
-
-		const steppedDown = await fixture.asMember.mutation(api.files_sharing.remove_node_share_grant, {
-			membershipId: fixture.memberMembershipId,
-			nodeId: folder._yay!.nodeId,
-			principal: { kind: "user", userId: fixture.memberId },
-		});
-		expect(steppedDown._nay).toBeUndefined();
+				userId: fixture.memberId,
+				level,
+			});
+			expect(changed._nay?.message).toBe("Ask another manager to change your access.");
+		}
 	});
 
 	test("the owner cannot be put in the share list", async () => {
@@ -8460,50 +6892,26 @@ describe("file sharing", () => {
 		const { folderId } = await seed_restricted_folder({ t, fixture, name: "owner-row-space" });
 		const strangerId = await access_control_test_bootstrap_user(t, { clerkUserId: "clerk-owner-row-stranger" });
 
-		// A role that existed, and does not any more. The share dialog can still be holding its id from
-		// before somebody deleted it.
-		const role = await fixture.asOwner.mutation(api.access_control.create_role, {
-			organizationId: fixture.organizationId,
-			name: "Short lived",
-			description: "",
-			permissions: ["content.read"],
-		});
-		expect(role._nay).toBeUndefined();
-		const deleted = await fixture.asOwner.mutation(api.access_control.delete_role, {
-			roleId: role._yay!.roleId,
-		});
-		expect(deleted._nay).toBeUndefined();
-		await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
-
-		const [addedOwner, addedStranger, addedRole] = await Promise.all([
-			fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
+		const [addedOwner, addedStranger] = await Promise.all([
+			fixture.asOwner.mutation(api.files_sharing.set_space_member, {
 				membershipId: fixture.ownerMembershipId,
 				nodeId: folderId,
-				principal: { kind: "user", userId: fixture.ownerId },
+				userId: fixture.ownerId,
 				level: "manage",
 			}),
-			// A real user who never joined this workspace, and a role that does not exist, would both sit in
-			// the list forever showing a name nobody can resolve.
-			fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
+			fixture.asOwner.mutation(api.files_sharing.set_space_member, {
 				membershipId: fixture.ownerMembershipId,
 				nodeId: folderId,
-				principal: { kind: "user", userId: strangerId },
-				level: "read",
-			}),
-			fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-				membershipId: fixture.ownerMembershipId,
-				nodeId: folderId,
-				principal: { kind: "role", role: role._yay!.roleId },
+				userId: strangerId,
 				level: "read",
 			}),
 		]);
 
-		expect(addedOwner._nay?.message).toBe("The organization owner already has full access");
-		expect(addedStranger._nay?.message).toBe("This person is not a member of this workspace");
-		expect(addedRole._nay?.message).toBe("This role does not exist");
+		expect(addedOwner._nay?.message).toBe("The organization owner always has access.");
+		expect(addedStranger._nay?.message).toBe("Choose a current workspace member.");
 	});
 
-	test("a grant on an item inside a restricted folder adds people there", async () => {
+	test("an item inside a space cannot have a separate member list", async () => {
 		const t = test_convex();
 		const fixture = await access_control_test_seed_enforcement_fixture(t, {
 			name: "scope-node-org",
@@ -8511,156 +6919,119 @@ describe("file sharing", () => {
 		});
 		const { folderId, childId } = await seed_restricted_folder({ t, fixture, name: "scope-space" });
 
-		// The child becomes an item with added people. Its grants also reach what is inside it.
-		const onChild = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
+		const onChild = await fixture.asOwner.mutation(api.files_sharing.set_space_member, {
 			membershipId: fixture.ownerMembershipId,
 			nodeId: childId,
-			principal: { kind: "user", userId: fixture.memberId },
+			userId: fixture.memberId,
 			level: "read",
 		});
-		expect(onChild._nay).toBeUndefined();
+		expect(onChild._nay?.message).toBe("Choose a live private space.");
 
-		// The child still reports the folder above as the thing that decides, and says it is not the
-		// restricted node itself. That pair is what the dialog uses to offer "Manage <folder>".
 		const childState = await fixture.asOwner.query(api.files_sharing.get_node_share_state, {
 			membershipId: fixture.ownerMembershipId,
 			nodeId: childId,
 		});
-		expect(childState?.scope?.nodeId).toBe(folderId);
-		expect(childState?.scope?.isSelf).toBe(false);
-		expect(childState?.access).toBe("extended_root");
+		expect(childState?.space?.nodeId).toBe(folderId);
 
 		const folderState = await fixture.asOwner.query(api.files_sharing.get_node_share_state, {
 			membershipId: fixture.ownerMembershipId,
 			nodeId: folderId,
 		});
-		expect(folderState?.scope?.isSelf).toBe(true);
+		expect(folderState?.space).toEqual(childState?.space);
 	});
 
-	test("people added to a folder can archive an item that a saved Move put there before its cleanup", async () => {
-		const t = test_convex();
-		const fixture = await access_control_test_seed_enforcement_fixture(t, {
-			name: "added-move-org",
-			suffix: "added-move",
-		});
-		const { folderId, childId } = await seed_restricted_folder({ t, fixture, name: "added-move-space" });
-		const item = await fixture.asOwner.mutation(api.files_nodes.create_folder_node, {
-			membershipId: fixture.ownerMembershipId,
-			parentId: folderId,
-			path: "item",
-		});
-		expect(item._nay).toBeUndefined();
-		const itemId = item._yay!.nodeId;
-		// The member may change only what is inside `inside`.
-		const granted = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-			membershipId: fixture.ownerMembershipId,
-			nodeId: childId,
-			principal: { kind: "user", userId: fixture.memberId },
-			level: "write",
-		});
-		expect(granted._nay).toBeUndefined();
-		await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
-
-		// Step the owner's Move of `item` into `inside` until it is saved. Its cleanup step has not run.
-		const started = await fixture.asOwner.mutation(api.files_transfer.accept_input, {
-			membershipId: fixture.ownerMembershipId,
-			requestId: "added-move",
-			kind: "move",
-			sourceIds: [itemId],
-			expectedSourceCount: 1,
-			targetParentId: childId,
-		});
-		if (started._nay) throw new Error(started._nay.message);
-		expect(
-			await fixture.asOwner.mutation(api.files_transfer.seal, {
-				membershipId: fixture.ownerMembershipId,
-				runId: started._yay.runId,
-			}),
-		).toEqual({ _yay: null });
-		const get_cohort = () =>
-			t.run(async (ctx) => {
-				const slot = await ctx.db
-					.query("files_move_workspace_slots")
-					.withIndex("by_workspace", (q) =>
-						q.eq("organizationId", fixture.organizationId).eq("workspaceId", fixture.defaultWorkspaceId),
-					)
-					.unique();
-				return slot?.cohortId ? await ctx.db.get("files_move_cohorts", slot.cohortId) : null;
+	test.each(["General", "space"])(
+		"archive after Move publication checks the destination for a %s editor",
+		async (editor) => {
+			const t = test_convex();
+			const fixture = await access_control_test_seed_enforcement_fixture(t, {
+				name: "added-move-org",
+				suffix: "added-move",
 			});
-		for (let pass = 0; pass < 10 && !(await get_cohort()); pass++)
-			await t.mutation(internal.files_transfer.advance, { runId: started._yay.runId });
-		for (let pass = 0; ; pass++) {
-			const cohort = await get_cohort();
-			if (!cohort) throw new Error("The Move did not start a group");
-			if (cohort.publishedAt !== null) break;
-			if (pass === 100) throw new Error("The Move was not saved");
-			await t.mutation(internal.files_move_cohorts.advance, {
-				cohortId: cohort._id,
-				step: cohort.step,
-				runGeneration: cohort.runJob?.generation ?? null,
-				join: false,
+			const { folderId, childId } = await seed_restricted_folder({ t, fixture, name: "added-move-space" });
+			const item = await fixture.asOwner.mutation(api.files_nodes.create_folder_node, {
+				membershipId: fixture.ownerMembershipId,
+				parentId: files_ROOT_ID,
+				path: "item",
 			});
-		}
-		const raw = await t.run((ctx) => ctx.db.get("files_nodes", itemId));
-		expect(raw?.moveCohortId, "the Move's cleanup step has not run").toBeDefined();
-		expect(raw?.extendedScopeNodeId, "the node doc still has its old place").not.toBe(childId);
+			expect(item._nay).toBeUndefined();
+			const itemId = item._yay!.nodeId;
+			if (editor === "space") {
+				await demote_to_guest_role(fixture);
+				const granted = await fixture.asOwner.mutation(api.files_sharing.set_space_member, {
+					membershipId: fixture.ownerMembershipId,
+					nodeId: folderId,
+					userId: fixture.memberId,
+					level: "write",
+				});
+				expect(granted._nay).toBeUndefined();
+			}
+			const readItem = () =>
+				fixture.asMember.query(api.files_tree.get_file_node_for_membership, {
+					membershipId: fixture.memberMembershipId,
+					fileNodeId: itemId,
+				});
+			if (editor === "General") expect(await readItem()).toMatchObject({ canWrite: true });
+			else expect(await readItem()).toBeNull();
+			await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
 
-		// The check must read the item where the saved Move shows it, inside the folder with added people.
-		const archived = await fixture.asMember.mutation(api.files_nodes.archive_nodes, {
-			membershipId: fixture.memberMembershipId,
-			nodeIds: [String(itemId)],
-		});
-		expect(archived._nay).toBeUndefined();
-		expect(archived._yay?.refusedItems).toEqual([]);
-	});
-
-	test("unrestricting gives the node back and keeps its people as added people", async () => {
-		const t = test_convex();
-		const fixture = await access_control_test_seed_enforcement_fixture(t, {
-			name: "unrestrict-org",
-			suffix: "unrestrict",
-		});
-		const { folderId, childId } = await seed_restricted_folder({ t, fixture, name: "temporary-space" });
-
-		const granted = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-			membershipId: fixture.ownerMembershipId,
-			nodeId: folderId,
-			principal: { kind: "user", userId: fixture.memberId },
-			level: "read",
-		});
-		expect(granted._nay).toBeUndefined();
-
-		const unrestricted = await fixture.asOwner.mutation(api.files_sharing.unrestrict_node, {
-			membershipId: fixture.ownerMembershipId,
-			nodeId: folderId,
-		});
-		expect(unrestricted._nay).toBeUndefined();
-
-		const member = { membershipId: fixture.memberMembershipId };
-		const [rootChildren, folderChildren, state, folderState] = await Promise.all([
-			access_control_test_read_tree_child_ids(fixture.asMember, { ...member, parentId: files_ROOT_ID }),
-			access_control_test_read_tree_child_ids(fixture.asMember, { ...member, parentId: folderId }),
-			fixture.asOwner.query(api.files_sharing.get_node_share_state, {
+			// Step the owner's Move of `item` into `inside` until it is saved. Its cleanup step has not run.
+			const started = await fixture.asOwner.mutation(api.files_transfer.accept_input, {
 				membershipId: fixture.ownerMembershipId,
-				nodeId: childId,
-			}),
-			fixture.asOwner.query(api.files_sharing.get_node_share_state, {
-				membershipId: fixture.ownerMembershipId,
-				nodeId: folderId,
-			}),
-		]);
+				requestId: "added-move",
+				kind: "move",
+				sourceIds: [itemId],
+				expectedSourceCount: 1,
+				targetParentId: childId,
+			});
+			if (started._nay) throw new Error(started._nay.message);
+			expect(
+				await fixture.asOwner.mutation(api.files_transfer.seal, {
+					membershipId: fixture.ownerMembershipId,
+					runId: started._yay.runId,
+				}),
+			).toEqual({ _yay: null });
+			const get_cohort = () =>
+				t.run(async (ctx) => {
+					const slot = await ctx.db
+						.query("files_move_workspace_slots")
+						.withIndex("by_workspace", (q) =>
+							q.eq("organizationId", fixture.organizationId).eq("workspaceId", fixture.defaultWorkspaceId),
+						)
+						.unique();
+					return slot?.cohortId ? await ctx.db.get("files_move_cohorts", slot.cohortId) : null;
+				});
+			for (let pass = 0; pass < 10 && !(await get_cohort()); pass++)
+				await t.mutation(internal.files_transfer.advance, { runId: started._yay.runId });
+			for (let pass = 0; ; pass++) {
+				const cohort = await get_cohort();
+				if (!cohort) throw new Error("The Move did not start a group");
+				if (cohort.publishedAt !== null) break;
+				if (pass === 100) throw new Error("The Move was not saved");
+				await t.mutation(internal.files_move_cohorts.advance, {
+					cohortId: cohort._id,
+					step: cohort.step,
+					runGeneration: cohort.runJob?.generation ?? null,
+					join: false,
+				});
+			}
+			const raw = await t.run((ctx) => ctx.db.get("files_nodes", itemId));
+			expect(raw?.moveCohortId, "the Move's cleanup step has not run").toBeDefined();
+			expect(raw?.restrictedScopeNodeId, "the node doc still has its old place").toBeNull();
 
-		// The member is back to reading it through their role. `state?.scope` being null shows that the
-		// cascade cleared the child too. The child list alone does not show it.
-		expect(rootChildren).toContain(folderId);
-		expect(folderChildren).toContain(childId);
-		expect(state?.scope).toBeNull();
-		// The list stays and shows as added people, so a later restrict starts from the same visible list.
-		expect(folderState).toMatchObject({
-			access: "extended_root",
-			entries: [{ principal: { kind: "user", userId: fixture.memberId }, level: "read" }],
-		});
-	});
+			const archived = await fixture.asMember.mutation(api.files_nodes.archive_nodes, {
+				membershipId: fixture.memberMembershipId,
+				nodeIds: [String(itemId)],
+			});
+			if (editor === "General") {
+				expect(archived._nay?.message).toBe("Permission denied");
+				expect((await t.run((ctx) => ctx.db.get("files_nodes", itemId)))?.archiveOperationId).toBeNull();
+			} else {
+				expect(archived._nay).toBeUndefined();
+				expect(archived._yay?.refusedItems).toEqual([]);
+			}
+		},
+	);
 
 	test("a path-like rename carries the restriction to the node it moves", async () => {
 		const t = test_convex();
@@ -8753,7 +7124,6 @@ describe("file sharing", () => {
 				pathDepth: 2,
 				lowercaseExtension: "md",
 				restrictedScopeNodeId: folderId,
-				extendedScopeNodeId: null,
 				isRestrictedScopeRoot: false,
 				textKind: null,
 				collaborationEnabled: null,
@@ -8942,30 +7312,33 @@ describe("file sharing", () => {
 			restrictedScopeNodeId: folderId,
 		});
 
-		const search = (who: "owner" | "member") =>
+		const search = (who: "owner" | "member", folderPath?: string) =>
 			search_saved_content_paths({
 				asWho: who === "owner" ? fixture.asOwner : fixture.asMember,
 				membershipId: who === "owner" ? fixture.ownerMembershipId : fixture.memberMembershipId,
 				text: "grantsearchneedle",
+				folderPath,
 			});
-		// The owner reads everything.
-		expect(new Set(await search("owner"))).toEqual(new Set(["/open-notes.md", "/closed/secret-notes.md"]));
+		expect(await search("owner")).toEqual(["/open-notes.md"]);
+		expect(await search("owner", "/closed")).toEqual(["/closed/secret-notes.md"]);
 
 		// A member with workspace read but no grant: the restricted file and its snippet stay absent.
 		expect(await search("member")).toEqual(["/open-notes.md"]);
+		expect(await search("member", "/closed")).toEqual(["Folder not found"]);
 
 		// Grant the member the closed folder, then drop their role to one with no workspace read:
 		// the grant keeps working and the open file disappears, because only the grant is left.
-		const granted = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
+		const granted = await fixture.asOwner.mutation(api.files_sharing.set_space_member, {
 			membershipId: fixture.ownerMembershipId,
 			nodeId: folderId,
-			principal: { kind: "user", userId: fixture.memberId },
+			userId: fixture.memberId,
 			level: "read",
 		});
 		expect(granted._nay).toBeUndefined();
 		await demote_to_guest_role(fixture);
 
-		expect(await search("member")).toEqual(["/closed/secret-notes.md"]);
+		expect(await search("member")).toEqual([files_search_query_GUEST_NAME_PROBLEM]);
+		expect(await search("member", "/closed")).toEqual(["/closed/secret-notes.md"]);
 
 		// Deactivating the membership must refuse the whole search. Only the door's own
 		// active check does that: the deeper authorize helper would just degrade the call to
@@ -8973,46 +7346,7 @@ describe("file sharing", () => {
 		await t.run(async (ctx) => {
 			await ctx.db.patch("organizations_workspaces_users", fixture.memberMembershipId, { active: false });
 		});
-		expect(await search("member")).toEqual([]);
-	});
-
-	test("archiving a folder does not sweep up a restricted folder inside it", async () => {
-		const t = test_convex();
-		const fixture = await access_control_test_seed_enforcement_fixture(t, {
-			name: "archive-scope-org",
-			suffix: "archive-scope",
-		});
-
-		const outer = await fixture.asOwner.mutation(api.files_nodes.create_folder_node, {
-			membershipId: fixture.ownerMembershipId,
-			parentId: files_ROOT_ID,
-			path: "team",
-		});
-		expect(outer._nay).toBeUndefined();
-
-		const inner = await fixture.asOwner.mutation(api.files_nodes.create_folder_node, {
-			membershipId: fixture.ownerMembershipId,
-			parentId: outer._yay!.nodeId,
-			path: "secret",
-		});
-		expect(inner._nay).toBeUndefined();
-
-		const restricted = await fixture.asOwner.mutation(api.files_sharing.restrict_node, {
-			membershipId: fixture.ownerMembershipId,
-			nodeId: inner._yay!.nodeId,
-		});
-		expect(restricted._nay).toBeUndefined();
-
-		// The member may write `/team`, and archiving it collects every descendant. The restricted
-		// folder inside is a descendant they were never given, so `/team` is not archived.
-		const archived = await fixture.asMember.mutation(api.files_nodes.archive_nodes, {
-			membershipId: fixture.memberMembershipId,
-			nodeIds: [String(outer._yay!.nodeId)],
-		});
-		expect(archived._nay?.message).toBe("You cannot change an item inside it.");
-
-		const outerNode = await t.run(async (ctx) => await ctx.db.get("files_nodes", outer._yay!.nodeId));
-		expect(outerNode?.archiveOperationId).toBeNull();
+		expect(await search("member", "/closed")).toEqual([]);
 	});
 
 	test("the owner can take the last manager off a folder they restricted", async () => {
@@ -9023,21 +7357,19 @@ describe("file sharing", () => {
 		});
 		const { folderId } = await seed_restricted_folder({ t, fixture, name: "owner-repair-space" });
 
-		const granted = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
+		const granted = await fixture.asOwner.mutation(api.files_sharing.set_space_member, {
 			membershipId: fixture.ownerMembershipId,
 			nodeId: folderId,
-			principal: { kind: "user", userId: fixture.memberId },
+			userId: fixture.memberId,
 			level: "manage",
 		});
 		expect(granted._nay).toBeUndefined();
 
-		// The "keep a manager" rule is there to leave the node repairable, and the owner is the repair.
-		// Without this the only way back to an owner-only folder would be to unrestrict it and lose the
-		// whole list.
-		const removed = await fixture.asOwner.mutation(api.files_sharing.remove_node_share_grant, {
+		const removed = await fixture.asOwner.mutation(api.files_sharing.set_space_member, {
 			membershipId: fixture.ownerMembershipId,
 			nodeId: folderId,
-			principal: { kind: "user", userId: fixture.memberId },
+			userId: fixture.memberId,
+			level: null,
 		});
 		expect(removed._nay).toBeUndefined();
 
@@ -9045,7 +7377,12 @@ describe("file sharing", () => {
 			membershipId: fixture.ownerMembershipId,
 			nodeId: folderId,
 		});
-		expect(shareState?.entries).toEqual([]);
+		const members = await fixture.asOwner.query(api.files_sharing.list_space_members, {
+			membershipId: fixture.ownerMembershipId,
+			nodeId: folderId,
+			paginationOpts: { cursor: null, numItems: 10 },
+		});
+		expect(members.page.some((row) => "userId" in row && row.userId === fixture.memberId)).toBe(false);
 		expect(shareState?.canManage).toBe(true);
 	});
 
@@ -9135,10 +7472,10 @@ describe("file sharing", () => {
 		expect(thread).toBeNull();
 		expect(posts.page).toEqual([]);
 		expect(reply._nay?.message).toBe("Not found");
-		const granted = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
+		const granted = await fixture.asOwner.mutation(api.files_sharing.set_space_member, {
 			membershipId: fixture.ownerMembershipId,
 			nodeId: folderId,
-			principal: { kind: "user", userId: fixture.memberId },
+			userId: fixture.memberId,
 			level: "read",
 		});
 		expect(granted._nay).toBeUndefined();
@@ -9153,127 +7490,6 @@ describe("file sharing", () => {
 		expect(readerReply._nay?.message).toBe("You have view-only access");
 	});
 
-	test("a role can only be on so many share lists", async () => {
-		const t = test_convex();
-		const fixture = await access_control_test_seed_enforcement_fixture(t, {
-			name: "role-share-cap-org",
-			suffix: "role-share-cap",
-		});
-		const { folderId } = await seed_restricted_folder({ t, fixture, name: "closed" });
-
-		// Fill the role's quota by hand. Going through the mutation 50 times would spend the whole
-		// sharing rate limit and prove nothing extra: the check counts grant docs, and these are the
-		// same docs `set_node_share_grant` writes. Three permissions on one node, like a `manage` share,
-		// so a check counting docs instead of nodes would let 150 shares through and fail here.
-		await t.run(async (ctx) => {
-			const now = Date.now();
-			for (let index = 0; index < 50; index++) {
-				for (const permission of ["content.read", "content.write", "content.permissions.manage"] as const) {
-					await ctx.db.insert("access_control_permission_grants", {
-						organizationId: fixture.organizationId,
-						workspaceId: fixture.defaultWorkspaceId,
-						resourceKind: "file",
-						resourceId: `filled-share-${index}`,
-						principalKind: "role",
-						role: "member",
-						permission,
-						createdAt: now,
-						updatedAt: now,
-					});
-				}
-			}
-		});
-
-		const capped = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-			membershipId: fixture.ownerMembershipId,
-			nodeId: folderId,
-			principal: { kind: "role", role: "member" },
-			level: "read",
-		});
-		expect(capped._nay?.message).toBe(
-			"This role is already on 50 share lists, which is the most it can be on. Share with the people instead of the role.",
-		);
-
-		// Another role is not affected, so the refusal is about this role's count and not about the node
-		// having run out of room.
-		const otherRole = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-			membershipId: fixture.ownerMembershipId,
-			nodeId: folderId,
-			principal: { kind: "role", role: "admin" },
-			level: "read",
-		});
-		expect(otherRole._nay).toBeUndefined();
-
-		// A person is not a role, so the cap does not touch user shares.
-		const person = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-			membershipId: fixture.ownerMembershipId,
-			nodeId: folderId,
-			principal: { kind: "user", userId: fixture.memberId },
-			level: "read",
-		});
-		expect(person._nay).toBeUndefined();
-	});
-
-	test("plugin grants do not consume or hide the Files role limit", async () => {
-		const t = test_convex();
-		const fixture = await access_control_test_seed_enforcement_fixture(t, {
-			name: "file-plugin-cap",
-			suffix: "file-plugin-cap",
-		});
-		const { folderId } = await seed_restricted_folder({ t, fixture, name: "closed" });
-		await t.run(async (ctx) => {
-			for (let index = 0; index < 49; index++) {
-				for (const permission of ["content.read", "content.write", "content.permissions.manage"] as const) {
-					await ctx.db.insert("access_control_permission_grants", {
-						organizationId: fixture.organizationId,
-						workspaceId: fixture.defaultWorkspaceId,
-						resourceKind: "file",
-						resourceId: `filled-file-${index}`,
-						principalKind: "role",
-						role: "member",
-						permission,
-						createdAt: Date.now(),
-						updatedAt: Date.now(),
-					});
-				}
-			}
-			for (let index = 0; index < 50; index++) {
-				await ctx.db.insert("access_control_permission_grants", {
-					organizationId: fixture.organizationId,
-					workspaceId: fixture.defaultWorkspaceId,
-					resourceKind: "plugin_installation",
-					resourceId: `filled-plugin-${index}`,
-					principalKind: "role",
-					role: "member",
-					permission: "workspace.plugins.manage",
-					createdAt: Date.now(),
-					updatedAt: Date.now(),
-				});
-			}
-		});
-		const args = {
-			membershipId: fixture.ownerMembershipId,
-			nodeId: folderId,
-			principal: { kind: "role" as const, role: "member" as const },
-		};
-		expect(
-			(await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, { ...args, level: "read" }))._nay,
-		).toBeUndefined();
-		await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
-		expect(
-			(await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, { ...args, level: "manage" }))._nay,
-		).toBeUndefined();
-		await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
-		const other = await seed_restricted_folder({ t, fixture, name: "other" });
-		await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
-		const capped = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-			...args,
-			nodeId: other.folderId,
-			level: "read",
-		});
-		expect(capped._nay?.message).toContain("This role is already on 50 share lists");
-	});
-
 	test("moving a node out of a restricted folder needs manage, not write", async () => {
 		const t = test_convex();
 		const fixture = await access_control_test_seed_enforcement_fixture(t, {
@@ -9282,10 +7498,10 @@ describe("file sharing", () => {
 		});
 		const { folderId, childId } = await seed_restricted_folder({ t, fixture, name: "closed" });
 
-		const shared = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
+		const shared = await fixture.asOwner.mutation(api.files_sharing.set_space_member, {
 			membershipId: fixture.ownerMembershipId,
 			nodeId: folderId,
-			principal: { kind: "user", userId: fixture.memberId },
+			userId: fixture.memberId,
 			level: "write",
 		});
 		expect(shared._nay).toBeUndefined();
@@ -9313,10 +7529,10 @@ describe("file sharing", () => {
 		expect(afterRefusal?.parentId).toBe(folderId);
 		expect(afterRefusal?.restrictedScopeNodeId).toBe(folderId);
 
-		const upgraded = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
+		const upgraded = await fixture.asOwner.mutation(api.files_sharing.set_space_member, {
 			membershipId: fixture.ownerMembershipId,
 			nodeId: folderId,
-			principal: { kind: "user", userId: fixture.memberId },
+			userId: fixture.memberId,
 			level: "manage",
 		});
 		expect(upgraded._nay).toBeUndefined();
@@ -9336,11 +7552,7 @@ describe("file sharing", () => {
 		expect(afterMove?.restrictedScopeNodeId).toBeNull();
 	});
 
-	describe("move checks while a restrict or move job runs", () => {
-		// A restrict, an unrestrict, or a move into a restricted folder writes the named folder now. Later
-		// steps write the new scope of each item inside. Until a step reaches an item, the item stores its
-		// old scope, and the checks trust that stored scope. A move waits for the job before it checks.
-
+	describe("move checks while a move job runs", () => {
 		// Scheduled steps never run on their own under fake timers, so the job stays where the request left it.
 		beforeEach(() => {
 			vi.useFakeTimers();
@@ -9348,330 +7560,6 @@ describe("file sharing", () => {
 
 		afterEach(() => {
 			vi.useRealTimers();
-		});
-
-		/**
-		 * A folder `/outer/closed` with more children than one step writes. `restricted` is the state of
-		 * `closed` before the request, and `outerRestricted` makes `/outer` restricted too. The request
-		 * then flips `closed`, and the last child in name order (`child-99`) keeps its old scope.
-		 */
-		async function seed_folder_job(args: {
-			t: TestConvex;
-			fixture: Awaited<ReturnType<typeof access_control_test_seed_enforcement_fixture>>;
-			restricted: boolean;
-			outerRestricted: boolean;
-		}) {
-			const { t, fixture } = args;
-
-			const { outerId, folderId, childId } = await test_run_with_flush(t, async (ctx) => {
-				const base = {
-					...test_mocks.files.base(),
-					organizationId: fixture.organizationId,
-					workspaceId: fixture.defaultWorkspaceId,
-					createdBy: fixture.ownerId,
-					updatedBy: fixture.ownerId,
-				};
-				const outerId = await ctx.db.insert("files_nodes", {
-					...base,
-					name: "outer",
-					sortName: files_sort_text_key("outer"),
-					path: "/outer",
-					treePath: "/outer/",
-				});
-				const outerScope = args.outerRestricted ? outerId : null;
-				if (args.outerRestricted) {
-					await ctx.db.patch("files_nodes", outerId, { isRestrictedScopeRoot: true, restrictedScopeNodeId: outerId });
-				}
-				const folderId = await ctx.db.insert("files_nodes", {
-					...base,
-					parentId: outerId,
-					name: "closed",
-					sortName: files_sort_text_key("closed"),
-					path: "/outer/closed",
-					treePath: "/outer/closed/",
-					pathDepth: 2,
-					restrictedScopeNodeId: outerScope,
-				});
-				if (args.restricted) {
-					await ctx.db.patch("files_nodes", folderId, { isRestrictedScopeRoot: true, restrictedScopeNodeId: folderId });
-				}
-				let childId: Id<"files_nodes"> | null = null;
-				for (let index = 0; index < 150; index += 1) {
-					const id = await ctx.db.insert("files_nodes", {
-						...base,
-						parentId: folderId,
-						name: `child-${index}`,
-						sortName: files_sort_text_key(`child-${index}`),
-						path: `/outer/closed/child-${index}`,
-						treePath: `/outer/closed/child-${index}/`,
-						pathDepth: 3,
-						restrictedScopeNodeId: args.restricted ? folderId : outerScope,
-					});
-					if (index === 99) childId = id;
-				}
-				return { outerId, folderId, childId: childId! };
-			});
-
-			const flipped = await fixture.asOwner.mutation(
-				args.restricted ? api.files_sharing.unrestrict_node : api.files_sharing.restrict_node,
-				{ membershipId: fixture.ownerMembershipId, nodeId: folderId },
-			);
-			expect(flipped._nay).toBeUndefined();
-
-			// The job is still running and has not reached this child yet.
-			expect(await t.run((ctx) => ctx.db.query("files_subtree_ops").first())).toMatchObject({ kind: "scope" });
-			expect((await t.run((ctx) => ctx.db.get("files_nodes", childId)))?.restrictedScopeNodeId).toBe(
-				args.restricted ? folderId : args.outerRestricted ? outerId : null,
-			);
-			return { outerId, folderId, childId };
-		}
-
-		test("a member without a grant cannot move out an item the job has not reached", async () => {
-			const t = test_convex();
-			const fixture = await access_control_test_seed_enforcement_fixture(t, {
-				name: "rj-org",
-				suffix: "restrict-job",
-			});
-			const { folderId, childId } = await seed_folder_job({ t, fixture, restricted: false, outerRestricted: false });
-
-			const moved = await test_move_nodes(t, fixture.asMember, {
-				membershipId: fixture.memberMembershipId,
-				itemIds: [childId],
-				targetParentId: files_ROOT_ID,
-			});
-			expect(moved._nay?.message).toBe("Permission denied");
-			expect(await t.run((ctx) => ctx.db.get("files_nodes", childId))).toMatchObject({
-				parentId: folderId,
-				name: "child-99",
-			});
-		});
-
-		test("a member with Can edit can rename an item the job has not reached, but not move it out", async () => {
-			const t = test_convex();
-			const fixture = await access_control_test_seed_enforcement_fixture(t, {
-				name: "rj-edit-org",
-				suffix: "restrict-job-edit",
-			});
-			const { folderId, childId } = await seed_folder_job({ t, fixture, restricted: false, outerRestricted: false });
-			const shared = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-				membershipId: fixture.ownerMembershipId,
-				nodeId: folderId,
-				principal: { kind: "user", userId: fixture.memberId },
-				level: "write",
-			});
-			expect(shared._nay).toBeUndefined();
-
-			const renamed = await test_rename_node(t, fixture.asMember, {
-				membershipId: fixture.memberMembershipId,
-				nodeId: childId,
-				path: "renamed",
-			});
-			expect(renamed._nay).toBeUndefined();
-
-			await access_control_test_reset_write_rate_limit(t, fixture.memberId);
-			const moved = await test_move_nodes(t, fixture.asMember, {
-				membershipId: fixture.memberMembershipId,
-				itemIds: [childId],
-				targetParentId: files_ROOT_ID,
-			});
-			expect(moved._nay?.message).toBe("You need Can manage on the shared folder to move this out of it.");
-			expect(await t.run((ctx) => ctx.db.get("files_nodes", childId))).toMatchObject({
-				parentId: folderId,
-				name: "renamed",
-			});
-		});
-
-		test("after an unrestrict, a member can rename an item that still stores the old scope", async () => {
-			const t = test_convex();
-			const fixture = await access_control_test_seed_enforcement_fixture(t, {
-				name: "uj-org",
-				suffix: "unrestrict-job",
-			});
-			const { childId } = await seed_folder_job({ t, fixture, restricted: true, outerRestricted: false });
-
-			const renamed = await test_rename_node(t, fixture.asMember, {
-				membershipId: fixture.memberMembershipId,
-				nodeId: childId,
-				path: "renamed",
-			});
-			expect(renamed._nay).toBeUndefined();
-			expect(await t.run((ctx) => ctx.db.get("files_nodes", childId))).toMatchObject({
-				name: "renamed",
-				restrictedScopeNodeId: null,
-			});
-		});
-
-		test("after an unrestrict inside a restricted folder, the outer folder's grants decide", async () => {
-			const t = test_convex();
-			const fixture = await access_control_test_seed_enforcement_fixture(t, {
-				name: "uj-nested-org",
-				suffix: "unrestrict-job-nested",
-			});
-			const { outerId, childId } = await seed_folder_job({ t, fixture, restricted: true, outerRestricted: true });
-
-			// The child still points at `closed`, which is open now. Access control ignores that pointer, so
-			// without the live scope the member would pass as if the child were not restricted at all.
-			const renamed = await test_rename_node(t, fixture.asMember, {
-				membershipId: fixture.memberMembershipId,
-				nodeId: childId,
-				path: "renamed",
-			});
-			expect(renamed._nay?.message).toBe("Permission denied");
-
-			const shared = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-				membershipId: fixture.ownerMembershipId,
-				nodeId: outerId,
-				principal: { kind: "user", userId: fixture.memberId },
-				level: "write",
-			});
-			expect(shared._nay).toBeUndefined();
-			await access_control_test_reset_write_rate_limit(t, fixture.memberId);
-			const renamedWithGrant = await test_rename_node(t, fixture.asMember, {
-				membershipId: fixture.memberMembershipId,
-				nodeId: childId,
-				path: "renamed",
-			});
-			expect(renamedWithGrant._nay).toBeUndefined();
-			expect(await t.run((ctx) => ctx.db.get("files_nodes", childId))).toMatchObject({
-				name: "renamed",
-				restrictedScopeNodeId: outerId,
-			});
-		});
-
-		test("after an unrestrict inside a restricted folder, only the outer folder's grantees read an item the job has not reached", async () => {
-			const t = test_convex();
-			const fixture = await access_control_test_seed_enforcement_fixture(t, {
-				name: "uj-nested-read-org",
-				suffix: "unrestrict-job-nested-read",
-			});
-			const outsiderId = await access_control_test_bootstrap_user(t, { clerkUserId: "unrestrict-job-nested-outsider" });
-			const invited = await fixture.asOwner.mutation(api.organizations.invite_user_to_organization_workspace, {
-				organizationId: fixture.organizationId,
-				workspaceId: fixture.defaultWorkspaceId,
-				userIdToAdd: outsiderId,
-			});
-			expect(invited._nay).toBeUndefined();
-			const outsiderMembershipId = await access_control_test_read_membership_id(t, {
-				organizationId: fixture.organizationId,
-				workspaceId: fixture.defaultWorkspaceId,
-				userId: outsiderId,
-			});
-			const { outerId, folderId, childId } = await seed_folder_job({
-				t,
-				fixture,
-				restricted: true,
-				outerRestricted: true,
-			});
-			const shared = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-				membershipId: fixture.ownerMembershipId,
-				nodeId: outerId,
-				principal: { kind: "user", userId: fixture.memberId },
-				level: "read",
-			});
-			expect(shared._nay).toBeUndefined();
-
-			// The child still points at `closed`, which now points at `outer`. Reading the dead pointer as
-			// open would let every member with workspace read see the child until the job reaches it.
-			const readChild = (as: typeof fixture.asMember, membershipId: Id<"organizations_workspaces_users">) =>
-				as.query(api.files_tree.get_file_node_for_membership, { membershipId, fileNodeId: String(childId) });
-			const filterChild = (userId: Id<"users">) =>
-				t.run(async (ctx) =>
-					(
-						await access_control_db_filter_readable_file_nodes(ctx, {
-							organizationId: fixture.organizationId,
-							workspaceId: fixture.defaultWorkspaceId,
-							subject: { kind: "user", userId, plugin: null },
-							nodes: [(await ctx.db.get("files_nodes", childId))!],
-						})
-					).map((node) => node._id),
-				);
-			expect((await t.run((ctx) => ctx.db.get("files_nodes", folderId)))?.restrictedScopeNodeId).toBe(outerId);
-			expect(await readChild(access_control_test_identity(t, outsiderId), outsiderMembershipId)).toBeNull();
-			expect(await filterChild(outsiderId)).toEqual([]);
-			expect((await readChild(fixture.asMember, fixture.memberMembershipId))?._id).toBe(childId);
-			expect(await filterChild(fixture.memberId)).toEqual([childId]);
-		});
-
-		test("after two nested unrestricts, the restricted folder above both decides who reads an item no job has reached", async () => {
-			const t = test_convex();
-			const fixture = await access_control_test_seed_enforcement_fixture(t, {
-				name: "uj-chain-org",
-				suffix: "unrestrict-job-chain",
-			});
-
-			// Unrestrict `/top/outer/closed`, then `/top/outer` before its job reaches `closed`. Each
-			// unrestrict stores the scope from above, so the child points at `closed`, `closed` at `outer`,
-			// and `outer` at `top`, the only folder still restricted.
-			const { topId, childId } = await test_run_with_flush(t, async (ctx) => {
-				const base = {
-					...test_mocks.files.base(),
-					organizationId: fixture.organizationId,
-					workspaceId: fixture.defaultWorkspaceId,
-					createdBy: fixture.ownerId,
-					updatedBy: fixture.ownerId,
-				};
-				const topId = await ctx.db.insert("files_nodes", {
-					...base,
-					name: "top",
-					sortName: files_sort_text_key("top"),
-					path: "/top",
-					treePath: "/top/",
-				});
-				await ctx.db.patch("files_nodes", topId, { isRestrictedScopeRoot: true, restrictedScopeNodeId: topId });
-				const outerId = await ctx.db.insert("files_nodes", {
-					...base,
-					parentId: topId,
-					name: "outer",
-					sortName: files_sort_text_key("outer"),
-					path: "/top/outer",
-					treePath: "/top/outer/",
-					pathDepth: 2,
-					restrictedScopeNodeId: topId,
-				});
-				const closedId = await ctx.db.insert("files_nodes", {
-					...base,
-					parentId: outerId,
-					name: "closed",
-					sortName: files_sort_text_key("closed"),
-					path: "/top/outer/closed",
-					treePath: "/top/outer/closed/",
-					pathDepth: 3,
-					restrictedScopeNodeId: outerId,
-				});
-				const childId = await ctx.db.insert("files_nodes", {
-					...base,
-					parentId: closedId,
-					name: "child",
-					sortName: files_sort_text_key("child"),
-					path: "/top/outer/closed/child",
-					treePath: "/top/outer/closed/child/",
-					pathDepth: 4,
-					restrictedScopeNodeId: closedId,
-				});
-				return { topId, childId };
-			});
-			const filterChild = () =>
-				t.run(async (ctx) =>
-					(
-						await access_control_db_filter_readable_file_nodes(ctx, {
-							organizationId: fixture.organizationId,
-							workspaceId: fixture.defaultWorkspaceId,
-							subject: { kind: "user", userId: fixture.memberId, plugin: null },
-							nodes: [(await ctx.db.get("files_nodes", childId))!],
-						})
-					).map((node) => node._id),
-				);
-
-			expect(await filterChild()).toEqual([]);
-
-			const shared = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-				membershipId: fixture.ownerMembershipId,
-				nodeId: topId,
-				principal: { kind: "user", userId: fixture.memberId },
-				level: "read",
-			});
-			expect(shared._nay).toBeUndefined();
-			expect(await filterChild()).toEqual([childId]);
 		});
 
 		test("a member without a grant cannot move out an item that a move into a restricted folder has not reached", async () => {
@@ -9860,55 +7748,6 @@ describe("file sharing", () => {
 		expect(looseNode?.path).toBe("/loose");
 	});
 
-	test("restoring a folder does not bring back a restricted folder inside it", async () => {
-		const t = test_convex();
-		const fixture = await access_control_test_seed_enforcement_fixture(t, {
-			name: "unarchive-scope-org",
-			suffix: "unarchive-scope",
-		});
-
-		const outer = await fixture.asOwner.mutation(api.files_nodes.create_folder_node, {
-			membershipId: fixture.ownerMembershipId,
-			parentId: files_ROOT_ID,
-			path: "team",
-		});
-		expect(outer._nay).toBeUndefined();
-
-		const inner = await fixture.asOwner.mutation(api.files_nodes.create_folder_node, {
-			membershipId: fixture.ownerMembershipId,
-			parentId: outer._yay!.nodeId,
-			path: "secret",
-		});
-		expect(inner._nay).toBeUndefined();
-
-		const restricted = await fixture.asOwner.mutation(api.files_sharing.restrict_node, {
-			membershipId: fixture.ownerMembershipId,
-			nodeId: inner._yay!.nodeId,
-		});
-		expect(restricted._nay).toBeUndefined();
-
-		const archived = await fixture.asOwner.mutation(api.files_nodes.archive_nodes, {
-			membershipId: fixture.ownerMembershipId,
-			nodeIds: [String(outer._yay!.nodeId)],
-		});
-		expect(archived._nay).toBeUndefined();
-		await test_finish_archive_jobs(t);
-
-		await access_control_test_reset_write_rate_limit(t, fixture.memberId);
-
-		// Restoring `/team` restores everything archived under it, and the restricted folder is one of
-		// those. Coming back out of the archive is a write to it, so it needs the same answer archiving
-		// needed.
-		const unarchived = await fixture.asMember.mutation(api.files_nodes.unarchive_nodes, {
-			membershipId: fixture.memberMembershipId,
-			nodeIds: [String(outer._yay!.nodeId)],
-		});
-		expect(unarchived._nay?.message).toBe("Permission denied");
-
-		const outerNode = await t.run(async (ctx) => await ctx.db.get("files_nodes", outer._yay!.nodeId));
-		expect(outerNode?.archiveOperationId).not.toBeUndefined();
-	});
-
 	test("restoring a node while its restricted parent is in Trash keeps it locked", async () => {
 		const t = test_convex();
 		const fixture = await access_control_test_seed_enforcement_fixture(t, {
@@ -9970,10 +7809,10 @@ describe("file sharing", () => {
 		expect(asMember._yay).toBeUndefined();
 		expect(asMember._nay?.message).toBe("Permission denied");
 
-		const granted = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
+		const granted = await fixture.asOwner.mutation(api.files_sharing.set_space_member, {
 			membershipId: fixture.ownerMembershipId,
 			nodeId: folderId,
-			principal: { kind: "user", userId: fixture.memberId },
+			userId: fixture.memberId,
 			level: "read",
 		});
 		expect(granted._nay).toBeUndefined();
@@ -9986,10 +7825,10 @@ describe("file sharing", () => {
 		});
 		expect(asReader._nay?.message).toBe("Permission denied");
 
-		const upgraded = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
+		const upgraded = await fixture.asOwner.mutation(api.files_sharing.set_space_member, {
 			membershipId: fixture.ownerMembershipId,
 			nodeId: folderId,
-			principal: { kind: "user", userId: fixture.memberId },
+			userId: fixture.memberId,
 			level: "write",
 		});
 		expect(upgraded._nay).toBeUndefined();
@@ -10349,10 +8188,10 @@ describe("file sharing", () => {
 		});
 		const { folderId, childId } = await seed_restricted_folder({ t, fixture, name: "closed" });
 
-		const granted = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
+		const granted = await fixture.asOwner.mutation(api.files_sharing.set_space_member, {
 			membershipId: fixture.ownerMembershipId,
 			nodeId: folderId,
-			principal: { kind: "user", userId: fixture.memberId },
+			userId: fixture.memberId,
 			level: "write",
 		});
 		expect(granted._nay).toBeUndefined();
@@ -10394,70 +8233,6 @@ describe("file sharing", () => {
 		expect(childNode?.restrictedScopeNodeId).toBe(folderId);
 	});
 
-	test("a node grant alone does not reveal the deleted parent", async () => {
-		const t = test_convex();
-		const fixture = await access_control_test_seed_enforcement_fixture(t, {
-			name: "guest-restore-org",
-			suffix: "guest-restore",
-		});
-
-		// A restricted folder one level down, so restoring it alone has to move it to the root.
-		const outer = await fixture.asOwner.mutation(api.files_nodes.create_folder_node, {
-			membershipId: fixture.ownerMembershipId,
-			parentId: files_ROOT_ID,
-			path: "outer",
-		});
-		expect(outer._nay).toBeUndefined();
-
-		const closed = await fixture.asOwner.mutation(api.files_nodes.create_folder_node, {
-			membershipId: fixture.ownerMembershipId,
-			parentId: outer._yay!.nodeId,
-			path: "closed",
-		});
-		expect(closed._nay).toBeUndefined();
-
-		const restricted = await fixture.asOwner.mutation(api.files_sharing.restrict_node, {
-			membershipId: fixture.ownerMembershipId,
-			nodeId: closed._yay!.nodeId,
-		});
-		expect(restricted._nay).toBeUndefined();
-
-		const granted = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-			membershipId: fixture.ownerMembershipId,
-			nodeId: closed._yay!.nodeId,
-			principal: { kind: "user", userId: fixture.memberId },
-			level: "write",
-		});
-		expect(granted._nay).toBeUndefined();
-
-		await demote_to_guest_role(fixture);
-		await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
-
-		// The restricted folder goes first, so it has its own archive operation. A restore of it then
-		// leaves `/outer` in the archive, which this guest cannot restore.
-		for (const nodeId of [closed._yay!.nodeId, outer._yay!.nodeId]) {
-			await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
-			const archived = await fixture.asOwner.mutation(api.files_nodes.archive_nodes, {
-				membershipId: fixture.ownerMembershipId,
-				nodeIds: [String(nodeId)],
-			});
-			expect(archived._nay).toBeUndefined();
-		}
-
-		// Restoring also changes the destination's direct child list.
-		const unarchived = await fixture.asMember.mutation(api.files_nodes.unarchive_nodes, {
-			membershipId: fixture.memberMembershipId,
-			nodeIds: [String(closed._yay!.nodeId)],
-		});
-		expect(unarchived._nay?.message).toBe("Restore its folder first.");
-		expect(unarchived._nay?.data).not.toHaveProperty("folderId");
-
-		const closedNode = await t.run(async (ctx) => await ctx.db.get("files_nodes", closed._yay!.nodeId));
-		expect(closedNode?.parentId).toBe(outer._yay!.nodeId);
-		expect(closedNode?.archiveOperationId).not.toBeNull();
-		expect(closedNode?.restrictedScopeNodeId).toBe(closed._yay!.nodeId);
-	});
-
 	test("a write grant does not let a member restore a file out of the folder it belongs to", async () => {
 		const t = test_convex();
 		const fixture = await access_control_test_seed_enforcement_fixture(t, {
@@ -10466,10 +8241,10 @@ describe("file sharing", () => {
 		});
 		const { folderId, childId } = await seed_restricted_folder({ t, fixture, name: "closed" });
 
-		const granted = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
+		const granted = await fixture.asOwner.mutation(api.files_sharing.set_space_member, {
 			membershipId: fixture.ownerMembershipId,
 			nodeId: folderId,
-			principal: { kind: "user", userId: fixture.memberId },
+			userId: fixture.memberId,
 			level: "write",
 		});
 		expect(granted._nay).toBeUndefined();
@@ -10507,30 +8282,18 @@ describe("file sharing", () => {
 			suffix: "restore-blocked",
 		});
 
-		const outer = await fixture.asOwner.mutation(api.files_nodes.create_folder_node, {
-			membershipId: fixture.ownerMembershipId,
-			parentId: files_ROOT_ID,
-			path: "outer",
-		});
-		expect(outer._nay).toBeUndefined();
-
 		const closed = await fixture.asOwner.mutation(api.files_nodes.create_folder_node, {
 			membershipId: fixture.ownerMembershipId,
-			parentId: outer._yay!.nodeId,
+			parentId: files_ROOT_ID,
+			privateSpace: true,
 			path: "closed",
 		});
 		expect(closed._nay).toBeUndefined();
 
-		const restricted = await fixture.asOwner.mutation(api.files_sharing.restrict_node, {
+		const granted = await fixture.asOwner.mutation(api.files_sharing.set_space_member, {
 			membershipId: fixture.ownerMembershipId,
 			nodeId: closed._yay!.nodeId,
-		});
-		expect(restricted._nay).toBeUndefined();
-
-		const granted = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-			membershipId: fixture.ownerMembershipId,
-			nodeId: closed._yay!.nodeId,
-			principal: { kind: "user", userId: fixture.memberId },
+			userId: fixture.memberId,
 			level: "write",
 		});
 		expect(granted._nay).toBeUndefined();
@@ -10545,15 +8308,11 @@ describe("file sharing", () => {
 		await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
 		const blocker = await fixture.asOwner.mutation(api.files_nodes.create_folder_node, {
 			membershipId: fixture.ownerMembershipId,
-			parentId: outer._yay!.nodeId,
+			parentId: files_ROOT_ID,
+			privateSpace: true,
 			path: "closed",
 		});
 		expect(blocker._nay).toBeUndefined();
-		const blockerRestricted = await fixture.asOwner.mutation(api.files_sharing.restrict_node, {
-			membershipId: fixture.ownerMembershipId,
-			nodeId: blocker._yay!.nodeId,
-		});
-		expect(blockerRestricted._nay).toBeUndefined();
 		await access_control_test_reset_write_rate_limit(t, fixture.memberId);
 
 		// The member can write the destination but cannot open the item taking its name.
@@ -10574,10 +8333,10 @@ describe("file sharing", () => {
 		// The same guest, now given the weakest thing that lets them open the blocker. Owners pass every
 		// check, so only this pins the question at the gate to `content.read`: asking for anything
 		// stronger would keep the path hidden here.
-		const blockerGrant = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
+		const blockerGrant = await fixture.asOwner.mutation(api.files_sharing.set_space_member, {
 			membershipId: fixture.ownerMembershipId,
 			nodeId: blocker._yay!.nodeId,
-			principal: { kind: "user", userId: fixture.memberId },
+			userId: fixture.memberId,
 			level: "read",
 		});
 		expect(blockerGrant._nay).toBeUndefined();
@@ -10586,7 +8345,7 @@ describe("file sharing", () => {
 			membershipId: fixture.memberMembershipId,
 			runId,
 		});
-		expect(withRead?.conflict).toMatchObject({ name: "closed", occupantPath: "/outer/closed" });
+		expect(withRead?.conflict).toMatchObject({ name: "closed", occupantPath: "/closed" });
 	});
 
 	test("two restores landing on one path do not name the other node to a caller who cannot open it", async () => {
@@ -10792,8 +8551,6 @@ describe("file sharing", () => {
 		});
 		const { folderId } = await seed_restricted_folder({ t, fixture, name: "closed" });
 
-		// A file inside `/closed` with added people. The member ends up able to write this
-		// file and unable to write the folder holding it, which is the shape the bug needs.
 		const noteId = await test_run_with_flush(t, async (ctx) => {
 			return await ctx.db.insert("files_nodes", {
 				organizationId: fixture.organizationId,
@@ -10810,7 +8567,6 @@ describe("file sharing", () => {
 				pathDepth: 2,
 				lowercaseExtension: "md",
 				restrictedScopeNodeId: folderId,
-				extendedScopeNodeId: null,
 				isRestrictedScopeRoot: false,
 				archiveOperationId: null,
 				contentType: null,
@@ -10829,14 +8585,6 @@ describe("file sharing", () => {
 				readOnlyDecisionId: null,
 			});
 		});
-
-		const shared = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-			membershipId: fixture.ownerMembershipId,
-			nodeId: noteId,
-			principal: { kind: "user", userId: fixture.memberId },
-			level: "write",
-		});
-		expect(shared._nay).toBeUndefined();
 
 		const upload = await fixture.asMember.mutation(api.files_nodes.create_upload_node, {
 			membershipId: fixture.memberMembershipId,
@@ -10877,7 +8625,6 @@ describe("file sharing", () => {
 				pathDepth: 1,
 				lowercaseExtension: "pdf",
 				restrictedScopeNodeId: null,
-				extendedScopeNodeId: null,
 				isRestrictedScopeRoot: false,
 				archiveOperationId: null,
 				contentType: null,
@@ -10972,8 +8719,6 @@ describe("file sharing", () => {
 		});
 		const { folderId } = await seed_restricted_folder({ t, fixture, name: "closed" });
 
-		// Same shape as the single-file test above: the member may write the file, not the folder
-		// holding it.
 		const noteId = await test_run_with_flush(t, async (ctx) => {
 			return await ctx.db.insert("files_nodes", {
 				organizationId: fixture.organizationId,
@@ -10990,7 +8735,6 @@ describe("file sharing", () => {
 				pathDepth: 2,
 				lowercaseExtension: "md",
 				restrictedScopeNodeId: folderId,
-				extendedScopeNodeId: null,
 				isRestrictedScopeRoot: false,
 				archiveOperationId: null,
 				contentType: null,
@@ -11009,14 +8753,6 @@ describe("file sharing", () => {
 				readOnlyDecisionId: null,
 			});
 		});
-
-		const shared = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-			membershipId: fixture.ownerMembershipId,
-			nodeId: noteId,
-			principal: { kind: "user", userId: fixture.memberId },
-			level: "write",
-		});
-		expect(shared._nay).toBeUndefined();
 
 		const imported = await fixture.asMember.mutation(api.files_nodes.create_upload_nodes, {
 			membershipId: fixture.memberMembershipId,
@@ -11144,10 +8880,10 @@ describe("file sharing", () => {
 		});
 		const { folderId, childId } = await seed_restricted_folder({ t, fixture, name: "closed" });
 
-		const shared = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
+		const shared = await fixture.asOwner.mutation(api.files_sharing.set_space_member, {
 			membershipId: fixture.ownerMembershipId,
 			nodeId: folderId,
-			principal: { kind: "user", userId: fixture.memberId },
+			userId: fixture.memberId,
 			level: "read",
 		});
 		expect(shared._nay).toBeUndefined();
@@ -11175,10 +8911,10 @@ describe("file sharing", () => {
 		});
 		const { folderId, childId } = await seed_restricted_folder({ t, fixture, name: "closed" });
 
-		const shared = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
+		const shared = await fixture.asOwner.mutation(api.files_sharing.set_space_member, {
 			membershipId: fixture.ownerMembershipId,
 			nodeId: folderId,
-			principal: { kind: "user", userId: fixture.memberId },
+			userId: fixture.memberId,
 			level: "read",
 		});
 		expect(shared._nay).toBeUndefined();
@@ -11352,7 +9088,7 @@ describe("file write policy management", () => {
 		expect(await read_write_policy(t, folderId)).toBe(true);
 	});
 
-	test("a hidden restricted child does not block the folder lock", async () => {
+	test("locking a folder gives no access to a private space", async () => {
 		const t = test_convex();
 		const fixture = await access_control_test_seed_enforcement_fixture(t, {
 			name: "lock-hidden-org",
@@ -11368,17 +9104,11 @@ describe("file write policy management", () => {
 		expect(open._nay).toBeUndefined();
 		const secret = await fixture.asOwner.mutation(api.files_nodes.create_folder_node, {
 			membershipId: fixture.ownerMembershipId,
-			parentId: open._yay!.nodeId,
+			parentId: files_ROOT_ID,
+			privateSpace: true,
 			path: "secret",
 		});
 		expect(secret._nay).toBeUndefined();
-		const restricted = await fixture.asOwner.mutation(api.files_sharing.restrict_node, {
-			membershipId: fixture.ownerMembershipId,
-			nodeId: secret._yay!.nodeId,
-		});
-		expect(restricted._nay).toBeUndefined();
-
-		// The member manages the open folder, so they may lock it. The hidden child keeps its own rule.
 		const memberLock = await fixture.asMember.mutation(api.files_nodes.read_only_set, {
 			readOnly: true,
 			membershipId: fixture.memberMembershipId,
@@ -11388,7 +9118,6 @@ describe("file write policy management", () => {
 		expect(await read_write_policy(t, open._yay!.nodeId)).toBe(true);
 		expect(await read_write_policy(t, secret._yay!.nodeId)).toBe(false);
 
-		// The folder's grant does not reach the restricted child.
 		const memberSecretLock = await fixture.asMember.mutation(api.files_nodes.read_only_set, {
 			readOnly: true,
 			membershipId: fixture.memberMembershipId,
@@ -11398,7 +9127,7 @@ describe("file write policy management", () => {
 		expect(await read_write_policy(t, secret._yay!.nodeId)).toBe(false);
 	});
 
-	test("a locked folder blocks rename and move-out of a restricted child the locker cannot see", async () => {
+	test("a locked folder blocks rename and move-out of a child", async () => {
 		const t = test_convex();
 		const fixture = await access_control_test_seed_enforcement_fixture(t, {
 			name: "lock-child-org",
@@ -11418,11 +9147,6 @@ describe("file write policy management", () => {
 			path: "secret",
 		});
 		expect(secret._nay).toBeUndefined();
-		const restricted = await fixture.asOwner.mutation(api.files_sharing.restrict_node, {
-			membershipId: fixture.ownerMembershipId,
-			nodeId: secret._yay!.nodeId,
-		});
-		expect(restricted._nay).toBeUndefined();
 		const target = await fixture.asOwner.mutation(api.files_nodes.create_folder_node, {
 			membershipId: fixture.ownerMembershipId,
 			parentId: files_ROOT_ID,
@@ -11438,7 +9162,6 @@ describe("file write policy management", () => {
 		expect(memberLock._nay).toBeUndefined();
 
 		// Renaming or moving a child changes its parent's list, like `rename(2)` on Linux and macOS.
-		// So the parent's rule applies, even to a child the locker cannot see.
 		const renamed = await test_rename_node(t, fixture.asOwner, {
 			membershipId: fixture.ownerMembershipId,
 			nodeId: secret._yay!.nodeId,
@@ -11490,7 +9213,7 @@ describe("file write policy management", () => {
 		expect(movedToRootAfterUnlock._nay).toBeUndefined();
 	});
 
-	test("a direct lock inside a hidden outer lock reports the flag but never the outer node", async () => {
+	test("a direct lock inside a locked space can be cleared independently", async () => {
 		const t = test_convex();
 		const fixture = await access_control_test_seed_enforcement_fixture(t, {
 			name: "lock-outer-org",
@@ -11501,6 +9224,7 @@ describe("file write policy management", () => {
 			membershipId: fixture.ownerMembershipId,
 			parentId: files_ROOT_ID,
 			path: "closed",
+			privateSpace: true,
 		});
 		expect(closed._nay).toBeUndefined();
 		const inner = await fixture.asOwner.mutation(api.files_nodes.create_folder_node, {
@@ -11510,22 +9234,10 @@ describe("file write policy management", () => {
 		});
 		expect(inner._nay).toBeUndefined();
 
-		// The outer folder is restricted and never shared with the member; the inner folder is its
-		// own restricted scope and the member manages it through a grant.
-		const outerRestricted = await fixture.asOwner.mutation(api.files_sharing.restrict_node, {
+		const granted = await fixture.asOwner.mutation(api.files_sharing.set_space_member, {
 			membershipId: fixture.ownerMembershipId,
 			nodeId: closed._yay!.nodeId,
-		});
-		expect(outerRestricted._nay).toBeUndefined();
-		const innerRestricted = await fixture.asOwner.mutation(api.files_sharing.restrict_node, {
-			membershipId: fixture.ownerMembershipId,
-			nodeId: inner._yay!.nodeId,
-		});
-		expect(innerRestricted._nay).toBeUndefined();
-		const granted = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-			membershipId: fixture.ownerMembershipId,
-			nodeId: inner._yay!.nodeId,
-			principal: { kind: "user", userId: fixture.memberId },
+			userId: fixture.memberId,
 			level: "manage",
 		});
 		expect(granted._nay).toBeUndefined();
@@ -11537,7 +9249,6 @@ describe("file write policy management", () => {
 		});
 		expect(outerLock._nay).toBeUndefined();
 
-		// The member may add a direct lock to the node they manage, under the hidden outer lock.
 		const innerLock = await fixture.asMember.mutation(api.files_nodes.read_only_set, {
 			readOnly: true,
 			membershipId: fixture.memberMembershipId,
@@ -11545,7 +9256,6 @@ describe("file write policy management", () => {
 		});
 		expect(innerLock._nay).toBeUndefined();
 
-		// The member sees the direct lock and the parent-lock flag, but never the hidden outer node.
 		const memberState = await fixture.asMember.query(api.files_nodes.read_only_get, {
 			membershipId: fixture.memberMembershipId,
 			nodeId: inner._yay!.nodeId,
@@ -11785,8 +9495,7 @@ describe("plugin scopes", () => {
 		await access_control_test_reset_write_rate_limit(t, ownerId);
 
 		// One role-principal grant on a scope, and the role can no longer be deleted by anybody,
-		// including the owner. The message sends the admin to a file-share dialog that cannot reach a
-		// plugin scope, so there is no way out.
+		// including the owner.
 		await t.run(async (ctx) => {
 			const now = Date.now();
 			await ctx.db.insert("access_control_permission_grants", {
@@ -11803,6 +9512,6 @@ describe("plugin scopes", () => {
 		});
 
 		const blocked = await asOwner.mutation(api.access_control.delete_role, { roleId: reviewer._yay!.roleId });
-		expect(blocked._nay?.message).toBe("This role is still used to share a file or folder");
+		expect(blocked._nay?.message).toBe("This role is still on a plugin access list");
 	});
 });

@@ -26,6 +26,7 @@ import {
 	test_wake_move_cohort,
 	test_run_with_flush,
 	test_create_saved_text_file,
+	test_create_space,
 	test_paged_index_entries,
 } from "./setup.test.ts";
 import { crypto_sha256_hex } from "../server/crypto-utils.ts";
@@ -1266,7 +1267,6 @@ describe("plugin ui sessions", () => {
 					contentShapeMismatchAt: null,
 					contentYjsStateTooLargeByteSize: null,
 					restrictedScopeNodeId: null,
-					extendedScopeNodeId: null,
 					isRestrictedScopeRoot: false,
 					readOnly: false,
 					readOnlyDecisionId: null,
@@ -2893,7 +2893,6 @@ async function db_stage_move_copies(
 			readOnly: _readOnly,
 			readOnlyDecisionId: _readOnlyDecisionId,
 			moveCohortId: _moveCohortId,
-			scopeOpId: _scopeOpId,
 			...header
 		} = (await ctx.db.get("files_nodes", nodeId))!;
 		for (const view of ["before", "after"] as const) {
@@ -3055,17 +3054,8 @@ describe("files/query", () => {
 		const t = test_convex();
 		const fixture = await install_gallery_plugin(t, { fileConsent: false });
 		const { membershipId, userId } = fixture.membership;
-		const [inside] = await seed_query_files(t, fixture, [
-			{ path: "private/inside.md", metadata: [{ key: "status", value: "open" }] },
-		]);
-		const privateId = await get_folder_id(t, fixture, "/private");
-		expect(
-			await fixture.asOwner.mutation(api.files_sharing.restrict_node, { membershipId, nodeId: privateId }),
-		).toEqual({
-			_yay: null,
-		});
-		await test_finish_saved_scope_jobs(t);
-		await test_finish_file_index(t, inside!);
+		const { nodeId: privateId } = await test_create_space(t, fixture.membership, "private");
+		await seed_query_files(t, fixture, [{ path: "private/inside.md", metadata: [{ key: "status", value: "open" }] }]);
 		const path = "/notes/one.md";
 		const single = await test_create_saved_text_file(t, { membershipId, path, textContent: "One file" });
 		const saved = await fixture.asOwner.mutation(api.files_metadata.set_entries, {
@@ -3076,13 +3066,6 @@ describe("files/query", () => {
 		expect(saved._nay).toBeUndefined();
 		await test_finish_file_index(t, single);
 		const reader = await seed_reader_member(t, fixture);
-		const added = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-			membershipId,
-			nodeId: single,
-			principal: { kind: "user", userId: reader.userId },
-			level: "read",
-		});
-		expect(added._nay).toBeUndefined();
 		for (const rootNodeId of [privateId, single]) {
 			await t.run((ctx) =>
 				ctx.runMutation(components.rate_limiter.lib.resetRateLimit, { name: "plugins_manage", key: userId }),
@@ -3325,18 +3308,18 @@ describe("files/query", () => {
 		expect(busy.body).toEqual({ message: "Files changed during this page. Retry it.", errorCode: "listing_busy" });
 		expect(reads, "three rounds of two sources").toBe(6);
 
-		// The folder changes during a page with a cursor: the cursor cannot go on from there.
+		// Losing access to the folder invalidates the cursor even after the first read.
 		const first = await query_files(t, session.token, { ...body, limit: 1 });
 		expect(first.body.cursor, JSON.stringify(first.body)).not.toBeNull();
-		let restricted = false;
+		const consent = await t.run((ctx) => ctx.db.query("plugins_file_consents").unique());
 		const changed = await run_page({ ...body, limit: 1, cursor: first.body.cursor }, async () => {
-			if (restricted) return;
-			restricted = true;
-			const result = await fixture.asOwner.mutation(api.files_sharing.restrict_node, {
+			if (reads !== 1) return;
+			const removed = await fixture.asOwner.mutation(api.plugins_access.revoke_file_access_as_me, {
 				membershipId: fixture.membership.membershipId,
-				nodeId: await get_folder_id(t, fixture, "/listings"),
+				installationId: fixture.installationId,
+				consentId: consent!._id,
 			});
-			expect(result._nay).toBeUndefined();
+			expect(removed._nay).toBeUndefined();
 		});
 		expect(changed.status).toBe(400);
 		expect(changed.body).toEqual({
@@ -3348,19 +3331,12 @@ describe("files/query", () => {
 	test("search mode reads nothing under a restricted folder the plugin was not given", async () => {
 		const t = test_convex();
 		const fixture = await install_gallery_plugin(t);
-		const [, lockedFileId] = await seed_query_files(t, fixture, [
+		await test_create_space(t, fixture.membership, "locked");
+		await seed_query_files(t, fixture, [
 			{ path: "listings/a.md", metadata: [{ key: "status", value: "open" }] },
-			{ path: "listings/locked/b.md", metadata: [{ key: "status", value: "open" }] },
+			{ path: "locked/b.md", metadata: [{ key: "status", value: "open" }] },
 			{ path: "listings/c.md", metadata: [{ key: "status", value: "open" }] },
 		]);
-		// Whole workspace consent covers the open area only. A restricted folder needs its own choice.
-		const restricted = await fixture.asOwner.mutation(api.files_sharing.restrict_node, {
-			membershipId: fixture.membership.membershipId,
-			nodeId: await get_folder_id(t, fixture, "/listings/locked"),
-		});
-		expect(restricted._nay).toBeUndefined();
-		await test_finish_saved_scope_jobs(t);
-		await test_finish_file_index(t, lockedFileId!);
 		const session = await mint_session_token(fixture);
 
 		// Record every folder the walk reads in, through the route's own context.
@@ -3378,13 +3354,13 @@ describe("files/query", () => {
 				request: new Request("https://api.test/api/v1/files/query", {
 					method: "POST",
 					headers: auth_headers(session.token),
-					body: JSON.stringify({ mode: "search", path: "/listings", field: "metadata.status", match: { eq: "open" } }),
+					body: JSON.stringify({ mode: "search", path: "/", field: "metadata.status", match: { eq: "open" } }),
 				}),
 				path: "/api/v1/files/query",
 			}),
 		);
 		expect(framePaths.length, "the walk must read the open folder").toBeGreaterThan(0);
-		expect(framePaths.filter((treePath) => treePath.startsWith("/listings/locked/"))).toEqual([]);
+		expect(framePaths.filter((treePath) => treePath.startsWith("/locked/"))).toEqual([]);
 		expect(response.status, JSON.stringify(response.body)).toBe(200);
 		expect("items" in response.body && (response.body.items ?? []).map((item) => item.path)).toEqual([
 			"/listings/a.md",
@@ -4391,10 +4367,11 @@ describe("files/query final check", () => {
 		return key._yay.credential;
 	}
 
-	test("owner, member, service and plugin pages match the table before and after a file grant", async () => {
+	test("owner, member, service and plugin pages match the table before and after a space grant", async () => {
 		const t = test_convex();
 		const fixture = await install_gallery_plugin(t);
-		const ids = await seed_query_files(
+		const space = await test_create_space(t, fixture.membership, "private");
+		await seed_query_files(
 			t,
 			fixture,
 			[3, 1, 4, 2, 1].map((value, i) => ({
@@ -4461,15 +4438,11 @@ describe("files/query final check", () => {
 				expect(paths).toEqual(table);
 			}
 		};
+		const privateFolder = { mode: "folder", path: "/private", field };
+		expect((await query_files(t, key._yay.credential, privateFolder)).status).toBe(403);
 		await check();
-		const added = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-			membershipId: fixture.membership.membershipId,
-			nodeId: ids[3]!,
-			principal: { kind: "user", userId: member.userId },
-			level: "read",
-		});
-		expect(added._nay).toBeUndefined();
-		await test_finish_saved_scope_jobs(t);
+		await space.set(member.userId, "read");
+		expect((await query_files(t, key._yay.credential, privateFolder)).status).toBe(200);
 		await check();
 	});
 

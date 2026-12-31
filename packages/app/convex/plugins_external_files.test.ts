@@ -8,7 +8,6 @@ import type { plugins_Capability } from "../shared/plugins.ts";
 import { access_control_db_can_act_on_file_node, type access_control_Subject } from "./access_control.ts";
 import { data_deletion_db_request } from "./data_deletion_requests.ts";
 import { files_nodes_db_create_node_recursively_at_path } from "./files_nodes_create_db.ts";
-import { files_nodes_db_set_restricted_scope } from "./files_sharing_db.ts";
 import { plugins_external_files_db_authorize } from "./plugins_external_files_access.ts";
 import { organizations_membership_lifetimes_db_ensure } from "./organizations_membership_lifetimes.ts";
 import { plugins_file_grants_db_ensure_pair } from "../server/plugins-file-grants.ts";
@@ -1811,13 +1810,10 @@ describe("ensure_writer", () => {
 	async function make_root_private(f: Awaited<ReturnType<typeof setup>>) {
 		const { t, fixture, owner, root } = f;
 		const privateId = root.folderNodeId;
-		await t.run((ctx) =>
-			files_nodes_db_set_restricted_scope({
-				ctx,
-				organizationId: fixture.organizationId,
-				workspaceId: fixture.workspaceId,
-				nodeId: privateId,
+		await test_run_with_flush(t, (ctx) =>
+			ctx.db.patch("files_nodes", privateId, {
 				restrictedScopeNodeId: privateId,
+				isRestrictedScopeRoot: true,
 			}),
 		);
 		expect(
@@ -1896,7 +1892,7 @@ describe("ensure_writer", () => {
 		expect(await can({ kind: "service_account", serviceAccountId: fixture.serviceAccountId }, fileNodeId)).toBe(true);
 	});
 
-	test("a folder ensure makes gets its parent's access", async () => {
+	test.each(["General", "space"])("a folder ensure makes gets its parent's access in %s", async (area) => {
 		const f = await setup();
 		const { t, credentials, root } = f;
 		const read_access = () =>
@@ -1916,21 +1912,15 @@ describe("ensure_writer", () => {
 			});
 		const node = (nodeId: Id<"files_nodes">) => t.run((ctx) => ctx.db.get("files_nodes", nodeId));
 
-		const generalBefore = await read_access();
-		const inGeneral = await ensure(`${ROOT}/open-team`, "open");
-		if (inGeneral._nay) throw new Error(inGeneral._nay.message);
-		expect(await node(inGeneral._yay.folderNodeId)).toMatchObject({ restrictedScopeNodeId: null });
-		expect(await read_access()).toEqual(generalBefore);
-
-		const privateId = await make_root_private(f);
-		const privateBefore = await read_access();
-		const inSpace = await ensure(`${ROOT}/team`, "private");
-		if (inSpace._nay) throw new Error(inSpace._nay.message);
-		expect(await node(inSpace._yay.folderNodeId), "the new folder is inside the private space").toMatchObject({
+		const privateId = area === "space" ? await make_root_private(f) : null;
+		const before = await read_access();
+		const created = await ensure(`${ROOT}/team`, "team");
+		if (created._nay) throw new Error(created._nay.message);
+		expect(await node(created._yay.folderNodeId)).toMatchObject({
 			restrictedScopeNodeId: privateId,
 			isRestrictedScopeRoot: false,
 		});
-		expect(await read_access()).toEqual(privateBefore);
+		expect(await read_access()).toEqual(before);
 	});
 });
 

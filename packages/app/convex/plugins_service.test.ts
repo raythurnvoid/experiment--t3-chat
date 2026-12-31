@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 
 import { api, internal } from "./_generated/api.js";
-import { test_convex, test_mocks, test_mocks_fill_db_with } from "./setup.test.ts";
+import { test_convex, test_create_space, test_mocks_fill_db_with } from "./setup.test.ts";
 import { organizations_membership_lifetimes_db_ensure } from "./organizations_membership_lifetimes.ts";
 import { plugins_file_grants_db_ensure_pair } from "../server/plugins-file-grants.ts";
 import { crypto_random_hex, crypto_sha256_hex } from "../server/crypto-utils.ts";
@@ -305,7 +305,8 @@ async function pin_personal_page(
 	fixture: Awaited<ReturnType<typeof seed_installation>>,
 	pageToken: string,
 ) {
-	return await t.run(async (ctx) => {
+	const space = await test_create_space(t, fixture, "meetings");
+	const pinned = await t.run(async (ctx) => {
 		const tokenHash = await crypto_sha256_hex(pageToken);
 		const session = (await ctx.db
 			.query("plugins_ui_sessions")
@@ -333,23 +334,11 @@ async function pin_personal_page(
 			state: "ended",
 			appliedLevel: null,
 		});
-		const rootNodeId = await ctx.db.insert("files_nodes", {
-			...test_mocks.files.base(),
-			organizationId: fixture.organizationId,
-			workspaceId: fixture.workspaceId,
-			createdBy: fixture.userId,
-			updatedBy: fixture.userId,
-			name: "meetings",
-			path: "/meetings",
-			treePath: "/meetings/",
-			isRestrictedScopeRoot: true,
-		});
-		await ctx.db.patch("files_nodes", rootNodeId, { restrictedScopeNodeId: rootNodeId });
 		const consentId = await ctx.db.insert("plugins_file_consents", {
 			organizationId: fixture.organizationId,
 			workspaceId: fixture.workspaceId,
 			pairId: pair._id,
-			rootNodeId,
+			rootNodeId: space.nodeId,
 			requestedLevel: "write",
 			appliedLevel: "write",
 			open: true,
@@ -361,6 +350,8 @@ async function pin_personal_page(
 		});
 		return { pair, consentId };
 	});
+	await space.set(pinned.pair.userId, "write");
+	return pinned;
 }
 
 describe("personal service file authority", () => {
@@ -397,7 +388,9 @@ describe("personal service file authority", () => {
 		expect((await verify(["plugin_data:write"])).status, "pair write grants no plugin-data write").toBe(409);
 		expect((await seal("/outside")).status, "the seal cannot leave selected folders").toBe(403);
 		expect((await seal("/meetings/new")).status, "a new destination uses its nearest saved parent").toBe(200);
-		await t.run((ctx) => ctx.db.patch("plugins_file_consents", consentId, { appliedLevel: "read" }));
+		await t.run((ctx) =>
+			ctx.db.patch("plugins_file_consents", consentId, { requestedLevel: "read", appliedLevel: "read" }),
+		);
 		expect((await verify(["files:write"])).status, "applied read cannot verify write").toBe(409);
 		expect((await seal("/meetings")).status, "applied read cannot seal write").toBe(403);
 	});

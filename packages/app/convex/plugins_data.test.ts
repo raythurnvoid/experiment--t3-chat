@@ -21,6 +21,7 @@ import { quotas_db_ensure } from "./quotas.ts";
 import { rate_limiter_limit_by_key } from "./rate_limiter.ts";
 import {
 	test_convex,
+	test_create_space,
 	test_finish_archive_jobs,
 	test_finish_index_queue,
 	test_rename_node,
@@ -2110,7 +2111,7 @@ describe("public API routes", () => {
 });
 
 describe("invoke file write preconditions", () => {
-	async function seed_file_writer(t: ReturnType<typeof test_convex>) {
+	async function seed_file_writer(t: ReturnType<typeof test_convex>, privateSpace = false) {
 		const userId = await t.run((ctx) => ctx.db.insert("users", { clerkUserId: "invoke-file-writer" }));
 		const capabilities: plugins_Capability[] = ["workspace.files.own-write", "workspace.files.manage-read-only"];
 		const fixture = await seed_installation(t, { userId, acceptedCapabilities: capabilities, plan: "Pay As You Go" });
@@ -2125,7 +2126,17 @@ describe("invoke file write preconditions", () => {
 			}),
 		);
 		const asUser = t.withIdentity({ issuer: "https://clerk.test", subject: "invoke-file-writer", external_id: userId });
-		await t.run((ctx) => seed_file_consent(ctx, fixture, null, "write"));
+		const space = privateSpace ? await test_create_space(t, fixture, "mirror") : null;
+		if (space) {
+			expect(
+				await asUser.mutation(api.files_metadata.set_entries, {
+					membershipId: fixture.membershipId,
+					fileNodeId: space.nodeId,
+					metadataYaml: "plugin-name: council\nsource: plugin",
+				}),
+			).toEqual({ _yay: null });
+		}
+		await t.run((ctx) => seed_file_consent(ctx, fixture, space?.nodeId ?? null, "write"));
 		const folder = await t.mutation(internal.public_api_plugin_files.ensure_plugin_folder, {
 			organizationId: fixture.organizationId,
 			workspaceId: fixture.workspaceId,
@@ -2195,15 +2206,8 @@ describe("invoke file write preconditions", () => {
 
 	test("a hidden folder returns 403 before parent details and personal consent restores access", async () => {
 		const t = test_convex();
-		const fixture = await seed_file_writer(t);
+		const fixture = await seed_file_writer(t, true);
 		const member = await join_member_with_role({ t, fixture, clerkUserId: "invoke-hidden-writer", role: "member" });
-		const restrictedNodeId = fixture.parentId;
-		expect(
-			await fixture.asUser.mutation(api.files_sharing.restrict_node, {
-				membershipId: fixture.membershipId,
-				nodeId: restrictedNodeId,
-			}),
-		).toEqual({ _yay: null });
 		await t.run(async (ctx) => {
 			await test_mocks_fill_db_with.plan(ctx, { userId: member.userId, plan: "Pay As You Go" });
 			const filePairId = await seed_file_pair(ctx, fixture.installationId, member.userId);
@@ -2212,6 +2216,7 @@ describe("invoke file write preconditions", () => {
 		});
 		const parent = await t.run((ctx) => ctx.db.get("files_nodes", fixture.parentId));
 		if (!parent || parent.parentId === files_ROOT_ID) throw new Error("Expected a nested folder");
+		const restrictedNodeId = parent.parentId;
 		const request = () =>
 			t.fetch("/api/v1/files/write", {
 				method: "POST",
@@ -2228,10 +2233,10 @@ describe("invoke file write preconditions", () => {
 		expect(await t.run((ctx) => ctx.db.query("public_api_file_write_stages").collect())).toEqual([]);
 
 		expect(
-			await fixture.asUser.mutation(api.files_sharing.set_node_share_grant, {
+			await fixture.asUser.mutation(api.files_sharing.set_space_member, {
 				membershipId: fixture.membershipId,
 				nodeId: restrictedNodeId,
-				principal: { kind: "user", userId: member.userId },
+				userId: member.userId,
 				level: "write",
 			}),
 		).toEqual({ _yay: null });

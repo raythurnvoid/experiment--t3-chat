@@ -180,7 +180,6 @@ async function create_volume_fixture() {
 			contentShapeMismatchAt: null,
 			contentYjsStateTooLargeByteSize: null,
 			restrictedScopeNodeId: null,
-			extendedScopeNodeId: null,
 			isRestrictedScopeRoot: false,
 			readOnly: false,
 			readOnlyDecisionId: null,

@@ -17,6 +17,7 @@ import { rate_limiter_limit_by_key } from "./rate_limiter.ts";
 import {
 	test_convex,
 	test_create_saved_text_file,
+	test_create_space,
 	test_finish_index_queue,
 	test_mocks_fill_db_with,
 	test_push_empty_yjs_update,
@@ -1724,7 +1725,6 @@ describe("plugins Phase 0", () => {
 				contentShapeMismatchAt: null,
 				contentYjsStateTooLargeByteSize: null,
 				restrictedScopeNodeId: null,
-				extendedScopeNodeId: null,
 				isRestrictedScopeRoot: false,
 				readOnly: false,
 				readOnlyDecisionId: null,
@@ -2447,7 +2447,6 @@ describe("plugins Phase 0", () => {
 				contentShapeMismatchAt: null,
 				contentYjsStateTooLargeByteSize: null,
 				restrictedScopeNodeId: null,
-				extendedScopeNodeId: null,
 				isRestrictedScopeRoot: false,
 				readOnly: false,
 				readOnlyDecisionId: null,
@@ -5362,17 +5361,9 @@ describe("plugins Phase 0", () => {
 		// Workspace `content.read` is not the whole answer: the run's file can sit in a restricted folder,
 		// and the same reader holds nothing on it. Patched straight into the docs, because this test is
 		// about the query and not about the sharing or move mutations.
-		const locked = await t
-			.withIdentity(user_identity(fixture.membership.userId))
-			.mutation(api.files_nodes.create_folder_node, {
-				membershipId: fixture.membership.membershipId,
-				parentId: "root",
-				path: "/locked",
-			});
-		if (locked._nay) throw new Error(locked._nay.message);
-		const lockedId = locked._yay.nodeId;
+		const space = await test_create_space(t, fixture.membership, "locked");
+		const lockedId = space.nodeId;
 		await t.run(async (ctx) => {
-			await ctx.db.patch("files_nodes", lockedId, { restrictedScopeNodeId: lockedId, isRestrictedScopeRoot: true });
 			await ctx.db.patch("files_nodes", fixture.upload.nodeId, {
 				parentId: lockedId,
 				path: "/locked/expired.png",
@@ -5389,22 +5380,7 @@ describe("plugins Phase 0", () => {
 		expect(restrictedRuns).toHaveLength(1);
 		expect(restrictedRuns[0]!.file).toBeNull();
 
-		// And a grant on that folder brings it back, so the line above is the restriction and not the
-		// query having quietly stopped returning files at all.
-		await t.run(async (ctx) => {
-			const now = Date.now();
-			await ctx.db.insert("access_control_permission_grants", {
-				organizationId: fixture.membership.organizationId,
-				workspaceId: fixture.membership.workspaceId,
-				resourceKind: "file",
-				resourceId: String(lockedId),
-				principalKind: "user",
-				userId: reader.userId,
-				permission: "content.read",
-				createdAt: now,
-				updatedAt: now,
-			});
-		});
+		await space.set(reader.userId, "read");
 
 		const grantedRuns = await t.withIdentity(user_identity(reader.userId)).query(api.plugins.list_recent_runs, {
 			membershipId: reader.membershipId,
@@ -8141,7 +8117,6 @@ describe("plugins metadata file doors", () => {
 				contentShapeMismatchAt: null,
 				contentYjsStateTooLargeByteSize: null,
 				restrictedScopeNodeId: null,
-				extendedScopeNodeId: null,
 				isRestrictedScopeRoot: false,
 				readOnly: false,
 				readOnlyDecisionId: null,
@@ -8252,64 +8227,50 @@ describe("plugins metadata file doors", () => {
 		expect(calls.map((call) => call.status)).toEqual(["succeeded", "succeeded", "failed"]);
 	});
 
+	async function create_plugin_space(fixture: Awaited<ReturnType<typeof install_file_doors_plugin>>) {
+		const space = await test_create_space(fixture.t, fixture.membership, "probe");
+		expect(
+			await fixture.asOwner.mutation(api.files_metadata.set_entries, {
+				membershipId: fixture.membership.membershipId,
+				fileNodeId: space.nodeId,
+				metadataYaml: "plugin-name: probe\nsource: plugin",
+			}),
+		).toEqual({ _yay: null });
+		await reset_plugin_limit(fixture.t, fixture.membership.userId);
+		await grant_plugin_file_access({
+			t: fixture.t,
+			userId: fixture.membership.userId,
+			membershipId: fixture.membership.membershipId,
+			installationId: fixture.installationId,
+			rootNodeId: space.nodeId,
+			level: "write",
+		});
+		return space;
+	}
+
 	test.each([
 		["both grants", "/a/b/new", 200],
 		["both grants", "/a/b/new/deeper", 200],
 		["no actor grant", "/a/b/new", 403],
 		["no personal grant", "/a/b/new", 403],
-	] as const)("the folder ensure uses the deepest stored scope with %s at %s", async (access, path, expectedStatus) => {
+	] as const)("folder ensure checks space and plugin access with %s at %s", async (access, path, expectedStatus) => {
 		const t = test_convex();
 		const fixture = await install_file_doors_plugin(t);
-		const ownerRun = await start_file_invoke_run({ t, fixture });
 		const member = await seed_file_member(t, fixture);
-		expect(
-			(
-				await door_call({
-					t,
-					path: "/api/v1/files/plugin-folders/ensure",
-					apiToken: ownerRun.apiToken,
-					body: { path: "/a/b" },
-				})
-			).status,
-		).toBe(200);
+		const space = await test_create_space(t, fixture.membership, "a");
+		const folder = await fixture.asOwner.mutation(api.files_nodes.create_folder_node, {
+			membershipId: fixture.membership.membershipId,
+			parentId: space.nodeId,
+			path: "b",
+		});
+		expect(folder._nay).toBeUndefined();
 		const outer = (await find_active_node({ t, fixture, path: "/a" }))!;
 		const parent = (await find_active_node({ t, fixture, path: "/a/b" }))!;
-		// The caller gets access to the nested scope, but cannot read the outer folder.
-		for (const nodeId of [outer._id, parent._id]) {
-			expect(
-				await fixture.asOwner.mutation(api.files_sharing.restrict_node, {
-					membershipId: fixture.membership.membershipId,
-					nodeId,
-				}),
-			).toEqual({ _yay: null });
-		}
-		expect(
-			await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-				membershipId: fixture.membership.membershipId,
-				nodeId: parent._id,
-				principal: { kind: "user", userId: member.userId },
-				level: "write",
-			}),
-		).toEqual({ _yay: null });
+		await space.set(member.userId, "write");
 		if (access !== "no personal grant") {
 			await grant_file_selection(fixture, member, parent._id);
 		}
-		if (access === "no actor grant") {
-			expect(
-				await fixture.asOwner.mutation(api.files_sharing.remove_node_share_grant, {
-					membershipId: fixture.membership.membershipId,
-					nodeId: parent._id,
-					principal: { kind: "user", userId: member.userId },
-				}),
-			).toEqual({ _yay: null });
-		}
-		expect(
-			await fixture.asOwner.mutation(api.files_metadata.set_entries, {
-				membershipId: fixture.membership.membershipId,
-				fileNodeId: outer._id,
-				metadataYaml: "",
-			}),
-		).toEqual({ _yay: null });
+		if (access === "no actor grant") await space.set(member.userId, null);
 		expect(
 			await fixture.asOwner.mutation(api.files_metadata.set_entries, {
 				membershipId: fixture.membership.membershipId,
@@ -8317,19 +8278,15 @@ describe("plugins metadata file doors", () => {
 				metadataYaml: "plugin-name: probe\nsource: member\nnote: keep",
 			}),
 		).toEqual({ _yay: null });
-		await t.run(async (ctx) =>
-			ctx.db.patch("activities", (await activities.activities_db_require_by_source_id(ctx, ownerRun.runId))._id, {
-				status: "succeeded",
-			}),
-		);
 		const run = await start_file_invoke_run({ t, fixture, userId: member.userId, tokenSeed: "e" });
-		expect(
-			await member.asUser.query(api.files_tree.get_file_node_for_membership, {
-				membershipId: member.membershipId,
-				fileNodeId: outer._id,
-			}),
-		).toBeNull();
-		if (access !== "no actor grant") {
+		if (access === "no actor grant") {
+			expect(
+				await member.asUser.query(api.files_tree.get_file_node_for_membership, {
+					membershipId: member.membershipId,
+					fileNodeId: outer._id,
+				}),
+			).toBeNull();
+		} else {
 			expect(
 				await member.asUser.query(api.files_tree.get_file_node_for_membership, {
 					membershipId: member.membershipId,
@@ -8340,9 +8297,9 @@ describe("plugins metadata file doors", () => {
 		const before = await t.run(async (ctx) => ({
 			outer: await ctx.db.get("files_nodes", outer._id),
 			parent: await ctx.db.get("files_nodes", parent._id),
-			grants: await ctx.db.query("access_control_permission_grants").collect(),
+			grants: await ctx.db.query("files_space_members").collect(),
 		}));
-		expect(before.parent).toMatchObject({ restrictedScopeNodeId: parent._id, isRestrictedScopeRoot: true });
+		expect(before.parent).toMatchObject({ restrictedScopeNodeId: outer._id, isRestrictedScopeRoot: false });
 		expect(before.outer).toMatchObject({ restrictedScopeNodeId: outer._id, isRestrictedScopeRoot: true });
 
 		const ensured = await door_call({
@@ -8351,11 +8308,11 @@ describe("plugins metadata file doors", () => {
 			apiToken: run.apiToken,
 			body: { path },
 		});
-		expect(ensured.status, "ensure creates under the allowed deepest stored scope").toBe(expectedStatus);
+		expect(ensured.status, "ensure checks both the member and the plugin").toBe(expectedStatus);
 		const created = await find_active_node({ t, fixture, path });
 		if (expectedStatus === 200) {
 			const firstCreated = (await find_active_node({ t, fixture, path: "/a/b/new" }))!;
-			expect(firstCreated, "the child keeps the deepest folder's stored scope").toMatchObject({
+			expect(firstCreated, "the child keeps the space").toMatchObject({
 				parentId: parent._id,
 				name: "new",
 				path: "/a/b/new",
@@ -8363,7 +8320,7 @@ describe("plugins metadata file doors", () => {
 				pathDepth: 3,
 				kind: "folder",
 				createdBy: member.userId,
-				restrictedScopeNodeId: parent._id,
+				restrictedScopeNodeId: outer._id,
 				isRestrictedScopeRoot: false,
 			});
 			if (path === "/a/b/new/deeper") {
@@ -8375,7 +8332,7 @@ describe("plugins metadata file doors", () => {
 					pathDepth: 4,
 					kind: "folder",
 					createdBy: member.userId,
-					restrictedScopeNodeId: parent._id,
+					restrictedScopeNodeId: outer._id,
 					isRestrictedScopeRoot: false,
 				});
 			}
@@ -8399,7 +8356,7 @@ describe("plugins metadata file doors", () => {
 			await t.run(async (ctx) => ({
 				outer: await ctx.db.get("files_nodes", outer._id),
 				parent: await ctx.db.get("files_nodes", parent._id),
-				grants: await ctx.db.query("access_control_permission_grants").collect(),
+				grants: await ctx.db.query("files_space_members").collect(),
 			})),
 		).toEqual(before);
 		expect(
@@ -8513,6 +8470,7 @@ describe("plugins metadata file doors", () => {
 	test("ensure preserves member metadata, unlocks, and sharing, then obeys a member relock", async () => {
 		const t = test_convex();
 		const fixture = await install_file_doors_plugin(t);
+		const space = await create_plugin_space(fixture);
 		const run = await start_file_invoke_run({ t, fixture });
 		const member = await seed_file_member(t, fixture);
 
@@ -8545,18 +8503,11 @@ describe("plugins metadata file doors", () => {
 				metadataYaml: "plugin-name: probe\nsource: member\nnote: keep",
 			}),
 		).toEqual({ _yay: null });
-		expect(
-			await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-				membershipId: fixture.membership.membershipId,
-				nodeId: node._id,
-				principal: { kind: "user", userId: member.userId },
-				level: "read",
-			}),
-		).toEqual({ _yay: null });
+		await space.set(member.userId, "read");
 
 		const before = await t.run(async (ctx) => ({
 			node: await ctx.db.get("files_nodes", node._id),
-			grants: await ctx.db.query("access_control_permission_grants").collect(),
+			grants: await ctx.db.query("files_space_members").collect(),
 		}));
 
 		expect(
@@ -8576,7 +8527,7 @@ describe("plugins metadata file doors", () => {
 		expect(
 			await t.run(async (ctx) => ({
 				node: await ctx.db.get("files_nodes", node._id),
-				grants: await ctx.db.query("access_control_permission_grants").collect(),
+				grants: await ctx.db.query("files_space_members").collect(),
 			})),
 		).toEqual(before);
 		expect(
@@ -8972,17 +8923,8 @@ describe("plugins metadata file doors", () => {
 
 		// The owner's run writes a real file first. Without this control the outsider's refusals
 		// below could just as well mean an empty workspace or a file with no content.
+		await create_plugin_space(fixture);
 		const ownerRun = await start_file_invoke_run({ t, fixture });
-		expect(
-			(
-				await door_call({
-					t,
-					path: "/api/v1/files/plugin-folders/ensure",
-					apiToken: ownerRun.apiToken,
-					body: { path: "/probe" },
-				})
-			).status,
-		).toBe(200);
 		expect(
 			(
 				await door_call({
@@ -9010,13 +8952,7 @@ describe("plugins metadata file doors", () => {
 			"/probe",
 		);
 
-		// Restrict the subtree the way `restrict_node` stamps it, then settle the run so the
-		// installation lock frees for the second one.
-		const probeRoot = await find_active_node({ t, fixture, path: "/probe" });
-		const tailFile = await find_active_node({ t, fixture, path: "/probe/tail.md" });
 		await t.run(async (ctx) => {
-			await ctx.db.patch("files_nodes", probeRoot!._id, { restrictedScopeNodeId: probeRoot!._id });
-			await ctx.db.patch("files_nodes", tailFile!._id, { restrictedScopeNodeId: probeRoot!._id });
 			await ctx.db.patch("activities", (await activities.activities_db_require_by_source_id(ctx, ownerRun.runId))._id, {
 				status: "succeeded",
 			});
@@ -9174,16 +9110,21 @@ describe("plugins metadata file doors", () => {
 		).toBe(200);
 		await test_finish_index_queue(t);
 		const membershipId = fixture.membership.membershipId;
+		const space = await test_create_space(t, fixture.membership, "shared");
+		await reset_plugin_limit(t, fixture.membership.userId);
+		const consent = await grant_plugin_file_access({
+			t,
+			userId: fixture.membership.userId,
+			membershipId,
+			installationId: fixture.installationId,
+			rootNodeId: space.nodeId,
+			level: "read",
+		});
 		const shared = await test_create_saved_text_file(t, { membershipId, path: "/shared/a.md", textContent: "a" });
 		const sharedOther = await test_create_saved_text_file(t, { membershipId, path: "/shared/b.md", textContent: "b" });
 		// The member can read this file. The plugin reaches the open workspace, not a restricted folder.
+		await test_create_space(t, fixture.membership, "locked");
 		const locked = await test_create_saved_text_file(t, { membershipId, path: "/locked/secret.md", textContent: "s" });
-		expect(
-			await fixture.asOwner.mutation(api.files_sharing.restrict_node, {
-				membershipId,
-				nodeId: (await find_active_node({ t, fixture, path: "/locked" }))!._id,
-			}),
-		).toEqual({ _yay: null });
 		const write = (content: string) =>
 			door_call({ t, path: "/api/v1/files/write", apiToken: run.apiToken, body: { path: "/probe/doc.md", content } });
 		const read_doc = async () =>
@@ -9247,12 +9188,12 @@ describe("plugins metadata file doors", () => {
 				body: { path: "/probe/plain.md", content, nonCollaborative: true },
 			});
 		expect((await write_plain(kept)).status).toBe(200);
-		expect(
-			await fixture.asOwner.mutation(api.files_sharing.restrict_node, {
-				membershipId,
-				nodeId: (await find_active_node({ t, fixture, path: "/shared" }))!._id,
-			}),
-		).toEqual({ _yay: null });
+		const revoked = await fixture.asOwner.mutation(api.plugins_access.revoke_file_access_as_me, {
+			membershipId,
+			installationId: fixture.installationId,
+			consentId: consent._id,
+		});
+		expect(revoked._nay).toBeUndefined();
 		expect((await write_plain(`${kept}\nMore text.\n`)).status).toBe(200);
 		expect((await write_plain(`${kept}\n![b](bonobo-file://${sharedOther})\n`)).status).toBe(403);
 
@@ -9359,7 +9300,6 @@ describe("plugins metadata file doors", () => {
 				contentShapeMismatchAt: null,
 				contentYjsStateTooLargeByteSize: null,
 				restrictedScopeNodeId: null,
-				extendedScopeNodeId: null,
 				isRestrictedScopeRoot: false,
 				readOnly: false,
 				readOnlyDecisionId: null,
@@ -9689,7 +9629,6 @@ describe("plugins metadata file doors", () => {
 				contentShapeMismatchAt: null,
 				contentYjsStateTooLargeByteSize: null,
 				restrictedScopeNodeId: null,
-				extendedScopeNodeId: null,
 				isRestrictedScopeRoot: false,
 				readOnly: false,
 				readOnlyDecisionId: null,
@@ -9760,46 +9699,13 @@ describe("plugins metadata file doors", () => {
 	test("the Read-only door requires live Can edit on the target folder", async () => {
 		const t = test_convex();
 		const fixture = await install_file_doors_plugin(t);
-		const ownerRun = await start_file_invoke_run({ t, fixture });
 		const member = await seed_file_member(t, fixture);
+		const space = await create_plugin_space(fixture);
+		await space.set(member.userId, "read");
+		await grant_file_selection(fixture, member, space.nodeId, "read");
 
-		expect(
-			(
-				await door_call({
-					t,
-					path: "/api/v1/files/plugin-folders/ensure",
-					apiToken: ownerRun.apiToken,
-					body: {
-						path: "/probe",
-					},
-				})
-			).status,
-		).toBe(200);
-		const root = (await find_active_node({ t, fixture, path: "/probe" }))!;
-
-		expect(
-			await fixture.asOwner.mutation(api.files_sharing.restrict_node, {
-				membershipId: fixture.membership.membershipId,
-				nodeId: root._id,
-			}),
-		).toEqual({ _yay: null });
-		expect(
-			await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-				membershipId: fixture.membership.membershipId,
-				nodeId: root._id,
-				principal: { kind: "user", userId: member.userId },
-				level: "read",
-			}),
-		).toEqual({ _yay: null });
-		await grant_file_selection(fixture, member, root._id, "read");
-
-		await t.run(async (ctx) =>
-			ctx.db.patch("activities", (await activities.activities_db_require_by_source_id(ctx, ownerRun.runId))._id, {
-				status: "succeeded",
-			}),
-		);
 		const run = await start_file_invoke_run({ t, fixture, userId: member.userId, tokenSeed: "e" });
-		const before = await t.run((ctx) => ctx.db.get("files_nodes", root._id));
+		const before = await t.run((ctx) => ctx.db.get("files_nodes", space.nodeId));
 
 		const refused = await door_call({
 			t,
@@ -9811,17 +9717,10 @@ describe("plugins metadata file doors", () => {
 			},
 		});
 		expect(refused.status).toBe(403);
-		expect(await t.run((ctx) => ctx.db.get("files_nodes", root._id))).toEqual(before);
+		expect(await t.run((ctx) => ctx.db.get("files_nodes", space.nodeId))).toEqual(before);
 
-		expect(
-			await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-				membershipId: fixture.membership.membershipId,
-				nodeId: root._id,
-				principal: { kind: "user", userId: member.userId },
-				level: "write",
-			}),
-		).toEqual({ _yay: null });
-		await grant_file_selection(fixture, member, root._id);
+		await space.set(member.userId, "write");
+		await grant_file_selection(fixture, member, space.nodeId);
 
 		expect(
 			(
@@ -9838,12 +9737,10 @@ describe("plugins metadata file doors", () => {
 		).toBe(200);
 	});
 
-	// A folder's flag changes only the folder, so the member needs Can edit on the folder only, like the
-	// Properties setter. A binding decides the readers of the whole folder, so it refuses a folder that holds
-	// a restricted item.
-	test("the access door locks a folder over a nested restricted folder", async () => {
+	test("the access door locks a folder without changing its children or space members", async () => {
 		const t = test_convex();
 		const fixture = await install_file_doors_plugin(t);
+		const space = await create_plugin_space(fixture);
 		const ownerRun = await start_file_invoke_run({ t, fixture });
 		const member = await seed_file_member(t, fixture);
 
@@ -9859,30 +9756,11 @@ describe("plugins metadata file doors", () => {
 				})
 			).status,
 		).toBe(200);
-		const root = (await find_active_node({ t, fixture, path: "/probe" }))!;
 		const sub = (await find_active_node({ t, fixture, path: "/probe/sub" }))!;
 		const nested = (await find_active_node({ t, fixture, path: "/probe/sub/nested" }))!;
 
-		for (const [nodeId, level] of [
-			[root._id, "manage"],
-			[nested._id, "write"],
-		] as const) {
-			expect(
-				await fixture.asOwner.mutation(api.files_sharing.restrict_node, {
-					membershipId: fixture.membership.membershipId,
-					nodeId,
-				}),
-			).toEqual({ _yay: null });
-			expect(
-				await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-					membershipId: fixture.membership.membershipId,
-					nodeId,
-					principal: { kind: "user", userId: member.userId },
-					level,
-				}),
-			).toEqual({ _yay: null });
-			await grant_file_selection(fixture, member, nodeId);
-		}
+		await space.set(member.userId, "manage");
+		await grant_file_selection(fixture, member, space.nodeId);
 
 		await t.run(async (ctx) =>
 			ctx.db.patch("activities", (await activities.activities_db_require_by_source_id(ctx, ownerRun.runId))._id, {
@@ -9892,10 +9770,7 @@ describe("plugins metadata file doors", () => {
 		const run = await start_file_invoke_run({ t, fixture, userId: member.userId, tokenSeed: "e" });
 		const nestedBefore = await t.run(async (ctx) => ({
 			node: await ctx.db.get("files_nodes", nested._id),
-			grants: await ctx.db
-				.query("access_control_permission_grants")
-				.collect()
-				.then((grants) => grants.filter((grant) => grant.resourceId === nested._id)),
+			grants: await ctx.db.query("files_space_members").collect(),
 		}));
 
 		const response = await door_call({
@@ -9913,10 +9788,7 @@ describe("plugins metadata file doors", () => {
 		expect(
 			await t.run(async (ctx) => ({
 				node: await ctx.db.get("files_nodes", nested._id),
-				grants: await ctx.db
-					.query("access_control_permission_grants")
-					.collect()
-					.then((grants) => grants.filter((grant) => grant.resourceId === nested._id)),
+				grants: await ctx.db.query("files_space_members").collect(),
 			})),
 		).toEqual(nestedBefore);
 	});
@@ -10018,7 +9890,7 @@ describe("plugins metadata file doors", () => {
 		expect(archived.status).toBe(200);
 	});
 
-	test.each(["label", "permission", "lock"] as const)(
+	test.each(["label", "lock"] as const)(
 		"a descendant %s refusal keeps its branch; force keeps successful siblings",
 		async (reason) => {
 			const t = test_convex();
@@ -10054,25 +9926,8 @@ describe("plugins metadata file doors", () => {
 					).status,
 				).toBe(200);
 			}
-			// A file always follows its folder, so the permission case blocks a restricted folder.
-			if (reason === "permission")
-				expect(
-					(
-						await door_call({
-							t,
-							path: "/api/v1/files/plugin-folders/ensure",
-							apiToken: ownerRun.apiToken,
-							body: { path: "/probe/z" },
-						})
-					).status,
-				).toBe(200);
-			const blocked = (await find_active_node({
-				t,
-				fixture,
-				path: reason === "permission" ? "/probe/z" : "/probe/z.md",
-			}))!;
+			const blocked = (await find_active_node({ t, fixture, path: "/probe/z.md" }))!;
 
-			let token = ownerRun.apiToken;
 			if (reason === "label") {
 				expect(
 					await fixture.asOwner.mutation(api.files_metadata.set_entries, {
@@ -10089,35 +9944,13 @@ describe("plugins metadata file doors", () => {
 						nodeId: blocked._id,
 					}),
 				).toEqual({ _yay: null });
-			} else {
-				const member = await seed_file_member(t, fixture);
-				expect(
-					await fixture.asOwner.mutation(api.files_sharing.restrict_node, {
-						membershipId: fixture.membership.membershipId,
-						nodeId: blocked._id,
-					}),
-				).toEqual({ _yay: null });
-				expect(
-					await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-						membershipId: fixture.membership.membershipId,
-						nodeId: blocked._id,
-						principal: { kind: "user", userId: member.userId },
-						level: "read",
-					}),
-				).toEqual({ _yay: null });
-				await t.run(async (ctx) =>
-					ctx.db.patch("activities", (await activities.activities_db_require_by_source_id(ctx, ownerRun.runId))._id, {
-						status: "succeeded",
-					}),
-				);
-				token = (await start_file_invoke_run({ t, fixture, userId: member.userId, tokenSeed: "e" })).apiToken;
 			}
 
 			const before = await t.run((ctx) => ctx.db.get("files_nodes", blocked._id));
 			const refused = await door_call({
 				t,
 				path: "/api/v1/files/plugin-archive",
-				apiToken: token,
+				apiToken: ownerRun.apiToken,
 				body: { path: "/probe", requestId: "archive-partial", force: reason !== "lock" },
 			});
 			if (reason === "lock") {
@@ -10127,8 +9960,7 @@ describe("plugins metadata file doors", () => {
 				return;
 			}
 			expect(refused.status).toBe(200);
-			// The permission case also archives `/probe/z.md`, because only the folder `/probe/z` is blocked.
-			expect(await refused.json()).toMatchObject({ archivedNodes: reason === "permission" ? 2 : 1, complete: false });
+			expect(await refused.json()).toMatchObject({ archivedNodes: 1, complete: false });
 			expect(await t.run((ctx) => ctx.db.get("files_nodes", blocked._id))).toEqual(before);
 			expect(await find_active_node({ t, fixture, path: "/probe/a.md" })).toBeNull();
 			expect(await find_active_node({ t, fixture, path: "/probe" })).not.toBeNull();
@@ -10284,7 +10116,6 @@ describe("plugins metadata file doors", () => {
 				contentShapeMismatchAt: null,
 				contentYjsStateTooLargeByteSize: null,
 				restrictedScopeNodeId: null,
-				extendedScopeNodeId: null,
 				isRestrictedScopeRoot: false,
 				readOnly: false,
 				readOnlyDecisionId: null,

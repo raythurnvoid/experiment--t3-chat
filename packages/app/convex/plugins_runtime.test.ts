@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, expectTypeOf, test, vi } from 
 
 import { api, components, internal } from "./_generated/api.js";
 import type { Doc, Id } from "./_generated/dataModel.js";
-import { test_convex, test_mocks_fill_db_with } from "./setup.test.ts";
+import { test_convex, test_create_space, test_mocks_fill_db_with } from "./setup.test.ts";
 import { activities_db_finish, activities_db_start } from "./activities_db.ts";
 import { plugins_schedules_db_cancel, plugins_scheduled_runs_workpool } from "./plugins_schedules_db.ts";
 import {
@@ -1726,15 +1726,11 @@ describe("list_run_history", () => {
 			key: key ?? "test-upload-key",
 			url: "https://files.test/upload",
 		}));
-		const folder = await f.asOwner.mutation(api.files_nodes.create_folder_node, {
-			membershipId: f.owner.membershipId,
-			parentId: "root",
-			path: "/private",
-		});
-		if (folder._nay) throw new Error(folder._nay.message);
+		const space = await test_create_space(f.t, f.owner, "private");
+		await space.set(member.membership.userId, "read");
 		const upload = await f.asOwner.mutation(api.files_nodes.create_upload_node, {
 			membershipId: f.owner.membershipId,
-			parentId: folder._yay.nodeId,
+			parentId: space.nodeId,
 			filename: "private.png",
 			contentType: "image/png",
 			size: 1_024,
@@ -1757,12 +1753,7 @@ describe("list_run_history", () => {
 			event: "files.run.requested",
 			file: { name: "private.png", path: "/private/private.png", size: 1_024 },
 		});
-		expect(
-			await f.asOwner.mutation(api.files_sharing.restrict_node, {
-				membershipId: f.owner.membershipId,
-				nodeId: folder._yay.nodeId,
-			}),
-		).toEqual({ _yay: null });
+		await space.set(member.membership.userId, null);
 		expect(
 			(await member.asMember.query(api.plugins.list_run_history, { ...args, membershipId: member.membership._id }))
 				.page[0],

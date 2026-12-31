@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
-import { test_convex, test_mocks_fill_db_with } from "./setup.test.ts";
+import { test_convex, test_create_space, test_mocks_fill_db_with } from "./setup.test.ts";
 import { access_control_db_ensure_role_assignment } from "./access_control.ts";
 import { organizations_db_create_workspace } from "./organizations.ts";
 import {
@@ -307,7 +307,7 @@ describe("media access clocks", () => {
 describe("media sharing clocks", () => {
 	test("a lost service-account grant advances the workspace clock; a new grant and revocation do not", async () => {
 		const f = await fixture();
-		const nodeId = await create_folder(f);
+		const { nodeId } = await test_create_space(f.t, f.owner, "shared");
 		const created = await f.asOwner.mutation(api.access_control.create_service_account, {
 			membershipId: f.owner.membershipId,
 			name: "Writer",
@@ -316,18 +316,18 @@ describe("media sharing clocks", () => {
 		const serviceAccountId = created._yay.serviceAccountId;
 		const args = {
 			membershipId: f.owner.membershipId,
-			nodeId,
-			principal: { kind: "service_account" as const, serviceAccountId },
+			resource: { kind: "file" as const, nodeId },
+			serviceAccountId,
 		};
 		const before = await read_clocks(f);
-		expect(await f.asOwner.mutation(api.files_sharing.set_node_share_grant, { ...args, level: "read" })).toEqual({
+		expect(await f.asOwner.mutation(api.access_control.set_service_account_grant, { ...args, level: "read" })).toEqual({
 			_yay: null,
 		});
-		expect(await f.t.run((ctx) => ctx.db.query("access_control_permission_grants").collect())).toHaveLength(1);
+		expect(await f.t.run((ctx) => ctx.db.query("files_space_members").collect())).toHaveLength(2);
 		await expect_clocks({ f, before, changed: [] });
 		// A Move that a key bound to this account started pins this clock, so it must see the lost grant.
-		expect(await f.asOwner.mutation(api.files_sharing.remove_node_share_grant, args)).toEqual({ _yay: null });
-		expect(await f.t.run((ctx) => ctx.db.query("access_control_permission_grants").collect())).toEqual([]);
+		expect(await f.asOwner.mutation(api.access_control.remove_service_account_grant, args)).toEqual({ _yay: null });
+		expect(await f.t.run((ctx) => ctx.db.query("files_space_members").collect())).toHaveLength(1);
 		await expect_clocks({ f, before, changed: [f.owner.workspaceId] });
 		// Revocation keeps the grants. Each Move step checks that the account is still active.
 		const removed = await read_clocks(f);
@@ -345,74 +345,41 @@ describe("media sharing clocks", () => {
 
 	test("denied sharing leaves all clocks and grants unchanged", async () => {
 		const f = await fixture();
-		const nodeId = await create_folder(f);
-		expect(
-			await f.asOwner.mutation(api.files_sharing.restrict_node, { membershipId: f.owner.membershipId, nodeId }),
-		).toEqual({ _yay: null });
+		const { nodeId } = await test_create_space(f.t, f.owner, "shared");
 		const before = await read_clocks(f);
 		const result = await f.t
 			.withIdentity({ issuer: "https://clerk.test", external_id: f.member.userId })
-			.mutation(api.files_sharing.set_node_share_grant, {
+			.mutation(api.files_sharing.set_space_member, {
 				membershipId: f.membership._id,
 				nodeId,
-				principal: { kind: "user", userId: f.member.userId },
+				userId: f.member.userId,
 				level: "read",
 			});
 		expect(result._nay).toBeDefined();
-		expect(await f.t.run((ctx) => ctx.db.query("access_control_permission_grants").collect())).toEqual([]);
+		expect(await f.t.run((ctx) => ctx.db.query("files_space_members").collect())).toHaveLength(1);
 		await expect_clocks({ f, before, changed: [] });
 	});
-	test.each([false, true])(
-		"root restriction and release advance the workspace clock (children: %s)",
-		async (children) => {
-			const f = await fixture();
-			const nodeId = await create_folder(f, children ? "shared/child" : "shared");
-			const node = await f.t.run((ctx) => ctx.db.get("files_nodes", nodeId));
-			const rootId = children ? (node!.parentId as Id<"files_nodes">) : nodeId;
-			const args = { membershipId: f.owner.membershipId, nodeId: rootId };
-			const before = await read_clocks(f);
-			expect(await f.asOwner.mutation(api.files_sharing.restrict_node, args)).toEqual({ _yay: null });
-			expect(await f.t.run((ctx) => ctx.db.get("files_nodes", nodeId))).toMatchObject({
-				restrictedScopeNodeId: rootId,
-			});
-			await expect_clocks({ f, before, changed: [f.owner.workspaceId] });
-			const restricted = await read_clocks(f);
-			expect(await f.asOwner.mutation(api.files_sharing.restrict_node, args)).toEqual({ _yay: null });
-			await expect_clocks({ f, before: restricted, changed: [] });
-			expect(await f.asOwner.mutation(api.files_sharing.unrestrict_node, args)).toEqual({ _yay: null });
-			expect((await f.t.run((ctx) => ctx.db.get("files_nodes", nodeId)))?.restrictedScopeNodeId ?? null).toBeNull();
-			await expect_clocks({ f, before: restricted, changed: [f.owner.workspaceId] });
-		},
-	);
 
-	test.each(["user", "role"] as const)(
-		"changed %s grants advance the workspace clock; replay does not",
-		async (kind) => {
-			const f = await fixture();
-			const nodeId = await create_folder(f);
-			expect(
-				await f.asOwner.mutation(api.files_sharing.restrict_node, { membershipId: f.owner.membershipId, nodeId }),
-			).toEqual({ _yay: null });
-			const principal = kind === "user" ? { kind, userId: f.member.userId } : { kind, role: "member" as const };
-			const args = { membershipId: f.owner.membershipId, nodeId, principal };
-			const before = await read_clocks(f);
-			expect(await f.asOwner.mutation(api.files_sharing.set_node_share_grant, { ...args, level: "read" })).toEqual({
-				_yay: null,
-			});
-			expect(await f.t.run((ctx) => ctx.db.query("access_control_permission_grants").collect())).toEqual([
-				expect.objectContaining({ resourceId: String(nodeId), permission: "content.read", principalKind: kind }),
-			]);
-			await expect_clocks({ f, before, changed: [f.owner.workspaceId] });
-			const granted = await read_clocks(f);
-			expect(await f.asOwner.mutation(api.files_sharing.set_node_share_grant, { ...args, level: "read" })).toEqual({
-				_yay: null,
-			});
-			await expect_clocks({ f, before: granted, changed: [] });
-			expect(await f.asOwner.mutation(api.files_sharing.remove_node_share_grant, args)).toEqual({ _yay: null });
-			expect(await f.t.run((ctx) => ctx.db.query("access_control_permission_grants").collect())).toEqual([]);
-			await expect_clocks({ f, before: granted, changed: [f.owner.workspaceId] });
-		},
-	);
+	test("changed space memberships advance the workspace clock but replay does not", async () => {
+		const f = await fixture();
+		const space = await test_create_space(f.t, f.owner, "shared");
+		const before = await read_clocks(f);
+		await space.set(f.member.userId, "read");
+		expect(await f.t.run((ctx) => ctx.db.query("files_space_members").collect())).toContainEqual(
+			expect.objectContaining({
+				spaceId: space.nodeId,
+				principal: expect.objectContaining({ id: f.member.userId }),
+				level: "read",
+			}),
+		);
+		await expect_clocks({ f, before, changed: [f.owner.workspaceId] });
+		const granted = await read_clocks(f);
+		await space.set(f.member.userId, "read");
+		await expect_clocks({ f, before: granted, changed: [] });
+		await space.set(f.member.userId, null);
+		expect(await f.t.run((ctx) => ctx.db.query("files_space_members").collect())).toHaveLength(1);
+		await expect_clocks({ f, before: granted, changed: [f.owner.workspaceId] });
+	});
 });
 
 describe("media tenancy clocks", () => {
@@ -547,18 +514,8 @@ describe("media tenancy clocks", () => {
 
 	test("bounded account grant cleanup advances the file workspace clock", async () => {
 		const f = await fixture();
-		const nodeId = await create_folder(f);
-		expect(
-			await f.asOwner.mutation(api.files_sharing.restrict_node, { membershipId: f.owner.membershipId, nodeId }),
-		).toEqual({ _yay: null });
-		expect(
-			await f.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-				membershipId: f.owner.membershipId,
-				nodeId,
-				principal: { kind: "user", userId: f.member.userId },
-				level: "read",
-			}),
-		).toEqual({ _yay: null });
+		const space = await test_create_space(f.t, f.owner, "shared");
+		await space.set(f.member.userId, "read");
 		await f.t.mutation(internal.data_deletion.init_user_deletion, { userId: f.member.userId });
 		let removed = false;
 		for (let pass = 0; pass < 20; pass++) {
@@ -567,7 +524,7 @@ describe("media tenancy clocks", () => {
 				userId: f.member.userId,
 				_test_batchSize: 1,
 			});
-			if ((await f.t.run((ctx) => ctx.db.query("access_control_permission_grants").collect())).length === 0) {
+			if ((await f.t.run((ctx) => ctx.db.query("files_space_members").collect())).length === 1) {
 				await expect_clocks({ f, before, changed: [f.owner.workspaceId] });
 				removed = true;
 				break;
@@ -723,45 +680,6 @@ describe("media tenancy clocks", () => {
 			),
 		).toMatchObject({ active: true, lifetime: 2 });
 		await expect_clocks({ f, before: removed, changed: [null, f.owner.workspaceId] });
-	});
-
-	test("member grant continuation advances the organization clock after roles and membership are already revoked", async () => {
-		const f = await fixture();
-		// Each manage grant adds three docs, so 35 folders need a second 100-doc removal pass.
-		for (let index = 0; index < 35; index++) {
-			vi.setSystemTime(Date.now() + 60_000);
-			const nodeId = await create_folder(f, `private-${index}`);
-			expect(
-				await f.asOwner.mutation(api.files_sharing.restrict_node, { membershipId: f.owner.membershipId, nodeId }),
-			).toEqual({ _yay: null });
-			expect(
-				await f.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-					membershipId: f.owner.membershipId,
-					nodeId,
-					principal: { kind: "user", userId: f.member.userId },
-					level: "manage",
-				}),
-			).toEqual({ _yay: null });
-		}
-		expect(
-			await f.asOwner.mutation(api.organizations.remove_user_from_organization, {
-				organizationId: f.owner.organizationId,
-				userIdToRemove: f.member.userId,
-			}),
-		).toEqual({ _yay: null });
-		expect(await f.t.run((ctx) => ctx.db.get("organizations_workspaces_users", f.membership._id))).toMatchObject({
-			active: false,
-			pendingOrganizationRemoval: true,
-		});
-		expect(await f.t.run((ctx) => ctx.db.query("access_control_role_assignments").collect())).toEqual([]);
-		expect(await f.t.run((ctx) => ctx.db.query("access_control_permission_grants").collect())).toHaveLength(5);
-		const before = await read_clocks(f);
-		await f.t.mutation(internal.organizations.continue_remove_user_from_organization, {
-			organizationId: f.owner.organizationId,
-			userId: f.member.userId,
-		});
-		expect(await f.t.run((ctx) => ctx.db.query("access_control_permission_grants").collect())).toEqual([]);
-		await expect_clocks({ f, before, changed: [null] });
 	});
 
 	test("repeated inactive lifetime recording keeps the workspace clock unchanged", async () => {
