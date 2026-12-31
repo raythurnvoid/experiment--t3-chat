@@ -65,7 +65,7 @@ export const status = query({
 	handler: async (ctx) => {
 		const run = await ctx.db.query("spaces_migration").unique();
 		if (!run) return null;
-		return { run: run.run, seq: run.seq, phase: run.phase };
+		return { run: run.run, seq: run.seq, phase: run.phase, header: run.header };
 	},
 });
 
@@ -77,26 +77,109 @@ const phases = [
 	"members",
 	"organizations_membership_lifetimes",
 	"files_access_versions",
+	"missing",
 	"access_control_permission_grants",
 	"files_share_rows",
 ];
 
+const runArgs = { run: v.string(), seq: v.number() };
 export const start = mutation({
-	args: { run: v.string(), plan: v.any() },
-	handler: async (ctx, { run, plan }) => {
+	args: { run: v.string(), header: v.object({ input: v.string(), hash: v.string(), count: v.number() }) },
+	handler: async (ctx, { run, header }) => {
 		if (await ctx.db.query("spaces_migration").first()) throw Error("Resume the saved run");
 		for (const table of empty) if (await ctx.db.query(table).first()) throw Error("Inspect " + table);
+		if (await ctx.db.query("spaces_plan").withIndex("by_key").first()) throw Error("Unexpected saved plan");
 		await ctx.db.insert("spaces_migration", {
 			run,
-			plan,
+			header,
+			next: header.hash,
+			loaded: 0,
+			sizes: {},
 			seq: 0,
-			phase: phases[0],
+			phase: "load",
 			cursor: null,
 			pending: [],
 			offset: 0,
 		});
 	},
 });
+
+export const load = mutation({
+	args: { ...runArgs, packet: v.string() },
+	handler: async (ctx, { run, seq, packet }) => {
+		const s = await ctx.db.query("spaces_migration").unique();
+		if (!s || s.run !== run || s.seq !== seq || s.phase !== "load") throw Error("Stale plan page");
+		const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(packet));
+		const hash = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+		if (hash !== s.next) throw Error("Changed plan page");
+		const { rows, next } = JSON.parse(packet);
+		for (const [key, value] of rows) {
+			const kind = key.split(":")[0];
+			s.sizes[kind] = (s.sizes[kind] ?? 0) + 1;
+			await ctx.db.insert("spaces_plan", { key, value });
+		}
+		await ctx.db.patch("spaces_migration", s._id, {
+			seq: seq + 1,
+			loaded: s.loaded + rows.length,
+			sizes: s.sizes,
+			next,
+		});
+		return { seq: seq + 1, metrics: await ctx.meta.getTransactionMetrics() };
+	},
+});
+
+export const seal = mutation({
+	args: runArgs,
+	handler: async (ctx, { run, seq }) => {
+		const s = await ctx.db.query("spaces_migration").unique();
+		if (
+			!s ||
+			s.run !== run ||
+			s.seq !== seq ||
+			s.phase !== "load" ||
+			s.loaded !== s.header.count ||
+			s.next !== s.header.input
+		)
+			throw Error("Incomplete plan");
+		await ctx.db.patch("spaces_migration", s._id, { seq: seq + 1, phase: phases[0] });
+	},
+});
+
+// Only fetch the keys used by this transaction.
+async function readPlan(ctx: Context, s: Row, rows: Row[]) {
+	const plan: Row = { chosen: [], moves: {}, promoted: {}, chains: {}, counts: {}, spaces: {}, jobs: {} };
+	const keys = new Map<string, [string, string]>();
+	function want(kind: string, id: string) {
+		if (id && s.sizes[kind]) keys.set(kind + ":" + id, [kind, id]);
+	}
+	for (const n of rows) {
+		if (s.phase === "files_nodes") {
+			want("moves", n.restrictedScopeNodeId);
+			if (!n.restrictedScopeNodeId) want("chosen", n.ancestor1 ?? n._id);
+			want("promoted", n._id);
+			want("chains", n._id);
+		} else if (s.phase === "activities") want("jobs", n._id);
+		else if (s.phase === "files_trash_entries") want("moves", n.nodeId);
+		else if (s.phase === "organizations_membership_lifetimes") want("counts", n._id);
+		else if (s.phase === "files_access_versions") want("spaces", n.workspaceId);
+	}
+	await Promise.all(
+		Array.from(keys, async ([key, [kind, id]]) => {
+			const row = await entry(ctx, key);
+			if (!row) return;
+			if (kind === "chosen") plan.chosen.push(id);
+			else plan[kind][id] = row.value;
+		}),
+	);
+	return plan;
+}
+
+function entry(ctx: Context, key: string) {
+	return ctx.db
+		.query("spaces_plan")
+		.withIndex("by_key", (q) => q.eq("key", key))
+		.unique();
+}
 
 function scope(n: Row, plan: Row) {
 	if (Object.hasOwn(plan.promoted, n._id)) return plan.promoted[n._id];
@@ -128,9 +211,10 @@ export function convert_node(n: Row, plan: Row) {
 				next.archivedPath = prefix + n.archivedPath.slice(move.archived.length);
 		}
 		next.pathDepth -= move.depth - 1;
-		if (plan.chains[n._id]) {
+		if (n.ancestor1 || n.archiveOperationId === null) {
 			for (let i = 1; i <= 11; i++) {
-				const ancestor = plan.chains[n._id][i - 1];
+				const chain = plan.chains[n._id];
+				const ancestor = chain ? chain[i - 1] : n["ancestor" + (i + move.depth - 1)];
 				if (ancestor) next["ancestor" + i] = ancestor;
 				else delete next["ancestor" + i];
 			}
@@ -183,6 +267,7 @@ const indexes = ["files_metadata_docs", "files_updated_by_docs", "files_plain_te
 
 // A file can span many transactions. Keep its three stable index ranges in the same checkpoint.
 async function copies(ctx: Context, state: Row, budget: number) {
+	const roots = new Map<string, { moved: boolean; chosen: boolean }>();
 	for (let files = 0; state.pending.length && budget > 0 && files < 20; files++) {
 		const n = await (ctx.db as Reader).get("files_nodes", state.pending[0]);
 		if (!n) throw Error("Missing file");
@@ -197,15 +282,17 @@ async function copies(ctx: Context, state: Row, budget: number) {
 			restrictedScopeNodeId,
 		} = n;
 		const place = { parentId, isRestrictedScopeRoot, name, sortName };
+		if (!restrictedScopeNodeId) throw Error("Missing file space");
+		let root = roots.get(restrictedScopeNodeId);
+		if (!root) {
+			const moved = !!(await entry(ctx, "moves:" + restrictedScopeNodeId));
+			root = { moved, chosen: !moved && !!(await entry(ctx, "chosen:" + restrictedScopeNodeId)) };
+			roots.set(restrictedScopeNodeId, root);
+		}
 		for (; state.kind < indexes.length; state.kind++) {
 			const table = indexes[state.kind]!;
-			if (
-				state.kind < 2 &&
-				!state.plan.moves[restrictedScopeNodeId!] &&
-				!state.plan.chosen.includes(restrictedScopeNodeId)
-			)
-				continue;
-			if (state.kind === 1 && !state.plan.moves[restrictedScopeNodeId!] && !isRestrictedScopeRoot) continue;
+			if (state.kind < 2 && !root.moved && !root.chosen) continue;
+			if (state.kind === 1 && !root.moved && !isRestrictedScopeRoot) continue;
 			const reader = ctx.db as Reader;
 			const range =
 				table === "files_updated_by_docs"
@@ -303,7 +390,7 @@ async function apply(ctx: Context, table: string, row: Row, plan: Row) {
 			if (!n) throw Error("Missing Trash node");
 			const changes: Row = { spaceId: n.restrictedScopeNodeId };
 			if (plan.moves[n._id]) changes.parentId = "root";
-			if (n.restrictedScopeNodeId && plan.moves[n.restrictedScopeNodeId])
+			if (n.restrictedScopeNodeId && (plan.moves[n._id] || (await entry(ctx, "moves:" + n.restrictedScopeNodeId))))
 				changes.archivedPath = n.archivedPath ?? n.path;
 			return patch(ctx, table, row, changes);
 		}
@@ -327,21 +414,28 @@ async function apply(ctx: Context, table: string, row: Row, plan: Row) {
 	await ctx.db.delete(table, id);
 }
 
-const runArgs = { run: v.string(), seq: v.number() };
 export const step = mutation({
 	args: { ...runArgs, size: v.number() },
 	handler: async (ctx, { run, seq, size }) => {
 		const s = await ctx.db.query("spaces_migration").unique();
-		if (!s || s.run !== run || s.seq !== seq || s.phase === "done") throw Error("Stale migration step");
+		if (!s || s.run !== run || s.seq !== seq || !phases.includes(s.phase)) throw Error("Stale migration step");
 		if (!Number.isInteger(size) || size < 1 || size > 1000) throw Error("Invalid batch size");
 		const table = s.phase;
 		let done = false;
 		if (s.pending.length) {
 			await copies(ctx, s, size);
 			done = !s.pending.length && s.cursor === null;
-		} else if (table === "members") {
-			const batch = s.plan.members.slice(s.offset, s.offset + size);
-			for (const member of batch) {
+		} else if (table === "members" || table === "missing") {
+			const total = s.sizes[table] ?? 0;
+			const end = Math.min(total, s.offset + size);
+			for (; s.offset < end; s.offset++) {
+				const record = await entry(ctx, table + ":" + s.offset);
+				if (!record) throw Error("Missing plan row");
+				if (table === "missing") {
+					await ctx.db.insert("files_access_versions", record.value as Row);
+					continue;
+				}
+				const member = record.value as Row;
 				const existing = await (ctx.db as Reader)
 					.query("files_space_members")
 					.withIndex("by_space_principal", (q) =>
@@ -351,19 +445,19 @@ export const step = mutation({
 				if (existing) throw Error("Unexpected duplicate member");
 				await ctx.db.insert("files_space_members", member);
 			}
-			s.offset += batch.length;
-			done = s.offset === s.plan.members.length;
+			done = s.offset === total;
+			if (done) s.offset = 0;
 		} else {
 			const page = await ctx.db.query(table).paginate({ cursor: s.cursor, numItems: size, maximumBytesRead: 4 << 20 });
-			await Promise.all(page.page.map((row) => apply(ctx, table, row, s.plan)));
+			const plan = await readPlan(ctx, s, page.page);
+			await Promise.all(page.page.map((row) => apply(ctx, table, row, plan)));
 			if (table === "files_nodes") {
-				s.pending = page.page.filter((n) => scope(n, s.plan)).map((n) => n._id);
+				s.pending = page.page.filter((n) => scope(n, plan)).map((n) => n._id);
 				s.kind = 0;
 				s.inner = null;
 			}
 			s.cursor = page.isDone ? null : page.continueCursor;
 			done = page.isDone && !s.pending.length;
-			if (done && table === "files_access_versions") for (const row of s.plan.missing) await ctx.db.insert(table, row);
 		}
 		if (done) s.phase = phases[phases.indexOf(table) + 1] ?? "done";
 		s.seq++;
@@ -385,6 +479,10 @@ export const finish = mutation({
 	handler: async (ctx, { run, seq }) => {
 		const s = await ctx.db.query("spaces_migration").unique();
 		if (!s || s.run !== run || s.seq !== seq || s.phase !== "done") throw Error("Migration not finished");
-		await ctx.db.delete("spaces_migration", s._id);
+		const rows = await ctx.db.query("spaces_plan").withIndex("by_key").take(100);
+		for (const row of rows) await ctx.db.delete("spaces_plan", row._id);
+		if (rows.length === 100) await ctx.db.patch("spaces_migration", s._id, { seq: seq + 1 });
+		else await ctx.db.delete("spaces_migration", s._id);
+		return { more: rows.length === 100, seq: seq + 1, metrics: await ctx.meta.getTransactionMetrics() };
 	},
 });

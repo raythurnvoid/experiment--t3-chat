@@ -70,12 +70,13 @@ export default defineSchema({
 	...current.tables,
 	files_share_rows: previous.tables.files_share_rows,
 	spaces_migration: defineTable(v.any()),
+	spaces_plan: defineTable({ key: v.string(), value: v.any() }).index("by_key", ["key"]),
 });
 `,
 		);
 		write(
 			"migration.ts",
-			'export { inventory, status, start, step, finish } from "../scripts/spaces-migration/migration.ts";\n',
+			'export { inventory, status, start, load, seal, step, finish } from "../scripts/spaces-migration/migration.ts";\n',
 		);
 	} else {
 		write("schema.ts", 'export { default } from "../convex/schema.ts";\n');

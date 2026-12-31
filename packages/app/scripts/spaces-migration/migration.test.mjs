@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { prepare, review, fingerprint } from "./plan.mjs";
-import { convert_node, start, step, finish } from "./migration.ts";
+import { prepare, review, fingerprint, packets } from "./plan.mjs";
+import { convert_node, start, load, seal, step, finish, inventory } from "./migration.ts";
 
 function fixture() {
 	const node = {
@@ -60,6 +60,124 @@ function choices(data, extra = {}) {
 	const d = { review: review(data), order: ["b"], private: [], dropFileShares: [], losses: [], url: "test", ...extra };
 	return { ...d, approval: fingerprint(d) };
 }
+
+test("move 1,100 files across a restart without oversized checkpoint fields", async () => {
+	const { data, file } = fixture();
+	data.files_nodes.pop();
+	for (let i = 0; i < 1100; i++) {
+		const name = "f" + i;
+		data.files_nodes.push({ ...file, _id: name, name, path: "/a/b/" + name, treePath: "/a/b/" + name + "/" });
+	}
+	const plan = prepare(data, choices(data));
+	assert.ok(Object.keys(plan.chains).length <= 1024, "Convex rejects objects with more than 1024 keys");
+	assert.deepEqual(plan.chains, {});
+	// Force multiple load and cleanup pages with unrelated jobs.
+	for (let i = 0; i < 101; i++) plan.jobs["j" + i] = "b";
+	const { header, pages } = packets(data, plan);
+	const records = new Map(),
+		nodes = new Map(data.files_nodes.map((n) => [n._id, n]));
+	let saved;
+	const ctx = {
+		meta: { getTransactionMetrics: async () => ({ bytesRead: { used: 0 } }) },
+		db: {
+			insert: async (table, value) => {
+				if (table === "spaces_migration") saved = value;
+				else records.set(value.key, { ...value, _id: value.key });
+			},
+			patch: async (table, id, fields) => {
+				assert.equal(table, "spaces_migration");
+				Object.assign(saved, fields);
+			},
+			replace: async (table, id, fields) => {
+				assert.equal(table, "files_nodes");
+				nodes.set(id, { ...fields, _id: id });
+			},
+			delete: async (table, id) => {
+				if (table === "spaces_plan") records.delete(id);
+				else saved = null;
+			},
+			query: (table) => ({
+				first: async () => null,
+				unique: async () => structuredClone(saved),
+				withIndex: (_, filter) => ({
+					first: async () => null,
+					unique: async () => records.get(filter({ eq: (_, key) => key })),
+					paginate: async () => ({ page: [], isDone: true }),
+					take: async (n) => [...records.values()].slice(0, n),
+				}),
+				paginate: async ({ cursor, numItems }) => {
+					const rows = table === "files_nodes" ? data.files_nodes : [];
+					const end = Number(cursor) + numItems;
+					return { page: rows.slice(Number(cursor), end), continueCursor: String(end), isDone: end >= rows.length };
+				},
+			}),
+			get: async (_, id) => nodes.get(id),
+		},
+	};
+	const next = () => ({ run: "x", seq: saved.seq });
+	await start._handler(ctx, { run: "x", header });
+	await assert.rejects(step._handler(ctx, { ...next(), size: 100 }), /Stale migration step/);
+	await assert.rejects(load._handler(ctx, { ...next(), packet: pages[0] + " " }), /Changed plan page/);
+	await load._handler(ctx, { ...next(), packet: pages[0] });
+	saved = JSON.parse(JSON.stringify(saved));
+	await assert.rejects(load._handler(ctx, { ...next(), seq: 0, packet: pages[0] }), /Stale plan page/);
+	await assert.rejects(seal._handler(ctx, next()), /Incomplete plan/);
+	for (const packet of packets(data, plan).pages.slice(saved.seq)) await load._handler(ctx, { ...next(), packet });
+	await seal._handler(ctx, next());
+	let restarted = false;
+	while (saved.phase !== "done") {
+		await step._handler(ctx, { ...next(), size: 100 });
+		if (!restarted && saved.phase === "files_nodes" && saved.cursor === "500") {
+			saved = JSON.parse(JSON.stringify(saved));
+			restarted = true;
+		}
+	}
+	assert.ok(restarted);
+	for (const f of data.files_nodes.slice(2)) {
+		const n = nodes.get(f._id);
+		assert.equal(n.path, "/Recovered 01/" + f.name);
+		assert.equal(n.ancestor1, "b");
+		assert.equal(n.nameSpaceId, "b");
+	}
+	await finish._handler(ctx, next());
+	assert.ok(saved);
+	await finish._handler(ctx, next());
+	assert.equal(records.size, 0);
+	assert.equal(saved, null);
+});
+
+test("recover nested private roots and fill missing deep ancestors from the old parents", () => {
+	const { data, folder } = fixture();
+	data.files_nodes.pop();
+	let parent = folder;
+	const ancestors = ["a", "b"];
+	for (let i = 3; i <= 16; i++) {
+		const name = "p" + i;
+		const path = parent.path + "/" + name;
+		const child = {
+			...folder,
+			_id: name,
+			name,
+			parentId: parent._id,
+			path,
+			treePath: path + "/",
+			pathDepth: i,
+			isRestrictedScopeRoot: i === 4,
+			restrictedScopeNodeId: i < 4 ? "b" : "p4",
+		};
+		ancestors.slice(0, 11).forEach((id, j) => (child["ancestor" + (j + 1)] = id));
+		data.files_nodes.push(child);
+		parent = child;
+		ancestors.push(name);
+	}
+	const plan = prepare(data, choices(data, { order: ["b", "p4"] }));
+	const result = convert_node(parent, plan);
+	assert.equal(result.ancestor1, "p4");
+	assert.equal(result.ancestor11, "p14");
+	assert.equal(result.pathDepth, 13);
+	assert.equal(result.nameSpaceId, "p4");
+	assert.ok(result.path.startsWith("/Recovered 02/p5/"));
+});
 
 test("recover a private folder and fix the descendant without exposing the old path", () => {
 	const { data, folder, file } = fixture();
@@ -164,12 +282,18 @@ test("reuse the Trash entry of a directly deleted private folder", async () => {
 	const { data, folder } = fixture();
 	data.files_nodes.pop();
 	folder.archiveOperationId = "trash";
+	folder.archivedPath = folder.path;
 	data.files_trash_entries = [{ nodeId: "b" }];
 	const plan = prepare(data, choices(data));
-	const state = { seq: 0, run: "x", phase: "files_nodes", pending: [], plan };
+	assert.equal(convert_node(folder, plan).archivedPath, "/Recovered 01");
+	const state = { seq: 0, run: "x", phase: "files_nodes", pending: [], sizes: { moves: 1 } };
 	const inserted = [];
 	const db = {
-		query: () => ({ unique: async () => state, paginate: async () => ({ page: [folder], isDone: true }) }),
+		query: () => ({
+			unique: async () => state,
+			withIndex: () => ({ unique: async () => ({ value: plan.moves.b }) }),
+			paginate: async () => ({ page: [folder], isDone: true }),
+		}),
 		replace: async () => {},
 		patch: async () => {},
 		insert: async (table) => inserted.push(table),
@@ -257,7 +381,7 @@ test("reject inactive or repeated choices before creating a member", () => {
 });
 
 test("stop a batch before advancing past bad data", async () => {
-	const row = { seq: 4, run: "x", phase: "files_nodes", pending: [], plan: {}, offset: 0 };
+	const row = { seq: 4, run: "x", phase: "files_nodes", pending: [], sizes: {}, offset: 0 };
 	const db = {
 		query: (table) => ({
 			unique: async () => (table === "spaces_migration" ? row : {}),
@@ -271,14 +395,32 @@ test("stop a batch before advancing past bad data", async () => {
 	row.phase = "files_trash_entries";
 	await assert.rejects(batch, /Missing Trash node/);
 	row.phase = "members";
-	row.plan.members = [{}];
+	row.sizes.members = 1;
+	const query = db.query;
+	db.query = (table) => (table === "spaces_plan" ? { withIndex: () => ({ unique: async () => null }) } : query(table));
+	await assert.rejects(batch, /Missing plan row/);
+	db.query = query;
 	await assert.rejects(batch, /Unexpected duplicate member/);
 	row.phase = "files_nodes";
 	row.pending = ["c"];
 	row.kind = 2;
 	await assert.rejects(batch, /Missing file/);
+	db.get = async () => ({ _id: "c", restrictedScopeNodeId: null });
+	await assert.rejects(batch, /Missing file space/);
 	db.get = async () => ({ _id: "c", restrictedScopeNodeId: "b" });
 	await assert.rejects(batch, /Unfinished Move index/);
+	row.kind = 0;
+	db.query = (table) =>
+		table === "files_metadata_docs"
+			? {
+					withIndex: () => ({
+						paginate: async () => ({ page: [{ docKind: "field", fieldPath: "a", parentId: "old" }], isDone: true }),
+					}),
+				}
+			: table === "files_metadata_catalog"
+				? { withIndex: () => ({ unique: async () => null }) }
+				: query(table);
+	await assert.rejects(batch, /Missing metadata count/);
 	assert.equal(row.seq, 4);
 });
 
@@ -291,6 +433,9 @@ test("refuse a stale step and early cleanup without writing", async () => {
 });
 
 test("stop before writes on pending work and live public links", async () => {
+	await assert.rejects(inventory._handler({}, { table: "unknown" }), /Unknown inventory table/);
+	const db = { query: () => ({ first: async () => null, withIndex: () => ({ first: async () => ({}) }) }) };
+	await assert.rejects(start._handler({ db }, {}), /Unexpected saved plan/);
 	for (const table of ["spaces_migration", "files_pending_places", "files_share_links", "plugins_file_grant_jobs"]) {
 		const ctx = { db: { query: (name) => ({ first: async () => (name === table ? {} : null) }) } };
 		const reason = table === "spaces_migration" ? /Resume the saved run/ : new RegExp("Inspect " + table);

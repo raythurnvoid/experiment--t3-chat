@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { check, fingerprint, prepare, tables } from "./plan.mjs";
+import { check, fingerprint, prepare, tables, packets } from "./plan.mjs";
 import { assert_drained } from "./queues.mjs";
 
 // The runner never reads .env files. Bind the private decisions to the intended deployment.
@@ -48,8 +48,8 @@ if (command !== "status") await assert_drained(url, key);
 if (command === "queues") process.exit(0);
 let status = await call("query", "status", {});
 if (status) check(status.run === run, "Different decisions. Resume with the original file.");
-if (command === "preview" || (command === "run" && !status)) {
-	check(!status, "Already started");
+if (command === "preview" || (command === "run" && (!status || status.phase === "load"))) {
+	check(!status || status.phase === "load", "Already started");
 	const data = {};
 	for (const table of tables) {
 		const rows = (data[table] = []);
@@ -61,15 +61,24 @@ if (command === "preview" || (command === "run" && !status)) {
 		} while (cursor !== null);
 	}
 	const plan = prepare(data, decisions);
+	const { header, pages } = packets(data, plan);
+	if (status) check(fingerprint(header) === fingerprint(status.header), "Frozen input changed");
 	console.log(
 		JSON.stringify({
 			moves: Object.keys(plan.moves).length,
 			members: plan.members.length,
 			nodes: data.files_nodes.length,
+			planRows: header.count,
 		}),
 	);
 	if (command === "run") {
-		await call("mutation", "start", { run, plan });
+		if (!status) await call("mutation", "start", { run, header });
+		let seq = status?.seq ?? 0;
+		while (seq < pages.length) {
+			await call("mutation", "load", { run, seq, packet: pages[seq] });
+			seq++;
+		}
+		await call("mutation", "seal", { run, seq });
 		status = await call("query", "status", {});
 	}
 }
@@ -80,5 +89,7 @@ if (command === "run") {
 	}
 } else if (command === "finish") {
 	check(status?.phase === "done", "Audit before removing the checkpoint");
-	await call("mutation", "finish", { run, seq: status.seq });
+	do {
+		status = await call("mutation", "finish", { run, seq: status.seq });
+	} while (status.more);
 } else check(command === "preview" || command === "status", "Expected preview, run, status or finish");

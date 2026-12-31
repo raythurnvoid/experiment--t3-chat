@@ -191,8 +191,12 @@ export function prepare(data, decisions) {
 		const move = moves[space];
 		if (move) {
 			check(n.treePath.startsWith(move.tree), "Moved branch has an inconsistent path");
-			if (n.ancestor1 || n.archiveOperationId === null)
-				chains[n._id] = chain.reverse().slice(move.depth - 1, move.depth + 10);
+			if (n.ancestor1 || n.archiveOperationId === null) {
+				const parents = chain.reverse().slice(move.depth - 1, move.depth + 10);
+				// Only deep paths and stale Trash ancestors need extra parent IDs.
+				if (Array.from({ length: 11 }, (_, i) => n["ancestor" + (move.depth + i)]).some((id, i) => id !== parents[i]))
+					chains[n._id] = parents;
+			}
 		}
 		if (n.archiveOperationId === null) {
 			const path = move ? "/" + move.name + (space === n._id ? "" : "/" + n.path.slice(move.tree.length)) : n.path;
@@ -322,4 +326,26 @@ export function prepare(data, decisions) {
 		missing,
 		jobs,
 	};
+}
+
+// Each packet authenticates the next one. A restarted operator can reproduce all
+// packets from the still frozen input until the last packet seals the plan.
+export function packets(data, plan) {
+	const rows = [];
+	for (const [kind, values] of Object.entries(plan)) {
+		if (kind === "chosen") {
+			for (const id of values) rows.push(["chosen:" + id, true]);
+		} else {
+			for (const [id, value] of Object.entries(values)) rows.push([kind + ":" + id, value]);
+		}
+	}
+	const input = fingerprint(data);
+	const pages = [];
+	let hash = input;
+	for (let end = rows.length; end > 0; end -= 100) {
+		const packet = JSON.stringify({ rows: rows.slice(Math.max(0, end - 100), end), next: hash });
+		pages.unshift(packet);
+		hash = createHash("sha256").update(packet).digest("hex");
+	}
+	return { header: { input, hash, count: rows.length }, pages };
 }
