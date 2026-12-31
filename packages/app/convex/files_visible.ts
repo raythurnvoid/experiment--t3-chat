@@ -86,9 +86,9 @@ import { organizations_is_global_organization_id } from "../shared/organizations
 import { path_name_of } from "../shared/paths.ts";
 import { should_never_happen } from "../shared/shared-utils.ts";
 
-// The page cap and the split guard of `list_private_folder_children`. The worst row is a saved node
-// that is the top folder of a private space: it reads the node and runs a fresh access check. The
-// cost test under `list_private_folder_children` checks that 250 such rows fit in 3,000 index ranges.
+// The page cap and the split guard of `list_private_folder_children`. The worst row is a saved item
+// of a private space that a draft moved in: it reads the node and runs a fresh access check. The cost
+// test under `list_private_folder_children` checks that 250 such rows fit in 3,000 index ranges.
 const PRIVATE_FOLDER_PAGE_MAX_ITEMS = 250;
 
 // Outside the owner's overlay, the read filter of an agent stream checks access on this many rows at

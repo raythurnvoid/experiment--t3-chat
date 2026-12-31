@@ -535,9 +535,8 @@ and `find` also keep raw name order.
     split. It does this only when Convex gave a `splitCursor`; without one it returns the page as
     read. `usePaginatedQuery` then splits the page. Guard = floor(3,000 / index ranges read by the worst
     row), or lower. An owner restricted row uses the cached owner check and checks its scope is live:
-    1 read, with the conservative guard 1,000. A member's restricted row reads up to 16 ranges
-    (shared with their second role, with an old plugin grant): guard 187
-    (`TREE_RESTRICTED_MEMBER_SPLIT_GUARD`). An open row reads nothing when it has the folder's
+    1 read, with the conservative guard 1,000. A member's restricted row reads up to 16 ranges,
+    because each row is its own space: guard 187 (`TREE_RESTRICTED_MEMBER_SPLIT_GUARD`). An open row reads nothing when it has the folder's
     pair. A row the scope job has not reached gets the full check. Guard 375
     (`TREE_OPEN_SPLIT_GUARD`) was measured with the older, longer access check, so it is on the safe
     side. Move rows load their saved placement and content head too: at most
@@ -851,10 +850,9 @@ and `find` also keep raw name order.
   the workspace scope). A row whose access node is gone, trashed or not readable is left out, so a
   page can be short or empty. The Trash check covers the few seconds before the overlay jobs fix
   the place.
-- Page guard 250 (`PRIVATE_FOLDER_PAGE_MAX_ITEMS`, also the page size cap): the worst row (a moved-in
-  saved node that is its own restricted scope, read by a member through their second role with an
-  old plugin grant) reads 10 index ranges, floor(3,000 / 10) = 300, and 250 keeps a margin. A page
-  over the guard, or a page Convex marked, returns `SplitRequired` before any row read.
+- Page guard 250 (`PRIVATE_FOLDER_PAGE_MAX_ITEMS`, also the page size cap): the worst row is
+  a saved item of a private space that a draft moved in. It reads the node and runs a fresh access
+  check. A cost test checks that 250 such rows fit in 3,000 index ranges. A page over the guard, or a page Convex marked, returns `SplitRequired` before any row read.
 - The view uses `usePaginatedQuery` from `convex/react` with pages of 50, and a Show more button
   while more pages exist (disabled while a page loads). An empty page with more pages says "No
   matches loaded yet. Show more to keep looking."

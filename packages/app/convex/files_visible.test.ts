@@ -509,8 +509,8 @@ describe("list_private_folder_children", () => {
 	});
 
 	// Guard = floor(3,000 index ranges / index ranges read by the worst row). The worst row is a saved
-	// node moved into the folder that is its own restricted scope, so each row runs a fresh access
-	// check. The member reads it through their second role, so the check reads the roles.
+	// item of a private space that a draft moved into the folder. Each item here comes from another
+	// space, so each row runs a fresh access check. The member can open them all.
 	test("the page guard fits the measured reads of the worst row", async () => {
 		const f = await fixture();
 		const member = await add_member(f);
