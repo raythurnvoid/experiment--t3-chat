@@ -2118,6 +2118,52 @@ describe("plugin ui file view sessions", () => {
 		expect(await mint_as_reader()).toMatchObject({ _nay: { message: "Permission denied" } });
 	});
 
+	test("a published Move into a private space stops file view sessions before its cleanup", async () => {
+		const t = test_convex();
+		const fixture = await install_gallery_plugin(t, { fileViews: [video_file_view] });
+		const seeded = await seed_upload_node({ t, fixture, filename: "media/clip.mp4", contentType: "video/mp4" });
+		const reader = await seed_member_reader(t, fixture);
+		const asReader = t.withIdentity(user_identity(reader.userId));
+		const mint = () =>
+			asReader.action(api.plugins_ui.mint_file_view_session, {
+				membershipId: reader.membershipId,
+				pluginName: "gallery",
+				fileViewId: "player",
+				fileNodeId: seeded.nodeId,
+			});
+		const open = await mint();
+		if (open._nay) throw new Error(open._nay.message);
+		const space = await test_create_space(t, fixture.membership, "secret");
+		const folderId = (await t.run((ctx) => ctx.db.get("files_nodes", seeded.nodeId)))!.parentId as Id<"files_nodes">;
+		const seen: unknown[] = [];
+		const moved = await test_move_nodes(t, fixture.asOwner, {
+			membershipId: fixture.membership.membershipId,
+			itemIds: [folderId],
+			targetParentId: space.nodeId,
+			onStep: async () => {
+				const held = await t.run(async (ctx) => {
+					const raw = (await ctx.db.get("files_nodes", seeded.nodeId))!;
+					const cohort = raw.moveCohortId ? await ctx.db.get("files_move_cohorts", raw.moveCohortId) : null;
+					return { published: cohort?.visibleView === "after", rawScope: raw.restrictedScopeNodeId };
+				});
+				if (!held.published || seen.length) return;
+				const state = await asReader.query(api.files_sharing.get_node_share_state, {
+					membershipId: reader.membershipId,
+					nodeId: seeded.nodeId,
+				});
+				const minted = await mint();
+				const refreshed = await asReader.action(api.plugins_ui.refresh_ui_session, {
+					membershipId: reader.membershipId,
+					sessionId: open._yay.sessionId,
+				});
+				seen.push({ rawScope: held.rawScope, state, mint: Object.keys(minted), refresh: Object.keys(refreshed) });
+			},
+		});
+		expect(moved).toHaveProperty("_yay");
+		// The stored row still says General here. Only its visible place is in the space.
+		expect(seen).toEqual([{ rawScope: null, state: null, mint: ["_nay"], refresh: ["_nay"] }]);
+	});
+
 	test("refreshes a file-view session only while the file stays readable", async () => {
 		const t = test_convex();
 		const fixture = await install_gallery_plugin(t, { fileViews: [video_file_view] });

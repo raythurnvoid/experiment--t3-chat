@@ -44,6 +44,7 @@ import { access_control_db_authorize_membership } from "./access_control.ts";
 import { plugins_db_get_live_service_account } from "./plugins_service_accounts.ts";
 import { organizations_db_get_membership } from "./organizations_memberships_db.ts";
 import { organizations_membership_lifetimes_db_ensure } from "./organizations_membership_lifetimes.ts";
+import { files_saved_placement_db_get_node } from "../server/files-saved-placement.ts";
 import {
 	plugins_file_grants_db_ensure_pair,
 	plugins_file_grants_db_validate_pair,
@@ -361,13 +362,14 @@ export const insert_file_view_session = internalMutation({
 			return Result({ _nay: { message: rateLimit.message, data: { retryAfterMs: rateLimit.retryAfterMs } } });
 		}
 
-		const fileNode = await ctx.db.get("files_nodes", args.fileNodeId);
+		// Check the place readers see now. During a Move the stored row can still hold the old one.
+		const fileNode = await files_saved_placement_db_get_node(ctx.db, args.fileNodeId);
 		if (!fileNode) {
 			return Result({ _nay: { message: "Not found" } });
 		}
 		// The token minted here follows the same content.read rule as `mint_page_session`, but the
-		// permission is checked against the node, not the workspace, so a file inside a restricted
-		// folder is refused even for somebody the workspace lets read everything else.
+		// permission is checked against the node, not the workspace, so a file inside a private
+		// space is refused even for somebody the workspace lets read everything else.
 		const authorized = await access_control_db_authorize_membership(ctx, {
 			userAuth,
 			membership,
@@ -558,14 +560,14 @@ export const rotate_ui_session = internalMutation({
 		}
 
 		// Rotating a token creates a new one, so it follows the same rule as the mint that created the
-		// session. A file-view session checks against its file node, so a restriction added after the
-		// mint stops the refresh.
+		// session. A file-view session checks its file at the place readers see now, so a Move into a
+		// private space stops the refresh.
 		if (
 			!(await plugins_db_get_live_service_account(ctx, { installation, serviceAccountId: session.serviceAccountId }))
 		) {
 			return Result({ _nay: { message: "Not found" } });
 		}
-		const fileNode = session.fileNodeId ? await ctx.db.get("files_nodes", session.fileNodeId) : null;
+		const fileNode = session.fileNodeId ? await files_saved_placement_db_get_node(ctx.db, session.fileNodeId) : null;
 		if (session.fileNodeId && !fileNode) {
 			return Result({ _nay: { message: "Not found" } });
 		}
