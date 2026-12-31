@@ -6878,16 +6878,10 @@ const app_convex_schema = defineSchema({
 		 */
 		targetReadOnly: v.boolean(),
 		/**
-		 * Where the next step starts. null means just after the folder itself. `inclusive` is true only
-		 * after a skipped locked folder, when the bound is the first path after its contents.
+		 * The `treePath` of the last item a step reached. The next step starts after it. null before the
+		 * first full step.
 		 */
-		cursor: v.union(v.object({ treePath: v.string(), inclusive: v.boolean() }), v.null()),
-		/**
-		 * Counts from steps that ended at the check limit, not shown in the Activity yet. They are shown
-		 * with the next full 50 or at the end. Otherwise a step that counted fewer than 50 would show
-		 * exactly how many locked items it passed. Absent until the first such step.
-		 */
-		unpublishedProgress: v.optional(v.object({ completed: v.number(), skipped: v.number(), blocked: v.number() })),
+		cursor: v.union(v.string(), v.null()),
 	})
 		.index("by_user", ["userId"])
 		.index("by_organization_workspace", ["organizationId", "workspaceId"]),

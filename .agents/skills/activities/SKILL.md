@@ -188,8 +188,8 @@ progress (transfer, review, protection, moving to Trash, and restore) the same w
   `succeeded` (green check), `partial` (lime dashed circle with a check), `failed` (red x, also timed
   out), `canceled` (gray minus). Icons never have a background. An invitation card shows a gray mail
   icon in the same column.
-- A refused item, like a read-only file, is expected. So an ordinary move to Trash (not a restore) or a protection
-  job that is `partial` only because of blocked items shows as `Completed` with a green icon. The
+- A refused item, like a read-only file, is expected. So an ordinary move to Trash (not a restore)
+  that is `partial` only because of blocked items shows as `Completed` with a green icon. The
   "N of M" count still includes the refused items, and the Trash job dialog lists them under
   `Not moved (N)`, grouped by their reason. Items the person cannot open are only counted. The job dialog also lists the named items it trashed (`files_archive_runs.get`
   returns `archived`).

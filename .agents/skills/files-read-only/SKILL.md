@@ -146,13 +146,10 @@ folder, Move holds, and Can edit again. Each changed child goes through the comm
 Already matching flags count as skipped; true-to-true never renews an ID. Clear also removes
 hand-set flags. The job is a live pass and may miss items added or moved during the pass.
 
-The existing worker walks active nodes by treePath. Readable items without Can edit count as
-blocked. Locked folders and their contents are skipped without exposing counts. Stop and lost
-authority keep completed changes. There is no undo claim.
-
-The worker retains its existing progress batches: 50 counted, 200 checked, or 1,000 read nodes per
-step. It publishes full progress batches so gaps do not expose hidden counts. A long hidden range
-can still reach its idle deadline. This existing limitation is not a new scalable read pattern.
+The worker walks active nodes by treePath, 50 items per step. Each step checks Can edit on the
+folder, and that covers every item inside: a private space is always a top folder, so an item has the
+same space as its folder. So the job never skips a locked item. Stop and lost authority keep
+completed changes. There is no undo claim.
 
 # Enforcement Rules
 

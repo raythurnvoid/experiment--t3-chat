@@ -7,7 +7,6 @@ import { internal } from "./_generated/api.js";
 import type { Doc, Id } from "./_generated/dataModel.js";
 import type { MutationCtx, QueryCtx } from "./_generated/server.js";
 import { internalMutation, mutation } from "./functions.ts";
-import { access_control_db_filter_readable_file_nodes } from "./access_control.ts";
 import {
 	activities_db_delete,
 	activities_db_finish,
@@ -37,25 +36,7 @@ import { files_move_reservations_db_pause_worker } from "../server/files-move-re
 // Does NOT work for http actions (see http.ts). No mutable module-level state allowed here.
 export const experimental_reuseContext = true;
 
-/**
- * A step ends after this many counted items. The requester sees progress live, so every step must
- * count the same number of items whatever is locked. Otherwise the gaps would count locked items.
- */
-const STEP_MAX_COUNTED = 50;
-
-/**
- * A step also ends after this many checked items, so a long run of locked items stays inside one
- * mutation's read limits.
- */
-const STEP_MAX_CHECKED = 200;
-
-/**
- * A step also ends after reading this many nodes. The contents of a locked folder are read but not
- * checked, so the check limit alone does not limit the reads.
- */
-const STEP_MAX_READ = 1_000;
-
-const PAGE_SIZE = 50;
+const STEP_MAX_ITEMS = 50;
 const RUN_TIMEOUT_MS = 30 * 60 * 1000;
 
 async function db_require_activity(ctx: QueryCtx | MutationCtx, runId: Id<"files_write_policy_runs">) {
@@ -106,42 +87,6 @@ async function db_get_run_membership(args: {
 	return await organizations_db_get_membership(ctx, { userId: run.userId, membershipId: activity.membershipId });
 }
 
-/**
- * Add the counts that earlier steps kept on the run (`unpublishedProgress`) to the Activity progress.
- */
-function with_unpublished_progress(
-	progress: Awaited<ReturnType<typeof db_require_activity>>["progress"],
-	run: Doc<"files_write_policy_runs">,
-) {
-	const unpublished = run.unpublishedProgress ?? { completed: 0, skipped: 0, blocked: 0 };
-	return {
-		...progress,
-		completed: progress.completed + unpublished.completed,
-		skipped: progress.skipped + unpublished.skipped,
-		blocked: progress.blocked + unpublished.blocked,
-		discovered: progress.discovered + unpublished.completed + unpublished.skipped + unpublished.blocked,
-	};
-}
-
-/**
- * Finish the job before its walk ends. First show the counts that earlier steps kept on the run, so
- * "Stopped. N items were updated." counts every item the job really updated.
- */
-async function db_finish_run_early(
-	args: Omit<Parameters<typeof activities_db_finish>[1], "sourceId"> & {
-		ctx: MutationCtx;
-		run: Doc<"files_write_policy_runs">;
-	},
-) {
-	const { ctx, run, ...previousArgs } = args;
-
-	const activity = await db_require_activity(ctx, run._id);
-	if (!activities_is_active(activity.status)) return;
-
-	await ctx.db.patch("activities", activity._id, { progress: with_unpublished_progress(activity.progress, run) });
-	await activities_db_finish(ctx, { sourceId: run._id, ...previousArgs });
-}
-
 async function db_fail_run(args: {
 	ctx: MutationCtx;
 	run: Doc<"files_write_policy_runs">;
@@ -150,7 +95,7 @@ async function db_fail_run(args: {
 }) {
 	const { ctx, run, errorMessage, now } = args;
 
-	await db_finish_run_early({ ctx, run, status: "failed", errorMessage, errorCode: "failed", now });
+	await activities_db_finish(ctx, { sourceId: run._id, status: "failed", errorMessage, errorCode: "failed", now });
 }
 
 /**
@@ -161,12 +106,8 @@ export async function files_write_policy_runs_db_request_stop(
 	ctx: MutationCtx,
 	args: { runId: Id<"files_write_policy_runs">; reason: "user" | "timeout"; now: number },
 ) {
-	const run = await ctx.db.get("files_write_policy_runs", args.runId);
-	if (!run) return;
-
-	await db_finish_run_early({
-		ctx,
-		run,
+	await activities_db_finish(ctx, {
+		sourceId: args.runId,
 		status: args.reason === "timeout" ? "timed_out" : "canceled",
 		errorMessage: args.reason === "timeout" ? "The protection update reached its time limit." : null,
 		errorCode: args.reason === "timeout" ? "timed_out" : "canceled",
@@ -338,93 +279,44 @@ export const advance = internalMutation({
 			});
 		}
 
-		// Carry the counts that earlier steps did not show yet, so this step fills them up to 50.
-		const progress = with_unpublished_progress(activity.progress, run);
-		let cursor = run.cursor;
-		let readCount = 0;
-		let checkedCount = 0;
-		// Start with the items that earlier steps counted but did not show.
-		let countedCount = progress.discovered - activity.progress.discovered;
-		let isFolderDone = false;
-		while (
-			!isFolderDone &&
-			countedCount < STEP_MAX_COUNTED &&
-			checkedCount < STEP_MAX_CHECKED &&
-			readCount < STEP_MAX_READ
-		) {
-			// Active nodes inside the folder, in path order. Archived items keep their rules.
-			const pageCursor = cursor;
-			const page = await ctx.db
-				.query("files_nodes")
-				.withIndex("by_organization_workspace_archiveOperation_treePath", (q) => {
-					const scope = q
-						.eq("organizationId", run.organizationId)
-						.eq("workspaceId", run.workspaceId)
-						.eq("moveCohortId", undefined)
-						.eq("archiveOperationId", null);
-					const lower =
-						pageCursor === null
-							? scope.gt("treePath", run.folderTreePath)
-							: pageCursor.inclusive
-								? scope.gte("treePath", pageCursor.treePath)
-								: scope.gt("treePath", pageCursor.treePath);
-					return lower.lt("treePath", path_tree_prefix_upper_bound(run.folderTreePath));
-				})
-				.take(PAGE_SIZE);
-			readCount += page.length;
-			isFolderDone = page.length === 0;
+		// Active nodes inside the folder, in path order. Archived items keep their rules.
+		const page = await ctx.db
+			.query("files_nodes")
+			.withIndex("by_organization_workspace_archiveOperation_treePath", (q) =>
+				q
+					.eq("organizationId", run.organizationId)
+					.eq("workspaceId", run.workspaceId)
+					.eq("moveCohortId", undefined)
+					.eq("archiveOperationId", null)
+					.gt("treePath", run.cursor ?? run.folderTreePath)
+					.lt("treePath", path_tree_prefix_upper_bound(run.folderTreePath)),
+			)
+			.take(STEP_MAX_ITEMS);
 
-			// The locked folder whose contents the rest of this page skips.
-			let lockedFolderTreePath: string | null = null;
-			for (const node of page) {
-				if (lockedFolderTreePath !== null && node.treePath.startsWith(lockedFolderTreePath)) continue;
-				if (countedCount >= STEP_MAX_COUNTED || checkedCount >= STEP_MAX_CHECKED) break;
-				checkedCount += 1;
-				cursor = { treePath: node.treePath, inclusive: false };
-
-				const changed = await files_nodes_db_set_read_only(ctx, {
-					node,
-					writeContext,
-					readOnly: run.targetReadOnly,
-				});
-				if (!changed._nay) {
-					if (node.readOnly === run.targetReadOnly) {
-						progress.skipped += 1;
-					} else {
-						progress.completed += 1;
-					}
-					progress.discovered += 1;
-					countedCount += 1;
-					continue;
-				}
-
-				// Count an item the person can see but not manage. Walk on into a folder like that:
-				// items inside it may have their own grant.
-				const [readable] = await access_control_db_filter_readable_file_nodes(ctx, {
-					organizationId: run.organizationId,
-					workspaceId: run.workspaceId,
-					subject: { kind: "user", userId: run.userId, plugin: null },
-					nodes: [node],
-				});
-				if (readable) {
-					progress.blocked += 1;
-					progress.discovered += 1;
-					countedCount += 1;
-					continue;
-				}
-
-				// Never count or name a locked item. Skip a locked folder with everything inside it, like
-				// `chmod -R` skips a folder it cannot read. Its contents come right after it in path order.
-				// So skip them in this page, and let the next page start at the first path after them.
-				// Only a folder's `treePath` ends with "/", so this never skips the siblings of a locked file.
-				if (node.kind === "folder") {
-					lockedFolderTreePath = node.treePath;
-					cursor = { treePath: path_tree_prefix_upper_bound(node.treePath), inclusive: true };
-				}
+		const progress = { ...activity.progress };
+		for (const node of page) {
+			// The folder check above also covers every item inside. A private space is always a top folder,
+			// so an item has the same space as the folder it is in.
+			//
+			// A Move, a move to Trash and a restore change paths too. No new folder or Move takes a path
+			// that still has active items from an older folder, so this range holds no item of another space.
+			const changed = await files_nodes_db_set_read_only(ctx, {
+				node,
+				writeContext,
+				readOnly: run.targetReadOnly,
+			});
+			if (changed._nay) {
+				const errorMessage = "An item inside the folder refused its new protection";
+				const errorData = { runId: run._id, nodeId: node._id, error: changed._nay };
+				console.error(errorMessage, errorData);
+				throw should_never_happen(errorMessage, errorData);
 			}
+			if (node.readOnly === run.targetReadOnly) progress.skipped += 1;
+			else progress.completed += 1;
+			progress.discovered += 1;
 		}
 
-		if (isFolderDone) {
+		if (page.length < STEP_MAX_ITEMS) {
 			await ctx.db.patch("activities", activity._id, { progress: { ...progress, total: progress.discovered } });
 			await activities_db_finish(ctx, {
 				sourceId: run._id,
@@ -435,26 +327,12 @@ export const advance = internalMutation({
 			return null;
 		}
 
-		// A step that ended before 50 counted items stopped at the check or read limit, so it passed locked
-		// items. Keep its counts on the run and leave the Activity as it is. Otherwise the progress or
-		// the times would show how many locked items the step passed.
-		if (countedCount < STEP_MAX_COUNTED) {
-			await ctx.db.patch("files_write_policy_runs", run._id, {
-				cursor,
-				unpublishedProgress: {
-					completed: progress.completed - activity.progress.completed,
-					skipped: progress.skipped - activity.progress.skipped,
-					blocked: progress.blocked - activity.progress.blocked,
-				},
-			});
-		} else {
-			await ctx.db.patch("files_write_policy_runs", run._id, { cursor, unpublishedProgress: undefined });
-			await ctx.db.patch("activities", activity._id, {
-				progress,
-				deadlineAt: now + RUN_TIMEOUT_MS,
-				updatedAt: now,
-			});
-		}
+		await ctx.db.patch("files_write_policy_runs", run._id, { cursor: page.at(-1)!.treePath });
+		await ctx.db.patch("activities", activity._id, {
+			progress,
+			deadlineAt: now + RUN_TIMEOUT_MS,
+			updatedAt: now,
+		});
 		await ctx.scheduler.runAfter(0, internal.files_write_policy_runs.advance, args);
 		return null;
 	},
