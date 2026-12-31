@@ -5043,6 +5043,26 @@ describe("plugins run_installation_on_files", () => {
 		await drain_scheduled_work(t);
 	});
 
+	test("attributes a manual run to its caller without changing who runs it", async () => {
+		const t = test_convex();
+		const { membership, installationId, upload } = await install_media_plugin_with_upload(t);
+		const caller = await t.run((ctx) => ctx.db.insert("users", { clerkUserId: "manual-caller" }));
+		const result = await t.withIdentity(user_identity(caller)).mutation(internal.plugins.run_installation_on_files, {
+			installationId,
+			nodeIds: [upload.nodeId],
+		});
+		const runId = result._yay?.runs[0]?.runId;
+		if (!runId) throw new Error("Missing manual run");
+		const activity = await t.run((ctx) =>
+			ctx.db
+				.query("activities")
+				.withIndex("by_source_id", (q) => q.eq("source.id", runId))
+				.unique(),
+		);
+		expect(activity).toMatchObject({ startedByUserId: caller, userId: membership.userId });
+		await drain_scheduled_work(t);
+	});
+
 	test("blocks a second manual run while one is pending for the same installation and file", async () => {
 		const t = test_convex();
 		const { installationId, upload } = await install_media_plugin_with_upload(t);

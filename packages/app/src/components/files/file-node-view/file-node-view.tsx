@@ -1034,6 +1034,7 @@ type FileNodeViewTopFloating_ClassNames =
 
 type FileNodeViewTopFloating_Props = {
 	nodeId: app_convex_Id<"files_nodes"> | null;
+	spaceId: app_convex_Id<"files_nodes"> | null;
 	/** Byte size recorded by `files_nodes.contentTooLargeByteSize`, or `null` while the content fits. */
 	contentTooLargeByteSize: number | null;
 	readOnlyMessage: string | null;
@@ -1047,7 +1048,7 @@ const FileNodeViewTopFloating = memo(function FileNodeViewTopFloating(props: Fil
 	const { nodeId, contentTooLargeByteSize, readOnlyMessage, pendingSlot } = props;
 	const { membershipId } = AppTenantProvider.useContext();
 	const convex = useConvex();
-	const activities = useFileNodeActivities({ membershipId, nodeId });
+	const activities = useFileNodeActivities({ membershipId, nodeId, spaceId: props.spaceId });
 	// Show running work first. Finished plugin runs belong in Notifications.
 	const activity =
 		activities.find((item) => item.finishedAt === undefined) ??
@@ -6915,6 +6916,7 @@ export const FileNodeView = memo(function FileNodeView(props: FileNodeView_Props
 	const topStickyFloatingSlot = (
 		<FileNodeViewTopFloating
 			nodeId={resolvedNode?.kind === "file" ? resolvedNode._id : null}
+			spaceId={resolvedNode?.restrictedScopeNodeId ?? null}
 			contentTooLargeByteSize={resolvedNode?.contentTooLargeByteSize ?? null}
 			readOnlyMessage={readOnlyMessage}
 			pendingSlot={

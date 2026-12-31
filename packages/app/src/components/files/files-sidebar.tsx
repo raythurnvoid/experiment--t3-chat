@@ -1816,6 +1816,7 @@ type FilesSidebarTreeItemPrimaryContent_Props = {
 	title: string;
 	kind: files_TreeItem["kind"];
 	nodeId: app_convex_Id<"files_nodes"> | null;
+	spaceId: app_convex_Id<"files_nodes"> | null;
 	renameInputProps: FilesSidebarTreeItemTitle_Props["renameInputProps"];
 	isRestricted: boolean;
 	isLocked: boolean;
@@ -1844,7 +1845,7 @@ const FilesSidebarTreeItemPrimaryContent = memo(function FilesSidebarTreeItemPri
 	} = props;
 	const { membershipId } = AppTenantProvider.useContext();
 
-	const activities = useFileNodeActivities({ membershipId, nodeId });
+	const activities = useFileNodeActivities({ membershipId, nodeId, spaceId: props.spaceId });
 	const isProcessing = activities.some((activity) => activity.finishedAt === undefined);
 
 	return (
@@ -2806,6 +2807,7 @@ const FilesSidebarTreeRow = memo(
 								title={itemData.name}
 								kind={itemData.kind}
 								nodeId={is_open_node(itemData) ? (itemId as app_convex_Id<"files_nodes">) : null}
+								spaceId={is_open_node(itemData) ? itemData.restrictedScopeNodeId : null}
 								renameInputProps={renameInputProps}
 								isRestricted={isRestricted}
 								isLocked={isLocked}

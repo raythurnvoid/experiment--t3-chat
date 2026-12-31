@@ -4333,6 +4333,7 @@ const app_convex_schema = defineSchema({
 		 * place is not shown, so its path never names a folder the owner cannot read.
 		 */
 		destinationAccessNodeIds: v.array(v.union(v.id("files_nodes"), v.null())),
+		// Omitted in General.
 		restrictedScopeNodeId: v.optional(v.id("files_nodes")),
 		/**
 		 * Bumped each time the flush schedules the place fields job for this place.
@@ -4407,6 +4408,27 @@ const app_convex_schema = defineSchema({
 			"moveView.cohortId",
 			"moveView.view",
 			"isVisible",
+			"ownerTreePath",
+		])
+		.index("by_org_ws_user_visible_target_kind_ownerTreePath", [
+			"organizationId",
+			"workspaceId",
+			"userId",
+			"moveView.cohortId",
+			"moveView.view",
+			"isVisible",
+			"target.kind",
+			"ownerTreePath",
+		])
+		.index("by_org_ws_user_visible_target_kind_space_ownerTreePath", [
+			"organizationId",
+			"workspaceId",
+			"userId",
+			"moveView.cohortId",
+			"moveView.view",
+			"isVisible",
+			"target.kind",
+			"restrictedScopeNodeId",
 			"ownerTreePath",
 		])
 		.index("by_org_ws_user_visible_kind_ownerTreePath", [
@@ -5877,6 +5899,7 @@ const app_convex_schema = defineSchema({
 		v.object({
 			...files_committed_index_fields,
 			...files_plain_text_chunk_fields,
+			// Omitted in General.
 			restrictedScopeNodeId: v.optional(v.id("files_nodes")),
 			moveView: v.optional(files_index_view_tag_validator),
 		}),
@@ -5907,6 +5930,7 @@ const app_convex_schema = defineSchema({
 		v.object({
 			...files_pending_index_fields,
 			...files_plain_text_chunk_fields,
+			// Omitted in General.
 			restrictedScopeNodeId: v.optional(v.id("files_nodes")),
 		}),
 	)
@@ -9549,6 +9573,8 @@ const app_convex_schema = defineSchema({
 		organizationId: v.id("organizations"),
 		workspaceId: v.id("organizations_workspaces"),
 		userId: v.id("users"),
+		// The person who started the job. Automatic jobs and runs without a known caller omit it.
+		startedByUserId: v.optional(v.id("users")),
 		membershipId: v.optional(v.id("organizations_workspaces_users")),
 		membershipLifetime: v.optional(v.number()),
 		visibility: v.union(v.literal("requester"), v.literal("shared")),
@@ -9681,11 +9707,10 @@ const app_convex_schema = defineSchema({
 		expiresAt: v.optional(v.number()),
 		updatedAt: v.number(),
 	})
-		.index("by_workspace_visible_requester_finished_updated", [
+		.index("by_workspace_visible_starter_finished_updated", [
 			"workspaceId",
 			"feedVisible",
-			"visibility",
-			"userId",
+			"startedByUserId",
 			"finishedAt",
 			"updatedAt",
 		])
@@ -9694,13 +9719,6 @@ const app_convex_schema = defineSchema({
 			"feedVisible",
 			"visibility",
 			"spaceId",
-			"finishedAt",
-			"updatedAt",
-		])
-		.index("by_organization_workspace_feedVisible_finishedAt_updatedAt", [
-			"organizationId",
-			"workspaceId",
-			"feedVisible",
 			"finishedAt",
 			"updatedAt",
 		])

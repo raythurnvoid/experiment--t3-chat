@@ -6,10 +6,11 @@ import {
 	type app_convex_Id,
 } from "@/lib/app-convex-client.ts";
 
-// Share the first active and history pages per membership, sliced per target file.
+// Share the first active and history pages for My jobs and the open space, sliced per target file.
 // The bell can load older pages. File badges stay bounded to these recent pages.
 
-type activities_NodeSlice = app_convex_FunctionReturnType<typeof app_convex_api.activities_feed.list_page>["page"];
+type Activity = app_convex_FunctionReturnType<typeof app_convex_api.activities_feed.list_page>["page"][number];
+type activities_NodeSlice = Extract<Activity, { targets: unknown }>[];
 
 type ActivitiesFeed = {
 	dispose: () => void;
@@ -19,7 +20,7 @@ type ActivitiesFeed = {
 	listenersByNodeId: Map<string, Set<() => void>>;
 };
 
-const feeds_by_membership = new Map<string, ActivitiesFeed>();
+const feeds_by_space = new Map<string, ActivitiesFeed>();
 
 const EMPTY_NODE_SLICE: activities_NodeSlice = [];
 
@@ -73,19 +74,25 @@ function apply_feed_result(feed: ActivitiesFeed, result: activities_NodeSlice | 
 	}
 }
 
-function get_or_create_feed(membershipId: app_convex_Id<"organizations_workspaces_users">) {
-	const existing = feeds_by_membership.get(membershipId);
+function get_or_create_feed(
+	key: string,
+	membershipId: app_convex_Id<"organizations_workspaces_users">,
+	spaceId: app_convex_Id<"files_nodes"> | null,
+) {
+	const existing = feeds_by_space.get(key);
 	if (existing) {
 		return existing;
 	}
 
-	const watchers = (["active", "history"] as const).map((section) =>
-		app_convex.watchQuery(app_convex_api.activities_feed.list_page, {
-			membershipId,
-			badges: true,
-			section,
-			paginationOpts: { cursor: null, numItems: 50 },
-		}),
+	const watchers = (["active", "history"] as const).flatMap((section) =>
+		[spaceId, undefined].map((spaceId) =>
+			app_convex.watchQuery(app_convex_api.activities_feed.list_page, {
+				membershipId,
+				spaceId,
+				section,
+				paginationOpts: { cursor: null, numItems: 50 },
+			}),
+		),
 	);
 
 	const feed: ActivitiesFeed = {
@@ -100,7 +107,17 @@ function get_or_create_feed(membershipId: app_convex_Id<"organizations_workspace
 		try {
 			const pages = watchers.map((watcher) => watcher.localQueryResult());
 			if (pages.some((page) => page === undefined)) return undefined;
-			return pages.flatMap((page) => page?.page ?? []);
+			const jobs = new Map<string, activities_NodeSlice[number]>();
+			for (const page of pages) {
+				for (const activity of page?.page ?? []) {
+					if ("targets" in activity) jobs.set(activity._id, activity);
+				}
+			}
+			return [...jobs.values()].sort((a, b) =>
+				a.finishedAt === b.finishedAt
+					? b.updatedAt - a.updatedAt
+					: (b.finishedAt ?? Infinity) - (a.finishedAt ?? Infinity),
+			);
 		} catch (error) {
 			console.error("[activities] Failed to read the activities feed", { error });
 			return undefined;
@@ -116,7 +133,7 @@ function get_or_create_feed(membershipId: app_convex_Id<"organizations_workspace
 	// Seed from the local cache.
 	apply_feed_result(feed, read_local_result());
 
-	feeds_by_membership.set(membershipId, feed);
+	feeds_by_space.set(key, feed);
 	return feed;
 }
 
@@ -129,15 +146,17 @@ function get_or_create_feed(membershipId: app_convex_Id<"organizations_workspace
 export function useFileNodeActivities(args: {
 	membershipId: app_convex_Id<"organizations_workspaces_users">;
 	nodeId: app_convex_Id<"files_nodes"> | null;
+	spaceId: app_convex_Id<"files_nodes"> | null;
 }) {
-	const { membershipId, nodeId } = args;
+	const { membershipId, nodeId, spaceId } = args;
+	const key = `${membershipId}:${spaceId}`;
 
 	return useSyncExternalStore(
 		(onStoreChange) => {
 			if (nodeId === null) {
 				return () => {};
 			}
-			const feed = get_or_create_feed(membershipId);
+			const feed = get_or_create_feed(key, membershipId, spaceId);
 			let listeners = feed.listenersByNodeId.get(nodeId);
 			if (!listeners) {
 				listeners = new Set();
@@ -154,14 +173,14 @@ export function useFileNodeActivities(args: {
 				feed.listenerCount -= 1;
 				if (feed.listenerCount === 0) {
 					feed.dispose();
-					feeds_by_membership.delete(membershipId);
+					feeds_by_space.delete(key);
 				}
 			};
 		},
 		() =>
 			nodeId === null
 				? EMPTY_NODE_SLICE
-				: (feeds_by_membership.get(membershipId)?.slicesByNodeId.get(nodeId)?.snapshot ?? EMPTY_NODE_SLICE),
+				: (feeds_by_space.get(key)?.slicesByNodeId.get(nodeId)?.snapshot ?? EMPTY_NODE_SLICE),
 		() => EMPTY_NODE_SLICE,
 	);
 }

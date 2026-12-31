@@ -122,7 +122,11 @@ their current access checks below.
 # Visibility and controls
 
 `activities_feed.list_page` returns separate active and history pages, each capped at 50 scanned Activities.
-The bell starts in My jobs. Omitting `spaceId` selects only the current requester's private work by index.
+The bell starts in My jobs. Omitting `spaceId` selects jobs by `startedByUserId`.
+This includes private jobs and visible plugin jobs the person started by upload, a click or an authenticated manual run.
+Automatic work and admin commands without an identity have no starter. The starter gains no rights.
+If a target moves or becomes unreadable, My jobs keeps a status and time with “An item you cannot open”.
+The bell counts a person's job once, even if it is also in a space.
 Null selects General. A space ID selects shared jobs published there. The first target fixes the space.
 Recheck the plugin and its person before publishing. Recheck space membership on every page.
 Hidden outputs or dismissed entries can consume a page. Keep the raw
@@ -159,10 +163,11 @@ continuation and follow `isDone`; an empty visible page does not prove the feed 
 - `AppActivitiesProvider` keeps pending Stop requests across dialog and bell changes. Different
   jobs can await Stop at once. Server stopping or final status takes priority over the pending label.
 
-Active jobs sort by latest update and history by finish time. The bell can load older pages.
-File badges keep the first workspace page of each section with the same target checks.
-An output can belong to a different space from the source. Badges use `badges: true`
-in [activities.ts](../../../packages/app/src/lib/activities.ts).
+Active pages use latest update. The bell keeps running cards in creation order so Stop stays in place.
+History sorts by finish time. The bell can load older pages.
+File badges combine the first pages of My jobs and the file's space, once per job.
+An output can miss its badge if another person started the job in a different space.
+See [activities.ts](../../../packages/app/src/lib/activities.ts).
 An open file shows running jobs first. It can also show a failure, partial result, or timeout
 from a finished non-plugin job. Finished plugin runs appear in Notifications or plugin run history.
 

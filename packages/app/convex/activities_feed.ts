@@ -97,7 +97,6 @@ export async function activities_feed_db_list_visible_page(
 		userId: Id<"users">;
 		hasWorkspaceRead: boolean;
 		spaceId?: Id<"files_nodes"> | null;
-		badges?: boolean;
 		section: "active" | "history";
 		paginationOpts: { cursor: string | null; numItems: number };
 	},
@@ -114,26 +113,18 @@ export async function activities_feed_db_list_visible_page(
 				fileNode: root,
 				permission: "content.read",
 			}))
-		)
+		) {
 			return { page: [], isDone: true, continueCursor: "" };
+		}
 	}
 	const jobs = ctx.db.query("activities");
-	// A file badge can name an output from a different space. Keep its recent workspace window.
-	const query = args.badges
-		? jobs.withIndex("by_organization_workspace_feedVisible_finishedAt_updatedAt", (q) => {
-				const scope = q
-					.eq("organizationId", args.organizationId)
-					.eq("workspaceId", args.workspaceId)
-					.eq("feedVisible", true);
-				return section === "active" ? scope.eq("finishedAt", undefined) : scope.gt("finishedAt", undefined);
-			})
-		: spaceId === undefined
-			? jobs.withIndex("by_workspace_visible_requester_finished_updated", (q) => {
+	const query =
+		spaceId === undefined
+			? jobs.withIndex("by_workspace_visible_starter_finished_updated", (q) => {
 					const scope = q
 						.eq("workspaceId", args.workspaceId)
 						.eq("feedVisible", true)
-						.eq("visibility", "requester")
-						.eq("userId", args.userId);
+						.eq("startedByUserId", args.userId);
 					return section === "active" ? scope.eq("finishedAt", undefined) : scope.gt("finishedAt", undefined);
 				})
 			: jobs.withIndex("by_workspace_visible_space_finished_updated", (q) => {
@@ -148,8 +139,11 @@ export async function activities_feed_db_list_visible_page(
 		.order("desc")
 		.paginate({ ...args.paginationOpts, numItems: Math.min(activities_feed_LIST_MAX, args.paginationOpts.numItems) });
 	const visible = await activities_feed_db_filter_visible(ctx, { ...args, activities: page.page });
+	// My jobs keeps its place even when the file moved or its sharing changed.
+	const rows = spaceId === undefined ? page.page : visible;
+	const readable = new Set(visible.map((row) => row._id));
 	const states = await Promise.all(
-		visible.map((activity) =>
+		rows.map((activity) =>
 			ctx.db
 				.query("activities_user_states")
 				.withIndex("by_user_activity", (q) => q.eq("userId", args.userId).eq("activityId", activity._id))
@@ -158,12 +152,15 @@ export async function activities_feed_db_list_visible_page(
 	);
 	return {
 		...page,
-		page: visible
+		page: rows
 			.filter((_activity, index) => states[index] === null)
-			.map((activity) => ({
-				...activity,
-				controls: activities_get_controls(activity, args.userId),
-			})),
+			.map((activity) => {
+				if (!readable.has(activity._id)) {
+					const { _id, _creationTime, finishedAt, status } = activity;
+					return { _id, _creationTime, finishedAt, status };
+				}
+				return { ...activity, controls: activities_get_controls(activity, args.userId) };
+			}),
 	};
 }
 
@@ -171,19 +168,26 @@ export const list_page = query({
 	args: {
 		membershipId: v.id("organizations_workspaces_users"),
 		spaceId: v.optional(v.union(v.id("files_nodes"), v.null())),
-		badges: v.optional(v.literal(true)),
 		section: v.union(v.literal("active"), v.literal("history")),
 		paginationOpts: paginationOptsValidator,
 	},
 	returns: paginationResultValidator(
-		v.object({
-			...doc(app_convex_schema, "activities").fields,
-			controls: v.object({
-				canStop: v.boolean(),
-				canRetry: v.boolean(),
-				canDismiss: v.boolean(),
+		v.union(
+			v.object({
+				_id: v.id("activities"),
+				_creationTime: v.number(),
+				finishedAt: v.optional(v.number()),
+				status: doc(app_convex_schema, "activities").fields.status,
 			}),
-		}),
+			v.object({
+				...doc(app_convex_schema, "activities").fields,
+				controls: v.object({
+					canStop: v.boolean(),
+					canRetry: v.boolean(),
+					canDismiss: v.boolean(),
+				}),
+			}),
+		),
 	),
 	handler: async (ctx, args) => {
 		const userAuth = await server_convex_get_user_fallback_to_anonymous(ctx);
@@ -204,9 +208,8 @@ export const list_page = query({
 			userId: userAuth.id,
 			hasWorkspaceRead: !authorized._nay,
 			spaceId: args.spaceId,
-			badges: args.badges,
 			section: args.section,
-			paginationOpts: args.badges ? { cursor: null, numItems: activities_feed_LIST_MAX } : args.paginationOpts,
+			paginationOpts: args.paginationOpts,
 		});
 	},
 });

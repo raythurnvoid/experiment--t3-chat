@@ -255,10 +255,11 @@ describe("list_page", () => {
 		const { _id: _activityId, _creationTime: _created, ...fields } = activity;
 		const source = { kind: "file_node" as const, id: launch, path: "/Launch", message: "" };
 		const report = { kind: "file_node" as const, id: general, path: "/Report", message: "" };
-		const publish = (spaceId: Id<"files_nodes"> | null, targets: (typeof source)[]) =>
+		const publish = (spaceId: Id<"files_nodes"> | null, targets: (typeof source)[], startedByUserId?: Id<"users">) =>
 			t.run((ctx) =>
 				ctx.db.insert("activities", {
 					...fields,
+					startedByUserId,
 					visibility: "shared",
 					status: "succeeded",
 					finishedAt: Date.now(),
@@ -266,29 +267,41 @@ describe("list_page", () => {
 					targets,
 				}),
 			);
-		const privateId = await publish(launch, [source]);
+		const privateId = await publish(launch, [source], member.userId);
 		const generalId = await publish(null, [report]);
 		const mixedId = await publish(null, [report, source]);
-		const list = async (spaceId?: Id<"files_nodes"> | null, badges?: true) => {
+		const list = async (spaceId?: Id<"files_nodes"> | null) => {
 			const page = await asMember.query(api.activities_feed.list_page, {
 				membershipId: member.membershipId,
 				section: "history",
 				spaceId,
-				badges,
 				paginationOpts: { cursor: null, numItems: 50 },
 			});
 			return page.page.map((row) => row._id).sort();
 		};
-		expect(await list()).toEqual([]);
+		expect(await list()).toEqual([privateId]);
 		expect(await list(launch)).toEqual([]);
 		expect(await list(null)).toEqual([generalId]);
 		await share("read");
 		expect(await list(launch)).toEqual([privateId]);
 		expect(await list(null)).toEqual([generalId, mixedId].sort());
-		expect(await list(undefined, true)).toEqual([privateId, generalId, mixedId].sort());
+		const mine = () =>
+			asMember.query(api.activities_feed.list_page, {
+				membershipId: member.membershipId,
+				section: "history",
+				paginationOpts: { cursor: null, numItems: 50 },
+			});
+		expect((await mine()).page).toMatchObject([{ _id: privateId, targets: [source] }]);
 		await share(null);
 		expect(await list(launch)).toEqual([]);
-		expect(await list(undefined, true)).toEqual([generalId]);
+		expect((await mine()).page).toEqual([
+			{
+				_id: privateId,
+				_creationTime: expect.any(Number),
+				finishedAt: expect.any(Number),
+				status: "succeeded",
+			},
+		]);
 		await share("read");
 		const dismissed = await asMember.mutation(api.activities.archive_all_activities, {
 			membershipId: member.membershipId,
@@ -305,6 +318,11 @@ describe("list_page", () => {
 			paginationOpts: { cursor: null, numItems: 50 },
 		});
 		expect(other.page.map((row) => row._id)).toEqual([privateId]);
+		await share(null);
+		const ownGeneral = await publish(null, [report], member.userId);
+		for (let i = 0; i < 60; i++) await publish(launch, [source], owner.userId);
+		expect(await list(null)).toEqual([generalId, ownGeneral].sort());
+		expect(await list()).toEqual([ownGeneral]);
 	});
 
 	test("My jobs skips other requesters before paging", async () => {
@@ -551,7 +569,7 @@ describe("archive_activity", () => {
 			section: "active",
 			paginationOpts: { cursor: null, numItems: 50 },
 		});
-		expect(active.page[0]?.controls.canStop).toBe(true);
+		expect(active.page[0]).toMatchObject({ controls: { canStop: true } });
 		const stopped = await asMember.mutation(api.activities.request_stop, {
 			membershipId: member.membershipId,
 			activityId: activity._id,

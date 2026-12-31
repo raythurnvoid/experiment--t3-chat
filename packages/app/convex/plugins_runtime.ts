@@ -392,6 +392,7 @@ export async function plugins_runtime_db_enqueue_upload_completed_runs(
 			organizationId,
 			workspaceId,
 			userId: createdBy,
+			startedByUserId: createdBy,
 			source: {
 				kind: "plugin_run",
 				id: runId,
@@ -429,6 +430,7 @@ export async function plugins_runtime_db_enqueue_upload_completed_runs(
 export async function plugins_runtime_db_enqueue_manual_run(
 	ctx: MutationCtx,
 	args: {
+		startedByUserId?: Id<"users">;
 		asset: Doc<"files_r2_assets">;
 		fileNode: Doc<"files_nodes">;
 		installation: Doc<"plugins_workspace_installations">;
@@ -499,6 +501,7 @@ export async function plugins_runtime_db_enqueue_manual_run(
 		organizationId: args.installation.organizationId,
 		workspaceId: args.installation.workspaceId,
 		userId: args.installation.installedBy,
+		startedByUserId: args.startedByUserId,
 		source: {
 			kind: "plugin_run",
 			id: runId,
@@ -1136,6 +1139,7 @@ export const start_invoke_run = internalMutation({
 			organizationId: args.organizationId,
 			workspaceId: args.workspaceId,
 			userId: args.userId,
+			startedByUserId: args.userId,
 			source: {
 				kind: "plugin_run",
 				id: runId,

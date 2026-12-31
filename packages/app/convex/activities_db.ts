@@ -63,6 +63,7 @@ export async function activities_db_start(
 		organizationId: Doc<"activities">["organizationId"];
 		workspaceId: Doc<"activities">["workspaceId"];
 		userId: Doc<"activities">["userId"];
+		startedByUserId?: Id<"users">;
 		membershipId?: Doc<"activities">["membershipId"];
 		membershipLifetime?: Doc<"activities">["membershipLifetime"];
 		source: Doc<"activities">["source"];
@@ -81,6 +82,7 @@ export async function activities_db_start(
 		organizationId: args.organizationId,
 		workspaceId: args.workspaceId,
 		userId: args.userId,
+		startedByUserId: args.source.kind === "plugin_run" ? args.startedByUserId : args.userId,
 		membershipId: args.membershipId,
 		membershipLifetime: args.membershipLifetime,
 		status: args.status,

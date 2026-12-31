@@ -205,26 +205,13 @@ async function access_control_test_read_tree_child_ids(
 			),
 		),
 	);
-	// A member with no workspace read gets an empty root; their shares at the root come from the
-	// "Shared with you" streams.
-	const sharedRoots =
-		args.parentId === files_ROOT_ID
-			? await Promise.all(
-					([0, 1, 2] as const).map((principalIndex) =>
-						as.query(api.files_tree.list_tree_shared_roots, {
-							membershipId: args.membershipId,
-							principalIndex,
-							paginationOpts: stream.paginationOpts,
-						}),
-					),
-				)
-			: [];
-	return [
-		...pages.flatMap((result) => result.page.filter((row) => !row.locked).map((row) => row._id)),
-		...sharedRoots.flatMap((result) =>
-			result.page.filter((row) => row.parentId === files_ROOT_ID).map((row) => row._id),
-		),
-	];
+	const ids = pages.flatMap((result) => result.page.filter((row) => !row.locked).map((row) => row._id));
+	if (args.parentId !== files_ROOT_ID) return ids;
+	const spaces = await as.query(api.files_tree.list_my_spaces, {
+		membershipId: args.membershipId,
+		paginationOpts: stream.paginationOpts,
+	});
+	return spaces.general ? ids : spaces.page.filter((row) => row.archiveOperationId === null).map((row) => row._id);
 }
 
 /**
@@ -10113,13 +10100,32 @@ describe("file sharing", () => {
 		expect(memberFound.items.map((item) => item.path)).toEqual(["/closed-open"]);
 	});
 
+	async function list_activity_history(
+		fixture: Awaited<ReturnType<typeof access_control_test_seed_enforcement_fixture>>,
+		viewer: "owner" | "member",
+		spaces: (Id<"files_nodes"> | null | undefined)[],
+	) {
+		const client = viewer === "owner" ? fixture.asOwner : fixture.asMember;
+		const pages = await Promise.all(
+			spaces.map((spaceId) =>
+				client.query(api.activities_feed.list_page, {
+					spaceId,
+					membershipId: viewer === "owner" ? fixture.ownerMembershipId : fixture.memberMembershipId,
+					section: "history",
+					paginationOpts: { cursor: null, numItems: 50 },
+				}),
+			),
+		);
+		return pages.flatMap((page) => page.page);
+	}
+
 	test("an activity naming a restricted file disappears for a member who was not given it", async () => {
 		const t = test_convex();
 		const fixture = await access_control_test_seed_enforcement_fixture(t, {
 			name: "activity-scope-org",
 			suffix: "activity-scope",
 		});
-		const { childId } = await seed_restricted_folder({ t, fixture, name: "closed" });
+		const { folderId, childId } = await seed_restricted_folder({ t, fixture, name: "closed" });
 
 		const open = await fixture.asOwner.mutation(api.files_nodes.create_folder_node, {
 			membershipId: fixture.ownerMembershipId,
@@ -10155,28 +10161,12 @@ describe("file sharing", () => {
 		});
 
 		const [ownerListed, memberListed] = await Promise.all([
-			fixture.asOwner
-				.query(api.activities_feed.list_page, {
-					badges: true,
-					membershipId: fixture.ownerMembershipId,
-					section: "history",
-					paginationOpts: { cursor: null, numItems: 50 },
-				})
-				.then((result) => result.page),
-			fixture.asMember
-				.query(api.activities_feed.list_page, {
-					badges: true,
-					membershipId: fixture.memberMembershipId,
-					section: "history",
-					paginationOpts: { cursor: null, numItems: 50 },
-				})
-				.then((result) => result.page),
+			list_activity_history(fixture, "owner", [folderId, null]),
+			list_activity_history(fixture, "member", [folderId, null]),
 		]);
-
-		// The owner keeps all three, so what the member loses is the filter and not an empty table.
 		expect(ownerListed).toHaveLength(3);
 		expect(memberListed).toHaveLength(1);
-		expect(memberListed[0]?.targets.map((target) => target.id)).toEqual([openId]);
+		expect(memberListed[0]).toMatchObject({ targets: [{ id: openId }] });
 	});
 
 	test("an activity disappears when its target moves to a new access scope", async () => {
@@ -10185,7 +10175,7 @@ describe("file sharing", () => {
 			name: "activity-move-org",
 			suffix: "activity-move",
 		});
-		const { childId } = await seed_restricted_folder({ t, fixture, name: "activity-old-scope" });
+		const { folderId, childId } = await seed_restricted_folder({ t, fixture, name: "activity-old-scope" });
 		const destinationFolderId = await access_control_test_seed_space(fixture, { name: "activity-new-scope" });
 
 		const staleActivityId = await access_control_test_seed_activity({
@@ -10219,24 +10209,12 @@ describe("file sharing", () => {
 			targets: [{ kind: "file_node", id: childId, path: "/activity-new-scope/inside", message: "" }],
 		});
 		const [ownerListed, memberListed] = await Promise.all([
-			fixture.asOwner
-				.query(api.activities_feed.list_page, {
-					badges: true,
-					membershipId: fixture.ownerMembershipId,
-					section: "history",
-					paginationOpts: { cursor: null, numItems: 50 },
-				})
-				.then((result) => result.page),
-			fixture.asMember
-				.query(api.activities_feed.list_page, {
-					badges: true,
-					membershipId: fixture.memberMembershipId,
-					section: "history",
-					paginationOpts: { cursor: null, numItems: 50 },
-				})
-				.then((result) => result.page),
+			list_activity_history(fixture, "owner", [folderId, destinationFolderId, undefined]),
+			list_activity_history(fixture, "member", [folderId, destinationFolderId]),
 		]);
-		const moveActivity = ownerListed.find((activity) => activity.source.kind === "files_transfer_run");
+		const moveActivity = ownerListed.find(
+			(activity) => "source" in activity && activity.source.kind === "files_transfer_run",
+		);
 		expect(moveActivity).toMatchObject({ visibility: "requester", userId: fixture.ownerId, status: "succeeded" });
 		expect(ownerListed.map((activity) => activity._id)).toEqual([currentActivityId, moveActivity!._id]);
 		expect(memberListed.map((activity) => activity._id)).toEqual([currentActivityId]);
@@ -10254,7 +10232,7 @@ describe("file sharing", () => {
 			name: "activity-archive-org",
 			suffix: "activity-archive",
 		});
-		const { childId } = await seed_restricted_folder({ t, fixture, name: "closed" });
+		const { folderId, childId } = await seed_restricted_folder({ t, fixture, name: "closed" });
 		const hiddenActivityId = await access_control_test_seed_activity({
 			t,
 			fixture,
@@ -10308,13 +10286,8 @@ describe("file sharing", () => {
 		]);
 
 		// Dismissal cannot remove either card from another viewer's feed.
-		const ownerListed = await fixture.asOwner.query(api.activities_feed.list_page, {
-			badges: true,
-			membershipId: fixture.ownerMembershipId,
-			section: "history",
-			paginationOpts: { cursor: null, numItems: 50 },
-		});
-		expect(ownerListed.page.map((activity) => activity._id).sort()).toEqual([hiddenActivityId, openActivityId].sort());
+		const ownerListed = await list_activity_history(fixture, "owner", [folderId, null]);
+		expect(ownerListed.map((activity) => activity._id).sort()).toEqual([hiddenActivityId, openActivityId].sort());
 	});
 
 	test("a folder given to somebody with no workspace read shows its activity, and none about the workspace", async () => {
@@ -10360,26 +10333,12 @@ describe("file sharing", () => {
 		// Only the one about the folder they were given. Open content is not theirs, because this role has
 		// no workspace read, and an activity naming no file is about a workspace they cannot see either.
 		const [ownerListed, guestListed] = await Promise.all([
-			fixture.asOwner
-				.query(api.activities_feed.list_page, {
-					badges: true,
-					membershipId: fixture.ownerMembershipId,
-					section: "history",
-					paginationOpts: { cursor: null, numItems: 50 },
-				})
-				.then((result) => result.page),
-			fixture.asMember
-				.query(api.activities_feed.list_page, {
-					badges: true,
-					membershipId: fixture.memberMembershipId,
-					section: "history",
-					paginationOpts: { cursor: null, numItems: 50 },
-				})
-				.then((result) => result.page),
+			list_activity_history(fixture, "owner", [folderId, null]),
+			list_activity_history(fixture, "member", [folderId, null]),
 		]);
 		expect(ownerListed).toHaveLength(3);
 		expect(guestListed).toHaveLength(1);
-		expect(guestListed[0]?.targets.map((target) => target.id)).toEqual([childId]);
+		expect(guestListed[0]).toMatchObject({ targets: [{ id: childId }] });
 	});
 
 	test("a grant does not let somebody restore a file out of the folder it belongs to", async () => {
@@ -10745,10 +10704,10 @@ describe("file sharing", () => {
 		});
 		expect(open._nay).toBeUndefined();
 
-		const granted = await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
+		const granted = await fixture.asOwner.mutation(api.files_sharing.set_space_member, {
 			membershipId: fixture.ownerMembershipId,
 			nodeId: folderId,
-			principal: { kind: "user", userId: fixture.memberId },
+			userId: fixture.memberId,
 			level: "read",
 		});
 		expect(granted._nay).toBeUndefined();

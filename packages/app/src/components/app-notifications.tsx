@@ -145,8 +145,10 @@ const AppNotificationsList = memo(function AppNotificationsList(props: AppNotifi
 		const aActive = a.kind === "activity" && a.activity.finishedAt === undefined;
 		const bActive = b.kind === "activity" && b.activity.finishedAt === undefined;
 		if (aActive !== bActive) return aActive ? -1 : 1;
-		const aTime = a.kind === "invite" ? a.notification._creationTime : (a.activity.finishedAt ?? a.activity.updatedAt);
-		const bTime = b.kind === "invite" ? b.notification._creationTime : (b.activity.finishedAt ?? b.activity.updatedAt);
+		const aTime =
+			a.kind === "invite" ? a.notification._creationTime : (a.activity.finishedAt ?? a.activity._creationTime);
+		const bTime =
+			b.kind === "invite" ? b.notification._creationTime : (b.activity.finishedAt ?? b.activity._creationTime);
 		return bTime - aTime;
 	});
 
@@ -159,6 +161,34 @@ const AppNotificationsList = memo(function AppNotificationsList(props: AppNotifi
 			) : (
 				feedItems.map((item) => {
 					if (item.kind === "activity") {
+						if (!("source" in item.activity)) {
+							const { _id, _creationTime, finishedAt, status } = item.activity;
+							const label = activity_status_labels[status];
+							return (
+								<article
+									key={_id}
+									className={"AppNotificationsActivityItem" satisfies AppNotificationsActivityItem_ClassNames}
+								>
+									<div
+										className={
+											"AppNotificationsActivityItem-title-group" satisfies AppNotificationsActivityItem_ClassNames
+										}
+									>
+										<div
+											className={"AppNotificationsActivityItem-title" satisfies AppNotificationsActivityItem_ClassNames}
+										>
+											An item you cannot open
+										</div>
+										<div
+											role="status"
+											className={"AppNotificationsActivityItem-meta" satisfies AppNotificationsActivityItem_ClassNames}
+										>
+											{label} · {format_relative_time(finishedAt ?? _creationTime)}
+										</div>
+									</div>
+								</article>
+							);
+						}
 						return (
 							<AppNotificationsActivityItem
 								key={item.activity._id}
@@ -335,8 +365,20 @@ type AppNotificationsActivityItem_ClassNames =
 	| "AppNotificationsActivityItem-target-icon"
 	| "AppNotificationsActivityItem-target-name";
 
+const activity_status_labels = {
+	queued: "Queued",
+	running: "Running",
+	awaiting_input: "Action needed",
+	stopping: "Stopping",
+	succeeded: "Completed",
+	partial: "Partly completed",
+	failed: "Failed",
+	canceled: "Stopped",
+	timed_out: "Timed out",
+};
+
 type AppNotificationsActivityItem_Props = {
-	activity: app_convex_FunctionReturnType<typeof app_convex_api.activities_feed.list_page>["page"][number];
+	activity: Extract<AppNotificationsList_Props["activities"][number], { source: unknown }>;
 	onOpenFile: (fileNodeId: app_convex_Id<"files_nodes">) => void;
 	onArchive: (activityId: app_convex_Id<"activities">) => void;
 };
@@ -440,10 +482,11 @@ const AppNotificationsActivityItem = memo(function AppNotificationsActivityItem(
 			: isRepairStuck
 				? "Needs help"
 				: {
-						queued: "Queued",
-						running: activity.expectedFinishAt !== undefined && activity.expectedFinishAt < now ? "Overdue" : "Running",
-						awaiting_input: "Action needed",
-						stopping: "Stopping",
+						...activity_status_labels,
+						running:
+							activity.expectedFinishAt !== undefined && activity.expectedFinishAt < now
+								? "Overdue"
+								: activity_status_labels.running,
 						succeeded: job
 							? "Completed"
 							: {
@@ -453,10 +496,6 @@ const AppNotificationsActivityItem = memo(function AppNotificationsActivityItem(
 									plugin_result: "Completed",
 									bash_result: "Command finished",
 								}[activity.resultKind],
-						partial: "Partly completed",
-						failed: "Failed",
-						canceled: "Stopped",
-						timed_out: "Timed out",
 					}[displayStatus];
 	const stopLabel = reviewRun
 		? "Stop and keep completed changes"
@@ -631,20 +670,24 @@ export const AppNotifications = memo(function AppNotifications() {
 
 	const notifications = useQuery(app_convex_api.notifications.list_current_notifications);
 	const [open, setOpen] = useState(false);
-	const [selected, setSelected] = useState("mine");
+	const [selectedSpaceId, setSelectedSpaceId] = useState("mine");
 	const spaces = useFilesPaginatedQuery(app_convex_api.files_tree.list_my_spaces, open ? { membershipId } : "skip", {
 		initialNumItems: 20,
 	});
-	const options = [
+	const spaceOptions = [
 		{ id: "mine", label: "My jobs" },
 		...(spaces.firstPage?.general ? [{ id: "general", label: "General" }] : []),
 		...spaces.results
 			.filter((space) => space.archiveOperationId === null)
 			.map((space) => ({ id: space._id, label: space.name })),
 	];
-	const current = options.find((item) => item.id === selected) ?? options[0]!;
+	const currentSpace = spaceOptions.find((item) => item.id === selectedSpaceId) ?? spaceOptions[0]!;
 	const spaceId =
-		current.id === "mine" ? undefined : current.id === "general" ? null : (current.id as app_convex_Id<"files_nodes">);
+		currentSpace.id === "mine"
+			? undefined
+			: currentSpace.id === "general"
+				? null
+				: (currentSpace.id as app_convex_Id<"files_nodes">);
 	const myActive = usePaginatedQuery(
 		app_convex_api.activities_feed.list_page,
 		{ membershipId, section: "active" },
@@ -752,7 +795,7 @@ export const AppNotifications = memo(function AppNotifications() {
 			: notificationCount +
 				myActive.results.filter((activity) => activity.status === "awaiting_input").length +
 				inboxUnreadCount;
-	const dismissableActivityCount = activities.filter((activity) => activity.controls.canDismiss).length;
+	const dismissableActivityCount = activities.filter((activity) => activity.finishedAt !== undefined).length;
 
 	const onArchiveNotification = useFn((notificationId: app_convex_Id<"notifications">) => {
 		app_convex
@@ -832,7 +875,12 @@ export const AppNotifications = memo(function AppNotifications() {
 	);
 
 	const onArchiveActivity = useFn((activityId: app_convex_Id<"activities">) => {
-		if (!activities.find((activity) => activity._id === activityId)?.controls.canDismiss) return;
+		if (
+			!activities.some(
+				(activity) => activity._id === activityId && "controls" in activity && activity.controls.canDismiss,
+			)
+		)
+			return;
 
 		app_convex
 			.mutation(app_convex_api.activities.archive_activity, { membershipId, activityId })
@@ -868,7 +916,7 @@ export const AppNotifications = memo(function AppNotifications() {
 			open={open}
 			setOpen={(value) => {
 				setOpen(value);
-				if (!value) setSelected("mine");
+				if (!value) setSelectedSpaceId("mine");
 			}}
 		>
 			<MyPopoverTrigger>
@@ -917,9 +965,10 @@ export const AppNotifications = memo(function AppNotifications() {
 							dismissing || (!notificationCount && !dismissableActivityCount && activityHistory.status === "Exhausted")
 						}
 						aria-busy={dismissing}
+						aria-label={spaceId === undefined ? undefined : `Dismiss jobs in ${currentSpace.label} and invites`}
 						onClick={dismissAll}
 					>
-						{spaceId === undefined ? "Dismiss jobs and invites" : "Dismiss here and invites"}
+						{spaceId === undefined ? "Dismiss jobs and invites" : "Dismiss space jobs and invites"}
 					</MyButton>
 				</header>
 
@@ -929,16 +978,16 @@ export const AppNotifications = memo(function AppNotifications() {
 						"app-scrollable" satisfies AppClassName,
 					)}
 				>
-					<MySelect value={current.id} setValue={(value) => setSelected(value as string)}>
+					<MySelect value={currentSpace.id} setValue={(value) => setSelectedSpaceId(value as string)}>
 						<MySelectTrigger disabled={dismissing}>
-							<MyButton variant="outline" aria-label={`Jobs in ${current.label}`}>
-								<span>{current.label}</span>
+							<MyButton variant="outline" aria-label={`Jobs in ${currentSpace.label}`}>
+								<span>{currentSpace.label}</span>
 								<MySelectOpenIndicator />
 							</MyButton>
 						</MySelectTrigger>
 						<MySelectPopover unmountOnHide>
 							<MySelectPopoverContent>
-								{options.map((item) => (
+								{spaceOptions.map((item) => (
 									<MySelectItem key={item.id} value={item.id}>
 										{item.label}
 									</MySelectItem>
@@ -946,6 +995,7 @@ export const AppNotifications = memo(function AppNotifications() {
 							</MySelectPopoverContent>
 						</MySelectPopover>
 					</MySelect>
+					{currentSpace.id !== selectedSpaceId && <p role="status">That space is unavailable. Showing My jobs.</p>}
 					{spaces.status === "CanLoadMore" && (
 						<MyButton variant="ghost" onClick={() => spaces.loadMore(20)}>
 							More spaces

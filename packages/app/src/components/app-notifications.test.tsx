@@ -307,6 +307,28 @@ describe("AppNotifications", () => {
 		vi.useRealTimers();
 	});
 
+	test("a lost file keeps only its status and time in My jobs", () => {
+		usePaginatedQueryMock.mockImplementation((_query: unknown, args: { section: string }) => ({
+			results:
+				args.section === "history"
+					? [
+							{
+								_id: "hidden",
+								_creationTime: Date.now(),
+								finishedAt: Date.now(),
+								status: "failed",
+							},
+						]
+					: [],
+			status: "Exhausted",
+			loadMore: vi.fn(),
+		}));
+		render(<TestNotifications />);
+		expect(screen.getByText("An item you cannot open")).toBeTruthy();
+		expect(screen.getByText(/^Failed · /)).toBeTruthy();
+		expect(screen.queryByText("Export report")).toBeNull();
+	});
+
 	test("changing the space scopes both lists and bulk dismissal", async () => {
 		render(<TestNotifications />);
 		await act(async () => fireEvent.click(screen.getByLabelText("Jobs in My jobs")));
@@ -318,7 +340,7 @@ describe("AppNotifications", () => {
 				{ initialNumItems: 50 },
 			);
 		}
-		await act(async () => fireEvent.click(screen.getByRole("button", { name: "Dismiss here and invites" })));
+		await act(async () => fireEvent.click(screen.getByRole("button", { name: "Dismiss jobs in Launch and invites" })));
 		expect(mutationMock).toHaveBeenCalledWith("activities.archive_all_activities", {
 			membershipId: "membership_1",
 			cursor: null,

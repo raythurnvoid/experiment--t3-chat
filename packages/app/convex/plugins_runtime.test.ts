@@ -296,6 +296,14 @@ describe("personal file credential pins", () => {
 		const f = await fixture();
 		const root = await root_run(f);
 		expect(root.filePairId, "a newly queued schedule must pin its pair").toBeDefined();
+		const scheduled = await f.t.run((ctx) =>
+			ctx.db
+				.query("activities")
+				.withIndex("by_source_id", (q) => q.eq("source.id", root._id))
+				.unique(),
+		);
+		expect(scheduled).not.toBeNull();
+		expect(scheduled?.startedByUserId, "schedules have no starter").toBeUndefined();
 		const { token, run } = await start_run(f, root._id);
 		expect(run.filePairId).toBe(root.filePairId);
 		expect((await follow_up({ f, token, state: "{}" })).status).toBe(200);
@@ -508,6 +516,13 @@ describe("personal file credential pins", () => {
 				.unique(),
 		);
 		expect(automatic?.filePairId, "automatic upload runs must pin the same pair").toBe(run.filePairId);
+		const upload = await f.t.run((ctx) =>
+			ctx.db
+				.query("activities")
+				.withIndex("by_source_id", (q) => q.eq("source.id", automatic!._id))
+				.unique(),
+		);
+		expect(upload?.startedByUserId, "the uploader sees the job").toBe(f.owner.userId);
 		const denied = await f.t.mutation(internal.plugins_runtime.start_event_run, {
 			runId: run._id,
 			apiTokenHash: "source-token",
@@ -542,6 +557,13 @@ describe("personal file credential pins", () => {
 		const { f, session, args } = await invoke_fixture();
 		const result = await f.t.mutation(internal.plugins_runtime.start_invoke_run, args);
 		expect(session.filePairId).toBeDefined();
+		const activity = await f.t.run((ctx) =>
+			ctx.db
+				.query("activities")
+				.withIndex("by_source_id", (q) => q.eq("source.id", result._yay!.pluginRun._id))
+				.unique(),
+		);
+		expect(activity?.startedByUserId, "the caller sees the job").toBe(args.userId);
 		expect(result._yay?.pluginRun.filePairId, "invoke must keep the source frame's immutable pair").toBe(
 			session.filePairId,
 		);

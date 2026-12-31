@@ -5823,6 +5823,7 @@ export const run_installation_on_files = internalMutation({
 			return Result({ _nay: { message: "Plugin is disabled" } });
 		}
 
+		const starter = await server_convex_get_user_fallback_to_anonymous(ctx);
 		// Sequential like the upload fan-out's handler loop; it also makes a duplicated nodeId hit
 		// the already-pending guard instead of racing itself.
 		const runs: { nodeId: Id<"files_nodes">; runId: Id<"plugins_event_runs"> | null; message: string | null }[] = [];
@@ -5887,6 +5888,7 @@ export const run_installation_on_files = internalMutation({
 			}
 
 			const enqueued = await plugins_runtime_db_enqueue_manual_run(ctx, {
+				startedByUserId: starter?.id,
 				asset,
 				fileNode,
 				installation,
