@@ -349,9 +349,10 @@ The row Accept moves it to Trash and the items keep their flag. `Accept all` fir
 lists those paths, with `Cancel` (focused), `Skip them` and `Delete them too`. To restore, call
 `files_nodes.unarchive_nodes({ membershipId, nodeIds })`, then `read_only_set(... readOnly: false)`.
 Verified 2026-10-31 on `/u55` in `chitchat-qa/xfer-qa-0914`. Second-user check, same day: make
-`qa.perm.member`'s proposal with the upsert above (its `userId`), then as owner `restrict_node` an item
-inside and grant the member `read`. The member's Accept stays enabled, and the run then stops with
-"Permission denied". After a `write` grant the same Accept succeeds.
+`qa.perm.member`'s proposal with the upsert above (its `userId`), then as owner lower the member to
+`read` on the space that holds the items (`files_sharing.set_space_member`). The member's Accept stays
+enabled, and the run then stops with "Permission denied". With `write` again the same Accept succeeds.
+(The 2026-10-31 run restricted one item inside, which is no longer possible.)
 
 A Move that replaces a Read-only file: the agent's `mv` refuses an existing destination name
 ("mv: The destination already exists"); `mv -f` drafts a Move that replaces it (`Replaced` caption).
@@ -380,7 +381,7 @@ replaces a Read-only file" row in the qa-data catalog. Verified 2026-11-01.
 - To restore an item, open its parent folder's Trash. Use the row menu and choose `Restore`. A folder's menu item includes a note about the items inside it. Match it with `getByRole("menuitem", { name: /^Restore\b/ })`.
 - Rename the live parent. The folder Trash header should show the new path. The owner can check the old path under `All deleted items`.
 - A folder's Trash in the UI lists saved items only. To see draft deletes, run `trash ls <folder>` in the agent's bash. On the local self-hosted backend you can run bash without an AI chat: create an empty thread with `ai_chat.thread_create`, read `membershipLifetime` from `internal.ai_chat_workspaces.capture`, then call `internal.bash.run` with `convex run --env-file .env.self-hosted.local` (`wakeAgent`, `output` and `run` set to `null`). `rm <path>` makes a draft delete, and `trash restore --id <nodeId>:pending` undoes it. Pass the JSON args with `execFileSync`, not through a shell. Used 2026-12-15.
-- To check access, move a test file to Trash. Restrict its live parent to the owner. Check that the other account loses access to the folder's Trash and the file's direct link. The owner should still see the file under the same folder id. Remove the restriction and restore the file.
+- To check access, make a private space with the other account as a member, and move a test file in it to Trash. Remove the other account from the space. Check that it loses access to the space's Trash and the file's direct link. The owner should still see the file under the same folder id. Add the account again and restore the file.
 - For sharing after a restricted folder is deleted, reuse the kept `shared` Trash fixture in the
   `qa-data` catalog. Its own Can view share lets `qa.perm.member` open the direct Files link in a
   scratch browser, even though its restricted folder is gone. The owner is not a refusal check.
@@ -459,8 +460,9 @@ items), `copy-3` (208 items), and `copy-4` (416 items). Check the QA catalog bef
   From Page Context" in `snippets.md` with `startId` set to the folder id, and count the rows. It
   starts without `await` and parks the result, because a big folder takes longer than 5 s.
 - Check stored scope the same way, with a plain member as `visibilityUserId` (`qa.perm.viewer`).
-  The owner sees everything, so an owner readback proves nothing. After a restrict of a folder the
-  member cannot open, the member must see 0 items under it. After unrestrict, all of them again.
+  The owner sees everything, so an owner readback proves nothing. After a Move of a folder into
+  a private space the member cannot open, the member must see 0 items under it. After a Move back to
+  General, all of them again.
 - A UI list while a Move runs (search box, `file.path` suggestions, `@` picker): open the list and
   type first, then accept the complete Move from page context (`files_transfer.accept_input`
   through `app_convex`), so focus stays in the list. Read `files_tree.get_workspace_move_view`:
@@ -970,10 +972,10 @@ run reused `/qa-sort-0924` and `/qa-sort-0924-r` without new files, metadata, mo
   folders by name ("Show more folders", "Show fewer folders"), and shows `Folders are listed by name. Custom fields sort and filter files only.`
 - **Live refusal (self-hosted only).** To take a folder away from the signed-in member while they
   watch it, run the owner's door from the CLI with an owner identity, then put it back:
-  `convex run --env-file .env.self-hosted.local --identity '{"issuer":"https://cli.local","subject":"cli-owner","external_id":"<owner user id>","email":"owner@example.invalid"}' files_sharing:restrict_node '{"membershipId":"<owner membership id>","nodeId":"<folder id>"}'`,
-  and `files_sharing:unrestrict_node` with the same args. `--identity` needs the deployment's admin
+  `convex run --env-file .env.self-hosted.local --identity '{"issuer":"https://cli.local","subject":"cli-owner","external_id":"<owner user id>","email":"owner@example.invalid"}' files_sharing:set_space_member '{"membershipId":"<owner membership id>","nodeId":"<space id>","userId":"<member user id>","level":null}'`,
+  and the same call with `"level":"read"`. The folder must be a private space with the member on its list. `--identity` needs the deployment's admin
   key, and the app reads any identity with an `external_id` and an email as that signed-in user. Expand the folder in the sidebar first (open one of
-  its files by path): its row turns locked and its children leave the tree; after the unrestrict they
+  its files by path): its row turns locked and its children leave the tree; after the second call they
   come back. An open folder view switches to "You don't have access to this item" instead of the table.
   To take away workspace read at the root, give the member a temporary role without `content.read`
   (`access_control:set_user_role` as the owner), then give the old role back and delete the temporary
@@ -1143,17 +1145,17 @@ scalar sample. Do not assume a Status field exists. No new fixture is needed for
 - Active/pressed rows should use the darker pressed surface and inset-only shadow.
 - Secondary action buttons should keep button styling and not inherit row-surface styles.
 
-### Restricted Folder Move to Trash / Restore
+### Private Space Move to Trash / Restore
 
-Use this after changing `files_nodes.unarchive_nodes`, `authorize_leaving_restricted_scope`, or anything about restricted scopes.
+Use this after changing `files_nodes.unarchive_nodes` or anything about private spaces.
 
-- Build the fixture so the two cases differ: the folder must carry its **own** restriction (`restrictedScopeNodeId === its own _id`, which the restore loop deliberately skips) and the child must **inherit** it (`restrictedScopeNodeId === the folder's _id`). Only the inheriting child exercises the leaving check. Read both with `files_tree.get_file_node_for_membership({ membershipId, fileNodeId })` — the sidebar shows neither.
-- Restrict through the row menu `Share` → the `Who can open this` select in General access → `Only people added` (no confirm box; toast `Access restricted`), then `Done`.
+- Build the fixture so the two cases differ: one item is the top folder of a private space (`restrictedScopeNodeId === its own _id`) and the other is a child in it (`restrictedScopeNodeId === the space's _id`). Read both with `files_tree.get_file_node_for_membership({ membershipId, fileNodeId })` — the sidebar shows neither.
+- Make the space with the `New private space` button above the tree, then add the child in it.
 - Move to Trash from the row menu opens the confirm dialog first (`getByRole("dialog", { name: /^Move .* to Trash\?$/ })`); confirm with its `Move to Trash` button. Restore is still direct.
 - A restore never creates a folder. An item whose folder is in Trash is refused with `Restore the folder "<path>" first.` (the path only when the caller can open the folder). When that folder sits inside another deleted folder, its own `Restore folder` shows a toast that names the outer folder, with a `Restore folder` action. The toast closes after about 4 seconds, so press its action in the same call. Ground truth is the item's `path` and `parentId`: a restore keeps the `parentId` and takes the parent's current path.
 - In a test folder delete one item, rename the parent and make a new folder at the old path. Restore from the renamed folder's Trash. Check the same parent id and new path. The replacement folder stays empty.
 - Open Trash on the live parent and follow `Show more` until the entry appears. Items deleted with a folder stay grouped under it. A direct link to that folder shows `This folder is in Trash. Restore it first.` and `Restore folder`. Check that it lists no children. Reopen Trash after a reload.
-- Restoring a folder that carries its own restriction must bring it back still restricted (`restrictedScopeNodeId` unchanged, row label keeps ` restricted`).
+- Restoring a private space must bring it back with the same members (`restrictedScopeNodeId` unchanged, row label `<name>, private space`).
 - Delete a child first. Then delete the parent with a different child inside it. In All deleted items, check the reason on the first child and click Restore folder. Only the second child comes back with the folder. Restore the first from its folder's Trash.
 - Repeat as a member with Can edit. The owner list is hidden. Call `unarchive_nodes` on the first child while its parent is in Trash. Expect `parent_in_trash` and the folder id for a readable parent. Restore the parent first. Check each node id and clean up only your own items.
 
@@ -1223,9 +1225,9 @@ Use existing QA data. You may sign in or out in the QA Edge profile when a check
   Properties. A native rich-text failure proof disabled only the draft-retention call: the late
   lock then produced zero captures and failed the complete-draft assertion. Restoring the call
   passed the same check. Served source maps proved which code ran; saved text stayed unchanged.
-- Changing General access to `Everyone in this workspace can view` kept the member's full draft
+- Lowering the member to Can view kept the member's full draft
   with the permission reason. Both flag setters refused, and Properties disabled its checkbox
-  with the Can edit explanation. Changing to `Only people added` then removed read access:
+  with the Can edit explanation. Removing the member then removed read access:
   recovery stayed reachable under `Unavailable file` and hid the old name. Restoring access did
   not replay the draft. Original sharing, text, metadata and flag were restored.
 - SPA navigation to an existing workspace the member cannot open kept the exact capture in the
@@ -1385,10 +1387,10 @@ account and folder. New accounts and keys are data writes and need task authoriz
 Done 2026-11-04 in `chitchat-qa/xfer-qa-0914` (catalog entry in `qa-data`). A revoked service
 account cannot come back, so each run makes a new one.
 
-1. Setup as the owner, without the UI: `files_sharing:restrict_node`,
+1. Setup as the owner, without the UI: `files_nodes:create_folder_node` with `privateSpace: true`,
    `access_control:create_service_account` and `access_control:set_service_account_grant`
    through `convex run --identity` (the shape is in `snippets.md`). Give the account one grant
-   on one restricted folder. Move one file inside it and one file outside it to Trash.
+   on that private space. Move one file inside it and one file outside it to Trash.
 2. Make the key in the UI: pick the account in the Identity combobox (`api-keys.md`). Run every
    check in the one PowerShell call that moves the key from the clipboard into `T3_API_KEY`.
 3. Expect: `trash/list` of the root is 403; `trash/list` with that folder's `folderNodeId` lists

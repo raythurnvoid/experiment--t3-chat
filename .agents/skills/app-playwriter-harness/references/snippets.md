@@ -750,8 +750,7 @@ open children (`restricted: false`) and the restricted twin (`restricted: true`)
 member each child they cannot open as a locked row (`locked: true`, name, path and size only). A
 folder the reader cannot open answers an empty first page with `refused: true`, and a page with a
 cursor throws `listed_folder_refused`. A member with no workspace read gets no
-root rows from the open stream, so the walk also reads `list_tree_shared_roots` when it starts at
-the root.
+root rows from the open stream, so the walk also reads `list_my_spaces` when it starts at the root.
 
 Rows are saved nodes only, never drafts. Each open row has `_id`, `kind`, `name`, `path`, `parentId`,
 `archiveOperationId`, `restrictedScopeNodeId`, `contentType`, `canWrite`, `writeBlockedReason`, and
@@ -790,17 +789,8 @@ await state.page.evaluate(
 				}
 			};
 			if (startId === "root") {
-				const view = await app_convex.query(api.files_tree.get_workspace_move_view, { membershipId });
-				if (!view) throw new Error("Cannot read this workspace");
-				const savedStreams = [{ kind: "normal", generation: view.generation }];
-				if (view.cohortId !== null && view.view !== null) {
-					savedStreams.push({ kind: "cohort", cohortId: view.cohortId, view: view.view, generation: view.generation });
-				}
-				for (const savedStream of savedStreams) {
-					for (const principalIndex of [0, 1, 2]) {
-						add(await readAll(api.files_tree.list_tree_shared_roots, { membershipId, savedStream, principalIndex }));
-					}
-				}
+				const spaces = await readAll(api.files_tree.list_my_spaces, { membershipId });
+				add(spaces.filter((row) => row.archiveOperationId === null));
 			}
 			while (folders.length > 0) {
 				const parentId = folders.shift();

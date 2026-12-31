@@ -572,9 +572,8 @@ Reuse that installation. Do not install it in another workspace.
   approved version. A version that adds capabilities (0.4.1 added `workspace.files.read` and
   `plugin.schedule.run`) cannot be installed or updated until the org owner approves it in the
   policy dialog. This is an owner action, so log it in the qa-data inventory. Verified 2026-10-11.
-- **Its service account needs workspace read to list a folder.** `files/list` on an unrestricted
-  folder checks workspace read for a service account. A grant on that folder alone was not enough
-  for the probe's list check. Give the `Data Probe` account a temporary workspace read grant for the
+- **Its service account needs workspace read to list a folder.** `files/list` on a folder
+  in General checks workspace read for a service account. Give the `Data Probe` account a temporary workspace read grant for the
   check, then remove it. Verified 2026-10-11.
 
 To set it up again (for example after a data reset):

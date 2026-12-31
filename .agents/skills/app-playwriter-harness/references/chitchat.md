@@ -845,9 +845,8 @@ and its applied consent. Follow the current rebuild contract above for new QA.
 - Read the installed version on the detail page. The catalog version may be newer.
 - Read `projection/__root__` through the frame's plugin client before finding files. The saved
   `rootPath` may be `/chitchat-<digest>`, while an unrelated `/chitchat` folder also exists.
-- A selected service account in a file policy still needs access grants. A grant on an
-  unrestricted folder (added people) covers that folder and what is inside it, at view or edit only.
-  It never grants manage access. A write the account cannot do returns 403; this is a setup
+- A selected service account in a file policy still needs access grants. It can get
+  General, or be a member of a private space. It cannot get access to one folder in General. A write the account cannot do returns 403; this is a setup
   refusal, not a failed schema migration.
 - If scoped setup is authorized, use the Service accounts grant dialog to add a temporary grant on
   the exact transcript root. Record the original grants and compare their IDs after setup and
