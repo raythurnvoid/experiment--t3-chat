@@ -563,9 +563,9 @@ const files_saved_placement_fields = {
 	// Same as the `files_nodes` field.
 	archivedPath: v.optional(v.string()),
 	restrictedScopeNodeId: v.union(v.id("files_nodes"), v.null()),
-	nameSpaceId: v.optional(v.id("files_nodes")),
 	isRestrictedScopeRoot: v.boolean(),
 	// Same as the `files_nodes` fields.
+	nameSpaceId: v.optional(v.id("files_nodes")),
 	isPublic: v.optional(v.literal(true)),
 	updatedAt: v.number(),
 	updatedBy: v.union(v.id("users"), v.literal(users_SYSTEM_AUTHOR)),
@@ -913,7 +913,7 @@ const files_metadata_catalog_row_fields = {
 	),
 	/**
 	 * Families `parent` and `parent_restricted`: the folder whose children have the key. `parent`
-	 * counts the open children, `parent_restricted` the children that are their own restricted root.
+	 * counts the open children, `parent_restricted` the children that are private spaces.
 	 */
 	parentId: v.optional(v.union(v.id("files_nodes"), v.literal("root"))),
 	/** `fieldPath` lowered one character at a time (`files_metadata_catalog_lower`), so a key prefix matches without case. */
@@ -4846,8 +4846,8 @@ const app_convex_schema = defineSchema({
 	 * The metadata catalog: saved metadata keys and short string values of one workspace, counted, so
 	 * suggestion reads are one index range. Families: `key` (one row per key, with its kinds), `value`
 	 * (one row per key and string value), `parent` (one row per folder and key of its open children)
-	 * and `parent_restricted` (the same for its restricted children). Rows of a Move cohort's view
-	 * carry its `moveView`, like share rows.
+	 * and `parent_restricted` (the same for its children that are private spaces). Rows of a Move
+	 * cohort's view carry its `moveView`.
 	 *
 	 * Derived docs: only the compactor writes them. Savers insert deltas instead. Rows carry no
 	 * access data, so only the organization owner reads them. See `server/files-metadata-catalog.ts`.
@@ -4928,8 +4928,8 @@ const app_convex_schema = defineSchema({
 			...files_metadata_index_fields,
 			...files_metadata_committed_sort_fields,
 			/**
-			 * Copy of the node's `restrictedScopeNodeId` (its area), on field and value docs. The
-			 * metadata catalog counts each doc in its area's rows.
+			 * Copy of the node's `restrictedScopeNodeId` (its space), on field and value docs. The
+			 * metadata catalog counts each doc in its space's rows.
 			 */
 			restrictedScopeNodeId: v.union(v.id("files_nodes"), v.null()),
 		}),
@@ -5087,6 +5087,12 @@ const app_convex_schema = defineSchema({
 		.index("by_organization_workspace", ["organizationId", "workspaceId"])
 		.index("by_expiresAt", ["expiresAt"]),
 
+	/**
+	 * One doc per person or service account of a private space, with one level for the whole space.
+	 *
+	 * `lifetime` is the workspace membership the doc was made for. A person who leaves and comes back has
+	 * a new lifetime, so an old doc gives no access.
+	 */
 	files_space_members: defineTable({
 		organizationId: v.id("organizations"),
 		workspaceId: v.id("organizations_workspaces"),
@@ -5100,6 +5106,7 @@ const app_convex_schema = defineSchema({
 		.index("by_space_principal", ["spaceId", "principal.id"])
 		.index("by_workspace_principal_lifetime_level", ["workspaceId", "principal.id", "principal.lifetime", "level"])
 		.index("by_principal", ["principal.id"])
+		// Named like the index of the other tables that the workspace deletion loop clears.
 		.index("by_organization_workspace_node", ["organizationId", "workspaceId", "spaceId"]),
 
 	files_nodes: defineTable({
@@ -5134,8 +5141,8 @@ const app_convex_schema = defineSchema({
 		 * workspace root, `ancestor2` the folder inside it, and so on down to the parent. So a node is
 		 * under folder G exactly when `ancestor<G.pathDepth>` is G: one equality filter in `search_name`.
 		 * Root items have none. The fields are optional on purpose: a missing `ancestor<N>` means
-		 * the node has no folder at depth N. A node more than 12 folders deep keeps the top 12 only, so a
-		 * folder deeper than 12 levels cannot scope a search.
+		 * the node has no folder at depth N. A node more than 11 folders deep keeps the top 11 only, so a
+		 * folder deeper than 11 levels cannot scope a search.
 		 *
 		 * These fields are a workaround, not a good design. Convex limits force them. A search filter can
 		 * only match one exact value: no prefix, no range, and no "the array contains X". So "name words
@@ -5270,24 +5277,21 @@ const app_convex_schema = defineSchema({
 		contentYjsStateTooLargeByteSize: v.union(v.number(), v.null()),
 		// Access and protection
 		/**
-		 * The nearest restricted folder above this node, or this node itself when it is the restricted
-		 * one. Null means normal workspace access.
+		 * The private space this node is in: the ID of its top-level folder. The top folder has its own ID.
+		 * Null means General. The members are in `files_space_members`.
 		 *
-		 * A node is restricted exactly when `restrictedScopeNodeId === _id`. Permission grants are
-		 * stored only on that node, so a restricted folder and everything inside it share one pointer.
-		 *
-		 * `files_sharing.ts` sets and clears it; creates and moves copy it from the new parent, so it
-		 * stays right without walking up the tree. When a folder's scope changes, an op writes it to the
-		 * items inside. See `files_subtree_ops_db_start_rebuild`.
+		 * Creates and Moves copy it from the new parent, so it stays right without walking up the tree.
 		 */
 		restrictedScopeNodeId: v.union(v.id("files_nodes"), v.null()),
-		/** True only for a private space's top-level folder. */
+		/**
+		 * True only for a private space's top-level folder.
+		 */
 		isRestrictedScopeRoot: v.boolean(),
 		/**
 		 * Set on a file that public link pages may show as an embedded image or video. Missing means not
 		 * public. Folders never have it. It never opens a file by id.
 		 *
-		 * New files and copies start not public. A file loses it when its restricted area changes.
+		 * New files and copies start not public. A file loses it when it moves to another space.
 		 */
 		isPublic: v.optional(v.literal(true)),
 		readOnly: v.boolean(),
@@ -5474,7 +5478,7 @@ const app_convex_schema = defineSchema({
 			"archiveOperationId",
 			"treePath",
 		])
-		// A recursive read pages one restricted area at a time (`server/files-tree-walk.ts`), so it never
+		// A recursive read pages one space at a time (`server/files-tree-walk.ts`), so it never
 		// reads a row under a folder the caller cannot open.
 		.index("by_org_ws_scope_archive_treePath", [
 			"organizationId",
@@ -5550,9 +5554,9 @@ const app_convex_schema = defineSchema({
 			"contentTypeEssence",
 			"treePath",
 		])
-		.index("by_workspace_space", ["workspaceId", "isRestrictedScopeRoot"])
+		.index("by_workspace_isRestrictedScopeRoot", ["workspaceId", "isRestrictedScopeRoot"])
 		.index("by_workspace_space_name", ["workspaceId", "moveCohortId", "archiveOperationId", "nameSpaceId", "name"])
-		// MIME reads stop before the next restricted root, including while scope jobs run.
+		// MIME reads stop before the next private space, including while scope jobs run.
 		.index("by_org_ws_archive_restricted_tree", [
 			"organizationId",
 			"workspaceId",
@@ -5699,7 +5703,7 @@ const app_convex_schema = defineSchema({
 		 */
 		token: v.string(),
 		/**
-		 * The file's stored restricted scope when the link was turned on. The view refuses when it differs.
+		 * The file's stored space when the link was turned on. The view refuses when it differs.
 		 * A Move publishes link changes with the new placement.
 		 */
 		restrictedScopeNodeId: v.union(v.id("files_nodes"), v.null()),
@@ -5785,7 +5789,7 @@ const app_convex_schema = defineSchema({
 		v.object({
 			...files_committed_index_fields,
 			...files_plain_text_chunk_fields,
-			// Omitted in General.
+			// The private space of the file. Missing means General: `files_nodes` uses null for that.
 			restrictedScopeNodeId: v.optional(v.id("files_nodes")),
 			moveView: v.optional(files_index_view_tag_validator),
 		}),
@@ -5816,7 +5820,7 @@ const app_convex_schema = defineSchema({
 		v.object({
 			...files_pending_index_fields,
 			...files_plain_text_chunk_fields,
-			// Omitted in General.
+			// The private space of the file. Missing means General: `files_nodes` uses null for that.
 			restrictedScopeNodeId: v.optional(v.id("files_nodes")),
 		}),
 	)
@@ -7327,9 +7331,9 @@ const app_convex_schema = defineSchema({
 	// #region files subtree ops
 	/**
 	 * One change to a folder and everything inside it that goes on after the request: archive, restore,
-	 * Delete permanently, a scope change (restrict, unrestrict, added people), or copy. The request writes
-	 * what people must see now, like the folder itself. Steps then fix the stored copies inside, like each
-	 * child's scope.
+	 * Delete permanently, a scope change (old Trash items inside a folder that moved to another space), or
+	 * copy. The request writes what people must see now, like the folder itself. Steps then fix the stored
+	 * copies inside, like each child's space.
 	 *
 	 * Queue blocker checks read the ops of their workspace. Trash's fast check uses the path tree below.
 	 * Walk steps leave this doc alone, except when Restore or Empty Trash replaces its covered paths.

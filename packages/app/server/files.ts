@@ -516,7 +516,9 @@ export function files_db_create_unshared_checker(
 			// A top-level space stays private in Trash and during a Move.
 			ctx.db
 				.query("files_nodes")
-				.withIndex("by_workspace_space", (q) => q.eq("workspaceId", args.workspaceId).eq("isRestrictedScopeRoot", true))
+				.withIndex("by_workspace_isRestrictedScopeRoot", (q) =>
+					q.eq("workspaceId", args.workspaceId).eq("isRestrictedScopeRoot", true),
+				)
 				.first(),
 			args.isMoveStep
 				? null

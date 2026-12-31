@@ -39,7 +39,9 @@ export async function files_tree_db_list_spaces(
 			.unique();
 		const roots = await ctx.db
 			.query("files_nodes")
-			.withIndex("by_workspace_space", (q) => q.eq("workspaceId", workspaceId).eq("isRestrictedScopeRoot", true))
+			.withIndex("by_workspace_isRestrictedScopeRoot", (q) =>
+				q.eq("workspaceId", workspaceId).eq("isRestrictedScopeRoot", true),
+			)
 			.paginate(opts);
 		return { ...roots, total: version?.spaceCount ?? 0, page: roots.page.map((root) => root._id) };
 	}
@@ -104,7 +106,7 @@ export const files_node_public_doc_fields = {
 	readOnly: doc(app_convex_schema, "files_nodes").fields.readOnly,
 	// Leave readOnlyDecisionId out. Only server copy/Restore receipts use it.
 	// Leave sortName, isRestrictedScopeRoot, isPublic, contentTypeEssence, contentTypeFamily and
-	// ancestor1..12 out too. Only the server reads them.
+	// ancestor1..11 out too. Only the server reads them.
 	archiveOperationId: doc(app_convex_schema, "files_nodes").fields.archiveOperationId,
 	createdBy: doc(app_convex_schema, "files_nodes").fields.createdBy,
 	updatedBy: doc(app_convex_schema, "files_nodes").fields.updatedBy,
@@ -159,7 +161,7 @@ export function files_tree_db_get_public_node_fields(
 		purgeRunId: _purgeRunId,
 		...fields
 	} = fileNode;
-	// Leave `ancestor1..12` out too. Only the name search index reads them.
+	// Leave `ancestor1..11` out too. Only the name search index reads them.
 	const rest = Object.fromEntries(
 		Object.entries(fields).filter(([field]) => !files_is_ancestor_field(field)),
 	) as typeof fields;
@@ -234,7 +236,7 @@ export async function files_nodes_db_get_tree_reader_for_user(
 		isOwner: organization.ownerUserId === userAuth.id,
 		hasWorkspaceRead: !authorized._nay,
 		// One checker for the whole query: the folder check and the row checks then read each node and
-		// each "Add people" root once, also under a deep chain.
+		// check each space once.
 		checker: access_control_create_file_checker(ctx, {
 			organizationId: membership.organizationId,
 			workspaceId: membership.workspaceId,
@@ -302,7 +304,7 @@ export async function files_tree_db_get_rows(
 		userAuth: { id: Id<"users"> };
 		membership: Doc<"organizations_workspaces_users">;
 		fileNodes: Doc<"files_nodes">[];
-		/** Keyed by the restricted and extended scope pair: added people change access inside a scope. */
+		/** Keyed by the private space, or an empty string for General. */
 		canWriteContentByScope?: Map<string, Promise<boolean>>;
 		/** The query's checker, so the write checks reuse the reads of its read checks. */
 		checker?: files_tree_db_FileChecker;
