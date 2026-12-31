@@ -161,7 +161,8 @@ All installations use personal consent. Their runs, frame sessions and service
 grants pin one `filePairId` when created. Never give an old token a new pair
 or copy account grants into personal consent.
 **My file permissions** is the user name for these `plugins_file_consents` docs.
-Each doc records consent for a saved item or the whole workspace. Its applied level is the grant.
+Each doc records consent for a saved item or General. A plugin needs both the applied level
+and the person's current access. Neither one alone grants access.
 
 `plugins_file_pairs` binds one person, installation and exact membership lifetime.
 `plugins_file_consents` stores each target, requested View/Edit level,
@@ -187,15 +188,15 @@ Its exact lookup uses `by_pair_rootNode_open(pairId, null, true)`; it creates no
 file anchor or per-file grants. Ended workspace consent still identifies its scope.
 New consent checks Read before reporting file state. A denied check must not
 reveal a current path inside a locked folder.
-Choosing an item in Trash is refused before writing a pair, consent or anchor. Restore
+Choosing an item in Trash is refused before writing a pair or consent. Restore
 it first. A choice saved while the item was live keeps working after it goes to Trash;
 its applied level still follows the person's access. Removing that choice stays allowed.
 
-**Gradual access is intentional.** Changes to a person's access reach these grants
-in small background steps. Both reads and writes use the applied level until its
-step finishes. Do not add a workspace-wide pause or a second live-person check.
-The worker updates applied access and indexed eligibility together. Credential,
-tenant and membership-lifetime checks remain separate live gates.
+**Check the person on every use.** Check the pair and the person's current permission
+for the saved item's space before checking applied consent. This includes items in Trash
+and the workspace root. Losing access takes effect on the next check even if the worker
+has not yet updated the applied level. New access must still wait for consent to apply.
+Publication of a plugin Activity checks the current pair and source before writing.
 
 Accepted file stages and upload targets keep the credential's pair ID. Publication
 must match that ID and check its applied access. Missing or null pairs give no live
@@ -212,16 +213,9 @@ grants never expand personal consent.
 The exclusive `{ kind: "plugin_pair", pairId }` file subject reads only open
 consents for that pair. It has no owner, role, account, public or workspace fallback,
 and never grants permission management. A selected file grants only that file.
-A selected folder reaches the items inside it up to a restricted boundary;
-a separately selected restricted root starts its own area. For a live item, the
-checker does not walk the "Add people" chain for a pair. It reads the pair's open
-selections once (`by_pair_open`, bounded by the limit above) and allows the item when
-a live selected folder's `treePath` starts the item's `treePath` and both store the same
-`restrictedScopeNodeId`. That is the chain's area rule, at a cost that does not grow
-with depth. So a folder selection reaches the items inside as soon as it applies,
-without waiting for the scope job to write each item. Removal still takes effect at
-once. People and service accounts keep the chain and its per-file timing. Ordinary
-shares and open plugin consents still keep the same extended root alive.
+A selected folder covers its live descendants in the same space. The checker reads open
+choices once per pair and matches live tree paths within that space. Removing a choice
+ends its access immediately. A personal choice never changes the space or its members.
 
 A selected folder matches live items by path (`pair_choice_allows` in `access_control.ts`).
 Live paths are unique: creates and Restores keep them unique while a Trash or Move job is
@@ -269,10 +263,8 @@ Lost View ends consent. Later access does not reopen it or create child consent.
 Finished jobs are deleted; `recover_due` retries failed callbacks by `by_dueAt`.
 
 Cleanup drains consents before their pair or saved root. User, installation and
-workspace drains use their pair indexes. Workspace consent has no anchor to retire.
-Empty live extended roots retire through the normal scope worker. A root in Trash
-keeps its saved inheritance pointers after its last share or consent ends. The
-empty root gives no access. See the [deletion spec](../data-deletion/SKILL.md).
+workspace drains use their pair indexes. Consent needs no extra
+sharing root. See the [deletion spec](../data-deletion/SKILL.md).
 
 ## Service accounts
 
@@ -283,7 +275,7 @@ owner rights, billing rights, public fallback, or private plugin-data scope righ
 - Every file check acts as one **subject** (`access_control_Subject`).
   - A person (UI, Bash, chat, jobs): `{ kind: "user", userId, plugin: null }`.
   - A plugin run, page or service grant: `{ kind: "plugin_pair", pairId }`,
-    from its stored pin. It uses applied personal consent.
+    from its stored pin. It needs applied consent and current access for that person.
   - An account-bound API key: `{ kind: "service_account", serviceAccountId }`. The key acts as the
     account. Its sponsor's own access does not matter. So a person who may manage service accounts
     can act as any account through a key. A delete, move, copy, or restore job the key starts acts
@@ -295,10 +287,8 @@ owner rights, billing rights, public fallback, or private plugin-data scope righ
 - `access_control_db_has_permission` accepts either the existing user/public input or an exclusive
   `serviceAccountId`. The account branch runs before the human owner shortcut. It requires an
   active same-tenant account and its own content grant.
-- Workspace grants cover unrestricted content. A grant on an ordinary file or folder first makes
-  it an Add people root. A folder grant then covers its descendants until a restricted boundary;
-  a file grant covers that file. Restricted content requires a grant at the nearest live restricted
-  scope. A workspace grant never crosses that boundary.
+- Workspace grants cover General only. Each private space uses a `files_space_members`
+  row for the account. Only a live top-level private folder accepts a space grant.
 - Personal plugin file consent is separate from service-account sharing. Select saved files or
   folders in **My file permissions**. Account grants never expand a personal plugin subject.
   The account still identifies the installation and must pass its live trusted-binding check.
@@ -325,28 +315,16 @@ owner rights, billing rights, public fallback, or private plugin-data scope righ
 - Create, rename, revoke, account binding, and grant management require that permission. Names
   are trimmed, nonempty, and at most `access_control_MAX_SERVICE_ACCOUNT_NAME_LENGTH` (80).
   Creating an account gives no grants or credentials.
-- An account may hold one role (`role` on the account, missing = none). The role gives only the
-  restricted-folder shares that name it, as it does for a member, never the role's workspace
-  permission list. Lists read the role's share rows too, and so does a plugin check of that
-  account. `set_service_account_role` needs `workspace.service_accounts.manage`, the member-role rule
-  of `set_user_role`, and the same ceiling (`db_caller_cannot_assign_role`): a key bound to the
-  account acts as the account, so nobody may give it more than they could give a member.
-  Anyone with `workspace.service_accounts.manage` can mint a key for the account and so use the
-  role's reach, which grows when someone shares another restricted folder with the role.
-  A revoked account cannot get a role, and revoke removes it. `delete_role` refuses while an
-  account holds the role, and names the account and its workspace.
+- Accounts have no role. Only their own grants and space memberships apply.
 - Grant edits also require the actor's `content.permissions.manage` on the actual resource.
   Every added level permission must already be held by that actor there. File-only managers
   do not need workspace content management. Removal checks management but gives no new level.
 - Account controls, the service-account sharing branch, and explicit plugin setup reuse
   `access_control_db_authorize_service_account_grant` and
-  `access_control_db_set_service_account_grant`. The latter edits only the account's three
-  content docs and keeps the existing 50-principal file-sharing bound.
-- Account grant pages paginate `content.read` docs (one per valid resource level) and read each
-  resource's remaining docs. Names/paths are hidden unless the actor can read that resource.
-  The management-state query works before a grant exists and resolves a selected restricted child
-  to its actual scope. Removal still addresses the original stored ID if a later move made that
-  exact-node grant ineffective.
+  `access_control_db_set_service_account_grant`. These edit the account's workspace
+  permissions for General or its one member row for a private space.
+- Account grant pages use the workspace and account index on space members.
+  The first page also checks General. Hide names and paths the manager cannot read.
 - Revoke is idempotent and retains the account, grants, policies, and plugin bindings. Every live
   authorization refuses the revoked account. There is no restore or delete door. Tenant purge
   drains grants, bindings, then accounts through the existing bounded cleanup passes.

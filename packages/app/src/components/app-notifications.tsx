@@ -929,7 +929,7 @@ export const AppNotifications = memo(function AppNotifications() {
 						"app-scrollable" satisfies AppClassName,
 					)}
 				>
-					<MySelect value={current.id} setValue={setSelected}>
+					<MySelect value={current.id} setValue={(value) => setSelected(value as string)}>
 						<MySelectTrigger disabled={dismissing}>
 							<MyButton variant="outline" aria-label={`Jobs in ${current.label}`}>
 								<span>{current.label}</span>
