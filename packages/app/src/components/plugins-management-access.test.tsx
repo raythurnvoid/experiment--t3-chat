@@ -115,6 +115,29 @@ describe("PluginsManagementAccess", () => {
 		expect(screen.queryByRole("button", { name: "Remove Owner Sam" })).toBeNull();
 	});
 
+	test("people: and role: narrow the picker to one kind", async () => {
+		mockAccess({ mode: "selected", principals: [] });
+		render(<TestAccess />);
+		const picker = screen.getByRole("combobox", { name: "Person or role to add" });
+		fireEvent.click(picker);
+		await screen.findByRole("option", { name: /Ada/ });
+		const picked_kinds = () => [
+			...new Set(
+				Array.from(
+					document.querySelectorAll<HTMLElement>("[data-principal-picker-option]"),
+					(option) => option.dataset.principalPickerOption!.split(":")[0],
+				),
+			),
+		];
+		expect(picked_kinds()).toEqual(["user", "role"]);
+
+		fireEvent.change(picker, { target: { value: "roles: import" } });
+		await waitFor(() => expect(picked_kinds()).toEqual(["role"]));
+		expect(screen.getByRole("option", { name: "Import helpers" })).not.toBeNull();
+		fireEvent.change(picker, { target: { value: "people:" } });
+		await waitFor(() => expect(picked_kinds()).toEqual(["user"]));
+	});
+
 	test("saves only one installation and keeps a refused edit in the form", async () => {
 		mockAccess({ mode: "selected", principals: [{ kind: "user", userId: "user_1" }] });
 		mutationMock.mockResolvedValue({ _nay: { message: "This role is already on 50 plugin access lists" } });

@@ -1,3 +1,4 @@
+import type { FunctionReturnType } from "convex/server";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
@@ -323,6 +324,25 @@ describe("list_page", () => {
 		for (let i = 0; i < 60; i++) await publish(launch, [source], owner.userId);
 		expect(await list(null)).toEqual([generalId, ownGeneral].sort());
 		expect(await list()).toEqual([ownGeneral]);
+
+		// The second page holds only a job the member cannot see. It must still say that more pages follow.
+		const pages = [];
+		let cursor: string | null = null;
+		for (let count = 0; count < 3; count++) {
+			const page: FunctionReturnType<typeof api.activities_feed.list_page> = await asMember.query(
+				api.activities_feed.list_page,
+				{
+					membershipId: member.membershipId,
+					section: "history",
+					spaceId: null,
+					paginationOpts: { cursor, numItems: 1 },
+				},
+			);
+			pages.push(page.page.map((row) => row._id));
+			if (page.isDone) break;
+			cursor = page.continueCursor;
+		}
+		expect(pages).toEqual([[ownGeneral], [], [generalId]]);
 	});
 
 	test("My jobs skips other requesters before paging", async () => {

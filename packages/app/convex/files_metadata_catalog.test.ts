@@ -1282,6 +1282,34 @@ describe("catalog lifecycle", () => {
 		expect(await door_rows(asOwner, db.membershipId, [src, dst])).toEqual(doorsAfter);
 	});
 
+	test("a renamed private space keeps its key rows at every step", async () => {
+		const { t, db, asOwner, scope } = await seed();
+		const { nodeId: a } = await test_create_space(t, db, "a");
+		await set_status(t, db, a);
+		const rows = await visible_rows(t, scope);
+		expect(rows).toEqual([
+			"key::metadata.status:=1",
+			"parent_restricted:root:metadata.status:=1",
+			"value::metadata.status:open=1",
+		]);
+		await reset_tree_write_limit(t, db.userId);
+		const renamed = await asOwner.mutation(api.files_nodes.rename_node, {
+			membershipId: db.membershipId,
+			nodeId: a,
+			path: "/renamed",
+			requestId: crypto.randomUUID(),
+		});
+		if (renamed._nay) throw new Error(renamed._nay.message);
+		for (let step = 0; step < 60; step++) {
+			expect(await visible_rows(t, scope)).toEqual(rows);
+			vi.runOnlyPendingTimers();
+			await t.finishInProgressScheduledFunctions();
+		}
+		await test_finish_transfer_run(asOwner, renamed._yay.runId);
+		expect((await t.run((ctx) => ctx.db.get("files_nodes", a)))?.path).toBe("/renamed");
+		expect(await visible_rows(t, scope)).toEqual(rows);
+	});
+
 	test("a Move into a restricted folder moves the parent rows in the after view and keeps the values for the owner at every step", async () => {
 		const { t, db, asOwner, scope } = await seed();
 		const src = await create_folder(t, scope, "/src");
