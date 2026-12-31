@@ -17,6 +17,7 @@ import { MyProgressBar } from "@/components/my-progress-bar.tsx";
 import {
 	MySelect,
 	MySelectItem,
+	MySelectItemIndicator,
 	MySelectOpenIndicator,
 	MySelectPopover,
 	MySelectPopoverContent,
@@ -996,6 +997,7 @@ export const AppNotifications = memo(function AppNotifications() {
 								{spaceOptions.map((item) => (
 									<MySelectItem key={item.id} value={item.id}>
 										{item.label}
+										{item.id === currentSpace.id ? <MySelectItemIndicator /> : null}
 									</MySelectItem>
 								))}
 							</MySelectPopoverContent>
