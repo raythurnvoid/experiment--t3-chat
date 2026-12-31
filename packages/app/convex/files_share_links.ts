@@ -543,9 +543,8 @@ async function db_list_media_nodes(ctx: MutationCtx, token: string) {
 /**
  * Turn the "anyone with the link can view" link of one file on or off.
  *
- * Both need "manage sharing" on the file's stored scope. While a scope op runs, the stored scope of a
- * file it has not reached is still the old one. Its link ends when the op writes the file, and a link
- * whose scope node changes ends at once (`files_nodes_db_set_restricted_scope`).
+ * Both need "manage sharing" on the file at the place readers see now. A Move into another folder ends
+ * the link when the new place shows.
  *
  * Off only removes access, so it skips the checks On runs on the file. A manager can turn a link off
  * while a job runs. On waits only while a Move holds the file itself.
