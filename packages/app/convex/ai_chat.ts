@@ -3291,7 +3291,7 @@ export async function ai_chat_http_chat(ctx: ActionCtx, request: Request) {
 		}
 
 		// An active member can chat: a team viewer in their own home, and a guest without workspace read
-		// with what is shared with them. Each file tool checks its destination.
+		// with the spaces they can open. Each file tool checks its destination.
 		const workspaces = await ctx.runMutation(internal.ai_chat_workspaces.capture, {
 			userId: user._id,
 			membershipId: membership._id,

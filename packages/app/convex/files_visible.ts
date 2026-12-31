@@ -87,10 +87,8 @@ import { path_name_of } from "../shared/paths.ts";
 import { should_never_happen } from "../shared/shared-utils.ts";
 
 // The page cap and the split guard of `list_private_folder_children`. The worst row is a saved node
-// moved into the folder that is its own restricted scope: it reads the node and runs a fresh access
-// check. For a member whose read comes from their second role, that is at most 10 index ranges (the
-// cost test under `list_private_folder_children` checks it). floor(3,000 / 10) is 300. Keep 250 for
-// a margin.
+// that is the top folder of a private space: it reads the node and runs a fresh access check. The
+// cost test under `list_private_folder_children` checks that 250 such rows fit in 3,000 index ranges.
 const PRIVATE_FOLDER_PAGE_MAX_ITEMS = 250;
 
 // Outside the owner's overlay, the read filter of an agent stream checks access on this many rows at
@@ -1269,7 +1267,7 @@ export const internal_list_children_saved = internalQuery({
 		const { reader, root, saved } = opened._yay;
 		if (root.parent.kind === "private") return stream_done(root.parent);
 		// The workspace root has no row, so ask about it here. A caller who cannot open it (a guest with
-		// one shared folder) must not see the names of its children.
+		// one space) must not see the names of its children.
 		if (
 			root.parent.kind === "root" &&
 			!(reader
@@ -2072,7 +2070,7 @@ export const internal_get_walk_start = internalQuery({
 			root: v.union(files_pending_parent_validator, v.null()),
 			start: v.union(walk_start_validator, v.null()),
 			ownerTreePath: v.optional(v.string()),
-			/** Whether the start is the top of its area: the root, or a restricted folder's root. */
+			/** Whether the start is the top of its area: the root, or a private space's top folder. */
 			areaTop: v.boolean(),
 		}),
 	}),
@@ -2277,13 +2275,13 @@ export const internal_list_subtree_moved_in_folders = internalQuery({
  * `+N` (no `from`) the walk uses this stream only for an area the folder holds whole, so it reads
  * only matching rows (`files_pending_overlay_list`).
  *
- * The time index serves a frame only when the subject can open its whole area. Otherwise (a folder
- * opened through Add people, or a plugin whose account has a grant only inside an area) the start
- * frame reads its folders in path order and each folder's recent children, so it reads no row the
- * subject cannot open. A workspace root the subject cannot open is refused before this
- * (`internal_get_walk_start`). That rule skips the global organization and reserved workspaces. There
- * a per-folder read of the root would read every folder, so a root keeps the time index and checks
- * each row, like the walk does.
+ * The time index serves a frame only when the subject can open its whole area. Otherwise (a
+ * plugin that can open only some folders inside a space) the start frame reads its folders in path
+ * order and each folder's recent children, so it reads no row the subject cannot open.
+ *
+ * A workspace root the subject cannot open is refused before this (`internal_get_walk_start`). That
+ * rule skips the global organization and reserved workspaces. There a per-folder read of the root
+ * would read every folder, so a root keeps the time index and checks each row, like the walk does.
  *
  * Under the owner's overlay each row reads its hide and its path through the user's reader. Rows
  * inside a folder the user moved here by a draft from another area are not read.
@@ -3137,8 +3135,8 @@ function db_stream_place_fields(
 }
 
 /**
- * Whether a metadata search reads every restricted area in one range: the organization owner, or a
- * volume or the codebase, which have no restricted areas.
+ * Whether a metadata search reads every private space in one range: the organization owner, or a
+ * volume or the codebase, which have no private spaces.
  */
 async function db_reads_every_area(ctx: QueryCtx, args: StreamOpenArgs) {
 	if (
@@ -3157,7 +3155,7 @@ async function db_reads_every_area(ctx: QueryCtx, args: StreamOpenArgs) {
  * moved into the listing folder by a draft (`exists` and `eq` only: `prefix` and `range` read the
  * whole workspace, so they already meet those rows).
  *
- * `exists` and `eq` read one walk frame (`frame`, `server/files-tree-walk.ts`): one restricted area in
+ * `exists` and `eq` read one walk frame (`frame`, `server/files-tree-walk.ts`): one space in
  * the frame's range, so no doc under a locked folder is read. `prefix` and `range` keep value order,
  * which cannot merge many areas: a member reads the open area only, the owner every area.
  *

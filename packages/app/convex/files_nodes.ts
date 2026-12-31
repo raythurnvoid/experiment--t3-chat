@@ -247,9 +247,9 @@ export const experimental_reuseContext = true;
 // grow on a rerun, so a bigger one restarts from the first page before any per-row read.
 const SEARCH_SAVED_MAX_ITEMS = 100;
 // The split guard of the search box's link pages. Each row reads its node with one
-// `get` and checks access once per restricted scope. The worst row is its own restricted scope,
-// read by a member: the node, the scope node, the user grant, 2 role assignments and 2 role
-// grants, 7 reads, so floor(3,000 / 7) = 428, and the guard is 400.
+// `get` and checks access once per space. The worst row is the top folder of a private space,
+// read by a member. The number was measured with the older, longer access check (7 reads, so
+// floor(3,000 / 7) = 428), so it is on the safe side.
 const SEARCH_SAVED_SPLIT_GUARD = 400;
 const SEARCH_SAVED_TEXT_MAX_LENGTH = 200;
 // Like a Bash cursor: a custom-field search can go on for a day.
@@ -910,7 +910,7 @@ export const create_folder_node_by_path = internalMutation({
 			.first();
 
 		// The lookup above is raw, so it also finds a node the caller cannot see. Handing back the id of a
-		// restricted folder would be enough: `mkdir` remembers what it gets, so `stat` would then read that
+		// private space would be enough: `mkdir` remembers what it gets, so `stat` would then read that
 		// folder too. A taken path still says something is there, as every path entrypoint does, but not what.
 		if (
 			activeNode &&
@@ -1891,7 +1891,7 @@ export const create_upload_node = mutation({
 
 		// The check at the top of the handler asked about `parentId`. A filename may carry path
 		// segments, so between `parentId` and the file there can be folders nobody has asked about, and
-		// one of them can be a restricted folder this caller may not write. The create below walks them
+		// one of them can be a private space this caller may not write. The create below walks them
 		// and does refuse — but by then this mutation has archived the old file and written an asset
 		// doc, and a Convex mutation that returns normally commits both. So ask about them here, while
 		// nothing has been written yet. Only folders that already exist can carry a restriction, which
@@ -2342,7 +2342,7 @@ export const create_upload_nodes = mutation({
 		// Conflicts with nodes that already exist in the workspace are per-item skips, never call
 		// failures. The walk below also asks `content.write` about every folder that already
 		// exists on the item's way, before anything is archived: a leaf can be writable while an
-		// outer restricted folder is not, and archiving first would keep the archive when the
+		// outer private space is not, and archiving first would keep the archive when the
 		// create then refuses (a normal return commits every prior write). The permission refusal
 		// reports the same generic "conflict" as a skipped replace, so the response never says
 		// which paths are restricted.
@@ -3189,7 +3189,7 @@ export async function files_nodes_db_archive_node(
 /**
  * Restore one archived node under `parent`, which is active, or under the workspace root when it is
  * null. Its saved chunks and metadata docs follow like `savedScope: "follow"` on Archive, so the
- * caller checks the transaction limits between nodes. The node takes the parent's restricted scope
+ * caller checks the transaction limits between nodes. The node takes the parent's space
  * unless it is its own scope root, like a move. The caller advances the media validation version once
  * after its writes.
  *
@@ -3331,7 +3331,7 @@ export async function files_nodes_db_archive_named_nodes(
 	const fileNodes: Doc<"files_nodes">[] = [];
 	const writableNodeIds = new Set<Id<"files_nodes">>();
 	const loadedNodes = await Promise.all(nodeIds.map((nodeId) => files_saved_placement_db_get_node(ctx.db, nodeId)));
-	// Per node, not per workspace, because a grant on one restricted folder has to be enough to
+	// Per node, not per workspace, because access to one private space has to be enough to
 	// archive what is inside it. This loop refuses a node the caller cannot read. A node they can read
 	// but not change is refused below, only when it is active, so an archived one is still dropped
 	// like in `rm -f`. The write check costs no extra read for an unrestricted tree, and the read
@@ -3627,8 +3627,8 @@ export const unarchive_nodes = mutation({
 			return fileNodes;
 		}
 
-		// Per node, like `archive_nodes`. An archived node keeps the restricted scope it had, so
-		// restoring something out of a restricted folder still asks that folder for permission.
+		// Per node, like `archive_nodes`. An archived node keeps the space it had, so
+		// restoring something out of a private space still asks that space for permission.
 		for (const fileNode of fileNodes._yay) {
 			const authorized = await access_control_db_authorize_membership(ctx, {
 				userAuth,
@@ -4107,7 +4107,7 @@ export const list_subtree = internalQuery({
 		agentSource: v.optional(ai_chat_workspaces_source_validator),
 		organizationId: doc(app_convex_schema, "files_nodes").fields.organizationId,
 		workspaceId: doc(app_convex_schema, "files_nodes").fields.workspaceId,
-		/** Who is looking. Required so a new caller cannot forget it and walk into a restricted folder. */
+		/** Who is looking. Required so a new caller cannot forget it and walk into a private space. */
 		visibilityUserId: v.id("users"),
 		/** Who the access checks act as. `visibilityUserId` only picks personal rows and drafts. */
 		subject: access_control_subject_validator,
@@ -4366,7 +4366,7 @@ export const list_subtree = internalQuery({
 		}
 		// A folder list never drops a child of a readable folder: the caller sees it locked. Check the
 		// folder here, in this query: the caller looked it up in another one, and access may have changed
-		// since. A caller who cannot open it (also the workspace root, for a guest with one shared folder)
+		// since. A caller who cannot open it (also the workspace root, for a guest with one space)
 		// gets only the children they can open.
 		if (
 			args.withLocked &&
@@ -4410,7 +4410,7 @@ const walk_read_args = {
 /**
  * Whether a walk frame lists the items the subject cannot open, as locked. Locked items show only when
  * the folder that holds them is readable. Every frame root is, except the workspace root: a guest with
- * one shared folder, or an account with no grant, cannot open it, so that frame lists only what they
+ * one space, or an account with no grant, cannot open it, so that frame lists only what they
  * can open (like the folder list of the root).
  */
 async function walk_frame_lists_locked(
@@ -4427,7 +4427,7 @@ async function walk_frame_lists_locked(
 }
 
 /**
- * One page of a walk frame's boundaries (`server/files-tree-walk.ts`): the restricted roots directly
+ * One page of a walk frame's boundaries (`server/files-tree-walk.ts`): the private spaces directly
  * inside its area, each with its status for the subject. `matches` says whether the node matches the
  * list's filter, so a locked one is listed.
  */
@@ -6969,9 +6969,9 @@ export const search_saved = query({
 				subject: { kind: "user", userId: userAuth.id, plugin: null },
 			} as const;
 			// A locked row needs a readable parent folder. The parents are checked in the same call as the
-			// hits, so a deep chain of added people is walked once for both, and the parents add few reads
-			// (500-level cost test). The budget check here limits only the parent reads: a parent that is
-			// not read leaves its locked hits out (fail closed).
+			// hits, so each space is checked once for both, and the parents add few reads. The budget check
+			// here limits only the parent reads: a parent that is not read leaves its locked hits out (fail
+			// closed).
 			const parents = new Map<Id<"files_nodes">, Doc<"files_nodes"> | null>();
 			for (const node of showLocked ? byId.values() : []) {
 				if (node.parentId === files_ROOT_ID || parents.has(node.parentId)) continue;
@@ -7437,8 +7437,8 @@ const search_saved_metadata_cursor_schema = z.object({
  * `prefix` and `range` take no folder. The rows are a snapshot, not reactive. The cursor is a
  * `value_store` id, bound to the search view.
  *
- * A guest (a member who cannot open the workspace root) searches only inside a folder shared with
- * them. Their search of the whole workspace gets a problem row.
+ * A guest (a member who cannot open the workspace root) searches only inside a space they can open.
+ * Their search of the whole workspace gets a problem row.
  */
 export const search_saved_metadata = action({
 	args: {

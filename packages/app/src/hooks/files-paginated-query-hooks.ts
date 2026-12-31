@@ -192,7 +192,7 @@ export function useFilesPaginatedQuery<Query extends PaginatedQueryReference>(
 	options: {
 		initialNumItems: number;
 		/**
-		 * A new invitation subject or search must not reuse a previous first page or its error.
+		 * A new space or search must not reuse a previous first page or its error.
 		 */
 		fresh?: boolean;
 		/**

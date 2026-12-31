@@ -422,7 +422,7 @@ export const create_folders = internalMutation({
 			}
 
 			// Create below the deepest folder that exists, like `files/write`. The folders above it may be
-			// locked: a guest writes only inside the folder shared with them. The helper checks write where
+			// locked: a guest writes only inside a space they can open. The helper checks write where
 			// the folders land, write rules, and name and path limits.
 			const nodeId = await files_nodes_db_create_node_recursively_at_path(ctx, {
 				userId: args.userId,
@@ -1527,7 +1527,7 @@ export async function public_api_files_organize_http_trash_areas(args: {
 /**
  * Each path or node can come from its own delete, and each delete starts its own job in this one
  * mutation. A member's key used about 16 database queries per path, so 200 paths came close to the
- * 4,096 query limit. 100 leaves room for restricted folders, which cost more access reads.
+ * 4,096 query limit. 100 leaves room for private spaces, which cost more access reads.
  */
 const RESTORE_MAX_ITEMS = 100;
 
@@ -1933,7 +1933,7 @@ export const restore_items = internalMutation({
 				continue;
 			}
 
-			// Per node, like Restore in the app. An archived node keeps the restricted scope it had.
+			// Per node, like Restore in the app. An archived node keeps the space it had.
 			const node = archived[0]!;
 			const selector: Selector = pluginRestore ? { nodeId: node._id, path } : { path };
 			if (
@@ -2002,9 +2002,9 @@ export const restore_items = internalMutation({
 			}
 			add_node(node, { nodeId: selector.nodeId, path });
 		}
-		// A locked item inside an accepted folder of the same delete and the same restricted scope comes back
+		// A locked item inside an accepted folder of the same delete and the same space comes back
 		// with that folder. The job checks it against the folder's answer (`top` in `db_check_writable_nodes`),
-		// so answer it like that folder. An item in another restricted scope still needs its own choice.
+		// so answer it like that folder. An item in another space still needs its own choice.
 		for (const { node, selector, refusal } of pluginLocked) {
 			const isCarried = nodes.some(
 				(root) =>

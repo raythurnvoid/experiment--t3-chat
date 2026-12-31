@@ -218,7 +218,7 @@ type StepArgs = {
 	 */
 	isRequest: boolean;
 	/**
-	 * The restricted scopes already checked in this step. The key "" stands for no scope.
+	 * The spaces already checked in this step. The key "" stands for General.
 	 */
 	checkedScopes: Map<string, boolean>;
 	/**
@@ -480,8 +480,8 @@ async function db_get_owned_run(
 /**
  * The job's write context (the person, the service account of its API key, or a plugin's file pair)
  * must still write each node the job changes: the node's own lock, and write access where it lives.
- * Access is asked once per restricted scope, and once for the unrestricted part of the workspace, so
- * an ordinary tree costs one check per step. A plugin pair is asked per item through the step's checker.
+ * Access is asked once per private space, and once for General, so an ordinary tree costs one check
+ * per step. A plugin pair is asked per item through the step's checker.
  * A lock refusal also returns the locked node. The caller passed the write check for it, so they
  * may read it, and the refusal may name it.
  */
@@ -497,8 +497,8 @@ async function db_check_writable_nodes(
 		/**
 		 * The selected item in Trash that a Restore brings `nodes` back with. A plugin gets nothing on an
 		 * item whose folder is in Trash (`pair_trash_allows` in `access_control.ts`). So for a plugin an item
-		 * inside it, in the same restricted scope, takes the selected item's answer. An item in another
-		 * restricted scope needs its own exact choice.
+		 * inside it, in the same space, takes the selected item's answer. An item in another
+		 * space needs its own exact choice.
 		 */
 		top?: Doc<"files_nodes">;
 	},

@@ -86,7 +86,7 @@ export async function files_sharing_db_set_node_public(
 		return Result({ _yay: { public: args.enabled } });
 	}
 	if (args.enabled) {
-		// The Move decides the area the file lands in, and a file keeps its flag only in its own area.
+		// The Move decides the space the file lands in, and a file keeps its flag only in its own space.
 		if (
 			node.moveCohortId ||
 			(await files_move_reservations_db_find_blocker(ctx.db, { source: { kind: "saved", id: node._id } }))
@@ -95,8 +95,8 @@ export async function files_sharing_db_set_node_public(
 				_nay: { name: "move_busy", message: "This item is being moved. Try again when the Move ends." },
 			});
 		}
-		// A job on a folder above, such as a restrict that has not reached the file yet, may still move it
-		// into another area. That would turn the flag off again, so wait for it.
+		// A job on a folder above, such as the access update after a Move, may still change the space of
+		// this file. That would turn the flag off again, so wait for it.
 		for await (const op of ctx.db
 			.query("files_subtree_ops")
 			.withIndex("by_organization_workspace_kind", (q) =>

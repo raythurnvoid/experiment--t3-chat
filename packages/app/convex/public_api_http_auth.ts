@@ -25,13 +25,13 @@ const CONTENT_WRITE_PERMISSION = "content.write" as const satisfies RequiredAppP
 // values separate because several file scopes can require the same app permission.
 const REQUIRED_APP_PERMISSION_BY_SCOPE = {
 	// Every file read and write checks the node for the caller, so a guest (a member without
-	// workspace read) can use the files shared with them.
+	// workspace read) can use the files in their spaces.
 	"files:list": null,
 	"files:read": null,
 	"files:write": null,
 	"files:read-only": null,
 	"files:download": null,
-	// Policy management is checked on the actual file, including restricted folders.
+	// Policy management is checked on the actual file, including files in private spaces.
 	"files:permissions": null,
 	// The public flag is checked on the actual file, like policy management.
 	"files:publish": null,

@@ -1538,8 +1538,7 @@ async function db_headers(ctx: MutationCtx, cohort: Doc<"files_move_cohorts">, a
 		});
 	}
 	const scope = physical.isRestrictedScopeRoot ? physical._id : (parent?.restrictedScopeNodeId ?? null);
-	// A public file keeps its flag only inside its own restricted area. A Move into another area clears
-	// it, like a restrict does.
+	// A public file keeps its flag only inside its own space. A Move into another space clears it.
 	const isPublic = (old ?? physical).restrictedScopeNodeId === scope ? (old ?? physical).isPublic : undefined;
 	if (selected) {
 		const run = cohort.origin.kind === "transfer" ? await ctx.db.get("files_transfer_runs", cohort.origin.runId) : null;
@@ -1618,7 +1617,7 @@ async function db_headers(ctx: MutationCtx, cohort: Doc<"files_move_cohorts">, a
 		if (run?.origin.kind === "api") {
 			const apiScopes = (await ctx.db.get("api_credentials", run.origin.credentialId))?.scopes ?? [];
 			const before = old ?? physical;
-			// A moved restricted folder keeps its own people.
+			// A moved private space keeps its own members.
 			if (
 				!apiScopes.includes("files:permissions") &&
 				scope !== physical._id &&
@@ -1632,8 +1631,6 @@ async function db_headers(ctx: MutationCtx, cohort: Doc<"files_move_cohorts">, a
 				});
 		}
 	}
-	// A restricted folder inside the moved folder moves along and keeps its own people, like a folder
-	// on Linux or Windows. So the mover needs no access to it.
 	if (record.role === "replacement") {
 		const authorized = await db_authorize_node(ctx, cohort, actor, {
 			...physical,

@@ -1,5 +1,5 @@
 // The recursive walk (`ls -R`, `find`, `tree`, `meta search`, the API's `recursive: true` and the
-// search box's custom-field search). It reads a folder's subtree one restricted area at a time, so it
+// search box's custom-field search). It reads a folder's subtree one space at a time, so it
 // never reads a row under a folder the caller cannot open.
 //
 // General can contain private spaces. Enter a readable space once. A locked one returns a
@@ -30,7 +30,7 @@ import { path_tree_prefix_upper_bound } from "./server-utils.ts";
 export const files_tree_walk_MAX_CALLS = 64;
 
 /**
- * Boundaries per call. Each one reads its grants (about 4 point reads, more for an "Add people" chain).
+ * Boundaries per call. Each one checks its access, which costs a few point reads.
  */
 const WALK_BOUNDARY_PAGE = 25;
 
@@ -221,7 +221,9 @@ export function files_tree_walk_key(node: Pick<Doc<"files_nodes">, "treePath" | 
 	return [node.treePath, node._creationTime, node._id];
 }
 
-/** A cursor below General must still name a readable space at the same path. */
+/**
+ * A cursor below General must still name a readable space at the same path.
+ */
 export async function files_tree_walk_db_resolve_stack(args: {
 	get_node: (nodeId: Id<"files_nodes">) => Promise<Doc<"files_nodes"> | null>;
 	can: (node: Doc<"files_nodes">) => Promise<boolean>;
@@ -395,7 +397,7 @@ export async function files_tree_walk_page<Row>(args: {
 			// Locked: list it and read nothing under it. Boundaries and rows inside it are job lag.
 			skipBelow = [files_tree_walk_frame_end(boundary.node)];
 			lower = { key: skipBelow, inclusive: true };
-			// A restricted root is always a folder, so a locked one always gets its "Permission denied" line.
+			// A private space is always a folder, so a locked one always gets its "Permission denied" line.
 			if (!seen.has(boundary.node._id)) {
 				seen.add(boundary.node._id);
 				entries.push({ key: item.key, row: boundary.row, denied: boundary.path, cursor: cursor_at(lower) });

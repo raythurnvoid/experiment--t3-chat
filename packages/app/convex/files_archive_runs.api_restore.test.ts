@@ -1033,7 +1033,7 @@ describe("files/restore", () => {
 				}),
 				"each item left in Trash has a Trash entry only when it is alone",
 			).toEqual([]);
-			// Paths and areas are derived from the folder, and so are the `ancestor1..12` path fields.
+			// Paths and areas are derived from the folder, and so are the `ancestor1..11` path fields.
 			const derivedFields = new Set([
 				"archiveOperationId",
 				"path",

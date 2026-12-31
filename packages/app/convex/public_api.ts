@@ -2206,7 +2206,7 @@ export async function public_api_db_revalidate_file_write_principal(
 	}
 	const subject = credential_subject(credential);
 	// A person's key needs write on the target, or on the deepest folder that exists on the way, so a
-	// guest writes only into a folder shared with them. A key bound to an account is checked on the
+	// guest writes only into a space they can open. A key bound to an account is checked on the
 	// target below.
 	if (
 		subject.kind === "user" &&
@@ -4171,7 +4171,7 @@ export const create_file_upload_targets = internalMutation({
 			args.overwrite = stage.revision === null ? "fail" : "replace";
 		}
 		// One transactional re-check of the key covers the whole batch. The loop below checks write on each
-		// item and its deepest existing folder, so a guest can upload into a folder shared with write.
+		// item and its deepest existing folder, so a guest can upload into a space they can edit.
 		const revalidated = await public_api_db_revalidate_file_write_principal(ctx, {
 			organizationId: args.organizationId,
 			workspaceId: args.workspaceId,
@@ -4387,7 +4387,7 @@ export const create_file_upload_targets = internalMutation({
 
 		// Ancestor pass. Structural checks keep the recursive create from failing mid-write. The first pass
 		// already checked access on each path's deepest existing folder: an API key is not the organization
-		// owner, and the create helper itself refuses restricted folders only after earlier items are
+		// owner, and the create helper itself refuses private spaces only after earlier items are
 		// written, so asking first turns that case into a clean per-path refusal.
 		for (const item of validated) {
 			const segments = path_extract_segments_from(item.path);
@@ -4541,7 +4541,7 @@ export const create_file_upload_targets = internalMutation({
 				now,
 			});
 			// The validation pass cleared every failure this helper can hit (collisions, ancestor
-			// conflicts, restricted folders). Throw so a surprise failure rolls the whole batch back
+			// conflicts, private spaces). Throw so a surprise failure rolls the whole batch back
 			// instead of leaving earlier items half-created.
 			if (nodeIdResult._nay) {
 				const errorMessage = "create_node_recursively_at_path failed after batch validation";

@@ -4051,7 +4051,7 @@ export const cleanup_stranded_scopes = internalMutation({
 /**
  * Create a private scope, change who is in it, or delete it.
  *
- * One mutation owns the whole lifecycle, the way `files_sharing.set_node_share_grant` both inserts
+ * One mutation owns the whole lifecycle, the way `files_sharing.set_space_member` both inserts
  * and deletes its grants. Splitting the growth path from the shrink path is how a share list ends
  * up append-only: a member can add a colleague and then has no door to remove them.
  *

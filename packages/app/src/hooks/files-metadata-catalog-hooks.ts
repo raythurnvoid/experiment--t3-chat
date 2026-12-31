@@ -215,7 +215,7 @@ export function useFilesMetadataFolderKeys(args: {
 
 /**
  * Shown in place of suggestions to everyone but the organization owner. Suggestions come from
- * workspace counts that change late after a restrict, so only the owner, who can open every file,
+ * workspace counts that change late, so only the owner, who can open every file,
  * gets them. See the file-metadata skill, "Suggestions".
  */
 export const files_metadata_catalog_MANUAL_HINT_MESSAGE = "Type a field name, like metadata.status, then a value.";

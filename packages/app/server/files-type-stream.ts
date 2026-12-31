@@ -150,7 +150,7 @@ export async function files_type_stream_db_walk(
 		}
 	};
 	// A scope job can leave children in both areas. Path ranges include both, but stop before
-	// the next real restricted root so no denied subtree is read to find its next sibling.
+	// the next private space so no denied subtree is read to find its next sibling.
 	const boundaries = (await Promise.all(sources.map((source) => read(source, true, end, 1)))).flatMap(
 		(page) => page.items,
 	);
@@ -181,7 +181,7 @@ export async function files_type_stream_db_walk(
 			workspaceId: query.workspaceId,
 			subject: { kind: "user", userId: query.userId, plugin: null },
 		});
-		// A restricted root is always a folder. A readable one is walked into; a locked one is skipped.
+		// A private space is always a folder. A readable one is walked into; a locked one is skipped.
 		const skip = !(await checker.can(node, "content.read"));
 		lower = { key: skip ? [path_tree_prefix_upper_bound(node.treePath)] : key(boundary), inclusive: skip };
 		if (skip) selected.push(boundary);

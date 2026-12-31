@@ -111,22 +111,15 @@ export async function files_write_policy_db_has_write_context_permission(
 		}
 	}
 
-	// Leave out the "Add people" pointer, so the checker reads it where a saved Move shows the node.
-	// The node doc keeps its old place until the Move's cleanup step runs.
-	const fileNode = args.node && {
-		_id: args.node._id,
-		restrictedScopeNodeId: args.node.restrictedScopeNodeId ?? null,
-		treePath: args.node.treePath,
-	};
 	if (args.checker) {
-		return await args.checker.can(fileNode, args.permission);
+		return await args.checker.can(args.node, args.permission);
 	}
 
 	return await access_control_db_can_act_on_file_node(ctx, {
 		organizationId,
 		workspaceId,
 		subject,
-		fileNode,
+		fileNode: args.node,
 		permission: args.permission,
 	});
 }

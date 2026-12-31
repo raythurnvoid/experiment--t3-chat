@@ -86,7 +86,8 @@ export const request_stop = mutation({
 		}
 		// A repeated Stop remains successful after the first request has settled.
 		if (!activities_is_active(activity.status) || activity.status === "stopping") return Result({ _yay: null });
-		// Archive, move, and restrict have no Stop. A restore has Stop only while it waits for a clash choice.
+		// An ordinary archive and the access update after a Move have no Stop. A restore has Stop only
+		// while it waits for a clash choice.
 		if (!activities_get_controls(activity, userAuth.id).canStop) {
 			return Result({ _nay: { message: "This activity cannot be stopped" } });
 		}

@@ -1589,7 +1589,7 @@ export const check_metadata_catalog = internalQuery({
 });
 
 /**
- * Compare one page of active saved nodes' `ancestor1..12` with their parent's, in every workspace, and
+ * Compare one page of active saved nodes' `ancestor1..11` with their parent's, in every workspace, and
  * return the nodes that differ. A node is right when it copies its parent's ancestors plus the
  * parent, so a walk with no difference proves every live chain. Call again with the returned cursor
  * until it is null.
@@ -1618,7 +1618,7 @@ export const check_ancestors = internalQuery({
 });
 
 /**
- * Compare one page of active saved nodes' restricted scope with their parent's, in every
+ * Compare one page of active saved nodes' space with their parent's, in every
  * organization workspace. Only a top-level folder may be its own space. An
  * active node must not sit in an archived folder. If an archive stopped partway, the
  * report names the folder's archive op. A workspace with an unfinished subtree op, a Move or a purge

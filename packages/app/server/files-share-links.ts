@@ -55,9 +55,9 @@ export async function files_share_links_db_is_workspace_live(
 }
 
 /**
- * Whether a link may trust a stored restricted scope. A live link's scope is null, or a live
- * restricted root. `dead` means the scope node stopped being a root, which ended its links, so a new
- * link waits for the scope op. Reads at most 5 docs.
+ * Whether a link may trust the stored space of its file. A live link's space is null (General) or a
+ * private space that exists. `dead` means the space was deleted, so its links ended. Reads at most 5
+ * docs.
  */
 export async function files_share_links_db_check_scope(
 	ctx: QueryCtx | MutationCtx,

@@ -816,7 +816,7 @@ type FilesMoveConfirmModal_Props = {
 };
 
 /**
- * Asked before every manual Move. A Move keeps direct invitations, but the new folder can give or take
+ * Asked before every manual Move. Another space has other members, so the Move can give or take
  * access, and public links end. The text is the same for everybody, so it reads no access list and
  * tells nothing about who has access.
  */

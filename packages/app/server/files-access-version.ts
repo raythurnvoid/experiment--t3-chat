@@ -87,7 +87,9 @@ function files_access_version_messages_file_changed(before: Fields | null, after
 	);
 }
 
-/** A private root affects all its comment channels. Other folders leave access to each file write. */
+/**
+ * A private space affects all its comment channels. Other folders leave access to each file write.
+ */
 export function files_access_version_messages_route(before: Fields | null, after: Fields | null, nodeId: string) {
 	if (!files_access_version_messages_file_changed(before, after)) return null;
 	if (before?.kind === "folder") return before.restrictedScopeNodeId === nodeId ? "workspace" : null;

@@ -95,20 +95,18 @@ const TREE_SPACE_PAGE_MAX_ITEMS = 100;
 // The split guard of an owner's restricted rows in the tree and the folder table. An open row needs
 // no read: the open children of a folder share one access scope, and the rows check each scope once.
 // An owner restricted row is its own scope, so it checks access. The owner check is cached and
-// each row checks its restricted scope is live: 1 read. Keep the conservative guard of 1,000.
+// each row checks that its space is active: 1 read. Keep the conservative guard of 1,000.
 const TREE_RESTRICTED_SPLIT_GUARD = 1000;
 
 // The page cap and the split guard of the restricted rows of every other reader. Each row is its own
-// scope, so it checks access. The worst row is one the member opens through their second role; a row
-// they can open also checks write access. A locked row checks only read access. At most 16 index
-// ranges (the cost test in `files_nodes.tree_locked_rows.test.ts` checks it), floor(3,000 / 16) = 187.
+// space, so it checks access. A row they can open also checks write access. A locked row checks only
+// read access. At most 16 index ranges (the cost test in `files_nodes.tree_locked_rows.test.ts`
+// checks it), floor(3,000 / 16) = 187.
 const TREE_RESTRICTED_MEMBER_SPLIT_GUARD = 187;
 
-// The split guard of the open rows in the tree and the folder table. Most open rows share the
-// folder's access and read nothing. A row the scope job has not reached gets the full check: the
-// worst one is its own "Add people" root that still points at an old root, read through added people
-// above and a second role. A folder costs 7 reads; a file also reads its content head: 8,
-// floor(3,000 / 8) = 375 (measured in `files_tree.budgets.test.ts`).
+// The split guard of the open rows in the tree and the folder table. Most rows share the folder's
+// access and read nothing. This number was measured with the older, longer access check, so it is on
+// the safe side (`files_tree.budgets.test.ts` checks it).
 const TREE_OPEN_SPLIT_GUARD = 375;
 
 // Move rows load their saved placement and content head before access checks. A published file
@@ -121,16 +119,15 @@ const TREE_COHORT_RESTRICTED_OWNER_SPLIT_GUARD = 428;
 // docs can point to reserved nodes before Move copies them.
 const TREE_METADATA_OPEN_SPLIT_GUARD = 166;
 
-// A published Move file costs 18 reads per Trash row, like a share row.
+// A published Move file costs 18 reads per Trash row.
 const TRASH_ENTRIES_PAGE_MAX_ITEMS = 50;
 const TRASH_ENTRIES_SPLIT_GUARD = 166;
 
 const TREE_ANCESTORS_MAX_DEPTH = 64;
 
 /**
- * A split guard shrunk by what this call already read. The folder check before a page can walk a
- * long "Add people" chain (at most about 2,500 ranges at 500 levels), so less is left for the rows.
- * At least 1, so a page always moves on.
+ * A split guard shrunk by what this call already read, such as the folder check before a page. So
+ * less is left for the rows. At least 1, so a page always moves on.
  */
 async function db_shrink_split_guard(ctx: QueryCtx, guard: number) {
 	// A row that reads nothing needs no guard.
@@ -141,9 +138,9 @@ async function db_shrink_split_guard(ctx: QueryCtx, guard: number) {
 }
 
 /**
- * The split guard of an open stream. Its rows share the folder's "Add people" chain for their write
- * check, so check the folder's write access first: the rows reuse the answer, and the shrink then
- * counts that chain walk too. `folder` is null at the root.
+ * The split guard of an open stream. Its rows are in the same space as the folder, so check the
+ * folder's write access first: the rows reuse the answer, and the shrink then counts that check too.
+ * `folder` is null at the root.
  */
 async function db_open_split_guard(
 	ctx: QueryCtx,
@@ -596,7 +593,7 @@ function get_table_read_args(args: {
  * Read one page of the files of one folder that have a custom field (metadata or frontmatter).
  * The page comes from the field's committed field docs, which carry the node's sort fields.
  *
- * Custom fields sort and filter files only, and a file is never its own restricted root. So the
+ * Custom fields sort and filter files only, and a file is never a private space. So the
  * page reads the folder's open files, for every reader.
  *
  * `tail` is one index range after the fixed fields: the value first, then the name.
@@ -715,7 +712,7 @@ async function db_page_children_by_field(
  * (files-explorer-tree skill, "Saved-only lists").
  *
  * Like the folder table, each kind has an open stream and a restricted twin. The open stream reads
- * the children that are not their own restricted root. When the caller may read the folder, every
+ * the children that are not private spaces. When the caller may read the folder, every
  * such child is readable. Every reader gets the twin; rows they cannot open come back locked. So no
  * row is dropped after paging, and pages are full. The client merges the streams. Live rows come
  * in the folder table's name order `(sortName, name)`. Trash has its own list.
@@ -729,7 +726,7 @@ export const list_tree_children = query({
 		parentId: doc(app_convex_schema, "files_nodes").fields.parentId,
 		kind: doc(app_convex_schema, "files_nodes").fields.kind,
 		/**
-		 * Read the children that are their own restricted root.
+		 * Read the children that are private spaces.
 		 */
 		restricted: v.boolean(),
 		paginationOpts: paginationOptsValidator,
@@ -841,13 +838,13 @@ export const list_tree_children = query({
  * `sort` must be the filter's order (`files_table_filter_order_field`). The browser merges the
  * streams by `sortKey` with `files_sort_compare`. Folders come first.
  *
- * The open stream reads the children that are not their own restricted root. When the caller may
+ * The open stream reads the children that are not private spaces. When the caller may
  * read the folder, every such child is readable. Every reader gets the restricted stream; rows they
  * cannot open come back locked. So no row is dropped for access after paging, and pages are full.
  *
  * A custom field (metadata or frontmatter) sorts and filters files only, the same way for every
  * reader: only the open file stream reads it. Folders show by name in their own list, locked ones
- * too. A file is never its own restricted root, so the open file stream holds every file of the
+ * too. A file is never a private space, so the open file stream holds every file of the
  * folder, and the caller can open each one.
  */
 export const list_tree_children_sorted = query({
@@ -868,7 +865,7 @@ export const list_tree_children_sorted = query({
 		 */
 		namePrefix: v.union(v.string(), v.null()),
 		/**
-		 * Read the children that are their own restricted root.
+		 * Read the children that are private spaces.
 		 */
 		restricted: v.boolean(),
 		/**
@@ -930,7 +927,7 @@ export const list_tree_children_sorted = query({
 		}
 		const { userAuth, membership } = reader;
 
-		// A grant-only member reads no open node. "Shared with you" gives them their shared roots.
+		// A guest reads nothing in General. "My spaces" gives them their spaces.
 		let folder: Doc<"files_nodes"> | null = null;
 		if (args.parentId === files_ROOT_ID) {
 			if (!reader.hasWorkspaceRead) {
@@ -947,7 +944,7 @@ export const list_tree_children_sorted = query({
 		if (!table) return empty_page(null);
 		const { sort, filter, namePrefix, metadataField } = table;
 		// Custom fields sort and filter files only, for every reader. Folders show by name in their own
-		// list, and a file is never its own restricted root, so a folder or restricted stream of a custom
+		// list, and a file is never a private space, so a folder or restricted stream of a custom
 		// field has nothing to read.
 		if (metadataField !== null && (args.kind === "folder" || args.restricted)) {
 			throw convex_error({ message: "Invalid table filter or page limit." });
@@ -1281,7 +1278,7 @@ const children_by_field_key_validator = v.array(v.union(v.string(), v.number(), 
  * subject can open. A row carries only its node id and its place in the order.
  *
  * Custom fields sort and filter files only, for every caller, like the folder table. A file is
- * never its own restricted root, so the folder's open files are all its files.
+ * never a private space, so the folder's open files are all its files.
  *
  * Page by seek, not by a native cursor. During a Move or an index run a file's field doc moves
  * between the normal docs and the view docs. A native cursor of one source would then skip it. So

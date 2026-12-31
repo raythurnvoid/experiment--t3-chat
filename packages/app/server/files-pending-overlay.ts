@@ -2488,7 +2488,8 @@ export async function files_pending_overlay_db_schedule_removed_upload(
  * starts again. Callers must not schedule the same node twice in parallel: both calls would insert
  * a job doc.
  *
- * Set `metadataOnly` when only the path or area changed. A later call without it also updates search chunks.
+ * Set `metadataOnly` when only the path changed. Chunks store the space, but not the path. A later
+ * call without it also updates search chunks.
  */
 export async function files_pending_overlay_db_schedule_saved_scope(
 	ctx: MutationCtx,
@@ -2610,11 +2611,11 @@ export async function files_pending_overlay_db_schedule_saved_places(
  * few of them is patched in this mutation. A bigger one gets a saved scope job, so one big file costs
  * this mutation little.
  *
- * Archive, Restore and the scope op (Restrict, Unrestrict) call this for every item of a step. A job
+ * Archive, Restore and the scope op (after a Move) call this for every item of a step. A job
  * per item would add up to 2 scheduler runs per item before the next step can start, so small items
  * skip the job.
  *
- * Set `metadataOnly` when only the path or area changed. Only metadata docs store those fields.
+ * Set `metadataOnly` when only the path changed. Chunks store the space, but not the path.
  */
 export async function files_pending_overlay_db_follow_saved_scope(
 	ctx: MutationCtx,
@@ -3917,7 +3918,7 @@ async function read_list_page(
 		hasRead: false,
 	}));
 
-	// A walk stream: the saved rows under the folder, one restricted area at a time, over every saved
+	// A walk stream: the saved rows under the folder, one space at a time, over every saved
 	// source. Its position holds the walk cursor. Every walk stream of the page shares one budget of
 	// stream calls, since the merge below can run a walk once per round.
 	const walk_at_start = (

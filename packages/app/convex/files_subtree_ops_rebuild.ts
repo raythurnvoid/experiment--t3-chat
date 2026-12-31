@@ -1,11 +1,11 @@
-// Give the items inside a newly scoped folder the access area of their parent. Live items also get
-// its path. Items in Trash follow their folder too, but keep their delete-time path. The request
-// changes the folder itself, then starts an op here. The first step runs in the same mutation, so a
-// small folder is done at once. Later steps run in `advance` in files_subtree_ops.ts. The archive job
-// also calls `files_nodes_db_rebuild_node` for each child it restores.
+// Give the items inside a folder the space of their parent. Live items also get its path. Items in
+// Trash follow their folder too, but keep their delete-time path. A finished Move that changed the
+// space of a folder starts an op here for the old Trash items inside. The steps run in `advance` in
+// files_subtree_ops.ts. The archive job also calls `files_nodes_db_rebuild_node` for each child it
+// restores.
 //
 // Keep the imports of this module small. On a cold call Convex loads every file that this module imports,
-// even the unused ones. The sharing doors start ops here, so this module must not import files_nodes.ts or
+// even the unused ones. The Move job starts ops here, so this module must not import files_nodes.ts or
 // files_subtree_ops.ts. Every module that imports this one already loads access_control.ts.
 
 import type { Doc, Id } from "./_generated/dataModel.js";
@@ -38,7 +38,7 @@ import { files_derive_tree_path_for_file_node } from "../shared/files.ts";
 export const files_subtree_ops_STEP_MAX_NODES = 75;
 
 /**
- * Give a child the path and restricted scope that its live parent implies. Its saved chunks and
+ * Give a child the path and space that its live parent implies. Its saved chunks and
  * metadata docs follow in this mutation when there are few, else in a saved scope job
  * (`files_pending_overlay_db_follow_saved_scope`). A Move or restore job calls this for each child
  * after the parent is right, and checks the transaction limits between children. Returns whether it
@@ -67,7 +67,7 @@ export async function files_nodes_db_rebuild_node(
 		pathDepth: files_path_depth(path),
 		restrictedScopeNodeId,
 		nameSpaceId: parent.restrictedScopeNodeId ?? undefined,
-		// A public file stays public only in its own area.
+		// A public file stays public only in its own space.
 		isPublic: node.restrictedScopeNodeId === restrictedScopeNodeId ? node.isPublic : undefined,
 	};
 	if (
@@ -170,8 +170,7 @@ export async function files_subtree_ops_db_rebuild_walk(args: {
 				passWrote = true;
 				isWritten = true;
 			}
-			// A scope change stops at a restricted folder: the scopes inside it depend only on that folder.
-			// The rebuild above still gives the folder its new parent scope.
+			// A scope change stops at a private space: the items inside depend only on that space.
 			if (child.kind === "folder" && !(op.kind === "scope" && child.isRestrictedScopeRoot)) {
 				folderIds.push(child._id);
 			}
@@ -267,7 +266,7 @@ export async function files_subtree_ops_db_start_rebuild(
 		title: "Update file access",
 		targets: [],
 		visibility: "requester",
-		// The request that changed the scope owns what people see. Keep this Activity for recovery only.
+		// The Move owns what people see. Keep this Activity for recovery only.
 		feedVisible: false,
 		status: "running",
 		resultKind: "saved",

@@ -359,7 +359,7 @@ export const list_search_fields = query({
 		}),
 	),
 	handler: async (ctx, args) => {
-		// The catalog has no access data, and its counts change late after a restrict. So only the owner,
+		// The catalog has no access data, and its counts change late. So only the owner,
 		// who can open every file, reads it. Everyone else gets the same empty, done page, whatever the
 		// workspace holds. See the file-metadata skill, "Suggestions".
 		const refused = { page: [], isDone: true, continueCursor: "" };
@@ -595,7 +595,7 @@ export async function files_metadata_db_get_table_node(
  * (`savedStream`).
  *
  * Like `list_tree_children`, the keys come in an open stream and a restricted twin. The open stream
- * (`parent` rows) holds the keys of the children that are not their own restricted root, the twin
+ * (`parent` rows) holds the keys of the children that are not private spaces, the twin
  * (`parent_restricted` rows) the others. The client merges the streams.
  *
  * Only the owner gets rows, like the search box doors. Everyone else types a field name by hand.
@@ -606,7 +606,7 @@ export const list_folder_fields = query({
 		savedStream: v.optional(files_index_stream_validator),
 		parentId: doc(app_convex_schema, "files_nodes").fields.parentId,
 		/**
-		 * Read the keys of the children that are their own restricted root.
+		 * Read the keys of the children that are private spaces.
 		 */
 		restricted: v.boolean(),
 		prefix: v.string(),
@@ -618,7 +618,7 @@ export const list_folder_fields = query({
 		// missing, foreign, or locked folder would tell the caller which one it is.
 		const refused = { page: [], isDone: true, continueCursor: "" };
 		const reader = await files_nodes_db_get_tree_reader(ctx, args);
-		// Only the owner reads the catalog: its counts change late after a restrict, so a member could see
+		// Only the owner reads the catalog: its counts change late, so a member could see
 		// the key of a child that is no longer open to them. The owner opens every folder, so no access
 		// check follows. See the file-metadata skill, "Suggestions".
 		// No key is longer than this, so a longer prefix matches nothing.
@@ -949,9 +949,9 @@ export type files_metadata_get_query_items_Result =
  * details were read in separate queries, and access may have changed between them.
  *
  * The route checks a page in batches of `files_metadata_QUERY_ITEMS_CHUNK` items, like the detail
- * reads. One query for a whole page would pass the Convex limit of 4,096 index ranges: each item can
- * sit under its own "Add people" chain, and the check walks that chain. Each batch checks the start
- * folder too, so every batch confirms the same folder.
+ * reads. The batch size was chosen for the older, longer access check, so it is on the safe side of
+ * the Convex limit of 4,096 index ranges. Each batch checks the start folder too, so every batch
+ * confirms the same folder.
  *
  * `folderOpen` is false when the subject cannot open the start folder now, or when it is no longer the
  * same folder at the same path. `nodeIds` are the items the subject can still open.
@@ -1398,7 +1398,7 @@ export const get_entries = query({
 			return [];
 		}
 
-		// Ask about the node, not the workspace, so a file inside a restricted folder is refused here
+		// Ask about the node, not the workspace, so a file inside a private space is refused here
 		// even for somebody the workspace lets read everything else.
 		const authorized = await access_control_db_authorize_membership(ctx, {
 			userAuth,

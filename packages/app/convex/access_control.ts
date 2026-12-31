@@ -134,6 +134,7 @@ async function access_control_db_resolve_role_permissions(
 /**
  * The first plugin management grant the caller cannot hand out. A Selected list can give a
  * role access beyond the permissions on the role itself.
+ *
  * `reach` says where this role will really reach the target, and the scan covers exactly that. Both
  * spellings are words on purpose: the narrow one fails open if it is used where the wide one belongs,
  * so neither may be the value you get by writing the shorter thing.
@@ -148,7 +149,6 @@ async function access_control_db_resolve_role_permissions(
  *
  * Each grant is judged in the workspace it lives in, and the caller must be a member there: nobody
  * hands out access where they have none.
- *
  */
 export async function access_control_db_role_plugin_grant_caller_cannot_give(
 	ctx: QueryCtx | MutationCtx,
@@ -248,7 +248,9 @@ export async function access_control_db_role_plugin_grant_caller_cannot_give(
 	return null;
 }
 
-/** A plugin manager may share with a role only if they could assign that role. */
+/**
+ * A plugin manager may share with a role only if they could assign that role.
+ */
 export async function access_control_db_caller_cannot_share_with_role(
 	ctx: QueryCtx | MutationCtx,
 	args: {
@@ -989,7 +991,7 @@ export function access_control_create_file_checker(
 			// load every choice of the pair.
 			if (await pair_root_allows(principal.pairId, node._id, permission)) return true;
 			// Match the live scope here. A node whose saved scope pointer is out of date still reaches a
-			// chosen restricted root before its scope job runs. The path match below compares saved pointers.
+			// chosen private space before its scope job runs. The path match below compares saved pointers.
 			if (scopeNodeId) {
 				const scope = await get_node(scopeNodeId);
 				const full = node.treePath === undefined ? await get_node(node._id) : node;
@@ -1038,8 +1040,8 @@ export function access_control_create_file_checker(
 	 * 2. Else the item gets the plugin's answer for its live folder (the workspace root at the top).
 	 *    A folder in Trash gives nothing. So a plugin restores a deleted folder first, through an exact
 	 *    choice or through the live folder above it.
-	 * 3. An item that is its own restricted folder, or sits in another restricted scope than its folder
-	 *    (a scope job has not reached it yet), needs step 1. It never takes its folder's answer.
+	 * 3. An item that is a private space, or sits in another space than its folder (a scope job has not
+	 *    reached it yet), needs step 1. It never takes its folder's answer.
 	 *
 	 * A Restore checks the items it brings back inside a folder against that folder once it is live
 	 * (`db_check_writable_nodes` in `files_archive_runs.ts`). Cost: one folder read, shared by every item
@@ -1159,7 +1161,7 @@ export async function access_control_db_filter_readable_file_nodes<T extends Fil
  * Reach for this whenever a write path **finds** a node after its permission check: the folder a
  * recursive create walks into, the file already sitting on a destination path, a descendant swept up
  * by a cascade. Those nodes were never named by the caller, so nothing has asked about them yet, and
- * every one of them has been a way into a restricted folder at least once.
+ * every one of them has been a way into a private space at least once.
  */
 export async function access_control_db_can_act_on_file_node(
 	ctx: QueryCtx | MutationCtx,
@@ -1576,8 +1578,8 @@ export async function access_control_db_authorize_node(
  * dropped somewhere, it is the folder it lands in. At the root there is no node to ask about, so
  * the workspace answers.
  *
- * Asking the node, and not the workspace, is what makes a grant useful: somebody whose only power
- * in this workspace is a grant on one restricted folder can still work inside it, which a
+ * Asking the node, and not the workspace, is what makes a space useful: somebody whose only access
+ * in this workspace is one private space can still work inside it, which a
  * workspace-wide check would refuse at the door.
  */
 export async function access_control_db_authorize_file_write(
@@ -2936,13 +2938,13 @@ export const delete_role = mutation({
 			}
 
 			// The other half of what a role carries. The grant query above only asked about the role
-			// being deleted, and `viewer` is a different role: a share list can name it, so `viewer` can
-			// open restricted files that its permission list says nothing about.
+			// being deleted, and `viewer` is a different role: a plugin access list can name it, so
+			// `viewer` can manage plugins that its permission list says nothing about.
 			//
 			// The holders reached here all have an inactive membership, so nothing opens for them today.
 			// It opens later: `users.resolve_user` reactivates the membership on account restore and
 			// keeps whatever role assignment it finds, which by then is this `viewer`. So the caller
-			// would have handed out a file through a role `set_user_role` would never have let them give.
+			// would have handed out plugin access through a role `set_user_role` would never have let them give.
 			const blockingGrant = await access_control_db_role_plugin_grant_caller_cannot_give(ctx, {
 				organization,
 				defaultWorkspaceId,

@@ -329,7 +329,7 @@ function node_insert_fields(args: {
 		contentYjsStateTooLargeByteSize: null,
 		restrictedScopeNodeId: args.restrictedScopeNodeId,
 		nameSpaceId: args.restrictedScopeNodeId ?? undefined,
-		// A new node inherits its parent's scope, so it is never its own restricted root.
+		// A new node inherits its parent's scope, so it is never a private space itself.
 		isRestrictedScopeRoot: false,
 		readOnly: args.readOnly ?? false,
 		readOnlyDecisionId: args.readOnly ? (args.preservedReadOnlyDecisionId ?? crypto.randomUUID()) : null,
@@ -369,9 +369,8 @@ async function db_insert_node(
 		now: number;
 	},
 ) {
-	// A new node sits inside its parent, so it starts with the parent's restricted scope. Without
-	// this, a file created inside a restricted folder would be open to the whole workspace, which is
-	// the one thing the person who restricted that folder asked us not to do.
+	// A new node sits inside its parent, so it starts in the parent's space. Without
+	// this, a file created inside a private space would be open to the whole workspace.
 	const parent =
 		args.parent ?? (args.parentId === files_ROOT_ID ? null : await ctx.db.get("files_nodes", args.parentId));
 	const restrictedScopeNodeId = parent?.restrictedScopeNodeId ?? null;
@@ -388,7 +387,8 @@ async function db_insert_node(
 		}),
 	);
 	// No media validation advance: a new node has a new ID, so no checked proof names it. It starts in
-	// its parent's scope and is never a restricted root. Move reservations block creation inside a moving folder.
+	// its parent's space and is never a private space itself. Move reservations block creation inside a
+	// moving folder.
 	await files_updated_by_db_sync_node(ctx, { nodeId });
 
 	if (args.kind === "folder") {
