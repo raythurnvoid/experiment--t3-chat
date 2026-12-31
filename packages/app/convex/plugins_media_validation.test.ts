@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api.js";
-import type { Id } from "./_generated/dataModel.js";
 import { test_convex, test_mocks, test_mocks_fill_db_with, test_run_with_flush } from "./setup.test.ts";
 import { files_media_validation_db_advance_version } from "./files_media_validation.ts";
 import { crypto_sha256_hex } from "../server/crypto-utils.ts";
@@ -239,6 +238,7 @@ async function snapshot(f: Awaited<ReturnType<typeof fixture>>) {
 	return await f.t.run(async (ctx) => ({
 		clocks: await ctx.db.query("files_media_validation_versions").collect(),
 		grants: await ctx.db.query("access_control_permission_grants").collect(),
+		members: await ctx.db.query("files_space_members").collect(),
 		nodes: await ctx.db.query("files_nodes").collect(),
 	}));
 }
@@ -258,10 +258,6 @@ async function expect_clock(args: {
 	expect(after.clocks.filter((clock) => clock._id !== previous._id)).toEqual(
 		before.clocks.filter((clock) => clock._id !== previous._id),
 	);
-}
-
-function file_grants(records: Awaited<ReturnType<typeof snapshot>>, nodeId: Id<"files_nodes">) {
-	return records.grants.filter((grant) => grant.resourceKind === "file" && grant.resourceId === String(nodeId));
 }
 
 describe("plugin file media validation clocks", () => {
@@ -358,6 +354,7 @@ describe("plugin file media validation clocks", () => {
 		const after = await snapshot(f);
 		expect(after.nodes).toEqual(before.nodes);
 		expect(after.grants).toEqual(before.grants);
+		expect(after.members).toEqual(before.members);
 		await expect_clock({ f, before, changed: false });
 	});
 
@@ -388,7 +385,9 @@ describe("plugin file media validation clocks", () => {
 		const after = await snapshot(f);
 		expect(after.nodes).toHaveLength(1);
 		expect(after.nodes[0]?.restrictedScopeNodeId).toBeNull();
-		expect(file_grants(after, result._yay!.folderNodeId)).toEqual([]);
+		expect(after.nodes[0]?._id).toBe(result._yay!.folderNodeId);
+		expect(after.members).toEqual(before.members);
+		expect(after.grants).toEqual(before.grants);
 		expect(await content_revision(), "External folder creation keeps its content clock").toBe(beforeContentRevision);
 		await expect_clock({ f, before, changed: false });
 	});

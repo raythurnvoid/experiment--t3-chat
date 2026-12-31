@@ -205,6 +205,7 @@ async function seed_organization_folder(args: {
 
 	const segments = path.split("/").filter(Boolean);
 	let parentId: Id<"files_nodes"> | typeof files_ROOT_ID = files_ROOT_ID;
+	let spaceId: Id<"files_nodes"> | null = null;
 	// Saved nodes keep their ancestor ids for scoped name search.
 	const ancestors: Id<"files_nodes">[] = [];
 	for (let depth = 1; depth <= segments.length; depth++) {
@@ -223,6 +224,7 @@ async function seed_organization_folder(args: {
 			.first();
 		if (existing) {
 			parentId = existing._id;
+			spaceId = existing.restrictedScopeNodeId;
 			continue;
 		}
 		parentId = await ctx.db.insert("files_nodes", {
@@ -232,6 +234,8 @@ async function seed_organization_folder(args: {
 			createdBy: scope.userId,
 			updatedBy: scope.userId,
 			parentId,
+			restrictedScopeNodeId: spaceId,
+			nameSpaceId: spaceId ?? undefined,
 			name: segments[depth - 1],
 			kind: "folder",
 			path: ancestorPath,
@@ -280,6 +284,8 @@ export async function seed_organization_node(args: {
 		createdBy: scope.userId,
 		updatedBy: scope.userId,
 		parentId,
+		restrictedScopeNodeId: parent?.restrictedScopeNodeId ?? null,
+		nameSpaceId: parent?.restrictedScopeNodeId ?? undefined,
 		name,
 		kind: "file",
 		path: spec.path,

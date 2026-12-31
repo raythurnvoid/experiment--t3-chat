@@ -4,9 +4,9 @@ import { describe, expect, test } from "vitest";
 import { internal } from "../convex/_generated/api.js";
 import { access_control_db_ensure_role_assignment } from "../convex/access_control.ts";
 import {
-	test_add_people_before_scope_job,
 	test_apply_file_pending_move,
 	test_convex,
+	test_create_space,
 	test_mocks_fill_db_with,
 } from "../convex/setup.test.ts";
 import {
@@ -342,27 +342,26 @@ describe("bash_run_command", () => {
 	);
 
 	test.each(["cp folder", "cp file", "write", "mkdir"] as const)(
-		"%s refuses a hidden special-name target without changing visible siblings",
+		"%s refuses a locked special-name target without changing either spelling",
 		async (door) => {
 			const test_db_files_mount = "/home/cloud-usr/w/literal-team/home";
 			const t = test_convex();
 			const seeded = await t.run((ctx) =>
 				test_mocks_fill_db_with.membership(ctx, { organizationName: "literal-team", workspaceName: "home" }),
 			);
+			await test_create_space(t, seeded, "area");
+			if (door === "mkdir") await test_create_space(t, seeded, ".agents");
 			const owner = await create_bash_runner({
 				shared: { t, seeded },
 				extraFiles: [
 					{ path: "/templates/skill.md", content: "Source text\n", withRealYjsSnapshot: true },
 					{ path: "/area/destination/skill.md", content: "Hidden legacy text\n", withRealYjsSnapshot: true },
-					{ path: "/area/destination/SKILL.md", content: "Visible sibling\n", withRealYjsSnapshot: true },
-					...(door === "mkdir" ? [{ path: "/.agents", kind: "folder" as const }] : []),
+					{ path: "/area/destination/SKILL.md", content: "Canonical sibling\n", withRealYjsSnapshot: true },
 				],
 			});
 			const literalId = await get_seeded_node_id(owner, "/area/destination/skill.md");
 			const canonicalId = await get_seeded_node_id(owner, "/area/destination/SKILL.md");
 			const hiddenPath = door === "mkdir" ? "/.agents" : "/area/destination/skill.md";
-			const hiddenId = await get_seeded_node_id(owner, hiddenPath);
-			const areaId = await get_seeded_node_id(owner, "/area");
 			const member = await owner.t.run(async (ctx) => {
 				const userId = await ctx.db.insert("users", { clerkUserId: "literal-member" });
 				await test_mocks_fill_db_with.membership(ctx, { userId, organizationName: "personal", workspaceName: "home" });
@@ -383,31 +382,7 @@ describe("bash_run_command", () => {
 					role: "member",
 					now: Date.now(),
 				});
-				// `/area` is restricted, and the member is not in it.
-				for (const node of await ctx.db.query("files_nodes").collect())
-					if (node.path.startsWith("/area/"))
-						await ctx.db.patch("files_nodes", node._id, { restrictedScopeNodeId: areaId });
-				await ctx.db.patch("files_nodes", areaId, {
-					restrictedScopeNodeId: areaId,
-					isRestrictedScopeRoot: true,
-					parentScopeNodeId: null,
-				});
-				if (door === "mkdir") {
-					await ctx.db.patch("files_nodes", hiddenId, {
-						restrictedScopeNodeId: hiddenId,
-						isRestrictedScopeRoot: true,
-						parentScopeNodeId: null,
-					});
-				}
 				return { userId, membershipId };
-			});
-			// The member was added on the folder, but the scope job has reached only `SKILL.md`. So the
-			// member sees `skill.md` as locked.
-			await test_add_people_before_scope_job(owner.t, {
-				folderId: await get_seeded_node_id(owner, "/area/destination"),
-				principal: { principalKind: "user", userId: member.userId },
-				level: "write",
-				reachedIds: [canonicalId],
 			});
 			const runner = await create_bash_runner({ shared: { t: owner.t, seeded: { ...owner.seeded, ...member } } });
 			expect(
@@ -431,7 +406,7 @@ describe("bash_run_command", () => {
 			else expect(refused.metadata.exitCode).not.toBe(0);
 			expect(await list_pending_updates(runner)).toEqual([]);
 			expect(await read_committed_text(owner, literalId)).toBe("Hidden legacy text\n");
-			expect(await read_committed_text(owner, canonicalId)).toBe("Visible sibling\n");
+			expect(await read_committed_text(owner, canonicalId)).toBe("Canonical sibling\n");
 		},
 	);
 

@@ -3,10 +3,15 @@
 import type { FunctionReference } from "convex/server";
 import { describe, expect, test, vi } from "vitest";
 import * as files_metadata from "../convex/files_metadata.ts";
-import { api, internal } from "../convex/_generated/api.js";
+import { internal } from "../convex/_generated/api.js";
 import type { ai_chat_files_patch_thread_tmp_files_Args } from "../convex/ai_chat_files.ts";
 import { access_control_db_ensure_role_assignment } from "../convex/access_control.ts";
-import { test_convex, test_finish_file_index, test_mocks_fill_db_with } from "../convex/setup.test.ts";
+import {
+	test_convex,
+	test_create_space,
+	test_finish_file_index,
+	test_mocks_fill_db_with,
+} from "../convex/setup.test.ts";
 import { bash_COMMAND_EXIT_USAGE, bash_READ_INLINE_MAX_BYTES, bash_shell_arg_quote } from "./bash-utils.ts";
 import { ai_chat_tool_create_set_file_metadata } from "./server-ai-tools.ts";
 import {
@@ -16,7 +21,6 @@ import {
 	big_md_file,
 	create_bash_runner,
 	default_organization_files,
-	drain_scheduled_continuations,
 	get_seeded_node,
 	get_seeded_node_id,
 	upsert_pending_update_for_test,
@@ -2312,14 +2316,13 @@ describe("bash_run_command", () => {
 describe("recursive reads stop at a locked folder", () => {
 	const mount = "/home/cloud-usr/w/walk-team/home";
 
-	/**
-	 * The owner restricts /docs without sharing it. The member reads the rest of the workspace.
-	 */
-	async function seed_locked_docs(extraFiles: typeof default_organization_files = []) {
+	async function seed_locked_docs(extraFiles: typeof default_organization_files = [], otherSpace?: string) {
 		const t = test_convex();
 		const seeded = await t.run((ctx) =>
 			test_mocks_fill_db_with.membership(ctx, { organizationName: "walk-team", workspaceName: "home" }),
 		);
+		const docs = await test_create_space(t, seeded, "docs");
+		if (otherSpace) await test_create_space(t, seeded, otherSpace);
 		const owner = await create_bash_runner({
 			shared: { t, seeded },
 			extraFiles: [...default_organization_files, ...extraFiles],
@@ -2346,47 +2349,21 @@ describe("recursive reads stop at a locked folder", () => {
 			});
 			return { userId, membershipId };
 		});
-		const asOwner = t.withIdentity({
-			issuer: "https://clerk.test",
-			subject: "walk-owner",
-			external_id: seeded.userId,
-			email: "walk-owner@test.local",
-		});
-		const docsId = await get_seeded_node_id(owner, "/docs");
-		expect(
-			(await asOwner.mutation(api.files_sharing.restrict_node, { membershipId: seeded.membershipId, nodeId: docsId }))
-				._nay,
-		).toBeUndefined();
-		// The scope job moves the items inside /docs into its area.
-		await drain_scheduled_continuations(owner);
 		const runner = await create_bash_runner({ shared: { t, seeded: { ...seeded, ...member } } });
-		const share = async (path: string) => {
-			const shared = await asOwner.mutation(api.files_sharing.set_node_share_grant, {
-				membershipId: seeded.membershipId,
-				nodeId: await get_seeded_node_id(owner, path),
-				principal: { kind: "user", userId: member.userId },
-				level: "read",
-			});
-			expect(shared._nay).toBeUndefined();
-			await drain_scheduled_continuations(owner);
-		};
-		return { t, seeded, owner, asOwner, member, runner, share };
+		const share = (level: "read" | "write" | null) => docs.set(member.userId, level);
+		return { owner, runner, share };
 	}
 
 	test("metadata search keeps readable matches after access to a privately moved folder is revoked", async () => {
-		const source = "/" + Array<string>(6).fill("界".repeat(145)).join("/") + "/source";
-		const { owner, runner, asOwner, seeded } = await seed_locked_docs([
+		const source = "/docs/" + Array<string>(6).fill("界".repeat(145)).join("/") + "/source";
+		const { runner, share } = await seed_locked_docs([
 			{ path: source + "/inside.md", content: topic("atlas") },
 			{ path: "/open/a.md", content: topic("atlas") },
 		]);
+		await share("write");
 		const move = await runner.run({ command: `mv ${mount}${source} ${mount}/open/moved` });
 		expect(move.metadata.exitCode, move.stderr).toBe(0);
-		const result = await asOwner.mutation(api.files_sharing.restrict_node, {
-			membershipId: seeded.membershipId,
-			nodeId: await get_seeded_node_id(owner, source),
-		});
-		expect(result._nay).toBeUndefined();
-		await drain_scheduled_continuations(owner);
+		await share(null);
 
 		const found = await runner.run({
 			command: `meta search --path ${mount}/open --where '{"exists":"frontmatter.topic"}'`,
@@ -2424,26 +2401,15 @@ describe("recursive reads stop at a locked folder", () => {
 		}
 	});
 
-	test("metadata search stops at a locked parent while its child's area is being updated", async () => {
+	test("metadata search stops at a locked space before reading a long child path", async () => {
 		const value = "語".repeat(700);
-		const child = "/zone/room/" + "界".repeat(145);
-		const { t, owner, runner, asOwner, seeded, share } = await seed_locked_docs([
+		const child = "/docs/room/" + "界".repeat(145);
+		const { runner } = await seed_locked_docs([
 			{ path: "/zone/a.md", content: topic(value) },
 			{ path: child + "/private.md", content: topic(value) },
 		]);
-		for (const path of [child, "/zone/room"]) {
-			const result = await asOwner.mutation(api.files_sharing.restrict_node, {
-				membershipId: seeded.membershipId,
-				nodeId: await get_seeded_node_id(owner, path),
-			});
-			expect(result._nay).toBeUndefined();
-			if (path === child) await share(child);
-		}
-		const childId = await get_seeded_node_id(owner, child);
-		// Keep the child's old boundary key until the scope worker reaches it.
-		await t.run((ctx) => ctx.db.patch("files_nodes", childId, { parentScopeNodeId: null }));
 		const found = await runner.run({
-			command: `meta search --path ${mount}/zone --where '{"eq":["frontmatter.topic","${value}"]}'`,
+			command: `meta search --path ${mount} --where '{"eq":["frontmatter.topic","${value}"]}'`,
 		});
 		expect(found.metadata.exitCode, "a child under a locked folder cannot change page one").toBe(0);
 		expect(found.stdout.trim()).toBe(mount + "/zone/a.md");
@@ -2510,15 +2476,13 @@ describe("recursive reads stop at a locked folder", () => {
 		expect(result.stdout).not.toContain("readme.md");
 	});
 
-	// A guest cannot chat in this workspace, so Bash has no guest. `server/files-tree-walk.test.ts`
-	// runs the same search as a guest.
-	test("find -name finds a file a member reads through Add people", async () => {
+	test("find -name finds a file inside a space until membership ends", async () => {
 		const { runner, share } = await seed_locked_docs();
-		await share("/docs/nested");
+		await share("read");
 
 		const inside = await runner.run({ command: `find ${mount}/docs/nested -name deep` });
 		expect(inside.stdout).toContain(`${mount}/docs/nested/deep.md`);
-		// From the root the walk stops at the locked /docs, so the search does too.
+		await share(null);
 		const fromRoot = await runner.run({ command: `find ${mount} -name deep` });
 		expect(fromRoot.stdout).not.toContain("deep.md");
 	});
@@ -2575,7 +2539,7 @@ describe("recursive reads stop at a locked folder", () => {
 			{ path: "/docs/b.md", content: topic("atlas") },
 			{ path: "/docs/nested/c.md", content: topic("atlas") },
 		]);
-		await share("/docs");
+		await share("read");
 
 		expect((await meta_pages(runner)).flat()).toEqual([
 			`${mount}/a.md`,
@@ -2584,27 +2548,21 @@ describe("recursive reads stop at a locked folder", () => {
 		]);
 	});
 
-	test("meta search checks restricted children found on page one and keeps later pages readable", async () => {
+	test("meta search checks spaces found on page one and keeps later pages readable", async () => {
 		const value = "語".repeat(700);
-		const child = "/zone/room/" + "界".repeat(145);
-		const { owner, runner, asOwner, seeded } = await seed_locked_docs([
-			{ path: "/zone/a.md", content: topic(value) },
-			{ path: child + "/last.md", content: topic(value) },
-		]);
-		for (const path of ["/zone/room", child]) {
-			const nodeId = await get_seeded_node_id(owner, path);
-			const result = await asOwner.mutation(api.files_sharing.restrict_node, {
-				membershipId: seeded.membershipId,
-				nodeId,
-			});
-			expect(result._nay).toBeUndefined();
-			await drain_scheduled_continuations(owner);
-		}
+		const name = "界".repeat(145);
+		const child = "/" + name;
+		const { owner, runner } = await seed_locked_docs(
+			[
+				{ path: "/zone/a.md", content: topic(value) },
+				{ path: child + "/last.md", content: topic(value) },
+			],
+			name,
+		);
 		const search = (folder: string) =>
 			`meta search --path ${mount}${folder} --limit 1 --format json --where '{"eq":["frontmatter.topic","${value}"]}'`;
-		const early = await owner.run({ command: search("/zone/room") });
-		expect(early.metadata.exitCode, "a long readable child found on page one is refused").toBe(2);
-		expect(early.stderr).toContain(mount + "/zone/room");
+		const early = await owner.run({ command: search(child) });
+		expect(early.metadata.exitCode, "a long readable space found on page one is refused").toBe(2);
 		expect(early.stderr, "name the reachable child whose range is too long").toContain(mount + child);
 		expect(early.stdout).toBe("");
 		const fromRoot = await owner.run({ command: search("/").replace("--limit 1", "--limit 100") });
@@ -2613,11 +2571,13 @@ describe("recursive reads stop at a locked folder", () => {
 		expect(fromRoot.stderr).toContain("Search a smaller folder or use meta get");
 		expect(fromRoot.stdout).toBe("");
 
+		// The walk reads 25 space names at once. Put the long one on a later page.
+		for (let i = 0; i < 25; i++) await test_create_space(owner.t, owner.seeded, `zz-${i}`);
 		const paths = async (who: typeof owner) => {
 			const found: string[] = [];
 			let cursor: string | null = null;
 			do {
-				const result = await who.run({ command: search("/zone") + (cursor ? ` --cursor '${cursor}'` : "") });
+				const result = await who.run({ command: search("/") + (cursor ? ` --cursor '${cursor}'` : "") });
 				expect(result.metadata.exitCode, result.stderr).toBe(0);
 				const page = JSON.parse(result.stdout) as { results: Array<{ path: string }>; nextCursor: string | null };
 				found.push(...page.results.map((item) => item.path));
@@ -2795,20 +2755,33 @@ describe("recursive reads stop at a locked folder", () => {
 		expect(result.stdout).not.toContain("new-");
 	}, 120_000);
 
-	test("find -mmin through Add people reads no row outside the shared folder", async () => {
+	test("find -mmin in a space skips recent files in General", async () => {
+		const now = Date.now();
+		const { runner, share } = await seed_locked_docs(
+			Array.from({ length: 100 }, (_, index) => ({ path: `/reports/r-${index}.md`, updatedAt: now - MINUTE })),
+		);
+		await share("read");
+		const reads = count_reads(runner);
+
+		const result = await runner.run({ command: `find ${mount}/docs -mmin -60` });
+
+		expect(result.stdout).toContain(`${mount}/docs/nested/deep.md`);
+		expect(result.stdout).not.toContain("r-");
+		console.info("find -mmin -60 in a space read", JSON.stringify(reads));
+		expect(row_reads(reads), "the space read skips the 100 recent rows of /reports").toBeLessThan(100);
+	});
+
+	test("find -mmin in a space lists only files under the requested folder", async () => {
 		const now = Date.now();
 		const { runner, share } = await seed_locked_docs(
 			Array.from({ length: 100 }, (_, index) => ({ path: `/docs/r-${index}.md`, updatedAt: now - MINUTE })),
 		);
-		await share("/docs/nested");
-		const reads = count_reads(runner);
-
+		await share("read");
 		const result = await runner.run({ command: `find ${mount}/docs/nested -mmin -60` });
 
+		expect(result.metadata.exitCode, result.stderr).toBe(0);
 		expect(result.stdout).toContain(`${mount}/docs/nested/deep.md`);
 		expect(result.stdout).not.toContain("r-");
-		console.info("find -mmin -60 through Add people read", JSON.stringify(reads));
-		expect(row_reads(reads), "the per-folder read skips the 100 recent rows of /docs").toBeLessThan(100);
 	});
 
 	test("find -mmin groups output per restricted folder, newest first", async () => {
@@ -2819,7 +2792,7 @@ describe("recursive reads stop at a locked folder", () => {
 			{ path: "/docs/b-mid.md", updatedAt: now - 5 * MINUTE },
 			{ path: "/docs/c-newest.md", updatedAt: now - 0.5 * MINUTE },
 		]);
-		await share("/docs");
+		await share("read");
 
 		const result = await runner.run({ command: `find ${mount} -mmin -15` });
 

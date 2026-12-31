@@ -4,7 +4,7 @@ import { describe, expect, test, vi } from "vitest";
 import { api, internal } from "../convex/_generated/api.js";
 import type { Id } from "../convex/_generated/dataModel";
 import { access_control_db_ensure_role_assignment } from "../convex/access_control.ts";
-import { test_convex, test_mocks_fill_db_with } from "../convex/setup.test.ts";
+import { test_convex, test_create_space, test_mocks_fill_db_with } from "../convex/setup.test.ts";
 import { bash_DbFilesFs, bash_READ_INLINE_MAX_BYTES } from "./bash-utils.ts";
 import {
 	test_db_files_mount,
@@ -604,13 +604,14 @@ describe("bash_run_command", () => {
 	});
 
 	test.each(["cat", "file", "readFile", "getEntry"] as const)(
-		"%s refuses cached data after a file grant ends",
+		"%s refuses cached data after space access ends",
 		async (door) => {
 			const test_db_files_mount = "/home/cloud-usr/w/cache-team/home";
 			const t = test_convex();
 			const seeded = await t.run((ctx) =>
 				test_mocks_fill_db_with.membership(ctx, { organizationName: "cache-team", workspaceName: "home" }),
 			);
+			const docs = await test_create_space(t, seeded, "docs");
 			const owner = await create_bash_runner({ shared: { t, seeded }, extraFiles: default_organization_files });
 			const nodeId = await get_seeded_node_id(owner, "/docs/readme.md");
 			const member = await t.run(async (ctx) => {
@@ -635,30 +636,9 @@ describe("bash_run_command", () => {
 				});
 				return { userId, membershipId };
 			});
-			const asOwner = t.withIdentity({
-				issuer: "https://clerk.test",
-				subject: "cache-owner",
-				external_id: seeded.userId,
-				email: "cache-owner@test.local",
-			});
-			const share = {
-				membershipId: seeded.membershipId,
-				nodeId,
-				principal: { kind: "user" as const, userId: member.userId },
-			};
-			// Restrict `/docs`, so the file grant is the member's only access to the file.
-			const docsId = await get_seeded_node_id(owner, "/docs");
-			expect(
-				(await asOwner.mutation(api.files_sharing.restrict_node, { membershipId: seeded.membershipId, nodeId: docsId }))
-					._nay,
-			).toBeUndefined();
-			expect(
-				(await asOwner.mutation(api.files_sharing.set_node_share_grant, { ...share, level: "read" }))._nay,
-			).toBeUndefined();
+			await docs.set(member.userId, "read");
 			const runner = await create_bash_runner({ shared: { t, seeded: { ...seeded, ...member } } });
-			const revoke = async () => {
-				expect((await asOwner.mutation(api.files_sharing.remove_node_share_grant, share))._nay).toBeUndefined();
-			};
+			const revoke = () => docs.set(member.userId, null);
 			if (door === "cat" || door === "file") {
 				const query = runner.runQuery.getMockImplementation()!;
 				let revoked = false;

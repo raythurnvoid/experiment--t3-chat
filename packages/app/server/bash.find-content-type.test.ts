@@ -1,26 +1,22 @@
 import { describe, expect, test } from "vitest";
-import { api } from "../convex/_generated/api.js";
 import { access_control_db_ensure_role_assignment } from "../convex/access_control.ts";
-import { test_convex, test_mocks_fill_db_with } from "../convex/setup.test.ts";
-import {
-	create_bash_runner,
-	drain_scheduled_continuations,
-	get_seeded_node_id,
-	test_db_files_mount,
-} from "./bash.setup.test.ts";
+import { test_convex, test_create_space, test_mocks_fill_db_with } from "../convex/setup.test.ts";
+import { create_bash_runner, drain_scheduled_continuations, test_db_files_mount } from "./bash.setup.test.ts";
 
 const restricted_mount = "/home/cloud-usr/w/type-team/home";
 
-async function create_restricted_runner(level: "read" | "write" = "read", withDraft = false) {
+async function create_restricted_runner() {
 	const t = test_convex();
 	const seeded = await t.run((ctx) =>
 		test_mocks_fill_db_with.membership(ctx, { organizationName: "type-team", workspaceName: "home" }),
 	);
+	const space = await test_create_space(t, seeded, "a-locked");
+	await test_create_space(t, seeded, "b-locked");
 	const owner = await create_bash_runner({
 		shared: { t, seeded },
 		extraFiles: [
-			{ path: "/typed/a-locked/open/deep.dat", contentType: "image/png", withoutYjsState: true },
-			{ path: "/typed/b-locked/notes.txt", content: "notes" },
+			{ path: "/a-locked/open/deep.dat", contentType: "image/png", withoutYjsState: true },
+			{ path: "/b-locked/notes.txt", content: "notes" },
 			{ path: "/typed/z-hit.dat", contentType: "image/png", withoutYjsState: true },
 		],
 	});
@@ -47,73 +43,57 @@ async function create_restricted_runner(level: "read" | "write" = "read", withDr
 		return { userId, membershipId };
 	});
 	const runner = await create_bash_runner({ shared: { t: owner.t, seeded: { ...owner.seeded, ...member } } });
-	if (withDraft) {
-		const draft = await runner.run({ command: `echo draft > ${restricted_mount}/typed/a-locked/open/draft.txt` });
-		expect(draft.metadata.exitCode, draft.stderr).toBe(0);
-		await drain_scheduled_continuations(runner);
-	}
-	const asOwner = owner.t.withIdentity({ issuer: "https://clerk.test", external_id: owner.seeded.userId });
-	for (const path of ["/typed/a-locked", "/typed/b-locked"]) {
-		const restricted = await asOwner.mutation(api.files_sharing.restrict_node, {
-			membershipId: owner.seeded.membershipId,
-			nodeId: await get_seeded_node_id(owner, path),
-		});
-		expect(restricted._nay).toBeUndefined();
-		for (let round = 0; round < 4; round++) await drain_scheduled_continuations(owner);
-	}
-	const shared = await asOwner.mutation(api.files_sharing.set_node_share_grant, {
-		membershipId: owner.seeded.membershipId,
-		nodeId: await get_seeded_node_id(owner, "/typed/a-locked/open"),
-		principal: { kind: "user", userId: member.userId },
-		level,
-	});
-	expect(shared._nay).toBeUndefined();
-	for (let round = 0; round < 4; round++) await drain_scheduled_continuations(owner);
-	return runner;
+	return { runner, share: (level: "write" | "read" | null) => space.set(member.userId, level) };
 }
 
 describe("bash_run_command", () => {
 	describe("find --content-type", () => {
 		test.each([false, true])("stops before a draft under a locked folder (moved: %s)", async (moved) => {
-			const runner = await create_restricted_runner("write", true);
-			if (moved) {
-				const move = await runner.run({ command: `mv ${restricted_mount}/typed ${restricted_mount}/moved` });
-				expect(move.metadata.exitCode, move.stderr).toBe(0);
-			}
+			const { runner, share } = await create_restricted_runner();
+			await share("write");
+			const space = `${restricted_mount}/a-locked`;
+			const draft = await runner.run({ command: `echo draft > ${space}/open/draft.txt` });
+			expect(draft.metadata.exitCode, draft.stderr).toBe(0);
 			await drain_scheduled_continuations(runner);
-			const root = `${restricted_mount}/${moved ? "moved" : "typed"}`;
-			const direct = await runner.run({ command: `find ${root}/a-locked/open --content-type text/` });
+			if (moved) {
+				const move = await runner.run({ command: `mv ${space}/open ${space}/moved` });
+				expect(move.metadata.exitCode, move.stderr).toBe(0);
+				await drain_scheduled_continuations(runner);
+			}
+			const folder = `${space}/${moved ? "moved" : "open"}`;
+			const direct = await runner.run({ command: `find ${folder} --content-type text/` });
 			expect(direct.metadata.exitCode, direct.stderr).toBe(0);
-			expect(direct.stdout).toBe(`${root}/a-locked/open/draft.txt\n`);
-			const result = await runner.run({ command: `find ${root} --content-type text/` });
+			expect(direct.stdout).toBe(`${folder}/draft.txt\n`);
+			await share(null);
+			const result = await runner.run({ command: `find ${restricted_mount} --content-type text/` });
 			expect(result.stdout).not.toContain("draft.txt");
 			expect(result.stderr).toBe(
 				"0 matches.\n" +
-					["a-locked", "b-locked"].map((name) => `find: '${root}/${name}': Permission denied\n`).join(""),
+					["a-locked", "b-locked"].map((name) => `find: '${restricted_mount}/${name}': Permission denied\n`).join(""),
 			);
 			expect(result.metadata.exitCode).toBe(1);
 		});
 
-		test("stops at locked folders but allows an exact start inside a deep share", async () => {
-			const runner = await create_restricted_runner();
-			const exact = await runner.run({ command: `find ${restricted_mount}/typed/a-locked/open --content-type image/` });
+		test("allows an exact start in a space and stops at it after access ends", async () => {
+			const { runner, share } = await create_restricted_runner();
+			await share("read");
+			const exact = await runner.run({ command: `find ${restricted_mount}/a-locked/open --content-type image/` });
 			expect(exact.metadata.exitCode, exact.stderr).toBe(0);
-			expect(exact.stdout).toBe(`${restricted_mount}/typed/a-locked/open/deep.dat\n`);
-			const result = await runner.run({ command: `find ${restricted_mount}/typed --content-type image/` });
+			expect(exact.stdout).toBe(`${restricted_mount}/a-locked/open/deep.dat\n`);
+			await share(null);
+			const result = await runner.run({ command: `find ${restricted_mount} --content-type image/` });
 			expect.soft(result.stdout).toBe(`${restricted_mount}/typed/z-hit.dat\n`);
 			expect
 				.soft(result.stderr)
 				.toBe(
-					["a-locked", "b-locked"]
-						.map((name) => `find: '${restricted_mount}/typed/${name}': Permission denied\n`)
-						.join(""),
+					["a-locked", "b-locked"].map((name) => `find: '${restricted_mount}/${name}': Permission denied\n`).join(""),
 				);
 			expect.soft(result.metadata.exitCode).toBe(1);
 		});
 
 		test("pages and replays locked folder errors when the MIME type has no matches", async () => {
-			const runner = await create_restricted_runner();
-			let command = `find ${restricted_mount}/typed --content-type application/x-not-present --limit 1`;
+			const { runner } = await create_restricted_runner();
+			let command = `find ${restricted_mount} --content-type application/x-not-present --limit 1`;
 			const denied: string[] = [];
 			for (let page = 0; command && page < 10; page++) {
 				const result = await runner.run({ command });
@@ -135,7 +115,7 @@ describe("bash_run_command", () => {
 			}
 			expect(command).toBe("");
 			expect(denied).toEqual(
-				["a-locked", "b-locked"].map((name) => `find: '${restricted_mount}/typed/${name}': Permission denied`),
+				["a-locked", "b-locked"].map((name) => `find: '${restricted_mount}/${name}': Permission denied`),
 			);
 		});
 
