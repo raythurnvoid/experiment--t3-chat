@@ -126,7 +126,7 @@ The bell starts in My jobs. Omitting `spaceId` selects jobs by `startedByUserId`
 This includes private jobs and visible plugin jobs the person started by upload, a click or an authenticated manual run.
 Automatic work and admin commands without an identity have no starter. The starter gains no rights.
 If a target moves or becomes unreadable, My jobs keeps a status and time with “An item you cannot open”.
-The bell counts a person's job once, even if it is also in a space.
+The bell counts a job waiting for input once from My jobs, even if it is also in a space.
 Null selects General. A space ID selects shared jobs published there. The first target fixes the space.
 Recheck the plugin and its person before publishing. Recheck space membership on every page.
 Hidden outputs or dismissed entries can consume a page. Keep the raw
@@ -143,7 +143,8 @@ continuation and follow `isDone`; an empty visible page does not prove the feed 
   cron finds the op. A protection job, a Trash job, and a move or scope job have no targets at all.
   Live file paths in details recheck access separately from saved messages.
 - Shared plugin Activities require current access to every target. A missing target or a changed
-  target path or source space hides the whole Activity. A shared Activity with no target requires workspace read.
+  target path or source space hides the Activity from the space feed. My jobs keeps its status and time.
+  A shared Activity with no target requires workspace read.
 - The server returns allowed controls after visibility checks. UI code uses those controls.
 - `request_stop` accepts an Activity ID, checks scope and requester, and dispatches through an
   exhaustive source switch. A folder guest may stop their own work without workspace write.
