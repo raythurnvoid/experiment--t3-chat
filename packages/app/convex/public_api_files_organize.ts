@@ -800,8 +800,7 @@ export const delete_paths = internalMutation({
 			}
 			const unshared = await checkUnshared(access.node);
 			if (unshared._nay) {
-				refused.push({ path, message: unshared._nay.message, errorCode: "shared" });
-				continue;
+				throw fail({ message: unshared._nay.message, ...get_unshared_failure(unshared._nay.name) });
 			}
 			const target = args.targets?.[index];
 			if (target) {
@@ -2590,8 +2589,7 @@ export const transfer_paths = internalMutation({
 			}
 			const unshared = await checkUnshared(access.node);
 			if (unshared._nay) {
-				refused.push({ path, message: unshared._nay.message, errorCode: "shared" });
-				continue;
+				throw fail({ path, message: unshared._nay.message, ...get_unshared_failure(unshared._nay.name) });
 			}
 			if (moveIntent && moveIntent.sourceNodeIds[index] !== access.node._id) {
 				throw fail({ message: "The item at this path changed.", status: 409, errorCode: "conflict", path });

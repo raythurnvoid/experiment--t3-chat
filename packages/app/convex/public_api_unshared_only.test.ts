@@ -146,15 +146,27 @@ async function notes_fixture(args: { organizationName: "personal" | "acme" } = {
 		if (created._nay) throw new Error(created._nay.message);
 		return created._yay.serviceAccountId;
 	};
-	const create_space = async () => {
+	const create_space = async (path = "private") => {
 		const created = await asOwner.mutation(api.files_nodes.create_folder_node, {
 			membershipId: db.membershipId,
 			parentId: "root",
-			path: "private",
+			path,
 			privateSpace: true,
 		});
 		if (created._nay) throw new Error(created._nay.message);
 		return created._yay.nodeId;
+	};
+	/**
+	 * Send /notes to Trash and make a private space with the same name.
+	 */
+	const replace_notes_with_space = async () => {
+		const archived = await asOwner.mutation(api.files_nodes.archive_nodes, {
+			membershipId: db.membershipId,
+			nodeIds: [notesId],
+		});
+		expect(archived._nay).toBeUndefined();
+		await test_finish_archive_jobs(t);
+		await create_space("notes");
 	};
 	const grant_read = async (serviceAccountId: Id<"access_control_service_accounts">) => {
 		const result = await asOwner.mutation(api.access_control.set_service_account_grant, {
@@ -189,6 +201,7 @@ async function notes_fixture(args: { organizationName: "personal" | "acme" } = {
 		set_link,
 		create_account,
 		create_space,
+		replace_notes_with_space,
 		grant_read,
 		finish_job,
 	};
@@ -307,21 +320,90 @@ describe("unsharedOnly", () => {
 		expect(await send_each_call(f)).toEqual(DONE);
 	});
 
-	test("refuses while a private space exists, including in Trash", async () => {
+	test("a private space next to the items changes nothing, live or in Trash", async () => {
 		const f = await notes_fixture();
 		const nodeId = await f.create_space();
-		expect(await send_each_call(f)).toEqual(refused_by("shared restricted_folder"));
+		expect(await send_each_call(f)).toEqual(DONE);
 
 		const membershipId = f.db.membershipId;
 		const archived = await f.asOwner.mutation(api.files_nodes.archive_nodes, { membershipId, nodeIds: [nodeId] });
 		expect(archived._nay).toBeUndefined();
 		await test_finish_archive_jobs(f.t);
 		expect(await f.find_node("/private")).toBeNull();
-		expect(await send_each_call(f), "in the Trash").toEqual(refused_by("shared restricted_folder"));
+		expect(await send_each_call(f), "in the Trash").toEqual(DONE);
+	});
 
-		const restored = await f.asOwner.mutation(api.files_nodes.unarchive_nodes, { membershipId, nodeIds: [nodeId] });
-		expect(restored._nay).toBeUndefined();
-		expect(await send_each_call(f)).toEqual(refused_by("shared restricted_folder"));
+	test("refuses each change that touches a private space, and names the item", async () => {
+		const f = await notes_fixture();
+		await f.create_space();
+		const made = await f.call("files/mkdir", { paths: ["/private/deep"] });
+		expect(made.status, made.text).toBe(200);
+		const saved = await f.call("files/write", { path: "/private/deep/a.md", content: "a private text\n" });
+		await test_finish_file_index(f.t, saved.body.nodeId as Id<"files_nodes">);
+		const before = await f.live_paths();
+		const uploadCount = f.objects.size;
+
+		const write = (path: string) =>
+			f.call("files/write-many", { files: [{ path, content: "text\n" }], unsharedOnly: true });
+		const move = async (from: string[], to: string) =>
+			await f.call("files/move", { ...(await move_into(f, from, to)), requestId: `${from.join()} ${to}` });
+		const trash = async (paths: string[]) =>
+			await f.call("files/delete", {
+				paths: await delete_targets(f, paths),
+				requestId: `trash ${paths.join()}`,
+				unsharedOnly: true,
+			});
+		const file = { contentType: "application/pdf", size: 8 };
+		const answers = {
+			"new file at the top of the space": [await write("/private/new.md"), "/private"],
+			"new file in a missing folder": [await write("/private/x/y/new.md"), "/private"],
+			"existing file": [await write("/private/deep/a.md"), "/private/deep/a.md"],
+			"upload next to an open one": [
+				await f.call("files/upload-stages", {
+					files: [
+						{ path: "/notes/new.pdf", ...file },
+						{ path: "/private/new.pdf", ...file },
+					],
+					unsharedOnly: true,
+				}),
+				"/private",
+			],
+			"new folder": [await f.call("files/mkdir", { paths: ["/private/new"], unsharedOnly: true }), "/private"],
+			"move out": [await move(["/private/deep/a.md"], "/done"), "/private/deep/a.md"],
+			"move out with an open file": [
+				await move(["/notes/one.md", "/private/deep/a.md"], "/done"),
+				"/private/deep/a.md",
+			],
+			"move in": [await move(["/notes/one.md"], "/private/deep"), "/private/deep"],
+			"move inside": [await move(["/private/deep/a.md"], "/private"), "/private/deep/a.md"],
+			delete: [await trash(["/private/deep/a.md"]), "/private/deep/a.md"],
+			"delete with an open file": [await trash(["/notes/one.md", "/private/deep/a.md"]), "/private/deep/a.md"],
+		} as const;
+		for (const [name, [answer, item]] of Object.entries(answers)) {
+			const refusal = (answer.body.errors as unknown[] | undefined)?.[0] ?? answer.body;
+			expect(refusal, name + answer.text).toMatchObject({
+				errorCode: "shared",
+				reason: "restricted_folder",
+				message: expect.stringContaining(`"${item}" is in a private space`),
+			});
+		}
+		expect(await f.live_paths()).toEqual(before);
+		expect(f.objects.size, "no text is uploaded for a refused save").toBe(uploadCount);
+	});
+
+	test("does not save a new file when its folder becomes a private space during the upload", async () => {
+		const f = await notes_fixture();
+		f.hooks.on_upload = f.replace_notes_with_space;
+		const saved = await f.call("files/write-many", {
+			files: [{ path: "/notes/new.md", content: "an open text\n" }],
+			unsharedOnly: true,
+		});
+		expect(f.hooks.on_upload, "the space was made during the upload").toBeNull();
+		expect(saved.body, saved.text).toMatchObject({
+			written: [],
+			errors: [{ path: "/notes/new.md", errorCode: "shared", reason: "restricted_folder" }],
+		});
+		expect(await f.live_paths()).toEqual(["/done", "/notes"]);
 	});
 
 	test("asks to wait while a Move runs, and not because of an old Move", async () => {
@@ -566,7 +648,7 @@ describe("unsharedOnly", () => {
 		expect(activity.status).toBe("failed");
 	});
 
-	test("a queued Move stops when a public link or private space appears", async () => {
+	test("a queued Move stops when a public link appears, or when one side gets into a private space", async () => {
 		const f = await notes_fixture();
 		const before = await f.live_paths();
 		const start = async (requestId: string) =>
@@ -580,13 +662,39 @@ describe("unsharedOnly", () => {
 		});
 		await f.set_link(false);
 
-		const shared = await start("share");
-		await f.create_space();
-		expect(await f.finish_job(shared)).toMatchObject({
-			status: "failed",
-			errorMessage: expect.stringContaining("has a private space"),
-		});
+		const spaceId = await f.create_space();
+		for (const path of ["/notes/one.md", "/done"]) {
+			const node = (await f.find_node(path))!;
+			const jobId = await start(path);
+			await f.t.run((ctx) => ctx.db.patch("files_nodes", node._id, { restrictedScopeNodeId: spaceId }));
+			const { status, errorMessage } = await f.finish_job(jobId);
+			const { refused } = (await f.call("files/jobs/get", { jobId })).body;
+			// A refused destination stops the job. A refused source is listed.
+			expect({ status, errorMessage, refused }, path).toMatchObject(
+				path === "/done"
+					? { status: "failed", errorMessage: expect.stringContaining(`"/done" is in a private space`) }
+					: { status: "failed", refused: [{ path, errorCode: "shared" }] },
+			);
+			await f.t.run((ctx) => ctx.db.patch("files_nodes", node._id, { restrictedScopeNodeId: null }));
+		}
 		expect(await f.live_paths()).toEqual([...before, "/private"]);
+	});
+
+	test("a queued delete leaves an item that got into a private space", async () => {
+		const f = await notes_fixture();
+		const spaceId = await f.create_space();
+		await seed_tree(f, { name: "many", folderCount: 11, filesPerFolder: 0 });
+		const names = Array.from({ length: 11 }, (_, i) => `/many/d${i}`);
+		const paths = await delete_targets(f, names);
+		const result = await f.call("files/delete", { paths, requestId: "space", unsharedOnly: true });
+		const [last, ...others] = (await f.live_paths()).filter((path) => names.includes(path));
+		expect([last, others], "one item waits for the next step").toEqual([expect.any(String), []]);
+		const node = (await f.find_node(last!))!;
+		await f.t.run((ctx) => ctx.db.patch("files_nodes", node._id, { restrictedScopeNodeId: spaceId }));
+		await f.finish_job(result.body.jobId);
+		expect((await f.find_node(last!))?._id).toBe(node._id);
+		const job = await f.call("files/jobs/get", { jobId: result.body.jobId });
+		expect(job.body.refused).toMatchObject([{ path: last, errorCode: "shared" }]);
 	});
 
 	test("protected deletes fit the largest batch of named files", async () => {
@@ -1091,7 +1199,7 @@ describe("unsharedOnly", () => {
 		};
 	}
 
-	test("a new private space blocks publishing and the staged name stays hidden", async () => {
+	test("a private space at the path blocks publishing and the staged name stays hidden", async () => {
 		const f = await notes_fixture();
 		const serviceAccountId = await f.create_account();
 		const accountKey = await f.create_key(serviceAccountId);
@@ -1099,12 +1207,13 @@ describe("unsharedOnly", () => {
 		const stage = await stage_upload(f, path);
 		expect(await f.live_paths()).not.toContain(path);
 		await f.grant_read(serviceAccountId);
-		await f.create_space();
+		await f.replace_notes_with_space();
 		await stage.put();
 		await stage.event();
 		for (const key of [accountKey, undefined]) {
 			const seen = await f.call("files/stat", { paths: [path] }, key);
-			expect(seen.body).toMatchObject({ items: [{ status: "missing" }] });
+			// The account cannot open the new space, so it does not learn if the name exists.
+			expect(seen.body).toMatchObject({ items: [{ status: key ? "denied" : "missing" }] });
 			const denied = await f.call("files/download-urls", { fileNodeIds: [stage.stageId] }, key);
 			expect(denied.body).toMatchObject({ items: [], errors: [{ errorCode: "not_found" }] });
 			expect(denied.text).not.toContain("https://r2.test/");
@@ -1152,7 +1261,7 @@ describe("unsharedOnly", () => {
 		const account = await f.create_account();
 		const key = await f.create_key(account);
 		await f.grant_read(account);
-		await f.create_space();
+		await f.set_link(true);
 		expect(await stage.finish()).toMatchObject({ status: 409, body: { errorCode: "shared" } });
 		await stage.event();
 		expect((await f.find_node(path))!._id).toBe(old._id);

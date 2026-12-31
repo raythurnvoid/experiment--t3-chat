@@ -478,13 +478,16 @@ export function files_unshared_refusal_reason(name: string | undefined) {
 
 /**
  * Get the check of the public API option `unsharedOnly`. It lets a change through only while no other
- * person can open the workspace, and everybody who can read the changed item can read the whole
- * workspace. So a sync client can never show a text to a reader who could not open it before.
+ * person can open the workspace, and only in General, the part outside every private space. So a sync
+ * client can never show a text to a reader who could not open it before.
  *
- * A program with access to the whole workspace does not count: the user gave it this right.
+ * A program with access to General does not count: the user gave it this right.
  *
- * The workspace reads run once per checker, so make one checker per transaction. No answer names the
- * link or the folder, because the key may not be allowed to see it.
+ * A private space next to the item is no reason to refuse. The server cannot see where a new text came
+ * from, so a client must not read a private space and write to General with the same sync.
+ *
+ * The workspace reads run once per checker, so make one checker per transaction. The answer about a
+ * public link does not name the file, because the key may not be allowed to see it.
  */
 export function files_db_create_unshared_checker(
 	ctx: QueryCtx | MutationCtx,
@@ -505,19 +508,12 @@ export function files_db_create_unshared_checker(
 		Result({ _nay: { name, message: `Refused by unsharedOnly: ${message}` } });
 
 	async function check_workspace() {
-		const [organization, link, space, moveSlot] = await Promise.all([
+		const [organization, link, moveSlot] = await Promise.all([
 			ctx.db.get("organizations", args.organizationId),
 			ctx.db
 				.query("files_share_links")
 				.withIndex("by_organization_workspace_node", (q) =>
 					q.eq("organizationId", args.organizationId).eq("workspaceId", args.workspaceId),
-				)
-				.first(),
-			// A top-level space stays private in Trash and during a Move.
-			ctx.db
-				.query("files_nodes")
-				.withIndex("by_workspace_isRestrictedScopeRoot", (q) =>
-					q.eq("workspaceId", args.workspaceId).eq("isRestrictedScopeRoot", true),
 				)
 				.first(),
 			args.isMoveStep
@@ -543,12 +539,6 @@ export function files_db_create_unshared_checker(
 				"a file in this workspace has a public link. Turn the link off, then send it again.",
 			);
 		}
-		if (space) {
-			return refuse(
-				"restricted_folder",
-				"this workspace has a private space, possibly in Trash. Use a workspace without private spaces.",
-			);
-		}
 		if (moveSlot && moveSlot.cohortId !== null) {
 			return refuse("move_busy", "a Move is running in this workspace. Send it again when it has finished.");
 		}
@@ -558,13 +548,24 @@ export function files_db_create_unshared_checker(
 
 	/**
 	 * Check the workspace, and the item that changes. For a new item, pass its nearest existing folder, or
-	 * null at the root.
+	 * null at the root. For a Move, check the source and the destination.
 	 */
-	return async function check(node: Pick<Doc<"files_nodes">, "parentId"> | null, change?: "save") {
+	return async function check(
+		node: Pick<Doc<"files_nodes">, "parentId" | "path" | "restrictedScopeNodeId"> | null,
+		change?: "save",
+	) {
 		if (!args.unsharedOnly) return Result({ _yay: null });
 
 		const workspace = await (workspaceCheck ??= check_workspace());
 		if (workspace._nay) return workspace;
+		// Every item in a private space has the id of the space. Only a Move changes it, and a running Move
+		// was ruled out above.
+		if (node && node.restrictedScopeNodeId !== null) {
+			return refuse(
+				"restricted_folder",
+				`"${node.path}" is in a private space. Use a folder outside private spaces, or send the request without unsharedOnly.`,
+			);
+		}
 		// A folder enters Trash before its children. While an Archive runs, a live target can
 		// still be below a folder in Trash. A Move was ruled out above, so physical parents are current.
 		if (change === "save" && node && node.parentId !== files_ROOT_ID) {

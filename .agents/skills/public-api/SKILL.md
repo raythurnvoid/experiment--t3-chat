@@ -792,17 +792,23 @@ A save by path makes missing folders, like Dropbox. So after somebody renames, m
 
 A sync client must never send a text to a place that another person can open. It cannot decide this itself, because somebody can share the place right after it looked. So `unsharedOnly: true` lets the server decide in the transaction of the change. It is a general option: a backup script can use it too.
 
-`files_db_create_unshared_checker` in `server/files.ts` is the one rule. It lets a change through only when everybody who can read the changed item can already read the whole workspace:
+`files_db_create_unshared_checker` in `server/files.ts` is the one rule. It lets a change through only in General of a personal workspace, so a text never gets a reader that General does not have:
 
 - **`not_personal`:** the organization must be the personal one. Nobody can be invited there, and its owner cannot change. If this changes, the option is not safe any more. The tests "rejects adding another user to the default organization" and "rejects invites to the default organization" in `organizations.test.ts` fail then.
 - **`public_link`:** no file of the workspace has a public link. A link on one file stops every change, because a linked document also shows its images.
-- **`restricted_folder`** means the workspace has a private space, live or in Trash. A client could hold text from it.
+- **`restricted_folder`:** the item is in a private space (`restrictedScopeNodeId` is set). For a new item this is the nearest existing folder. For a Move it is the source and the destination. A private space next to the item is no reason to refuse, so one private space never stops the sync of the other folders.
 - **`move_busy`** means a Move is running. Wait for it to finish.
 
-A program with access to the whole workspace does not count: the user gave it this right. The answer is 409 `shared` with the `reason`, and names no link or folder.
+A program with access to the whole workspace does not count: the user gave it this right. The answer is 409 `shared` with the `reason`. It does not name the file with the link. For a private space the message names the item.
+
+The server cannot see where a new text came from. So the client must not read a private space and write to General with the same sync. `check_private_spaces` in the client's `sync.mjs` does this for two-way sync. It runs on each listing, before a download or a send:
+
+- It stops with `private_space` when the listing shows a private space that `--exclude` does not skip. Private spaces are only at the top level, so this can happen only for a sync of `/`.
+- It stops also when the saved state has copies from the space, for example because the folder became private after the last sync. Then the user needs a new empty folder.
+- Clients before 1.15.0 do not have this check. Update them before a workspace gets its first private space.
 
 - Only API keys can send it, on `write-many`, `upload-stages`, `mkdir`, `move` and `delete`. `copy` refuses it as an unknown field. The direct `upload-urls` route rejects a protected request with 409 before signing or creating anything. Ordinary uploads keep their original contract.
-- The workspace check reads at most four docs once per checker. The space index includes Trash and rows held by a Move.
+- The workspace check reads at most three docs once per checker. The space check reads nothing: every item has the ID of its space. Only a Move changes this ID, and a running Move refuses first.
 - `write-many` checks in `prepare_file_write`, so a refused save uploads nothing, and again in `publish_file_write` and `publish_file_fill`. A fill rechecks its expected folder by path and id. During an Archive, protected saves and `mkdir` also check the folders above the target. An active child can already be under a folder in Trash. Each file fails alone. Upload preparation and `mkdir` each refuse a whole batch if one item fails.
 - `move` and `delete` keep the option on the job and on retries. A protected Move requires `moveIntent` with ordered `sourceNodeIds`, `parentNodeId` (or `"root"` for the workspace root) and `kind` (`"rename"` for an exact new path or `"into"` for an existing folder). Include all three in the request hash. Check replays first. New requests with only paths get 409 `update_required`. Use only `onConflict: "error"`, even with force.
 - Resolve each path with the caller's access. Check the original IDs and destination kind in that mutation. Save the verified source paths on the selection rows and mark the run with `moveIntentVerified`. Never choose another item, folder or name later. Reject a free destination if normalizing the name would change its spelling. Large operations run in background jobs. They finish even if the client exits. Sync is eventually consistent. Use the job status and its actual completed count, including on replay. A later sync reads current IDs and reconciles changes. Do not guess individual results from separate path reads or resubmit stopped work in the same round. Check access and sharing through publication. A shared source can fail alone. A workspace or destination refusal stops the job. Stop older protected jobs before another publish. Finish repair for items already published. Keep this rule through rollback.

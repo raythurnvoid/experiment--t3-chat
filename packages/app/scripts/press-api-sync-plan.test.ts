@@ -487,7 +487,7 @@ class Pc {
 		const last = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 		const file_id = (node: DiskNode) => (this.options.fileIds ? node.fileId : null);
 		const item = action.id === undefined ? undefined : cloud.items.get(action.id);
-		// The server looks at the whole workspace at the moment of each write.
+		// The real client does not plan at all while a private space is in the list. So send nothing then.
 		if (is_send(action) && [...cloud.items.values()].some((each) => each.restricted && each.state !== "away")) {
 			this.isShared = true;
 			this.stale = true;

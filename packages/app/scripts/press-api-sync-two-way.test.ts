@@ -1032,6 +1032,84 @@ describe("two-way sync", () => {
 		});
 	});
 
+	describe("with a private space in the synced folder", () => {
+		async function with_space() {
+			const f = await fixture();
+			f.remote.key.scopes.push("files:write");
+			f.add("root", "open.md", "cloud-open");
+			const space = f.add("root", "My space");
+			f.change(space, { restricted: true });
+			f.add(space, "p.md", "cloud-private");
+			return f;
+		}
+
+		test("a new sync reads and sends nothing until the space is left out", async () => {
+			const f = await with_space();
+			const first = await f.sync(["--two-way", "--exclude", "x.md"]);
+			expect(first.code).toBe(1);
+			expect(first.report).toMatchObject({ status: "stopped", runError: { code: "private_space" } });
+			expect(first.report.message).toContain('--exclude "x.md" --exclude "My space"');
+			expect([f.disk(), f.gets]).toEqual([[], []]);
+
+			const next = await f.sync(["--exclude", "x.md", "--exclude", "My space"]);
+			expect(next.code, next.stderr).toBe(0);
+			f.write("open.md", "user-open");
+			f.write("new.md", "user-new");
+			expect((await f.sync()).code).toBe(0);
+			expect(f.disk()).toEqual(["new.md=user-new", "open.md=user-open"]);
+			expect(f.items.get(f.find("/notes/open.md")!)!.content).toBe("user-open");
+			expect(f.find("/notes/new.md")).toBeDefined();
+		});
+
+		test("an open file that goes into the left out space leaves this PC, and sync goes on", async () => {
+			const f = await with_space();
+			expect((await f.sync(["--two-way", "--exclude", "My space"])).code).toBe(0);
+			const id = f.find("/notes/open.md")!;
+			f.change(id, { parentId: f.find("/notes/My space")!, content: "cloud-private-now" });
+			f.write("new.md", "user-new");
+			const { code, stderr } = await f.sync();
+			expect(code, stderr).toBe(0);
+			expect(f.disk()).toEqual(["new.md=user-new"]);
+			expect(f.find("/notes/new.md")).toBeDefined();
+		});
+
+		test("copies from before the folder was private stop sync, and leaving the space out does not help", async () => {
+			const f = await synced_two_way();
+			f.change(f.d, { restricted: true });
+			f.change(f.a, { content: "cloud-private" });
+			// A copy of a private file has no link to the original.
+			f.write("copy.md", "cloud-b");
+			fs.renameSync(f.file("d/b.md"), f.file("moved.md"));
+			const [cloud, disk] = [f.cloud(), f.disk()];
+			for (const args of [[], ["--exclude", "d"], ["--exclude", "d"]]) {
+				const { report } = await f.sync(args);
+				expect(report).toMatchObject({ status: "stopped", runError: { code: "private_space" } });
+				expect(report.message).toContain("new empty folder");
+			}
+			expect([f.cloud(), f.disk(), f.gets, f.sends()]).toEqual([cloud, disk, [], []]);
+		});
+
+		test("a space that appears while sync sends stops the rest of the round", async () => {
+			const f = await synced_two_way();
+			f.write("c.md", "user-c");
+			right_before(f, "files/write-many", () => {
+				f.change(f.c, { content: "cloud-c2" });
+				const space = f.add("root", "space");
+				f.change(space, { restricted: true });
+				f.add(space, "p.md", "cloud-private");
+			});
+			expect((await f.sync()).report.runError?.code).toBe("private_space");
+			expect([f.gets, f.find("/notes/space/p.md") === undefined]).toEqual([[], false]);
+			expect(f.disk()).toEqual(["c.md=user-c", "d/", "d/a.md=cloud-a", "d/b.md=cloud-b"]);
+		});
+
+		test("a one-way sync still downloads the space", async () => {
+			const f = await with_space();
+			expect((await f.sync()).code).toBe(0);
+			expect(f.disk()).toEqual(["My space/", "My space/p.md=cloud-private", "open.md=cloud-open"]);
+		});
+	});
+
 	describe("while another person can open the workspace", () => {
 		test.each(["public_link", "restricted_folder", "not_personal", "a reason this copy does not know"])(
 			"nothing is sent, and downloads go on (%s)",
