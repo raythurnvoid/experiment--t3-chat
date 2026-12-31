@@ -147,8 +147,9 @@ async function access_control_db_resolve_role_permissions(
  * workspace. A grant outside that set can never reach the target
  * through this operation, so weighing it would refuse for a reason the caller cannot act on.
  *
- * Each grant is judged in the workspace it lives in, and the caller must be a member there: nobody
- * hands out access where they have none.
+ * Each grant is judged in the workspace it lives in. The permission check there refuses a caller who
+ * is not a member, because nobody hands out access where they have none. It lets the owner through,
+ * also in a workspace the owner has not joined.
  */
 export async function access_control_db_role_plugin_grant_caller_cannot_give(
 	ctx: QueryCtx | MutationCtx,
@@ -160,18 +161,6 @@ export async function access_control_db_role_plugin_grant_caller_cannot_give(
 		userId: Id<"users">;
 	},
 ) {
-	// "The owner bypasses every check" is a system invariant, so this function has to answer correctly
-	// for the owner over its whole input domain. No handler reaches this line today — each one already
-	// excluded the owner — but that is a fact about today's call sites, not about this function, and
-	// deleting it would make correctness depend on every future caller remembering to pre-filter.
-	// It is also load-bearing right now: the membership question in the loop below is not owner-aware
-	// the way `access_control_db_has_permission` is, so without this line an owner who is simply not a
-	// member of the workspace a grant lives in — which they need never be — gets refused. A unit test
-	// calls this function as the owner, so deleting the line breaks a test instead of production.
-	if (args.userId === args.organization.ownerUserId) {
-		return null;
-	}
-
 	// `null` means "do not filter by workspace", which is how the organization-wide scan is spelled.
 	const scannedWorkspaceIds = args.reach.kind === "organization" ? [null] : args.reach.joinedWorkspaceIds;
 	const grants = (
@@ -190,11 +179,6 @@ export async function access_control_db_role_plugin_grant_caller_cannot_give(
 			),
 		)
 	).flat();
-
-	const membershipByWorkspaceId = new Map<
-		Id<"organizations_workspaces">,
-		Doc<"organizations_workspaces_users"> | null
-	>();
 
 	for (const grant of grants) {
 		if (grant.permission === "plugin.run_as") {
@@ -216,19 +200,6 @@ export async function access_control_db_role_plugin_grant_caller_cannot_give(
 			if (mode !== "selected") continue;
 		} else {
 			continue;
-		}
-
-		let callerMembership = membershipByWorkspaceId.get(grant.workspaceId);
-		if (callerMembership === undefined) {
-			callerMembership = await db_get_active_membership(ctx, {
-				userId: args.userId,
-				organizationId: args.organization._id,
-				workspaceId: grant.workspaceId,
-			});
-			membershipByWorkspaceId.set(grant.workspaceId, callerMembership);
-		}
-		if (!callerMembership) {
-			return { ...grant, permission: grant.permission };
 		}
 
 		const allowed = await access_control_db_has_permission(ctx, {

@@ -22,6 +22,7 @@ import {
 	access_control_db_can_act_on_file_node,
 	access_control_db_has_permission,
 	access_control_db_resolve_effective_permissions,
+	access_control_db_role_plugin_grant_caller_cannot_give,
 	access_control_db_set_service_account_grant,
 	type access_control_Subject,
 } from "./access_control.ts";
@@ -1615,6 +1616,93 @@ describe("plugin role grant ceilings", () => {
 			userIdToAdd: guestId,
 		});
 		expect(invited._nay?.message).toContain("plugin access list");
+	});
+
+	test("a role is judged only by plugin lists in the workspaces the person joins, and the owner always passes", async () => {
+		const t = test_convex();
+		const fixture = await access_control_test_seed_enforcement_fixture(t, {
+			name: "plugin-reach",
+			suffix: "plugin-reach",
+		});
+		const { organizationId, defaultWorkspaceId } = fixture;
+		const side = await t.run((ctx) =>
+			organizations_db_create_workspace(ctx, {
+				userId: fixture.ownerId,
+				organizationId,
+				name: "side",
+				description: "",
+				now: Date.now(),
+			}),
+		);
+		if (side._nay) throw new Error(side._nay.message);
+		const workspaceId = side._yay.workspaceId;
+		const sideMembershipId = await access_control_test_read_membership_id(t, {
+			organizationId,
+			workspaceId,
+			userId: fixture.ownerId,
+		});
+		const role = await fixture.asOwner.mutation(api.access_control.create_role, {
+			organizationId,
+			name: "Side operator",
+			description: "",
+			permissions: ["content.read"],
+		});
+		if (role._nay) throw new Error(role._nay.message);
+		const set_role = (
+			caller: typeof fixture.asOwner,
+			userId: Id<"users">,
+			newRole: FunctionArgs<typeof api.access_control.set_user_role>["role"],
+		) =>
+			caller.mutation(api.access_control.set_user_role, {
+				organizationId,
+				workspaceId: defaultWorkspaceId,
+				userId,
+				role: newRole,
+			});
+		expect(await set_role(fixture.asOwner, fixture.memberId, "admin")).toEqual({ _yay: null });
+		// Both roles are on a plugin list of the side workspace. The admin is not in that workspace.
+		const installationId = await access_control_test_seed_plugin_installation({ t, fixture, workspaceId });
+		expect(
+			await fixture.asOwner.mutation(api.plugins_access.update_installation_access, {
+				membershipId: sideMembershipId,
+				installationId,
+				mode: "selected",
+				principals: [
+					{ kind: "role", role: "member" },
+					{ kind: "role", role: role._yay.roleId },
+				],
+			}),
+		).not.toHaveProperty("_nay");
+
+		// The guest joins only the default workspace, so the list cannot reach them.
+		const guestId = await access_control_test_bootstrap_user(t, { clerkUserId: "plugin-reach-guest" });
+		const invite = (caller: typeof fixture.asOwner, invitedTo: Id<"organizations_workspaces">) =>
+			caller.mutation(api.organizations.invite_user_to_organization_workspace, {
+				organizationId,
+				workspaceId: invitedTo,
+				userIdToAdd: guestId,
+			});
+		expect(await invite(fixture.asMember, defaultWorkspaceId)).toEqual({ _yay: null });
+		expect(await set_role(fixture.asMember, guestId, role._yay.roleId)).toEqual({ _yay: null });
+
+		// Once the guest is in the side workspace, the list counts.
+		expect(await invite(fixture.asOwner, workspaceId)).toEqual({ _yay: null });
+		expect((await set_role(fixture.asMember, guestId, "member"))._nay?.message).toContain("plugin access list");
+
+		// The owner passes also without a membership in the side workspace.
+		await t.run((ctx) => ctx.db.patch("organizations_workspaces_users", sideMembershipId, { active: false }));
+		const cannot_give = (userId: Id<"users">) =>
+			t.run(async (ctx) =>
+				access_control_db_role_plugin_grant_caller_cannot_give(ctx, {
+					organization: (await ctx.db.get("organizations", organizationId))!,
+					defaultWorkspaceId,
+					reach: { kind: "organization" },
+					role: role._yay.roleId,
+					userId,
+				}),
+			);
+		expect(await cannot_give(fixture.ownerId)).toBeNull();
+		expect(await cannot_give(fixture.memberId)).toMatchObject({ resourceId: installationId });
 	});
 
 	test("a workspace role that adds only an exact plugin grant is assignable", async () => {
