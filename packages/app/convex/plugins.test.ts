@@ -4728,6 +4728,8 @@ describe("plugins Phase 0", () => {
 		"installation version changes",
 		"source is archived",
 		"actor is removed",
+		"service account is revoked",
+		"service account is replaced",
 		"file consent is withdrawn",
 	] as const)("rejects a durable activity write after the %s", async (change) => {
 		const t = test_convex();
@@ -4754,6 +4756,29 @@ describe("plugins Phase 0", () => {
 					})
 				: null;
 
+		if (change === "service account is revoked" || change === "service account is replaced") {
+			const asOwner = t.withIdentity(user_identity(fixture.membership.userId));
+			const membershipId = fixture.membership.membershipId;
+			if (change === "service account is revoked") {
+				const run = await t.run((ctx) => ctx.db.get("plugins_event_runs", runId));
+				const result = await asOwner.mutation(api.access_control.revoke_service_account, {
+					membershipId,
+					serviceAccountId: run!.serviceAccountId,
+				});
+				expect(result._nay).toBeUndefined();
+			} else {
+				const account = await asOwner.mutation(api.access_control.create_service_account, {
+					membershipId,
+					name: "Replacement",
+				});
+				const result = await asOwner.mutation(api.plugins.set_installation_service_account, {
+					membershipId,
+					installationId: fixture.installationId,
+					serviceAccountId: account._yay!.serviceAccountId,
+				});
+				expect(result._nay).toBeUndefined();
+			}
+		}
 		if (change === "file consent is withdrawn") {
 			const consent = await t.run((ctx) => ctx.db.query("plugins_file_consents").unique());
 			const revoked = await t

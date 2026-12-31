@@ -1552,6 +1552,47 @@ describe("files/trash/list", () => {
 		).toMatchObject({ status: 200, body: { refused: [] } });
 	});
 
+	test("a guest key lists a readable space's Trash until removal, without General or all", async () => {
+		const f = await fixture();
+		const folderNodeId = await create_space(f, "shared");
+		const item = await folder(f, "/shared/deleted");
+		expect(await archive(f, [item])).toEqual({ _yay: null });
+		const member = await add_member(f);
+		const { organizationId, workspaceId } = f.db;
+		const { userId } = member;
+		await f.t.run((ctx) =>
+			quotas_db_ensure(ctx, {
+				quotaName: "active_api_credentials",
+				userId,
+				organizationId,
+				workspaceId,
+				now: Date.now(),
+			}),
+		);
+		const key = await create_key(member);
+		expect(
+			await f.asOwner.mutation(api.access_control.set_user_role, { organizationId, workspaceId, userId, role: null }),
+		).toEqual({ _yay: null });
+		const set = (level: "read" | null) =>
+			f.asOwner.mutation(api.files_sharing.set_space_member, {
+				membershipId: f.db.membershipId,
+				nodeId: folderNodeId,
+				userId,
+				level,
+			});
+		const list = (body: { folderNodeId?: string; all?: boolean }) =>
+			post(f, "/api/v1/files/trash/list", key.credential, body);
+		expect(await set("read")).toEqual({ _yay: null });
+		expect((await list({})).status).toBe(403);
+		expect((await list({ all: true })).status).toBe(403);
+		expect(await list({ folderNodeId })).toMatchObject({
+			status: 200,
+			body: { items: [{ nodeId: item, path: "/shared/deleted" }] },
+		});
+		expect(await set(null)).toEqual({ _yay: null });
+		expect((await list({ folderNodeId })).status).toBe(403);
+	});
+
 	test("an account key in one private space lists that space's Trash, and gets 403 for root and all", async () => {
 		const f = await fixture();
 		const sharedId = await create_space(f, "shared");

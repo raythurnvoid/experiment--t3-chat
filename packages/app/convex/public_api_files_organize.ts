@@ -1150,18 +1150,8 @@ export const list_trash_page = internalQuery({
 			)
 			.first();
 		if (!membership) return { status: "denied" as const };
-		// A guest has no Trash view, like in the app (`files_tree.list_trash_entries`). A key bound to a
-		// service account acts as the account, so its person does not count. An account with one folder
-		// grant still lists the Trash of that folder.
-		if (args.subject.kind === "user") {
-			const workspaceRead = await access_control_db_authorize_membership(ctx, {
-				userAuth: { id: args.userId },
-				membership,
-				permission: "content.read",
-			});
-			if (workspaceRead._nay) return { status: "denied" as const };
-		}
-		// Check the owner or live folder on every page.
+		// A personal key can list a readable space without access to General.
+		// Check the owner, live folder or workspace root on every page.
 		let parentId: Id<"files_nodes"> | "root" | "all" = files_ROOT_ID;
 		if (args.all) {
 			if (
@@ -1776,7 +1766,7 @@ export const restore_items = internalMutation({
 		if (!membership) {
 			throw fail({ message: "Unauthenticated", status: 401, errorCode: "unauthenticated" });
 		}
-		// Guests have no Trash, like on the plugin Trash doors. Check it once, not for each item.
+		// Plugin Restore requires workspace read. Personal keys check the individual items.
 		if (
 			pluginRestore &&
 			(

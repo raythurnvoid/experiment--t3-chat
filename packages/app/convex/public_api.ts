@@ -4017,6 +4017,10 @@ export const start_run_activity = internalMutation({
 			installation.pluginVersionId !== pluginRun.pluginVersionId ||
 			installation.organizationId !== pluginRun.organizationId ||
 			installation.workspaceId !== pluginRun.workspaceId ||
+			!(await plugins_db_get_live_service_account(ctx, {
+				installation,
+				serviceAccountId: pluginRun.serviceAccountId,
+			})) ||
 			!fileNode ||
 			fileNode.archiveOperationId !== null ||
 			fileNode.organizationId !== pluginRun.organizationId ||
