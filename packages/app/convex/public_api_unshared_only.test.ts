@@ -354,32 +354,34 @@ describe("unsharedOnly", () => {
 				unsharedOnly: true,
 			});
 		const file = { contentType: "application/pdf", size: 8 };
-		const answers = {
-			"new file at the top of the space": [await write("/private/new.md"), "/private"],
-			"new file in a missing folder": [await write("/private/x/y/new.md"), "/private"],
-			"existing file": [await write("/private/deep/a.md"), "/private/deep/a.md"],
+		const calls = {
+			"new file at the top of the space": ["/private", () => write("/private/new.md")],
+			"new file in a missing folder": ["/private", () => write("/private/x/y/new.md")],
+			"existing file": ["/private/deep/a.md", () => write("/private/deep/a.md")],
 			"upload next to an open one": [
-				await f.call("files/upload-stages", {
-					files: [
-						{ path: "/notes/new.pdf", ...file },
-						{ path: "/private/new.pdf", ...file },
-					],
-					unsharedOnly: true,
-				}),
 				"/private",
+				() =>
+					f.call("files/upload-stages", {
+						files: [
+							{ path: "/notes/new.pdf", ...file },
+							{ path: "/private/new.pdf", ...file },
+						],
+						unsharedOnly: true,
+					}),
 			],
-			"new folder": [await f.call("files/mkdir", { paths: ["/private/new"], unsharedOnly: true }), "/private"],
-			"move out": [await move(["/private/deep/a.md"], "/done"), "/private/deep/a.md"],
+			"new folder": ["/private", () => f.call("files/mkdir", { paths: ["/private/new"], unsharedOnly: true })],
+			"move out": ["/private/deep/a.md", () => move(["/private/deep/a.md"], "/done")],
 			"move out with an open file": [
-				await move(["/notes/one.md", "/private/deep/a.md"], "/done"),
 				"/private/deep/a.md",
+				() => move(["/notes/one.md", "/private/deep/a.md"], "/done"),
 			],
-			"move in": [await move(["/notes/one.md"], "/private/deep"), "/private/deep"],
-			"move inside": [await move(["/private/deep/a.md"], "/private"), "/private/deep/a.md"],
-			delete: [await trash(["/private/deep/a.md"]), "/private/deep/a.md"],
-			"delete with an open file": [await trash(["/notes/one.md", "/private/deep/a.md"]), "/private/deep/a.md"],
+			"move in": ["/private/deep", () => move(["/notes/one.md"], "/private/deep")],
+			"move inside": ["/private/deep/a.md", () => move(["/private/deep/a.md"], "/private")],
+			delete: ["/private/deep/a.md", () => trash(["/private/deep/a.md"])],
+			"delete with an open file": ["/private/deep/a.md", () => trash(["/notes/one.md", "/private/deep/a.md"])],
 		} as const;
-		for (const [name, [answer, item]] of Object.entries(answers)) {
+		for (const [name, [item, send]] of Object.entries(calls)) {
+			const answer = await send();
 			const refusal = (answer.body.errors as unknown[] | undefined)?.[0] ?? answer.body;
 			expect(refusal, name + answer.text).toMatchObject({
 				errorCode: "shared",
