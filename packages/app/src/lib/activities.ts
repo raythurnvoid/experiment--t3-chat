@@ -82,6 +82,7 @@ function get_or_create_feed(membershipId: app_convex_Id<"organizations_workspace
 	const watchers = (["active", "history"] as const).map((section) =>
 		app_convex.watchQuery(app_convex_api.activities_feed.list_page, {
 			membershipId,
+			badges: true,
 			section,
 			paginationOpts: { cursor: null, numItems: 50 },
 		}),
@@ -112,7 +113,7 @@ function get_or_create_feed(membershipId: app_convex_Id<"organizations_workspace
 		}),
 	);
 	feed.dispose = () => disposers.forEach((dispose) => dispose());
-	// Seed from the local cache: another subscriber (the notifications bell) may already hold the result.
+	// Seed from the local cache.
 	apply_feed_result(feed, read_local_result());
 
 	feeds_by_membership.set(membershipId, feed);

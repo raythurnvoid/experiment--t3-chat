@@ -122,7 +122,10 @@ their current access checks below.
 # Visibility and controls
 
 `activities_feed.list_page` returns separate active and history pages, each capped at 50 scanned Activities.
-Current membership is required. Hidden or dismissed entries can consume a page. Keep the raw
+The bell starts in My jobs. Omitting `spaceId` selects only the current requester's private work by index.
+Null selects General. A space ID selects shared jobs published there. The first target fixes the space.
+Recheck the plugin and its person before publishing. Recheck space membership on every page.
+Hidden outputs or dismissed entries can consume a page. Keep the raw
 continuation and follow `isDone`; an empty visible page does not prove the feed ended.
 
 - Transfer, review, Bash job, protection job, Trash job, and move or scope job Activities are private
@@ -136,7 +139,7 @@ continuation and follow `isDone`; an empty visible page does not prove the feed 
   cron finds the op. A protection job, a Trash job, and a move or scope job have no targets at all.
   Live file paths in details recheck access separately from saved messages.
 - Shared plugin Activities require current access to every target. A missing target or a changed
-  target path hides the whole Activity. A shared Activity with no target requires workspace read.
+  target path or source space hides the whole Activity. A shared Activity with no target requires workspace read.
 - The server returns allowed controls after visibility checks. UI code uses those controls.
 - `request_stop` accepts an Activity ID, checks scope and requester, and dispatches through an
   exhaustive source switch. A folder guest may stop their own work without workspace write.
@@ -152,12 +155,14 @@ continuation and follow `isDone`; an empty visible page does not prove the feed 
   what it did not reach stays in Trash. A purge that kept items (Read-only, no manage, busy) ends
   `Partly completed`, not `Completed`, and its job dialog lists them under `Not deleted (N)`.
 - Dismiss applies only to finished work. `activities_user_states` stores one dismissal per viewer
-  and Activity. It does not change another viewer's feed or stop execution. Bulk dismiss is paged.
+  and Activity. It does not change another viewer's feed or stop execution. Bulk dismiss pages only the selected list.
 - `AppActivitiesProvider` keeps pending Stop requests across dialog and bell changes. Different
   jobs can await Stop at once. Server stopping or final status takes priority over the pending label.
 
-The bell can load older active and history pages. File badges share only the first page of each,
-through [activities.ts](../../../packages/app/src/lib/activities.ts).
+Active jobs sort by latest update and history by finish time. The bell can load older pages.
+File badges keep the first workspace page of each section with the same target checks.
+An output can belong to a different space from the source. Badges use `badges: true`
+in [activities.ts](../../../packages/app/src/lib/activities.ts).
 An open file shows running jobs first. It can also show a failure, partial result, or timeout
 from a finished non-plugin job. Finished plugin runs appear in Notifications or plugin run history.
 

@@ -14,6 +14,15 @@ import { MyIcon } from "@/components/my-icon.tsx";
 import { MyIconButton, MyIconButtonIcon } from "@/components/my-icon-button.tsx";
 import { MyPopover, MyPopoverContent, MyPopoverTrigger } from "@/components/my-popover.tsx";
 import { MyProgressBar } from "@/components/my-progress-bar.tsx";
+import {
+	MySelect,
+	MySelectItem,
+	MySelectOpenIndicator,
+	MySelectPopover,
+	MySelectPopoverContent,
+	MySelectTrigger,
+} from "@/components/my-select.tsx";
+import { useFilesPaginatedQuery } from "@/hooks/files-paginated-query-hooks.ts";
 import { MySkeleton } from "@/components/my-skeleton.tsx";
 import { useFn } from "@/hooks/utils-hooks.ts";
 import { AppActivitiesProvider } from "@/lib/app-activities-context.tsx";
@@ -136,9 +145,9 @@ const AppNotificationsList = memo(function AppNotificationsList(props: AppNotifi
 		const aActive = a.kind === "activity" && a.activity.finishedAt === undefined;
 		const bActive = b.kind === "activity" && b.activity.finishedAt === undefined;
 		if (aActive !== bActive) return aActive ? -1 : 1;
-		const aCreationTime = a.kind === "invite" ? a.notification._creationTime : a.activity._creationTime;
-		const bCreationTime = b.kind === "invite" ? b.notification._creationTime : b.activity._creationTime;
-		return bCreationTime - aCreationTime;
+		const aTime = a.kind === "invite" ? a.notification._creationTime : (a.activity.finishedAt ?? a.activity.updatedAt);
+		const bTime = b.kind === "invite" ? b.notification._creationTime : (b.activity.finishedAt ?? b.activity.updatedAt);
+		return bTime - aTime;
 	});
 
 	return (
@@ -621,14 +630,35 @@ export const AppNotifications = memo(function AppNotifications() {
 	// Each queries object is memoized because `useQueries` subscribes again when its identity changes.
 
 	const notifications = useQuery(app_convex_api.notifications.list_current_notifications);
-	const activeActivities = usePaginatedQuery(
+	const [open, setOpen] = useState(false);
+	const [selected, setSelected] = useState("mine");
+	const spaces = useFilesPaginatedQuery(app_convex_api.files_tree.list_my_spaces, open ? { membershipId } : "skip", {
+		initialNumItems: 20,
+	});
+	const options = [
+		{ id: "mine", label: "My jobs" },
+		...(spaces.firstPage?.general ? [{ id: "general", label: "General" }] : []),
+		...spaces.results
+			.filter((space) => space.archiveOperationId === null)
+			.map((space) => ({ id: space._id, label: space.name })),
+	];
+	const current = options.find((item) => item.id === selected) ?? options[0]!;
+	const spaceId =
+		current.id === "mine" ? undefined : current.id === "general" ? null : (current.id as app_convex_Id<"files_nodes">);
+	const myActive = usePaginatedQuery(
 		app_convex_api.activities_feed.list_page,
 		{ membershipId, section: "active" },
 		{ initialNumItems: 50 },
 	);
+	const spaceActive = usePaginatedQuery(
+		app_convex_api.activities_feed.list_page,
+		spaceId === undefined ? "skip" : { membershipId, section: "active", spaceId },
+		{ initialNumItems: 50 },
+	);
+	const activeActivities = spaceId === undefined ? myActive : spaceActive;
 	const activityHistory = usePaginatedQuery(
 		app_convex_api.activities_feed.list_page,
-		{ membershipId, section: "history" },
+		{ membershipId, section: "history", spaceId },
 		{ initialNumItems: 50 },
 	);
 	const activities = [...activeActivities.results, ...activityHistory.results];
@@ -709,7 +739,6 @@ export const AppNotifications = memo(function AppNotifications() {
 		(entry) => entry.state !== "readable" || inboxChannelQueryResults[entry.item.channelId] !== undefined,
 	);
 
-	const [open, setOpen] = useState(false);
 	const [dismissing, setDismissing] = useState(false);
 	const titleId = useId();
 
@@ -721,7 +750,7 @@ export const AppNotifications = memo(function AppNotifications() {
 		inboxUnreadCount === null
 			? null
 			: notificationCount +
-				activeActivities.results.filter((activity) => activity.status === "awaiting_input").length +
+				myActive.results.filter((activity) => activity.status === "awaiting_input").length +
 				inboxUnreadCount;
 	const dismissableActivityCount = activities.filter((activity) => activity.controls.canDismiss).length;
 
@@ -752,7 +781,11 @@ export const AppNotifications = memo(function AppNotifications() {
 				let cursor: string | null = null;
 				do {
 					const result: app_convex_FunctionReturnType<typeof app_convex_api.activities.archive_all_activities> =
-						await app_convex.mutation(app_convex_api.activities.archive_all_activities, { membershipId, cursor });
+						await app_convex.mutation(app_convex_api.activities.archive_all_activities, {
+							membershipId,
+							cursor,
+							spaceId,
+						});
 					if (result._nay) {
 						toast.error(result._nay.message);
 						return;
@@ -831,7 +864,13 @@ export const AppNotifications = memo(function AppNotifications() {
 	});
 
 	return (
-		<MyPopover open={open} setOpen={setOpen}>
+		<MyPopover
+			open={open}
+			setOpen={(value) => {
+				setOpen(value);
+				if (!value) setSelected("mine");
+			}}
+		>
 			<MyPopoverTrigger>
 				<MyIconButton
 					variant="ghost-highlightable"
@@ -880,7 +919,7 @@ export const AppNotifications = memo(function AppNotifications() {
 						aria-busy={dismissing}
 						onClick={dismissAll}
 					>
-						Dismiss jobs and invites
+						{spaceId === undefined ? "Dismiss jobs and invites" : "Dismiss here and invites"}
 					</MyButton>
 				</header>
 
@@ -890,6 +929,28 @@ export const AppNotifications = memo(function AppNotifications() {
 						"app-scrollable" satisfies AppClassName,
 					)}
 				>
+					<MySelect value={current.id} setValue={setSelected}>
+						<MySelectTrigger disabled={dismissing}>
+							<MyButton variant="outline" aria-label={`Jobs in ${current.label}`}>
+								<span>{current.label}</span>
+								<MySelectOpenIndicator />
+							</MyButton>
+						</MySelectTrigger>
+						<MySelectPopover unmountOnHide>
+							<MySelectPopoverContent>
+								{options.map((item) => (
+									<MySelectItem key={item.id} value={item.id}>
+										{item.label}
+									</MySelectItem>
+								))}
+							</MySelectPopoverContent>
+						</MySelectPopover>
+					</MySelect>
+					{spaces.status === "CanLoadMore" && (
+						<MyButton variant="ghost" onClick={() => spaces.loadMore(20)}>
+							More spaces
+						</MyButton>
+					)}
 					{/* Show only problems here. The normal "counts may be delayed" state stays in the bell tooltip. */}
 					{messagesStatus === "error" ? (
 						<div role="alert" className={"AppNotifications-alert" satisfies AppNotifications_ClassNames}>

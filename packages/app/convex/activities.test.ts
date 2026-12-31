@@ -229,7 +229,85 @@ describe("list_page", () => {
 		expect(next.isDone).toBe(true);
 	});
 
-	test("a hidden page still returns a continuation", async () => {
+	test("shared jobs follow their source space, every target and the current viewer", async () => {
+		const { t, owner, member, asOwner, asMember, activity } = await create_transfer_activity();
+		const create = async (path: string, privateSpace: boolean) => {
+			const result = await asOwner.mutation(api.files_nodes.create_folder_node, {
+				membershipId: owner.membershipId,
+				parentId: files_ROOT_ID,
+				path,
+				privateSpace,
+			});
+			if (result._nay) throw new Error(result._nay.message);
+			return result._yay.nodeId;
+		};
+		const launch = await create("Launch", true);
+		const general = await create("Report", false);
+		const share = async (level: "read" | null) => {
+			const result = await asOwner.mutation(api.files_sharing.set_space_member, {
+				membershipId: owner.membershipId,
+				nodeId: launch,
+				userId: member.userId,
+				level,
+			});
+			expect(result._nay).toBeUndefined();
+		};
+		const { _id: _activityId, _creationTime: _created, ...fields } = activity;
+		const source = { kind: "file_node" as const, id: launch, path: "/Launch", message: "" };
+		const report = { kind: "file_node" as const, id: general, path: "/Report", message: "" };
+		const publish = (spaceId: Id<"files_nodes"> | null, targets: (typeof source)[]) =>
+			t.run((ctx) =>
+				ctx.db.insert("activities", {
+					...fields,
+					visibility: "shared",
+					status: "succeeded",
+					finishedAt: Date.now(),
+					spaceId,
+					targets,
+				}),
+			);
+		const privateId = await publish(launch, [source]);
+		const generalId = await publish(null, [report]);
+		const mixedId = await publish(null, [report, source]);
+		const list = async (spaceId?: Id<"files_nodes"> | null, badges?: true) => {
+			const page = await asMember.query(api.activities_feed.list_page, {
+				membershipId: member.membershipId,
+				section: "history",
+				spaceId,
+				badges,
+				paginationOpts: { cursor: null, numItems: 50 },
+			});
+			return page.page.map((row) => row._id).sort();
+		};
+		expect(await list()).toEqual([]);
+		expect(await list(launch)).toEqual([]);
+		expect(await list(null)).toEqual([generalId]);
+		await share("read");
+		expect(await list(launch)).toEqual([privateId]);
+		expect(await list(null)).toEqual([generalId, mixedId].sort());
+		expect(await list(undefined, true)).toEqual([privateId, generalId, mixedId].sort());
+		await share(null);
+		expect(await list(launch)).toEqual([]);
+		expect(await list(undefined, true)).toEqual([generalId]);
+		await share("read");
+		const dismissed = await asMember.mutation(api.activities.archive_all_activities, {
+			membershipId: member.membershipId,
+			cursor: null,
+			spaceId: launch,
+		});
+		expect(dismissed._yay?.count).toBe(1);
+		expect(await list(launch)).toEqual([]);
+		expect(await list(null)).toEqual([generalId, mixedId].sort());
+		const other = await asOwner.query(api.activities_feed.list_page, {
+			membershipId: owner.membershipId,
+			section: "history",
+			spaceId: launch,
+			paginationOpts: { cursor: null, numItems: 50 },
+		});
+		expect(other.page.map((row) => row._id)).toEqual([privateId]);
+	});
+
+	test("My jobs skips other requesters before paging", async () => {
 		const { t, asOwner, owner, activity, runId } = await create_transfer_activity();
 		await t.run(async (ctx) => {
 			const run = await ctx.db.get("files_transfer_runs", runId);
@@ -255,8 +333,7 @@ describe("list_page", () => {
 			paginationOpts: { cursor: null, numItems: 50 },
 		});
 		expect(page.page).toEqual([]);
-		expect(page.isDone).toBe(false);
-		expect(page.continueCursor).not.toBe("");
+		expect(page.isDone).toBe(true);
 	});
 });
 

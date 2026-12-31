@@ -239,6 +239,7 @@ export const archive_activity = mutation({
 
 export const archive_all_activities = mutation({
 	args: {
+		spaceId: v.optional(v.union(v.id("files_nodes"), v.null())),
 		membershipId: v.id("organizations_workspaces_users"),
 		cursor: v.union(v.string(), v.null()),
 	},
@@ -263,6 +264,7 @@ export const archive_all_activities = mutation({
 			workspaceId: membership.workspaceId,
 			userId: userAuth.id,
 			hasWorkspaceRead: !authorized._nay,
+			spaceId: args.spaceId,
 			section: "history",
 			paginationOpts: { cursor: args.cursor, numItems: activities_feed_LIST_MAX },
 		});

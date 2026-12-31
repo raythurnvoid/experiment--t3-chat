@@ -9,6 +9,7 @@ import { activities_get_controls } from "./activities_db.ts";
 import { organizations_db_get_membership } from "./organizations_memberships_db.ts";
 import {
 	access_control_db_authorize_membership,
+	access_control_db_can_act_on_file_node,
 	access_control_db_filter_readable_file_nodes,
 } from "./access_control.ts";
 import app_convex_schema from "./schema.ts";
@@ -80,6 +81,8 @@ export async function activities_feed_db_filter_visible(
 
 		// One hidden or moved file is enough to drop the whole activity. The stored path, title, target
 		// message, and error belong to the old location, so current access cannot make them safe to show.
+		const source = targetNodeById.get(activity.targets[0]!.id);
+		if (!source || source.restrictedScopeNodeId !== activity.spaceId) return false;
 		return activity.targets.every(
 			(target) => readableNodeIds.has(target.id) && targetNodeById.get(target.id)?.path === target.path,
 		);
@@ -93,19 +96,55 @@ export async function activities_feed_db_list_visible_page(
 		workspaceId: Id<"organizations_workspaces">;
 		userId: Id<"users">;
 		hasWorkspaceRead: boolean;
+		spaceId?: Id<"files_nodes"> | null;
+		badges?: boolean;
 		section: "active" | "history";
 		paginationOpts: { cursor: string | null; numItems: number };
 	},
 ) {
-	const page = await ctx.db
-		.query("activities")
-		.withIndex("by_organization_workspace_feedVisible_finishedAt_updatedAt", (q) => {
-			const scope = q
-				.eq("organizationId", args.organizationId)
-				.eq("workspaceId", args.workspaceId)
-				.eq("feedVisible", true);
-			return args.section === "active" ? scope.eq("finishedAt", undefined) : scope.gt("finishedAt", undefined);
-		})
+	const { spaceId, section } = args;
+	if (spaceId !== undefined) {
+		const root = spaceId === null ? null : await files_saved_placement_db_get_node(ctx.db, spaceId);
+		if (
+			(spaceId !== null && (!root?.isRestrictedScopeRoot || root.archiveOperationId !== null)) ||
+			!(await access_control_db_can_act_on_file_node(ctx, {
+				organizationId: args.organizationId,
+				workspaceId: args.workspaceId,
+				subject: { kind: "user", userId: args.userId, plugin: null },
+				fileNode: root,
+				permission: "content.read",
+			}))
+		)
+			return { page: [], isDone: true, continueCursor: "" };
+	}
+	const jobs = ctx.db.query("activities");
+	// A file badge can name an output from a different space. Keep its recent workspace window.
+	const query = args.badges
+		? jobs.withIndex("by_organization_workspace_feedVisible_finishedAt_updatedAt", (q) => {
+				const scope = q
+					.eq("organizationId", args.organizationId)
+					.eq("workspaceId", args.workspaceId)
+					.eq("feedVisible", true);
+				return section === "active" ? scope.eq("finishedAt", undefined) : scope.gt("finishedAt", undefined);
+			})
+		: spaceId === undefined
+			? jobs.withIndex("by_workspace_visible_requester_finished_updated", (q) => {
+					const scope = q
+						.eq("workspaceId", args.workspaceId)
+						.eq("feedVisible", true)
+						.eq("visibility", "requester")
+						.eq("userId", args.userId);
+					return section === "active" ? scope.eq("finishedAt", undefined) : scope.gt("finishedAt", undefined);
+				})
+			: jobs.withIndex("by_workspace_visible_space_finished_updated", (q) => {
+					const scope = q
+						.eq("workspaceId", args.workspaceId)
+						.eq("feedVisible", true)
+						.eq("visibility", "shared")
+						.eq("spaceId", spaceId);
+					return section === "active" ? scope.eq("finishedAt", undefined) : scope.gt("finishedAt", undefined);
+				});
+	const page = await query
 		.order("desc")
 		.paginate({ ...args.paginationOpts, numItems: Math.min(activities_feed_LIST_MAX, args.paginationOpts.numItems) });
 	const visible = await activities_feed_db_filter_visible(ctx, { ...args, activities: page.page });
@@ -131,6 +170,8 @@ export async function activities_feed_db_list_visible_page(
 export const list_page = query({
 	args: {
 		membershipId: v.id("organizations_workspaces_users"),
+		spaceId: v.optional(v.union(v.id("files_nodes"), v.null())),
+		badges: v.optional(v.literal(true)),
 		section: v.union(v.literal("active"), v.literal("history")),
 		paginationOpts: paginationOptsValidator,
 	},
@@ -162,8 +203,10 @@ export const list_page = query({
 			workspaceId: membership.workspaceId,
 			userId: userAuth.id,
 			hasWorkspaceRead: !authorized._nay,
+			spaceId: args.spaceId,
+			badges: args.badges,
 			section: args.section,
-			paginationOpts: args.paginationOpts,
+			paginationOpts: args.badges ? { cursor: null, numItems: activities_feed_LIST_MAX } : args.paginationOpts,
 		});
 	},
 });

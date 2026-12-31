@@ -133,6 +133,7 @@ vi.mock("@/lib/app-convex-client.ts", () => ({
 			request_stop: "activities.request_stop",
 			retry_move_repair: "activities.retry_move_repair",
 		},
+		files_tree: { list_my_spaces: "files_tree.list_my_spaces" },
 		activities_feed: { list_page: "activities_feed.list_page" },
 		notifications: {
 			archive_all_notifications: "notifications.archive_all_notifications",
@@ -148,6 +149,14 @@ vi.mock("@/lib/app-convex-client.ts", () => ({
 		channels_inbox: { list_my_inbox: "channels_inbox.list_my_inbox" },
 		channels: { get_channel: "channels.get_channel" },
 	},
+}));
+
+vi.mock("@/hooks/files-paginated-query-hooks.ts", () => ({
+	useFilesPaginatedQuery: () => ({
+		firstPage: { general: true },
+		results: [{ _id: "launch", name: "Launch", archiveOperationId: null }],
+		status: "Exhausted",
+	}),
 }));
 
 vi.mock("@/hooks/utils-hooks.ts", () => ({
@@ -296,6 +305,25 @@ describe("AppNotifications", () => {
 		cleanup();
 		vi.clearAllMocks();
 		vi.useRealTimers();
+	});
+
+	test("changing the space scopes both lists and bulk dismissal", async () => {
+		render(<TestNotifications />);
+		await act(async () => fireEvent.click(screen.getByLabelText("Jobs in My jobs")));
+		await act(async () => fireEvent.click(screen.getByText("Launch")));
+		for (const section of ["active", "history"]) {
+			expect(usePaginatedQueryMock).toHaveBeenCalledWith(
+				"activities_feed.list_page",
+				{ membershipId: "membership_1", section, spaceId: "launch" },
+				{ initialNumItems: 50 },
+			);
+		}
+		await act(async () => fireEvent.click(screen.getByRole("button", { name: "Dismiss here and invites" })));
+		expect(mutationMock).toHaveBeenCalledWith("activities.archive_all_activities", {
+			membershipId: "membership_1",
+			cursor: null,
+			spaceId: "launch",
+		});
 	});
 
 	test("uses saved Messages totals and keeps their open action separate from dismiss", () => {
