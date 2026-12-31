@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { prepare, review, fingerprint, packets } from "./plan.mjs";
+import { is_allowed_timer } from "./queues.mjs";
 import { convert_node, start, load, seal, step, finish, inventory } from "./migration.ts";
 
 function fixture() {
@@ -574,4 +575,12 @@ test("do not save parents that the stored ancestors already give", async () => {
 	const ctx = { db, meta: { getTransactionMetrics: async () => ({}) } };
 	data.files_nodes = (await inventory._handler(ctx, { table: "files_nodes", cursor: null })).rows;
 	assert.deepEqual(prepare(data, choices(data)).chains, {});
+});
+
+test("only the waiting timer for old Bash results may stay open during the switch", () => {
+	const allowed = (component, name, kind) => is_allowed_timer(component, { name, state: { kind } });
+	assert.equal(allowed("", "ai_chat_files.js:expire_bash_invocation_result", "pending"), true);
+	assert.equal(allowed("", "ai_chat_files.js:expire_bash_invocation_result", "inProgress"), false);
+	assert.equal(allowed("", "ai_chat_files.js:expire_browser_invocation_result", "pending"), false);
+	assert.equal(allowed("r2", "ai_chat_files.js:expire_bash_invocation_result", "pending"), false);
 });

@@ -1,12 +1,28 @@
 import { BaseConvexClient } from "convex/browser";
 import { readFileSync } from "node:fs";
 
+/**
+ * This timer clears one old Bash result of the chat 7 days after the command. It never reads files or access.
+ * Its code and arguments are the same before and after the switch, so it may wait through the switch.
+ * If it is lost, the daily cron cleanup_expired_bash_results clears the result instead.
+ *
+ * Keep the exact name. Every other open job still stops the switch.
+ */
+export function is_allowed_timer(componentPath, row) {
+	return (
+		componentPath === "" &&
+		row.name === "ai_chat_files.js:expire_bash_invocation_result" &&
+		row.state.kind === "pending"
+	);
+}
+
 // As in convex/src/cli/lib/run.ts, query system tables through a subscription.
 // A separate client per component keeps identical table queries separate.
 export async function assert_drained(url, key) {
 	const config = readFileSync(new URL("../../convex/convex.config.ts", import.meta.url), "utf8");
 	const pools = [...config.matchAll(/app\.use\(workpool, \{ name: "([^"]+)" /g)].map((m) => m[1]);
 	if (pools.length !== 11) throw Error("Check changed Workpool list");
+	const timers = [];
 	for (const componentPath of [
 		"",
 		"polar",
@@ -63,7 +79,11 @@ export async function assert_drained(url, key) {
 			} while (cursor !== null);
 		}
 		try {
-			await inspect("_scheduled_functions", (row) => !["success", "failed", "canceled"].includes(row.state.kind));
+			await inspect("_scheduled_functions", (row) => {
+				if (!is_allowed_timer(componentPath, row)) return !["success", "failed", "canceled"].includes(row.state.kind);
+				timers.push({ id: row._id, due: row.scheduledTime });
+				return false;
+			});
 			if (pools.includes(componentPath)) {
 				for (const table of ["work", "pendingStart", "pendingCompletion", "pendingCancelation", "payload"])
 					await inspect(table, () => true);
@@ -75,4 +95,9 @@ export async function assert_drained(url, key) {
 			await client.close();
 		}
 	}
+	timers.sort((a, b) => a.due - b.due);
+	console.log(
+		JSON.stringify({ allowedTimers: timers.length, due: timers.map((timer) => new Date(timer.due).toISOString()) }),
+	);
+	return timers;
 }
