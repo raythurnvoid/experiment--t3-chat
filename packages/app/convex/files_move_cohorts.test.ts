@@ -865,7 +865,7 @@ describe("Move cohort and folder-wide jobs", () => {
 		expect(await read("/dest/source")).toEqual(["/dest/source/draft.md", "/dest/source/saved.md"]);
 	});
 
-	test("a Move into a restricted folder rechecks the moved file's comments after publication", async () => {
+	test("a Move into a private space rechecks the moved file's comments after publication", async () => {
 		const w = await transfer_workspace();
 		// The raw membership fixture has no lifetime yet. Intake must not create that authority fact here.
 		await w.t.run(async (ctx) =>

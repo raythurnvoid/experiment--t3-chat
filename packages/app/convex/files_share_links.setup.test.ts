@@ -343,7 +343,7 @@ export function insert_media_file(
 }
 
 /**
- * A restricted folder at the workspace root. Seeded directly, so no restrict job runs.
+ * A private space with no members. Seeded directly in the database.
  */
 export function insert_restricted_folder(f: Fixture, name: string) {
 	return f.t.run(async (ctx) => {

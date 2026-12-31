@@ -618,7 +618,7 @@ describe("catalog doors", () => {
 
 	/**
 	 * Every suggestion door's full reply for one reader: keys, one key's kinds, its values, and the
-	 * Columns keys of the root and of a restricted folder.
+	 * Columns keys of the root and of a private space.
 	 */
 	async function suggestions(who: Who, folderId: Id<"files_nodes">) {
 		const args = { membershipId: who.membershipId };
@@ -678,7 +678,7 @@ describe("catalog doors", () => {
 		const all_readers = async () => await Promise.all(readers.map((who) => suggestions(who, acme)));
 		expect(await all_readers(), "a settled workspace").toEqual(all_refused);
 
-		// A short value saved inside the restricted folder, while its catalog delta still waits.
+		// A short value saved inside the private space, while its catalog delta still waits.
 		await set_metadata(t, ana, plan, "status: Secret\n");
 		expect(await list_deltas(t)).not.toEqual([]);
 		expect(await all_readers(), "a queued private edit").toEqual(all_refused);
@@ -1310,7 +1310,7 @@ describe("catalog lifecycle", () => {
 		expect(await visible_rows(t, scope)).toEqual(rows);
 	});
 
-	test("a Move into a restricted folder moves the parent rows in the after view and keeps the values for the owner at every step", async () => {
+	test("a Move into a private space moves the parent rows in the after view and keeps the values for the owner at every step", async () => {
 		const { t, db, asOwner, scope } = await seed();
 		const src = await create_folder(t, scope, "/src");
 		const a = await create_folder(t, scope, "/src/a");

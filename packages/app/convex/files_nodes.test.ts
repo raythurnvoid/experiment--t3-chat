@@ -1270,7 +1270,7 @@ describe("get_path_by_id", () => {
 		expect(paths).toEqual(unavailableIds.map(() => null));
 	});
 
-	test("says locked for a restricted folder and its child until the member receives a grant", async () => {
+	test("says locked for a private space and its child until the member is added", async () => {
 		const t = test_convex();
 		const db = await t.run((ctx) => test_mocks_fill_db_with.membership(ctx));
 		const memberId = await t.run(async (ctx) => {
@@ -2319,7 +2319,7 @@ describe("files_nodes.create_upload_node", () => {
 });
 
 /**
- * Real read limits. A member who may write only in the restricted folder `/l`, a chain of folders
+ * Real read limits. A member who may write only in the private space `/l`, a chain of folders
  * named `a` below it, `depth` levels deep with `/l`, and optionally a Move that holds the workspace
  * slot and the folder `/moving`, so every write guard runs.
  */
@@ -2378,7 +2378,7 @@ describe("files_nodes.create_upload_nodes", () => {
 	const deepestFolder = Math.floor((files_PATH_MAX_LENGTH - "/49".length) / 2);
 	const chain = (head: string, folders: number) => [head, ...Array<string>(folders - 1).fill("a")].join("/");
 
-	test.each([false, true])("fits 50 files into a restricted folder 510 levels deep (Move: %s)", async (move) => {
+	test.each([false, true])("fits 50 files into a private space 510 levels deep (Move: %s)", async (move) => {
 		const f = await seed_upload_folder_limits({ depth: deepestFolder, move });
 		const result = await f.asMember.mutation(api.files_nodes.create_upload_nodes, {
 			membershipId: f.membershipId,

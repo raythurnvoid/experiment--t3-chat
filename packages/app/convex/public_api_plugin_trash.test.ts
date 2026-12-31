@@ -387,7 +387,7 @@ test.each(["token", "runToken"] as const)(
 		).toBe(true);
 		expect(
 			(await post(f, p[credential], "list", { folderNodeId: hidden })).status,
-			"workspace consent cannot open a restricted folder",
+			"workspace consent cannot open a private space",
 		).toBe(403);
 		expect(
 			(await post(f, p[credential], "list", { folderNodeId: selected })).body.items?.map((item) => item.nodeId),
@@ -1607,7 +1607,7 @@ describe("files/restore for a plugin run", () => {
 		expect(response).toMatchObject({ status: 200, body: { refused: [] } });
 		expect(response.body.jobIds).toHaveLength(100);
 		// The request checks the pins once, not once per job: about 1,400 queries instead of 3,200. Keep it
-		// under 2,048 like a member's key, so items in restricted folders still have room.
+		// under 2,048 like a member's key, so items in private spaces still have room.
 		expect(cost!.databaseQueries, "a pair checks its pins once per request").toBeLessThan(2048);
 	});
 

@@ -209,7 +209,7 @@ describe("files_nodes.purge_nodes", () => {
 		]);
 	});
 
-	test("keeps a restricted folder that the person cannot manage", async () => {
+	test("keeps a private space that the person cannot manage", async () => {
 		const f = await fixture();
 		const member = await add_member(f);
 		const space = await test_create_space(f.t, f.db, "shared");
@@ -499,7 +499,7 @@ describe("files_nodes.purge_nodes", () => {
 				archiveOperationId: files_archive_operation_id_new(Date.now() - 10_000 - index),
 			});
 		}
-		// A restricted folder has its own Trash.
+		// A private space has its own Trash.
 		await test_run_with_flush(f.t, async (ctx) => {
 			const restrictedId = await ctx.db.insert("files_nodes", {
 				...test_mocks.files.base(),

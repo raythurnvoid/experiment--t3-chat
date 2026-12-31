@@ -268,7 +268,7 @@ describe("archive_nodes while path records are pending", () => {
 		expect((await read_state(f)).nodes.every((node) => node.archiveOperationId === null)).toBe(true);
 	});
 
-	test.each([false, true])("rechecks a restricted folder grant after waiting (removed: %s)", async (removed) => {
+	test.each([false, true])("rechecks access to a private space after waiting (removed: %s)", async (removed) => {
 		const f = await fixture();
 		const member = await add_member(f);
 		const space = await test_create_space(f.t, f.db, "restricted");

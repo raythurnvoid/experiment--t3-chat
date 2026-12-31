@@ -637,8 +637,8 @@ describe("a caller who cannot open the root", () => {
 			listed._yay!.page.map((node) => `${node.path}${node.locked ? " (locked)" : ""}`);
 		const denied = { _nay: { name: "folder_locked", message: "Permission denied: /" } };
 
-		// The guest cannot open the root, so a direct or recursive list of it is locked. The shared
-		// folder lists by its own path.
+		// The guest cannot open the root, so a direct or recursive list of it is locked. The
+		// private space lists by its own path.
 		expect(await list({ ...guest, folderPath: "/" })).toEqual(denied);
 		expect(await list({ ...guest, folderPath: "/", maxDepth: 1, withLocked: true })).toEqual(denied);
 		expect(paths(await list({ ...guest, folderPath: "/docs" }))).toEqual([

@@ -556,7 +556,7 @@ describe("search box doors", () => {
 		).toEqual([]);
 	});
 
-	test("a member with workspace read still needs the grant for a restricted folder, and never gets suggestions", async () => {
+	test("a member with workspace read still needs access to a private space, and never gets suggestions", async () => {
 		const t = test_convex();
 		const seeded = await seed_search_box_fixture(t, true);
 		const member = await seed_grant_only_member({ t, db: seeded.db, suffix: "reader" });

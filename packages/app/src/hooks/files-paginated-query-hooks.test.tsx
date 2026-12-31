@@ -503,7 +503,7 @@ describe("useFilesSortedChildren", () => {
 			}
 			hook.rerender({ sort: [{ field: "name", direction: "asc" }], sortRefused: true });
 		});
-		// Open folders, restricted folders and files start together. No Move view has answered yet.
+		// Open folders, private spaces and files start together. No Move view has answered yet.
 		expect(activeWatches()).toHaveLength(3);
 		for (const { args, key } of activeWatches()) {
 			expect(args).toMatchObject({ sort: [{ field: "name", direction: "asc" }] });

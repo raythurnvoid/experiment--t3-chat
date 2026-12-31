@@ -210,7 +210,7 @@ describe("create_folder_node", () => {
 		expect(nodes.find((node) => node._id === oldChildId)?.readOnly).toBe(false);
 	});
 
-	test("a restricted-folder grant allows nested creates and preserves the scope", async () => {
+	test("a member of a private space can create nested folders, and they stay in the space", async () => {
 		const { t, db, readState } = await fixture();
 		const space = await test_create_space(t, db, "shared");
 		const parentId = space.nodeId;

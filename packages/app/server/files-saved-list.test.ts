@@ -352,7 +352,7 @@ describe("saved list action", () => {
 		expect(await walk(), "the cleaned up rows come back from the normal stream").toEqual(["/target/new.txt", "/z.txt"]);
 	}, 120_000);
 
-	test("a recursive list walks into a restricted folder once in both Move views", async () => {
+	test("a recursive list walks into a private space once in both Move views", async () => {
 		const f = await test_create_saved_placement_fixture({ normalPaths: ["/r/x.txt"] });
 		// Restrict /r by hand. The owner reads it, so the walk enters it.
 		await f.t.run(async (ctx) => {

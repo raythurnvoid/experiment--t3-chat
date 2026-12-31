@@ -4260,7 +4260,7 @@ describe("service upload delete", () => {
 		expect((await read_targets(t))[0]!.deleteRequestedAt).toBeUndefined();
 	});
 
-	test("a file in a restricted folder the grant actor cannot write refuses replay, remint, finalize, and delete", async () => {
+	test("a file in a private space the grant actor cannot write refuses replay, remint, finalize, and delete", async () => {
 		const t = test_convex();
 		const fixture = await seed_installation(t);
 		const ownerGrant = await seal_token({ t, fixture });

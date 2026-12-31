@@ -5358,7 +5358,7 @@ describe("plugins Phase 0", () => {
 		});
 		expect(readerRuns[0]!.file).toMatchObject({ name: "expired.png" });
 
-		// Workspace `content.read` is not the whole answer: the run's file can sit in a restricted folder,
+		// Workspace `content.read` is not the whole answer: the run's file can sit in a private space,
 		// and the same reader holds nothing on it. Patched straight into the docs, because this test is
 		// about the query and not about the sharing or move mutations.
 		const space = await test_create_space(t, fixture.membership, "locked");
@@ -5459,7 +5459,7 @@ describe("plugins Phase 0", () => {
 		// Control: before any Move the reader sees the file.
 		expect((await readRecent())[0]!.file).toMatchObject({ name: "expired.png", path: "/expired.png" });
 
-		// A restricted folder the reader holds no grant on.
+		// A private space the reader is not in.
 		const locked = await asOwner.mutation(api.files_nodes.create_folder_node, {
 			membershipId: fixture.membership.membershipId,
 			parentId: "root",
@@ -8917,7 +8917,7 @@ describe("plugins metadata file doors", () => {
 		).toBe(404);
 	});
 
-	test("a run reads with its actor's eyes, so a restricted folder stays locked", async () => {
+	test("a run reads with its actor's eyes, so a private space stays locked", async () => {
 		const t = test_convex();
 		const fixture = await install_file_doors_plugin(t, [...FILE_CAPABILITIES, "workspace.files.read"]);
 
@@ -9122,7 +9122,7 @@ describe("plugins metadata file doors", () => {
 		});
 		const shared = await test_create_saved_text_file(t, { membershipId, path: "/shared/a.md", textContent: "a" });
 		const sharedOther = await test_create_saved_text_file(t, { membershipId, path: "/shared/b.md", textContent: "b" });
-		// The member can read this file. The plugin reaches the open workspace, not a restricted folder.
+		// The member can read this file. The plugin reaches the open workspace, not a private space.
 		await test_create_space(t, fixture.membership, "locked");
 		const locked = await test_create_saved_text_file(t, { membershipId, path: "/locked/secret.md", textContent: "s" });
 		const write = (content: string) =>

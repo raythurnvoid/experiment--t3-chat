@@ -472,7 +472,7 @@ describe("list_trash_entries", () => {
 			restrictedScopeNodeId: spaceId,
 			nameSpaceId: spaceId,
 		});
-		expect(await member_rows(folderId), "the member cannot open the restricted folder").toEqual([]);
+		expect(await member_rows(folderId), "the member cannot open the private space").toEqual([]);
 
 		// Delete the other file while the folder is restricted. It lists in the folder's Trash.
 		expect(await archive(f, [lateId])).toEqual({ _yay: null });

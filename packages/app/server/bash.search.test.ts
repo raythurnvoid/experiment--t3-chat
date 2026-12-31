@@ -2533,7 +2533,7 @@ describe("recursive reads stop at a locked folder", () => {
 		expect(await pages_with("atlas")).toEqual(await pages_with("other"));
 	});
 
-	test("meta search walks into a readable restricted folder", async () => {
+	test("meta search walks into a readable private space", async () => {
 		const { runner, share } = await seed_locked_docs([
 			{ path: "/a.md", content: topic("atlas") },
 			{ path: "/docs/b.md", content: topic("atlas") },
@@ -2784,7 +2784,7 @@ describe("recursive reads stop at a locked folder", () => {
 		expect(result.stdout).not.toContain("r-");
 	});
 
-	test("find -mmin groups output per restricted folder, newest first", async () => {
+	test("find -mmin groups output per private space, newest first", async () => {
 		const now = Date.now();
 		const { runner, share } = await seed_locked_docs([
 			{ path: "/a-new.md", updatedAt: now - MINUTE },

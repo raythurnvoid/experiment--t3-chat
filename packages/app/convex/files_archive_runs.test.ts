@@ -101,7 +101,7 @@ describe("archive_nodes", () => {
 		expect(await f.t.run((ctx) => ctx.db.query("files_subtree_ops").collect())).toEqual([]);
 	});
 
-	test("a folder with no lock and no restricted folder inside leaves the tree in the request", async () => {
+	test("a folder with no Read-only item inside leaves the tree in the request", async () => {
 		const f = await fixture();
 		const tree = await seed_tree(f, { name: "first", folderCount: 6, filesPerFolder: 20 });
 

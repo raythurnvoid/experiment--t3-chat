@@ -1104,7 +1104,7 @@ describe("access_control_db_has_permission service accounts", () => {
 
 describe("plugin subject", () => {
 	/**
-	 * An open folder `/o` with `a.md`, and a restricted folder `/r` with `x.md`. Only the owner reads
+	 * An open folder `/o` with `a.md`, and a private space `/r` with `x.md`. Only the owner reads
 	 * `/r`. Neither person has given the plugin file consent yet.
 	 */
 	async function seed() {
@@ -5766,7 +5766,7 @@ describe("role and permission queries", () => {
 });
 
 describe("file sharing", () => {
-	/** A restricted folder with one file inside it, made by the fixture owner. */
+	/** A private space with one file inside it, made by the fixture owner. */
 	async function seed_restricted_folder(args: {
 		t: TestConvex;
 		fixture: Awaited<ReturnType<typeof access_control_test_seed_enforcement_fixture>>;
@@ -6117,7 +6117,7 @@ describe("file sharing", () => {
 		expect(space?.restrictedScopeNodeId).toBe(byOwner._yay!.spaceId);
 	});
 
-	test("a restricted folder is locked for a member who was not given it", async () => {
+	test("a private space is locked for a member who was not given it", async () => {
 		const t = test_convex();
 		const fixture = await access_control_test_seed_enforcement_fixture(t, {
 			name: "restrict-org",
@@ -6152,7 +6152,7 @@ describe("file sharing", () => {
 		expect(ownerFolderChildren).toContain(childId);
 	});
 
-	test("a grant lets a viewer work inside a restricted folder", async () => {
+	test("Can edit in a private space lets a workspace viewer work inside it", async () => {
 		const t = test_convex();
 		const fixture = await access_control_test_seed_enforcement_fixture(t, {
 			name: "grant-write-org",
@@ -6587,7 +6587,7 @@ describe("file sharing", () => {
 		});
 		const { folderId } = await seed_restricted_folder({ t, fixture, name: "payroll" });
 
-		// A markdown file inside the restricted folder. Built by hand because the real creation path
+		// A markdown file inside the private space. Built by hand because the real creation path
 		// uploads to R2, which this suite does not run.
 		const nodeId = await test_run_with_flush(t, async (ctx) => {
 			const now = Date.now();
@@ -6624,7 +6624,7 @@ describe("file sharing", () => {
 				pendingContentVersion: 1,
 				contentByteSize: null,
 				parentId: folderId,
-				// Inside the restricted folder, which is what makes the grant decide.
+				// Inside the private space, so its members decide the access.
 				restrictedScopeNodeId: folderId,
 				isRestrictedScopeRoot: false,
 				createdBy: fixture.ownerId,
@@ -6901,7 +6901,7 @@ describe("file sharing", () => {
 		expect(restricted._nay).toBeDefined();
 	});
 
-	test("the share list cannot be left without a manager", async () => {
+	test("a private space cannot be left without a manager", async () => {
 		const t = test_convex();
 		const fixture = await access_control_test_seed_enforcement_fixture(t, {
 			name: "last-manager-org",
@@ -6935,7 +6935,7 @@ describe("file sharing", () => {
 		}
 	});
 
-	test("the owner cannot be put in the share list", async () => {
+	test("the owner cannot be added to a private space", async () => {
 		const t = test_convex();
 		const fixture = await access_control_test_seed_enforcement_fixture(t, {
 			name: "owner-row-org",
@@ -7101,7 +7101,7 @@ describe("file sharing", () => {
 		expect(loose._nay).toBeUndefined();
 
 		// Typing a path into the rename box re-parents the node, so it is a move wearing another name.
-		// Without the scope being carried over, the node would sit inside a restricted folder and stay
+		// Without the scope being carried over, the node would sit inside a private space and stay
 		// readable by the whole workspace.
 		const renamed = await test_rename_node(t, fixture.asOwner, {
 			membershipId: fixture.ownerMembershipId,
@@ -7438,7 +7438,7 @@ describe("file sharing", () => {
 		expect(shareState?.canManage).toBe(true);
 	});
 
-	test("moving a node in or out of a restricted folder moves its access with it", async () => {
+	test("moving a node in or out of a private space moves its access with it", async () => {
 		const t = test_convex();
 		const fixture = await access_control_test_seed_enforcement_fixture(t, {
 			name: "move-scope-org",
@@ -7542,7 +7542,7 @@ describe("file sharing", () => {
 		expect(readerReply._nay?.message).toBe("You have view-only access");
 	});
 
-	test("moving a node out of a restricted folder needs manage, not write", async () => {
+	test("moving a node out of a private space needs manage, not write", async () => {
 		const t = test_convex();
 		const fixture = await access_control_test_seed_enforcement_fixture(t, {
 			name: "move-out-org",
@@ -7591,7 +7591,7 @@ describe("file sharing", () => {
 
 		await access_control_test_reset_write_rate_limit(t, fixture.memberId);
 
-		// "Can manage" owns the share list, so the same person may now declassify the node.
+		// Can manage on the space lets the same person take the node out of it.
 		const movedByManager = await test_move_nodes(t, fixture.asMember, {
 			membershipId: fixture.memberMembershipId,
 			itemIds: [childId],
@@ -7614,7 +7614,7 @@ describe("file sharing", () => {
 			vi.useRealTimers();
 		});
 
-		test("a member without a grant cannot move out an item that a move into a restricted folder has not reached", async () => {
+		test("a member outside the space cannot move out an item that a move into the space has not reached", async () => {
 			const t = test_convex();
 			const fixture = await access_control_test_seed_enforcement_fixture(t, {
 				name: "mj-org",
@@ -7800,7 +7800,7 @@ describe("file sharing", () => {
 		expect(looseNode?.path).toBe("/loose");
 	});
 
-	test("restoring a node while its restricted parent is in Trash keeps it locked", async () => {
+	test("restoring a node while its private space is in Trash keeps it locked", async () => {
 		const t = test_convex();
 		const fixture = await access_control_test_seed_enforcement_fixture(t, {
 			name: "unarchive-orphan-org",
@@ -7831,7 +7831,7 @@ describe("file sharing", () => {
 		expect(childNode?.archiveOperationId).not.toBeNull();
 	});
 
-	test("mkdir does not tell somebody a restricted folder is already there", async () => {
+	test("mkdir does not tell somebody a private space is already there", async () => {
 		const t = test_convex();
 		const fixture = await access_control_test_seed_enforcement_fixture(t, {
 			name: "mkdir-gate-org",
@@ -7943,7 +7943,7 @@ describe("file sharing", () => {
 		expect(asOwner._yay?.exists).toBe(false);
 	});
 
-	test("the path search behind bash does not match a restricted folder", async () => {
+	test("the path search behind bash does not match a private space", async () => {
 		const t = test_convex();
 		const fixture = await access_control_test_seed_enforcement_fixture(t, {
 			name: "search-gate-org",
@@ -7961,7 +7961,7 @@ describe("file sharing", () => {
 		expect(open._nay).toBeUndefined();
 
 		// This internal query is what bash `find` and the path pickers match against, and a hit hands back
-		// the whole path. So a restricted folder has to be missing from it even though the caller never
+		// the whole path. So a private space has to be missing from it even though the caller never
 		// named it: guessing a word is otherwise enough to read the tree.
 		const searchArgs = {
 			organizationId: fixture.organizationId,
@@ -7985,7 +7985,7 @@ describe("file sharing", () => {
 			}),
 		]);
 
-		// The owner matches the restricted folder, the file inside it, and the open one. The member keeps
+		// The owner matches the private space, the file inside it, and the open one. The member keeps
 		// only the open one.
 		expect(ownerFound.items.map((item) => item.path).sort()).toEqual(["/closed", "/closed-open", "/closed/inside"]);
 		expect(memberFound.items.map((item) => item.path)).toEqual(["/closed-open"]);
@@ -8715,7 +8715,7 @@ describe("file sharing", () => {
 		expect(assetsAfter).toBe(assetsBefore);
 	});
 
-	test("a batch import skips a restricted folder on the way and still creates the rest", async () => {
+	test("a batch import skips a private space on the way and still creates the rest", async () => {
 		const t = test_convex();
 		const fixture = await access_control_test_seed_enforcement_fixture(t, {
 			name: "bulk-walk-org",

@@ -424,7 +424,7 @@ describe("files/restore", () => {
 		expect((await read_node(f, kept.fileIds[0]!)).archiveOperationId).toBeNull();
 		expect((await read_node(f, soloId)).archiveOperationId).toBeNull();
 
-		// Restricted folders that a member cannot open are locked for the member's key. There are two, so a
+		// Private spaces that a member cannot open are locked for the member's key. There are two, so a
 		// locked path must not tell that several deleted items have it.
 		for (let index = 0; index < 2; index++) {
 			const lockedId = await insert_root_file(f, { name: "hidden.md", archiveOperationId: crypto.randomUUID() });
@@ -1160,7 +1160,7 @@ describe("files/restore", () => {
 		vi.restoreAllMocks();
 		expect(response).toMatchObject({ status: 200, body: { refused: [] } });
 		expect(response.body.jobIds).toHaveLength(100);
-		// Restricted folders cost more access reads per path, so keep half of the 4,096 query limit free.
+		// Private spaces cost more access reads per path, so keep half of the 4,096 query limit free.
 		expect(databaseQueries).toBeGreaterThan(0);
 		expect(databaseQueries).toBeLessThan(4096 / 2);
 	});
@@ -1358,7 +1358,7 @@ describe("files/trash/list", () => {
 	}
 
 	/**
-	 * `/team` is a restricted folder in Trash, with its entry, and `/team/inside.md` from the same delete.
+	 * `/team` is a private space in Trash, with its entry, and `/team/inside.md` from the same delete.
 	 */
 	async function insert_restricted_team(f: Fixture, archiveOperationId: string) {
 		const teamId = await insert_root_file(f, { name: "team", archiveOperationId });
@@ -1430,7 +1430,7 @@ describe("files/trash/list", () => {
 				top: true,
 			}),
 			expect.objectContaining({ path: "/same.md", nodeId: secondSameId, archiveOperationId: newerDelete, top: true }),
-			// The restricted folder lists in the root.
+			// The private space lists in the root.
 			expect.objectContaining({ path: "/team", kind: "folder", locked: false, top: true, nodeId: teamId }),
 			expect.objectContaining({ path: "/old.md", archiveOperationId: olderDelete, operationAt: 1_000 }),
 		]);
@@ -1616,7 +1616,7 @@ describe("files/trash/list", () => {
 		});
 	});
 
-	test("shows a restricted folder the member cannot open as a locked row", async () => {
+	test("shows a private space the member cannot open as a locked row", async () => {
 		const f = await fixture();
 		const teamId = await insert_restricted_team(f, files_archive_operation_id_new(1_000));
 		const member = await add_member(f);

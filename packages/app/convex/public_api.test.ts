@@ -1412,7 +1412,7 @@ describe("service-bound API credentials", () => {
 				})
 			)._nay,
 		).toBeUndefined();
-		// The sponsor is an admin who is not in the restricted folder.
+		// The sponsor is an admin who is not in the private space.
 		const admin = await t.run(async (ctx) => {
 			const userId = await ctx.db.insert("users", { clerkUserId: "clerk-account-acts-admin" });
 			const membershipId = await ctx.db.insert("organizations_workspaces_users", {
@@ -3464,7 +3464,7 @@ describe("public files API", () => {
 		});
 		await shared.set(readerUserId, "read");
 
-		// Control: outside the restricted folder this same key creates files. Without it every 403
+		// Control: outside the private space this same key creates files. Without it every 403
 		// below could just as well be a broken key, a missing scope or a missing membership.
 		const ownFile = await t.fetch("/api/v1/files/touch", {
 			method: "POST",
@@ -6820,7 +6820,7 @@ describe("locked and missing paths", () => {
 			});
 		});
 
-		test("an API move needs files:permissions to cross a restricted folder boundary", async () => {
+		test("an API move needs files:permissions to cross a private space boundary", async () => {
 			const t = test_convex();
 			const f = await seed_hidden_folder(t);
 			expect((await post(t, "/api/v1/files/mkdir", f.ownerCredential, { paths: ["/team"] })).status).toBe(200);
@@ -7070,7 +7070,7 @@ describe("locked and missing paths", () => {
 				).toMatchObject({ body: { items: [{ status: "missing" }, { status: "missing" }] } });
 			});
 
-			test("files move needs the account's own write on the destination and manage to leave a restricted folder", async () => {
+			test("files move needs the account's own write on the destination and manage to leave a private space", async () => {
 				const t = test_convex();
 				const f = await seed_hidden_folder(t);
 				const reader = await create_account_key({
@@ -8285,7 +8285,7 @@ describe("files upload-urls", () => {
 			path: "/visible-file.md/photo.png",
 		});
 
-		// Control: the same key mints outside the restricted folder. Without this, a broken key or
+		// Control: the same key mints outside the private space. Without this, a broken key or
 		// missing membership would give the same 403 and the test would prove nothing.
 		const allowed = await t.fetch("/api/v1/files/upload-urls", {
 			method: "POST",

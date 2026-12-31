@@ -236,7 +236,7 @@ describe("get_folder_sort", () => {
 		).toBe("Unauthenticated");
 		expect(await read_rows()).toEqual([]);
 	});
-	test("returns null for a restricted folder the member cannot read and for another workspace's folder", async () => {
+	test("returns null for a private space the member cannot read and for another workspace's folder", async () => {
 		const { t, scope, asOwner, viewer, asViewer } = await fixture();
 		const { nodeId: folderId } = await test_create_space(t, scope, "private");
 		await asOwner.mutation(api.files_folder_sorts.set_folder_sort, {

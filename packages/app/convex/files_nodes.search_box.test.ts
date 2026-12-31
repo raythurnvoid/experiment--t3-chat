@@ -331,7 +331,7 @@ describe("search box doors", () => {
 		for (const plan of rootPlans) {
 			expect(await searchAsMember([plan]), plan.op).toEqual(guestProblem);
 		}
-		// The restricted folder is not theirs yet.
+		// The private space is not theirs yet.
 		expect(await searchAsMember(statusOpenPlans, "/tasks")).toEqual(new Set(["Folder not found"]));
 
 		await reset_file_write_rate_limits(t, seeded.db.userId);

@@ -732,7 +732,7 @@ class Pc {
 	}
 
 	/**
-	 * A file of a restricted folder must not go to another folder that only has the same path now.
+	 * A file of a private space must not go to another folder that only has the same path now.
 	 */
 	check_folder(node: DiskNode, parentId: string | null) {
 		const id = node.parent!.id;
@@ -1053,7 +1053,7 @@ const cases: Case[] = [
 		twoWay: { disk: ["d/", "d/new.md=user-new"] },
 	},
 	{
-		title: "9: a restricted folder inside a folder that is in the Trash, changed here",
+		title: "9: a folder with `restricted` inside a folder that is in the Trash, changed here",
 		change: ({ cloud, pc, d }) => {
 			const secret = cloud.add("folder", d, "secret");
 			cloud.items.get(secret)!.restricted = true;
@@ -1614,7 +1614,7 @@ describe("plan_sync after a stop", () => {
 		expect(pc.safety).toEqual(["user-a"]);
 	});
 
-	test("the same when the file went into a restricted folder that is in the Trash now", () => {
+	test("the same when the file went into a private space that is in the Trash now", () => {
 		const { cloud, pc, a, folder, secret } = start_with_secret();
 		cloud.items.get(a)!.parentId = secret;
 		expect(stop_at_first_action(pc)).toBe("rename");
@@ -1792,7 +1792,7 @@ describe("plan_sync after a stop", () => {
 		expect(on_disk(pc)).toEqual([...BOTH, "d/new.md=cloud-new"]);
 	});
 
-	test("files of a restricted folder do not go to a new open folder with its new name", () => {
+	test("files of a private space do not go to a new open folder with its new name", () => {
 		const { cloud, pc, secret, plan } = start_with_secret();
 		cloud.add("folder", null, "reports");
 		expect(stop_at_first_action(pc, "before")).toBe("make-folder");
@@ -1802,7 +1802,7 @@ describe("plan_sync after a stop", () => {
 		expect(cloud.items.get(plan)!.parentId).toBe(secret);
 	});
 
-	test("a file that sync moved out of a restricted folder goes back, also when the user deleted that folder", () => {
+	test("a file that sync moved out of a private space goes back, also when the user deleted that folder", () => {
 		const { cloud, pc, secret, plan } = start_with_secret();
 		cloud.items.get(plan)!.parentId = null;
 		expect(stop_at_first_action(pc)).toBe("rename");
@@ -2286,7 +2286,7 @@ describe("plan_sync with a folder that is gone in the cloud and stays here", () 
 });
 
 /**
- * Also a restricted folder "secret" with one file.
+ * Also a private space "secret" with one file.
  */
 function start_with_secret() {
 	const state = start(true);
@@ -2298,7 +2298,7 @@ function start_with_secret() {
 	return { ...state, secret, plan };
 }
 
-describe("plan_sync with a restricted folder", () => {
+describe("plan_sync with a private space", () => {
 	test("nothing goes to the cloud, the changes wait, and downloads go on", () => {
 		const { cloud, pc, folder, a } = start_with_secret();
 		edit(pc, "d/b.md", "user-b");

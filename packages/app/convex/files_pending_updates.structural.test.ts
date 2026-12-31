@@ -2241,7 +2241,7 @@ describe("apply_file_pending_move", () => {
 		});
 
 		// The seeded user owns the organization and bypasses every check, so the accept has to be made
-		// by somebody else. This one holds ordinary workspace write and nothing on the restricted folder.
+		// by somebody else. This one holds ordinary workspace write and nothing on the private space.
 		const mover = await t.run(async (ctx) => {
 			const now = Date.now();
 			const userId = await ctx.db.insert("users", { clerkUserId: "clerk_cycle_perm" });

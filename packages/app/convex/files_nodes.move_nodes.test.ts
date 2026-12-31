@@ -1145,7 +1145,7 @@ describe("paged folder moves and scope jobs", () => {
 			return result;
 		});
 
-		// Move the folder into a restricted folder, then rename it.
+		// Move the folder into a private space, then rename it.
 		expect(
 			(
 				await test_move_nodes(f.t, f.asOwner, {
@@ -1165,7 +1165,7 @@ describe("paged folder moves and scope jobs", () => {
 				path: expect.stringMatching(/^\/other\/renamed\//),
 				restrictedScopeNodeId: otherId,
 			});
-		// The Move into the restricted folder starts a scope job. It changes only the scope of the Trash
+		// The Move into the private space starts a scope job. It changes only the scope of the Trash
 		// items and of their search rows. The delete-time paths stay.
 		const after = await read_trash();
 		expect(after.nodes, "Trash items keep every field but the scope").toEqual(

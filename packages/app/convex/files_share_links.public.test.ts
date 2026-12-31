@@ -368,7 +368,7 @@ describe("view", () => {
 	});
 
 	// Each image reads its own node and checks its area, so this is the most a page reads.
-	test("shows 50 public images of one restricted folder on an open page", async () => {
+	test("shows 50 public images of one private space on an open page", async () => {
 		const f = await fixture();
 		const teamId = await insert_restricted_folder(f, "team");
 		const imageIds: Id<"files_nodes">[] = [];
@@ -416,7 +416,7 @@ describe("view", () => {
 describe("set_node_share_link", () => {
 	test("turning a link on makes public only the images the caller can edit", async () => {
 		const f = await fixture();
-		// The member manages the page. The member role edits open files, but not the restricted folders.
+		// The member manages the page. The member role edits open files, but not the private spaces.
 		const pagesId = await insert_restricted_folder(f, "pages");
 		const openId = await insert_media_file(f, { parentId: "root", path: "/open.png", contentType: "image/png" });
 		const viewOnlyFolderId = await insert_restricted_folder(f, "view");
@@ -698,11 +698,11 @@ describe("Move", () => {
 		return await test_move_nodes(f.t, f.asOwner, { membershipId: f.db.membershipId, ...args });
 	};
 
-	test("a public image moved into a restricted folder loses its flag", async () => {
+	test("a public image moved into a private space loses its flag", async () => {
 		const f = await fixture();
 		const { folderId, imageId } = await folder_with_public_image(f, "box");
 		const team = await create_space(f, "/team");
-		// An editor of the restricted folder who does not manage it.
+		// An editor of the private space who does not manage it.
 		await add_person(f, team.folderId, f.memberId, "write");
 		const { link } = await linked_page(f, "/page.md", [imageId]);
 		expect(await shown(f, link.token)).toEqual([true]);
@@ -738,7 +738,7 @@ describe("Move", () => {
 		expect(await shown(f, link.token)).toEqual([false]);
 	});
 
-	test("a public image moved into a restricted folder is hidden already while the Move runs", async () => {
+	test("a public image moved into a private space is hidden already while the Move runs", async () => {
 		const f = await fixture();
 		const { folderId, imageId } = await folder_with_public_image(f, "box");
 		const team = await create_space(f, "/team");

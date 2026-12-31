@@ -1375,7 +1375,7 @@ describe("agent_open_browser", () => {
 			path: "/locked/locked.html",
 			textContent: HTML_TEXT,
 		});
-		// A file in a restricted folder with no grant for the member.
+		// A file in a private space that the member is not in.
 		await t.run(async (ctx) => {
 			const folderId = (await ctx.db.get("files_nodes", lockedId))!.parentId as Id<"files_nodes">;
 			await ctx.db.patch("files_nodes", folderId, {

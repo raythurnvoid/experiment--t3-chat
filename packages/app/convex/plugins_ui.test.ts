@@ -2093,7 +2093,7 @@ describe("plugin ui file view sessions", () => {
 		});
 	});
 
-	test("refuses to mint for a file in a restricted folder the user cannot read", async () => {
+	test("refuses to mint for a file in a private space the user cannot read", async () => {
 		const t = test_convex();
 		const fixture = await install_gallery_plugin(t, { fileViews: [video_file_view] });
 		const seeded = await seed_upload_node({ t, fixture, filename: "media/clip.mp4", contentType: "video/mp4" });
@@ -3374,7 +3374,7 @@ describe("files/query", () => {
 		});
 	});
 
-	test("search mode reads nothing under a restricted folder the plugin was not given", async () => {
+	test("search mode reads nothing under a private space the plugin was not given", async () => {
 		const t = test_convex();
 		const fixture = await install_gallery_plugin(t);
 		await test_create_space(t, fixture.membership, "locked");
