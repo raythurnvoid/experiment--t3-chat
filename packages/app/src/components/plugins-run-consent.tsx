@@ -428,7 +428,8 @@ export const PluginsMyFilePermissions = memo(function PluginsMyFilePermissions(p
 				Choose the files, folders or whole workspace this plugin may use for you. This does not allow scheduled runs.
 			</p>
 			<p className={"PluginsMyFilePermissions-note" satisfies PluginsMyFilePermissions_ClassNames}>
-				Access changes apply in the background. The plugin keeps its current access until each change finishes.
+				New choices apply in the background. The plugin can never do more than you can. When you lose access to an item,
+				the plugin loses it at once.
 			</p>
 			<div className={"PluginsMyFilePermissions-choices" satisfies PluginsMyFilePermissions_ClassNames}>
 				<MyRadioButton
@@ -456,7 +457,7 @@ export const PluginsMyFilePermissions = memo(function PluginsMyFilePermissions(p
 			</div>
 			{scope === "workspace" ? (
 				<p className={"PluginsMyFilePermissions-note" satisfies PluginsMyFilePermissions_ClassNames}>
-					Includes current and future open files. Restricted folders need separate permission.
+					Includes current and future files in General. Each private space needs its own permission.
 				</p>
 			) : (
 				<>

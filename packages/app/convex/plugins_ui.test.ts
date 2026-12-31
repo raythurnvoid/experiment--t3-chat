@@ -4355,7 +4355,7 @@ describe("files/query final check", () => {
 	}
 
 	/**
-	 * A personal key, or a key bound to a new service account that can read `/listings` only.
+	 * A personal key, or a key bound to a new service account that can read General.
 	 */
 	async function create_query_key(
 		t: ReturnType<typeof test_convex>,
@@ -4376,7 +4376,7 @@ describe("files/query final check", () => {
 			const granted = await fixture.asOwner.mutation(api.access_control.set_service_account_grant, {
 				membershipId: fixture.membership.membershipId,
 				serviceAccountId,
-				resource: { kind: "file", nodeId: await get_folder_id(t, fixture, "/listings") },
+				resource: { kind: "workspace" },
 				level: "read",
 			});
 			expect(granted).toEqual({ _yay: null });

@@ -1805,45 +1805,21 @@ describe("ensure_writer", () => {
 	});
 
 	/**
-	 * Make `${ROOT}/private` a restricted folder and give the plugin's account Can edit on it. The
-	 * account's workspace grant from `setup` does not reach inside a restricted folder.
-	 *
-	 * The folder carries the plugin's name, like a folder the plugin made. The plugin writes only
-	 * below folders with its name.
+	 * Make the plugin's folder at `ROOT` a private space. Give the plugin's account Can edit on it and
+	 * add the pair's consent for it. The General access from `setup` does not reach inside a space.
 	 */
-	async function seed_private_area(f: Awaited<ReturnType<typeof setup>>) {
+	async function make_root_private(f: Awaited<ReturnType<typeof setup>>) {
 		const { t, fixture, owner, root } = f;
-		const privateId = await test_run_with_flush(t, async (ctx) => {
-			const created = await files_nodes_db_create_node_recursively_at_path(ctx, {
-				organizationId: fixture.organizationId,
-				workspaceId: fixture.workspaceId,
-				userId: fixture.userId,
-				parentId: root.folderNodeId,
-				path: "private",
-				kind: "folder",
-				createdNodesMetadata: [
-					{ key: "source", value: "plugin" },
-					{ key: "plugin-name", value: "chitchat" },
-				],
-				now: Date.now(),
-				// The writer root is read-only, so the owner sets the folder up with force.
-				writeContext: {
-					subject: { kind: "user", userId: fixture.userId, plugin: null },
-					actorUserId: fixture.userId,
-					resourceScope: { kind: "workspace" },
-					force: true,
-				},
-			});
-			if (created._nay) throw new Error(created._nay.message);
-			await files_nodes_db_set_restricted_scope({
+		const privateId = root.folderNodeId;
+		await t.run((ctx) =>
+			files_nodes_db_set_restricted_scope({
 				ctx,
 				organizationId: fixture.organizationId,
 				workspaceId: fixture.workspaceId,
-				nodeId: created._yay,
-				restrictedScopeNodeId: created._yay,
-			});
-			return created._yay;
-		});
+				nodeId: privateId,
+				restrictedScopeNodeId: privateId,
+			}),
+		);
 		expect(
 			(
 				await owner.mutation(api.access_control.set_service_account_grant, {
@@ -1865,12 +1841,12 @@ describe("ensure_writer", () => {
 		const f = await setup();
 		const { t, fixture, credentials, token, root } = f;
 		install_object_uploads();
-		await seed_private_area(f);
+		await make_root_private(f);
 
 		const ensured = await t.mutation(internal.plugins_external_files.ensure_writer, {
 			force: true,
 			...credentials,
-			path: `${ROOT}/private/team`,
+			path: `${ROOT}/team`,
 			readOnly: false,
 			resourceKey: "private",
 			rootNodeId: root.rootNodeId,
@@ -1888,7 +1864,7 @@ describe("ensure_writer", () => {
 			},
 			body: JSON.stringify({
 				force: true,
-				path: `${ROOT}/private/team/team.md`,
+				path: `${ROOT}/team/team.md`,
 				expectedParentNodeId: writer.folderNodeId,
 				content,
 				nonCollaborative: true,
@@ -1923,8 +1899,11 @@ describe("ensure_writer", () => {
 	test("a folder ensure makes gets its parent's access", async () => {
 		const f = await setup();
 		const { t, credentials, root } = f;
-		const privateId = await seed_private_area(f);
-		const grantsBefore = await t.run((ctx) => ctx.db.query("access_control_permission_grants").collect());
+		const read_access = () =>
+			t.run(async (ctx) => ({
+				grants: await ctx.db.query("access_control_permission_grants").collect(),
+				members: await ctx.db.query("files_space_members").collect(),
+			}));
 
 		const ensure = (path: string, resourceKey: string) =>
 			t.mutation(internal.plugins_external_files.ensure_writer, {
@@ -1937,17 +1916,21 @@ describe("ensure_writer", () => {
 			});
 		const node = (nodeId: Id<"files_nodes">) => t.run((ctx) => ctx.db.get("files_nodes", nodeId));
 
-		const inRestricted = await ensure(`${ROOT}/private/team`, "private");
-		if (inRestricted._nay) throw new Error(inRestricted._nay.message);
-		expect(await node(inRestricted._yay.folderNodeId), "the new folder is inside the restricted folder").toMatchObject({
+		const generalBefore = await read_access();
+		const inGeneral = await ensure(`${ROOT}/open-team`, "open");
+		if (inGeneral._nay) throw new Error(inGeneral._nay.message);
+		expect(await node(inGeneral._yay.folderNodeId)).toMatchObject({ restrictedScopeNodeId: null });
+		expect(await read_access()).toEqual(generalBefore);
+
+		const privateId = await make_root_private(f);
+		const privateBefore = await read_access();
+		const inSpace = await ensure(`${ROOT}/team`, "private");
+		if (inSpace._nay) throw new Error(inSpace._nay.message);
+		expect(await node(inSpace._yay.folderNodeId), "the new folder is inside the private space").toMatchObject({
 			restrictedScopeNodeId: privateId,
 			isRestrictedScopeRoot: false,
 		});
-
-		const inOpen = await ensure(`${ROOT}/open-team`, "open");
-		if (inOpen._nay) throw new Error(inOpen._nay.message);
-		expect(await node(inOpen._yay.folderNodeId)).toMatchObject({ restrictedScopeNodeId: null });
-		expect(await t.run((ctx) => ctx.db.query("access_control_permission_grants").collect())).toEqual(grantsBefore);
+		expect(await read_access()).toEqual(privateBefore);
 	});
 });
 

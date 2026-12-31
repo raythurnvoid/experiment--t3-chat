@@ -5,7 +5,10 @@ import { api, components } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
 import { insert_tree_node, seed_tree_access_fixture } from "./files_nodes.setup.test.ts";
 import { transaction_cost } from "./files_pending_overlay_limits.setup.test.ts";
-import { organizations_membership_lifetimes_db_record } from "./organizations_membership_lifetimes.ts";
+import {
+	organizations_membership_lifetimes_db_ensure,
+	organizations_membership_lifetimes_db_record,
+} from "./organizations_membership_lifetimes.ts";
 import { mock_plugins_review, register_media_plugin } from "./plugins.setup.test.ts";
 import { test_convex, test_run_with_flush } from "./setup.test.ts";
 
@@ -50,7 +53,39 @@ async function fixture() {
 			ctx.runMutation(components.rate_limiter.lib.resetRateLimit, { name: "plugins_manage", key: userId }),
 		);
 	await reset(tree.owner.userId);
-	return { t, ...tree, installationId, otherInstallationId, reset };
+	// A private space that `grantOnly` can only view.
+	const space = await test_run_with_flush(t, async (ctx) => {
+		const nodeId = await insert_tree_node({
+			ctx,
+			owner: tree.owner,
+			parentId: "root",
+			path: "/private",
+			kind: "folder",
+			scope: "self",
+		});
+		const fileId = await insert_tree_node({
+			ctx,
+			owner: tree.owner,
+			parentId: nodeId,
+			path: "/private/doc.md",
+			kind: "file",
+			scope: nodeId,
+		});
+		const membership = (await ctx.db.get("organizations_workspaces_users", tree.grantOnly.membershipId))!;
+		const memberId = await ctx.db.insert("files_space_members", {
+			organizationId: tree.owner.organizationId,
+			workspaceId: tree.owner.workspaceId,
+			spaceId: nodeId,
+			principal: {
+				kind: "user",
+				id: tree.grantOnly.userId,
+				lifetime: await organizations_membership_lifetimes_db_ensure(ctx, membership),
+			},
+			level: "read",
+		});
+		return { nodeId, fileId, memberId };
+	});
+	return { t, ...tree, installationId, otherInstallationId, space, reset };
 }
 
 describe("personal plugin file grants", () => {
@@ -60,7 +95,7 @@ describe("personal plugin file grants", () => {
 		const args = {
 			membershipId: f.owner.membershipId,
 			installationId: f.installationId,
-			rootNodeId: f.nodes.grantedId,
+			rootNodeId: f.space.nodeId,
 			level: "read" as const,
 		};
 		const granted = await f.asOwner.mutation(api.plugins_access.grant_file_access_as_me, args);
@@ -115,7 +150,7 @@ describe("personal plugin file grants", () => {
 		const args = {
 			membershipId: f.grantOnly.membershipId,
 			installationId: f.installationId,
-			rootNodeId: f.nodes.grantedId,
+			rootNodeId: f.space.nodeId,
 		};
 		const granted = await f.asGrantOnly.mutation(api.plugins_access.grant_file_access_as_me, {
 			...args,
@@ -148,7 +183,7 @@ describe("personal plugin file grants", () => {
 		expect(
 			(await f.asGrantOnly.mutation(api.plugins_access.grant_file_access_as_me, { ...args, level: "read" }))._nay
 				?.message,
-			"a folder-only reader cannot grant the whole workspace",
+			"somebody with only a private space cannot choose General",
 		).toBe("You cannot read this item. Ask for Can view access first.");
 		await f.t.run((ctx) =>
 			ctx.db.insert("access_control_permission_grants", {
@@ -196,7 +231,7 @@ describe("personal plugin file grants", () => {
 			(
 				await f.asOwner.mutation(api.plugins_access.grant_file_access_as_me, {
 					...args,
-					rootNodeId: f.nodes.grantedId,
+					rootNodeId: f.space.nodeId,
 					level: "read",
 				})
 			)._nay?.message,
@@ -244,7 +279,7 @@ describe("personal plugin file grants", () => {
 		await f.reset(f.owner.userId);
 		const saved = await f.asOwner.mutation(api.plugins_access.grant_file_access_as_me, {
 			...args,
-			rootNodeId: f.nodes.grantedId,
+			rootNodeId: f.space.nodeId,
 			level: "read",
 		});
 		expect(saved._yay?.consentId, "a saved target must not replace workspace consent").not.toBe(first._yay.consentId);
@@ -266,7 +301,7 @@ describe("personal plugin file grants", () => {
 		});
 		expect(history.page, "workspace history preserves the ended choice and separate saved grant").toMatchObject([
 			{ consentId: first._yay.consentId, rootNodeId: null, path: "/", open: false, appliedLevel: null },
-			{ consentId: saved._yay!.consentId, rootNodeId: f.nodes.grantedId, open: true, appliedLevel: "read" },
+			{ consentId: saved._yay!.consentId, rootNodeId: f.space.nodeId, open: true, appliedLevel: "read" },
 			{ consentId: fresh._yay!.consentId, rootNodeId: null, path: "/", state: "pending" },
 		]);
 	});
@@ -440,7 +475,7 @@ describe("personal plugin file grants", () => {
 		const args = { membershipId: f.grantOnly.membershipId, installationId: f.installationId };
 		const granted = await f.asGrantOnly.mutation(api.plugins_access.grant_file_access_as_me, {
 			...args,
-			rootNodeId: f.nodes.grantedFileId,
+			rootNodeId: f.space.fileId,
 			level: "read",
 		});
 		if (granted._nay) throw new Error(granted._nay.message);
@@ -451,15 +486,16 @@ describe("personal plugin file grants", () => {
 				paginationOpts: { numItems: 20, cursor: null },
 			});
 		expect((await list()).page[0]).toMatchObject({
-			path: "/top/hidden/granted/doc.md",
+			path: "/private/doc.md",
 			kind: "file",
 			state: "applied",
 		});
 		expect(
-			await f.asOwner.mutation(api.files_sharing.remove_node_share_grant, {
+			await f.asOwner.mutation(api.files_sharing.set_space_member, {
 				membershipId: f.owner.membershipId,
-				nodeId: f.nodes.grantedId,
-				principal: { kind: "user", userId: f.grantOnly.userId },
+				nodeId: f.space.nodeId,
+				userId: f.grantOnly.userId,
+				level: null,
 			}),
 		).toEqual({ _yay: null });
 		await f.t.finishAllScheduledFunctions(vi.runAllTimers);
@@ -469,15 +505,13 @@ describe("personal plugin file grants", () => {
 				await f.asOwner.mutation(api.files_nodes.rename_node, {
 					membershipId: f.owner.membershipId,
 					requestId: crypto.randomUUID(),
-					nodeId: f.nodes.grantedFileId,
+					nodeId: f.space.fileId,
 					path: "private-name.md",
 				})
 			)._nay,
 		).toBeUndefined();
 		await f.t.finishAllScheduledFunctions(vi.runAllTimers);
-		expect((await f.t.run((ctx) => ctx.db.get("files_nodes", f.nodes.grantedFileId)))?.path).toBe(
-			"/top/hidden/granted/private-name.md",
-		);
+		expect((await f.t.run((ctx) => ctx.db.get("files_nodes", f.space.fileId)))?.path).toBe("/private/private-name.md");
 		expect((await list()).page, "ended consent must keep its history without current file details").toMatchObject([
 			{ consentId: granted._yay.consentId, path: null, kind: null, state: "ended" },
 		]);
@@ -485,7 +519,7 @@ describe("personal plugin file grants", () => {
 			(
 				await f.asGrantOnly.mutation(api.plugins_access.grant_file_access_as_me, {
 					...args,
-					rootNodeId: f.nodes.grantedFileId,
+					rootNodeId: f.space.fileId,
 					level: "read",
 				})
 			)._nay?.message,
@@ -498,14 +532,14 @@ describe("personal plugin file grants", () => {
 		const granted = await f.asGrantOnly.mutation(api.plugins_access.grant_file_access_as_me, {
 			membershipId: f.grantOnly.membershipId,
 			installationId: f.installationId,
-			rootNodeId: f.nodes.grantedId,
+			rootNodeId: f.space.nodeId,
 			level: "read",
 		});
 		if (granted._nay) throw new Error(granted._nay.message);
 		const ownerGrant = await f.asOwner.mutation(api.plugins_access.grant_file_access_as_me, {
 			membershipId: f.owner.membershipId,
 			installationId: f.installationId,
-			rootNodeId: f.nodes.grantedId,
+			rootNodeId: f.space.nodeId,
 			level: "write",
 		});
 		if (ownerGrant._nay) throw new Error(ownerGrant._nay.message);
@@ -514,7 +548,7 @@ describe("personal plugin file grants", () => {
 				await f.asOwner.mutation(api.plugins_access.grant_file_access_as_me, {
 					membershipId: f.grantOnly.membershipId,
 					installationId: f.installationId,
-					rootNodeId: f.nodes.grantedId,
+					rootNodeId: f.space.nodeId,
 					level: "write",
 				})
 			)._nay?.message,
@@ -571,7 +605,7 @@ describe("personal plugin file grants", () => {
 		const args = {
 			membershipId: f.owner.membershipId,
 			installationId: f.installationId,
-			rootNodeId: f.nodes.grantedId,
+			rootNodeId: f.space.nodeId,
 		};
 		const first = await f.asOwner.mutation(api.plugins_access.grant_file_access_as_me, { ...args, level: "write" });
 		if (first._nay) throw new Error(first._nay.message);
@@ -610,9 +644,15 @@ describe("personal plugin file grants", () => {
 		});
 	});
 
-	test.each([false, true])("removing consent keeps only a frozen anchor (Trash: %s)", async (inTrash) => {
+	test.each([false, true])("removing consent changes no file and starts no scope job (Trash: %s)", async (inTrash) => {
 		const f = await fixture();
 		const args = { membershipId: f.owner.membershipId, installationId: f.installationId };
+		const files = () =>
+			f.t.run(async (ctx) => ({
+				node: await ctx.db.get("files_nodes", f.nodes.openSubId),
+				ops: await ctx.db.query("files_subtree_ops").collect(),
+			}));
+		const beforeGrant = await files();
 		const selected = await f.asOwner.mutation(api.plugins_access.grant_file_access_as_me, {
 			...args,
 			rootNodeId: f.nodes.openSubId,
@@ -620,6 +660,7 @@ describe("personal plugin file grants", () => {
 		});
 		if (selected._nay) throw new Error(selected._nay.message);
 		await f.t.finishAllScheduledFunctions(vi.runAllTimers);
+		expect(await files(), "a choice is a consent doc only").toEqual(beforeGrant);
 		if (inTrash) {
 			expect(
 				(
@@ -631,8 +672,7 @@ describe("personal plugin file grants", () => {
 			).toBeUndefined();
 			await f.t.finishAllScheduledFunctions(vi.runAllTimers);
 		}
-		const before = await f.t.run((ctx) => ctx.db.get("files_nodes", f.nodes.openSubId));
-		expect(before).toMatchObject({ extendedScopeNodeId: f.nodes.openSubId, parentExtendedScopeNodeId: null });
+		const beforeRemoval = await files();
 		expect(
 			await f.asOwner.mutation(api.plugins_access.revoke_file_access_as_me, {
 				...args,
@@ -645,13 +685,7 @@ describe("personal plugin file grants", () => {
 			appliedLevel: null,
 			state: "ended",
 		});
-		const after = await f.t.run((ctx) => ctx.db.get("files_nodes", f.nodes.openSubId));
-		if (inTrash) {
-			expect(after, "removing consent must keep the Trash item's frozen pointers").toEqual(before);
-		} else {
-			expect(after?.parentExtendedScopeNodeId, "an empty live anchor still retires").toBeUndefined();
-			expect(after?.extendedScopeNodeId).toBeNull();
-		}
+		expect(await files(), "removal closes the consent doc and writes no file").toEqual(beforeRemoval);
 	});
 
 	test("allows removal after the person loses read access", async () => {
@@ -659,24 +693,11 @@ describe("personal plugin file grants", () => {
 		const args = { membershipId: f.grantOnly.membershipId, installationId: f.installationId };
 		const granted = await f.asGrantOnly.mutation(api.plugins_access.grant_file_access_as_me, {
 			...args,
-			rootNodeId: f.nodes.grantedId,
+			rootNodeId: f.space.nodeId,
 			level: "read",
 		});
 		if (granted._nay) throw new Error(granted._nay.message);
-		await f.t.run(async (ctx) => {
-			const grants = await ctx.db
-				.query("access_control_permission_grants")
-				.withIndex("by_resource_permission", (q) =>
-					q
-						.eq("organizationId", f.owner.organizationId)
-						.eq("workspaceId", f.owner.workspaceId)
-						.eq("resourceKind", "file")
-						.eq("resourceId", f.nodes.grantedId)
-						.eq("permission", "content.read"),
-				)
-				.collect();
-			for (const grant of grants) await ctx.db.delete("access_control_permission_grants", grant._id);
-		});
+		await f.t.run((ctx) => ctx.db.delete("files_space_members", f.space.memberId));
 		expect(
 			(
 				await f.asGrantOnly.query(api.plugins_access.list_my_file_grants, {
@@ -705,7 +726,7 @@ describe("personal plugin file grants", () => {
 		const args = { membershipId: f.grantOnly.membershipId, installationId: f.installationId };
 		const granted = await f.asGrantOnly.mutation(api.plugins_access.grant_file_access_as_me, {
 			...args,
-			rootNodeId: f.nodes.grantedId,
+			rootNodeId: f.space.nodeId,
 			level: "read",
 		});
 		if (granted._nay) throw new Error(granted._nay.message);
@@ -738,14 +759,14 @@ describe("personal plugin file grants", () => {
 		const args = { membershipId: f.grantOnly.membershipId, installationId: f.installationId };
 		const first = await f.asGrantOnly.mutation(api.plugins_access.grant_file_access_as_me, {
 			...args,
-			rootNodeId: f.nodes.grantedId,
+			rootNodeId: f.space.nodeId,
 			level: "read",
 		});
 		if (first._nay) throw new Error(first._nay.message);
 		const other = await f.asOwner.mutation(api.plugins_access.grant_file_access_as_me, {
 			membershipId: f.owner.membershipId,
 			installationId: f.installationId,
-			rootNodeId: f.nodes.grantedId,
+			rootNodeId: f.space.nodeId,
 			level: "read",
 		});
 		if (other._nay) throw new Error(other._nay.message);

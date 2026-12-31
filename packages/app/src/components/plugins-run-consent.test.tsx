@@ -332,7 +332,7 @@ describe("PluginsMyFilePermissions", () => {
 		).toBeNull();
 		expect(
 			screen.getByText(
-				"Access changes apply in the background. The plugin keeps its current access until each change finishes.",
+				"New choices apply in the background. The plugin can never do more than you can. When you lose access to an item, the plugin loses it at once.",
 			),
 		).not.toBeNull();
 	});
@@ -459,7 +459,7 @@ describe("PluginsMyFilePermissions", () => {
 		expect(workspaceScope).toHaveProperty("checked", true);
 		expect(screen.queryByRole("textbox", { name: "File or folder path" })).toBeNull();
 		expect(
-			screen.getByText("Includes current and future open files. Restricted folders need separate permission."),
+			screen.getByText("Includes current and future files in General. Each private space needs its own permission."),
 		).not.toBeNull();
 		fireEvent.click(save);
 		expect(mutationMock, "workspace consent must send null instead of the earlier saved folder").toHaveBeenCalledWith(

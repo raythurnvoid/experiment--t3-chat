@@ -281,14 +281,24 @@ const spaceArgs = { membershipId: v.id("organizations_workspaces_users"), nodeId
 export const list_space_members = query({
 	args: { ...spaceArgs, paginationOpts: paginationOptsValidator },
 	returns: paginationResultValidator(
-		v.object({
-			userId: v.id("users"),
-			/**
-			 * Null when the person left the workspace. The row gives no access, and a manager can remove it.
-			 */
-			name: v.union(v.string(), v.null()),
-			level: memberLevel,
-		}),
+		v.union(
+			v.object({
+				userId: v.id("users"),
+				/**
+				 * Null when the person left the workspace. The row gives no access, and a manager can remove it.
+				 */
+				name: v.union(v.string(), v.null()),
+				level: memberLevel,
+			}),
+			v.object({
+				serviceAccountId: v.id("access_control_service_accounts"),
+				/**
+				 * Null when the account was revoked. The row gives no access.
+				 */
+				name: v.union(v.string(), v.null()),
+				level: memberLevel,
+			}),
+		),
 	),
 	handler: async (ctx, args) => {
 		const refused = { page: [], isDone: true, continueCursor: "" };
@@ -304,9 +314,17 @@ export const list_space_members = query({
 		if (files_tree_db_page_needs_split(result, SPACE_PAGE_MAX_ITEMS)) return files_tree_db_page_split_required(result);
 		const page = [];
 		for (const member of result.page) {
+			if (member.principal.kind === "service_account") {
+				const account = await ctx.db.get("access_control_service_accounts", member.principal.id);
+				page.push({
+					serviceAccountId: member.principal.id,
+					name: account && account.revokedAt === null ? account.name : null,
+					level: member.level,
+				});
+				continue;
+			}
 			// The dialog shows the owner above the list, so leave out their one row.
-			// No door writes a service account row yet.
-			if (member.principal.kind !== "user" || member.principal.id === organization.ownerUserId) continue;
+			if (member.principal.id === organization.ownerUserId) continue;
 			const person = await db_get_space_member_person(ctx, member);
 			page.push({ userId: member.principal.id, name: person?.displayName ?? null, level: member.level });
 		}

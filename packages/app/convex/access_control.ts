@@ -5,9 +5,7 @@ import { doc } from "convex-helpers/validators";
 import type { Doc, Id } from "./_generated/dataModel";
 import { query, type MutationCtx, type QueryCtx } from "./_generated/server.js";
 import { mutation } from "./functions.ts";
-import { internal } from "./_generated/api.js";
 import {
-	access_control_ADDED_PEOPLE_LEVEL_MESSAGE,
 	access_control_ENFORCED_PERMISSIONS,
 	access_control_FILE_SHARE_LEVELS,
 	access_control_FILE_SHARE_LEVEL_KEYS,
@@ -36,7 +34,6 @@ import { server_convex_get_user_fallback_to_anonymous } from "../server/server-u
 import { rate_limiter_limit_by_key } from "./rate_limiter.ts";
 import { access_control_changes_db_record } from "./access_control_changes.ts";
 import { files_media_validation_db_advance_version } from "./files_media_validation.ts";
-import { files_share_links_db_delete_for_node } from "./files_share_links_db.ts";
 import { files_saved_placement_db_get_node } from "../server/files-saved-placement.ts";
 import { plugins_file_grants_db_validate_pair } from "../server/plugins-file-grants.ts";
 import {
@@ -574,9 +571,8 @@ function db_get_role_permission_grant(
 /**
  * Callers check their own manage permission and grant ceiling before using this writer.
  *
- * A grant on an open item that is not a root first makes it an extended root ("Add people"), so a
- * file grant always sits on a restricted or extended root. On such an item an account can only view
- * or edit. Every refusal comes before the first write.
+ * A workspace grant opens General. A `file` resource is a private space, and it writes one row on the
+ * member list of that space. An account cannot get access to any other file or folder on its own.
  */
 export async function access_control_db_set_service_account_grant(
 	ctx: MutationCtx,
@@ -603,8 +599,12 @@ export async function access_control_db_set_service_account_grant(
 		return Result({ _nay: { message: "Workspace is unavailable" } });
 	}
 
-	let resourceId: string = args.workspaceId;
-	let extendNode: Doc<"files_nodes"> | null = null;
+	const wanted = new Set<access_control_GrantPermission>(
+		args.level === null ? [] : access_control_FILE_SHARE_LEVELS[args.level].permissions,
+	);
+	let changed = false;
+	let removed = false;
+
 	if (args.resource.kind === "file") {
 		// Read the item where the saved view shows it. A published Move or grouped delete shows its new
 		// place and Trash stamp before its cleanup rewrites the node doc.
@@ -612,112 +612,69 @@ export async function access_control_db_set_service_account_grant(
 		if (!node || node.organizationId !== args.organizationId || node.workspaceId !== args.workspaceId) {
 			return Result({ _nay: { message: "File is unavailable" } });
 		}
-		// An item in Trash is read-only, and that includes its sharing. See `files_sharing.set_node_share_grant`.
+		// An item in Trash is read-only, and that includes its sharing. See `files_sharing.set_space_member`.
 		if (node.archiveOperationId !== null) {
 			return Result({ _nay: { name: "in_trash", message: `"${node.name}" is in Trash. Restore it first.` } });
 		}
-		if (args.level === "manage" && node.restrictedScopeNodeId !== node._id) {
-			return Result({ _nay: { message: access_control_ADDED_PEOPLE_LEVEL_MESSAGE } });
+		if (!node.isRestrictedScopeRoot || node.parentId !== files_ROOT_ID) {
+			return Result({ _nay: { message: "Choose a live private space." } });
 		}
-		// Grants sit only on scope roots, so a grant on any other item makes it an extended root.
-		if (
-			args.level !== null &&
-			node.restrictedScopeNodeId !== node._id &&
-			node.parentExtendedScopeNodeId === undefined
-		) {
-			extendNode = node;
-		}
-		resourceId = node._id;
 
-		const grants = await ctx.db
-			.query("access_control_permission_grants")
-			.withIndex("by_organization_workspace_resource_user_permission", (q) =>
-				q
-					.eq("organizationId", args.organizationId)
-					.eq("workspaceId", args.workspaceId)
-					.eq("resourceKind", "file")
-					.eq("resourceId", resourceId),
-			)
-			.take(151);
-
-		if (
-			args.level !== null &&
-			!grants.some(
-				(grant) => grant.principalKind === "service_account" && grant.serviceAccountId === args.serviceAccountId,
-			)
-		) {
-			// "Everyone in this workspace" is not a name on the list, so it does not count, like in
-			// `files_sharing.ts`.
-			const principals = new Set(
-				grants
-					.filter((grant) => grant.principalKind !== "workspace")
-					.map((grant) => `${grant.principalKind}:${grant.userId ?? grant.role ?? grant.serviceAccountId ?? "public"}`),
-			);
-			if (principals.size >= 50) {
-				return Result({
-					_nay: { message: "One file or folder can be shared with at most 50 people, roles, and service accounts" },
-				});
-			}
-		}
-	}
-
-	if (extendNode) {
-		// Same transaction. A direct call would load the file engine into this light module.
-		await ctx.runMutation(internal.files_subtree_ops.extend_node, {
-			organizationId: args.organizationId,
-			workspaceId: args.workspaceId,
-			nodeId: extendNode._id,
-		});
-	}
-
-	const wanted = new Set<access_control_GrantPermission>(
-		args.level === null ? [] : access_control_FILE_SHARE_LEVELS[args.level].permissions,
-	);
-	const now = Date.now();
-	let changed = false;
-	let removed = false;
-
-	for (const permission of access_control_FILE_SHARE_PERMISSIONS) {
-		const existing = await ctx.db
-			.query("access_control_permission_grants")
-			.withIndex("by_organization_workspace_resource_serviceAccount_permission", (q) =>
-				q
-					.eq("organizationId", args.organizationId)
-					.eq("workspaceId", args.workspaceId)
-					.eq("resourceKind", args.resource.kind)
-					.eq("resourceId", resourceId)
-					.eq("principalKind", "service_account")
-					.eq("serviceAccountId", args.serviceAccountId)
-					.eq("permission", permission),
-			)
+		const member = await ctx.db
+			.query("files_space_members")
+			.withIndex("by_space_principal", (q) => q.eq("spaceId", node._id).eq("principal.id", args.serviceAccountId))
 			.unique();
-		if (wanted.has(permission) && !existing) {
-			await ctx.db.insert("access_control_permission_grants", {
+		if (args.level === null) {
+			if (member) await ctx.db.delete("files_space_members", member._id);
+		} else if (!member) {
+			await ctx.db.insert("files_space_members", {
 				organizationId: args.organizationId,
 				workspaceId: args.workspaceId,
-				resourceKind: args.resource.kind,
-				resourceId,
-				principalKind: "service_account",
-				serviceAccountId: args.serviceAccountId,
-				permission,
-				createdAt: now,
-				updatedAt: now,
+				spaceId: node._id,
+				principal: { kind: "service_account", id: args.serviceAccountId },
+				level: args.level,
 			});
-			changed = true;
-		} else if (!wanted.has(permission) && existing) {
-			// The public view shows an image in this file only when every account that can write the file
-			// can also read the image. After a write grant goes away, that check no longer sees the account,
-			// but the account may have added images before. So end the file's public link for good.
-			if (args.resource.kind === "file" && permission === "content.write") {
-				await files_share_links_db_delete_for_node(ctx, {
+		} else if (member.level !== args.level) {
+			await ctx.db.patch("files_space_members", member._id, { level: args.level });
+		}
+		changed = (member?.level ?? null) !== args.level;
+		removed =
+			member !== null &&
+			access_control_FILE_SHARE_LEVELS[member.level].permissions.some((permission) => !wanted.has(permission));
+	} else {
+		const now = Date.now();
+		for (const permission of access_control_FILE_SHARE_PERMISSIONS) {
+			const existing = await ctx.db
+				.query("access_control_permission_grants")
+				.withIndex("by_organization_workspace_resource_serviceAccount_permission", (q) =>
+					q
+						.eq("organizationId", args.organizationId)
+						.eq("workspaceId", args.workspaceId)
+						.eq("resourceKind", "workspace")
+						.eq("resourceId", args.workspaceId)
+						.eq("principalKind", "service_account")
+						.eq("serviceAccountId", args.serviceAccountId)
+						.eq("permission", permission),
+				)
+				.unique();
+			if (wanted.has(permission) && !existing) {
+				await ctx.db.insert("access_control_permission_grants", {
 					organizationId: args.organizationId,
 					workspaceId: args.workspaceId,
-					nodeId: args.resource.nodeId,
+					resourceKind: "workspace",
+					resourceId: args.workspaceId,
+					principalKind: "service_account",
+					serviceAccountId: args.serviceAccountId,
+					permission,
+					createdAt: now,
+					updatedAt: now,
 				});
+				changed = true;
+			} else if (!wanted.has(permission) && existing) {
+				await ctx.db.delete("access_control_permission_grants", existing._id);
+				changed = true;
+				removed = true;
 			}
-			await ctx.db.delete("access_control_permission_grants", existing._id);
-			changed = true;
-			removed = true;
 		}
 	}
 
@@ -904,7 +861,9 @@ async function has_space_permission(
 
 /**
  * Who one request acts as. People and service accounts use ordinary sharing.
- * Plugin credentials use their person's applied file grants for that installation.
+ *
+ * A plugin acts for one person. It needs that person's applied choice for the item, and the person
+ * must have the same right to the item now. So a plugin can never do more than its person.
  */
 export const access_control_subject_validator = v.union(
 	v.object({
@@ -935,15 +894,8 @@ type CheckedPrincipal =
 type FileNodeRef = {
 	_id: Id<"files_nodes">;
 	restrictedScopeNodeId: Id<"files_nodes"> | null;
-	/** Read from the node when missing, for the "Add people" chain. */
+	/** Read from the node when missing, for a plugin's folder choice. */
 	treePath?: string;
-	/** Read from the node when missing, for the "Add people" chain. */
-	extendedScopeNodeId?: Id<"files_nodes"> | null;
-	/**
-	 * Pass it with the two fields above for a Trash item. When those two come without it, the
-	 * "Add people" chain checks the item like a live one.
-	 */
-	archiveOperationId?: string | null;
 };
 
 /**
@@ -951,7 +903,7 @@ type FileNodeRef = {
  * scope answer, so a list pays for each once. Make a new one after a write that changes grants.
  *
  * A query that checks several things (a folder, its rows, their write access) can pass one checker to
- * each, so the nodes and "Add people" roots of a deep chain are read once for the whole query.
+ * each, so the nodes and a plugin's choices are read once for the whole query.
  */
 export function access_control_create_file_checker(
 	ctx: QueryCtx | MutationCtx,
@@ -988,7 +940,7 @@ export function access_control_create_file_checker(
 			};
 		});
 
-	// As a Move shows it, so a moved item does not keep the added people of its old place.
+	// As a Move shows it, so a moved item does not keep the access of its old place.
 	// Keep copies in Trash too: a chosen folder in Trash is read once, not once per check. A Restore
 	// calls `forget` for each item it brings back, so its copy read in Trash does not stay.
 	const get_node = (nodeId: Id<"files_nodes">) =>
@@ -1020,13 +972,12 @@ export function access_control_create_file_checker(
 		});
 
 	/**
-	 * A plugin's folder choice: a chosen folder above the node, in the same restricted area. This is the
-	 * area rule of the "Add people" chain. But it reads the pair's few choices instead of every shared
-	 * folder above the node, so a deep tree costs no more than a flat one.
+	 * A plugin's folder choice: a chosen folder above the node, in the same private space or in General.
+	 * It reads the pair's few choices instead of every folder above the node, so a deep tree costs no more
+	 * than a flat one.
 	 *
-	 * Unlike the chain, a choice reaches the items inside as soon as it applies, without waiting for the
-	 * scope job to write each item. Access only grows to what the person chose. Ending a choice closes
-	 * its consent doc, so removal still takes effect at once.
+	 * A choice reaches the items inside as soon as it applies. Access only grows to what the person chose.
+	 * Ending a choice closes its consent doc, so removal still takes effect at once.
 	 *
 	 * Match by path, for live items only (`pair_trash_allows` answers for an item in Trash). Live paths are
 	 * unique: a new folder is refused, and a Restore waits, while live items still sit under its path
@@ -1098,7 +1049,7 @@ export function access_control_create_file_checker(
 			return await pair_choice_allows(tenant, principal.pairId, node, permission);
 		}
 		if (principal.kind === "service_account") {
-			const base = await once(`account:${scopeNodeId}:${permission}`, () =>
+			return await once(`account:${scopeNodeId}:${permission}`, () =>
 				access_control_db_has_permission(ctx, {
 					...tenant,
 					serviceAccountId: principal.serviceAccountId,
@@ -1108,7 +1059,6 @@ export function access_control_create_file_checker(
 					permission,
 				}),
 			);
-			return base;
 		}
 
 		if (principal.userId === tenant.organizationOwnerUserId) return true;
@@ -1156,13 +1106,7 @@ export function access_control_create_file_checker(
 		if (!parent || parent.archiveOperationId !== null || parent.restrictedScopeNodeId !== node.restrictedScopeNodeId) {
 			return false;
 		}
-		return await scope_allows(
-			tenant,
-			principal,
-			parent,
-			parent.restrictedScopeNodeId,
-			permission,
-		);
+		return await scope_allows(tenant, principal, parent, parent.restrictedScopeNodeId, permission);
 	};
 
 	/** `node: null` is the workspace root, for a create there. */
@@ -1187,19 +1131,23 @@ export function access_control_create_file_checker(
 			if (!pair || pair.organizationId !== tenant.organizationId || pair.workspaceId !== tenant.workspaceId) {
 				return false;
 			}
-			if (!node) return await scope_allows(tenant, subject, null, null, permission);
-			const saved = await get_node(node._id);
-			if (!saved || saved.organizationId !== tenant.organizationId || saved.workspaceId !== tenant.workspaceId) {
+			const saved = node ? await get_node(node._id) : null;
+			if (
+				node &&
+				(!saved || saved.organizationId !== tenant.organizationId || saved.workspaceId !== tenant.workspaceId)
+			) {
 				return false;
 			}
-			if (saved.archiveOperationId !== null) return await pair_trash_allows(tenant, subject.pairId, saved, permission);
-			return await scope_allows(
-				tenant,
-				subject,
-				saved,
-				saved.restrictedScopeNodeId,
-				permission,
-			);
+			const scopeNodeId = saved?.restrictedScopeNodeId ?? null;
+			// Check the person on every use. The worker that lowers or ends a choice runs later, so an applied
+			// choice alone could still open an item that the person just lost.
+			if (!(await scope_allows(tenant, { kind: "user", userId: pair.userId }, saved, scopeNodeId, permission))) {
+				return false;
+			}
+			if (saved && saved.archiveOperationId !== null) {
+				return await pair_trash_allows(tenant, subject.pairId, saved, permission);
+			}
+			return await scope_allows(tenant, subject, saved, scopeNodeId, permission);
 		}
 		const scopeNodeId = node?.restrictedScopeNodeId ?? null;
 		if (subject.kind === "service_account") {
@@ -1914,9 +1862,9 @@ const service_account_validator = v.object({
 	createdAt: v.number(),
 	updatedAt: v.number(),
 	revokedAt: v.union(v.number(), v.null()),
-	role: doc(app_convex_schema, "access_control_service_accounts").fields.role,
 });
 
+/** `workspace` is General. `file` is a private space, named by its top-level folder. */
 const service_account_resource_validator = v.union(
 	v.object({ kind: v.literal("workspace") }),
 	v.object({ kind: v.literal("file"), nodeId: v.id("files_nodes") }),
@@ -1932,8 +1880,6 @@ const service_account_grant_validator = v.object({
 		v.object({
 			name: v.union(v.string(), v.null()),
 			path: v.union(v.string(), v.null()),
-			/** `extended_root`: the grant reaches this item and the open items inside it ("Add people"). */
-			scope: v.union(v.literal("extended_root"), v.literal("restricted_scope")),
 		}),
 	),
 	canManage: v.boolean(),
@@ -1941,8 +1887,8 @@ const service_account_grant_validator = v.object({
 });
 
 function get_public_service_account_fields(account: Doc<"access_control_service_accounts">) {
-	const { _id, name, createdBy, createdAt, updatedAt, revokedAt, role } = account;
-	return { _id, name, createdBy, createdAt, updatedAt, revokedAt, role };
+	const { _id, name, createdBy, createdAt, updatedAt, revokedAt } = account;
+	return { _id, name, createdBy, createdAt, updatedAt, revokedAt };
 }
 
 async function db_get_service_account_context(
@@ -2058,10 +2004,11 @@ async function db_get_service_account_grant_entry(
 		resource: { kind: "workspace" } | { kind: "file"; nodeId: Id<"files_nodes"> };
 	},
 ) {
-	const node = args.resource.kind === "file" ? await ctx.db.get("files_nodes", args.resource.nodeId) : null;
+	const node =
+		args.resource.kind === "file" ? await files_saved_placement_db_get_node(ctx.db, args.resource.nodeId) : null;
 	if (
 		args.resource.kind === "file" &&
-		(!node ||
+		(!node?.isRestrictedScopeRoot ||
 			node.organizationId !== args.membership.organizationId ||
 			node.workspaceId !== args.membership.workspaceId)
 	) {
@@ -2089,39 +2036,44 @@ async function db_get_service_account_grant_entry(
 	}
 
 	const canManage = callerPermissions.has("content.permissions.manage");
-	const grants = await ctx.db
-		.query("access_control_permission_grants")
-		.withIndex("by_organization_workspace_resource_serviceAccount_permission", (q) =>
-			q
-				.eq("organizationId", args.membership.organizationId)
-				.eq("workspaceId", args.membership.workspaceId)
-				.eq("resourceKind", args.resource.kind)
-				.eq("resourceId", node?._id ?? args.membership.workspaceId)
-				.eq("principalKind", "service_account")
-				.eq("serviceAccountId", args.account._id),
-		)
-		.take(3);
+	let level: access_control_FileShareLevel | null;
+	if (node) {
+		const member = await ctx.db
+			.query("files_space_members")
+			.withIndex("by_space_principal", (q) => q.eq("spaceId", node._id).eq("principal.id", args.account._id))
+			.unique();
+		level = member?.level ?? null;
+	} else {
+		// One doc per permission, so at most three.
+		const grants = await ctx.db
+			.query("access_control_permission_grants")
+			.withIndex("by_organization_workspace_resource_serviceAccount_permission", (q) =>
+				q
+					.eq("organizationId", args.membership.organizationId)
+					.eq("workspaceId", args.membership.workspaceId)
+					.eq("resourceKind", "workspace")
+					.eq("resourceId", args.membership.workspaceId)
+					.eq("principalKind", "service_account")
+					.eq("serviceAccountId", args.account._id),
+			)
+			.take(3);
+		level = access_control_file_share_level_from_permissions(new Set(grants.map((grant) => grant.permission)));
+	}
 
 	return {
 		resource: args.resource,
-		level: access_control_file_share_level_from_permissions(new Set(grants.map((grant) => grant.permission))),
+		level,
 		file: node
 			? {
 					name: callerPermissions.has("content.read") ? node.name : null,
 					path: callerPermissions.has("content.read") ? node.path : null,
-					scope: node.restrictedScopeNodeId === node._id ? ("restricted_scope" as const) : ("extended_root" as const),
 				}
 			: null,
 		canManage,
 		grantableLevels:
 			canManage && args.account.revokedAt === null
-				? access_control_FILE_SHARE_LEVEL_KEYS.filter(
-						(level) =>
-							// An account can manage only the workspace or a restricted root.
-							(level !== "manage" || !node || node.restrictedScopeNodeId === node._id) &&
-							access_control_FILE_SHARE_LEVELS[level].permissions.every((permission) =>
-								callerPermissions.has(permission),
-							),
+				? access_control_FILE_SHARE_LEVEL_KEYS.filter((key) =>
+						access_control_FILE_SHARE_LEVELS[key].permissions.every((permission) => callerPermissions.has(permission)),
 					)
 				: [],
 	};
@@ -2332,97 +2284,6 @@ export const rename_service_account = mutation({
 	},
 });
 
-/**
- * An API key bound to the account acts as the account, so giving it a role needs the same authority
- * as giving that role to a member. Otherwise a service-account manager with a weak role could set
- * `admin`, mint a key and read what is shared with `admin`.
- */
-export const set_service_account_role = mutation({
-	args: {
-		membershipId: v.id("organizations_workspaces_users"),
-		serviceAccountId: v.id("access_control_service_accounts"),
-		/** `null` removes the role. */
-		role: v.union(v.null(), doc(app_convex_schema, "access_control_role_assignments").fields.role),
-	},
-	returns: v_result({ _yay: v.null() }),
-	handler: async (ctx, args) => {
-		const context = await db_get_service_account_context(ctx, args.membershipId);
-		if (context._nay) {
-			return context;
-		}
-		if (!context._yay.canManage) {
-			return Result({ _nay: { message: "Permission denied" } });
-		}
-
-		const { membership, organization, defaultWorkspaceId, userAuth } = context._yay;
-		const account = await ctx.db.get("access_control_service_accounts", args.serviceAccountId);
-		if (!account || account.organizationId !== organization._id || account.workspaceId !== membership.workspaceId) {
-			return Result({ _nay: { message: "Not found" } });
-		}
-		if (args.role !== null && account.revokedAt !== null) {
-			return Result({ _nay: { message: "Service account is unavailable" } });
-		}
-
-		const limit = await rate_limiter_limit_by_key(ctx, { name: "roles_write", key: userAuth.id });
-		if (limit) {
-			return Result({ _nay: { message: limit.message } });
-		}
-
-		// The member-role rule of `set_user_role`. The account belongs to this one workspace.
-		const isDefaultWorkspace = account.workspaceId === defaultWorkspaceId;
-		const callerPermissions = await access_control_db_resolve_effective_permissions(ctx, {
-			organizationId: organization._id,
-			workspaceId: account.workspaceId,
-			defaultWorkspaceId,
-			organizationOwnerUserId: organization.ownerUserId,
-			userId: userAuth.id,
-		});
-		const canManageMembers =
-			callerPermissions === "all" ||
-			callerPermissions.has("organization.members.manage") ||
-			(!isDefaultWorkspace && callerPermissions.has("workspace.members.manage"));
-		if (!canManageMembers) {
-			return Result({ _nay: { message: "Permission denied" } });
-		}
-
-		// Removing a role gives out nothing, so only giving one checks the ceiling.
-		if (args.role !== null) {
-			const refused = await db_caller_cannot_assign_role(ctx, {
-				organization,
-				defaultWorkspaceId,
-				callerPermissions,
-				role: args.role,
-				joinedWorkspaceIds: [account.workspaceId],
-				userId: userAuth.id,
-			});
-			if (refused) {
-				return Result({ _nay: refused });
-			}
-		}
-
-		const role = args.role ?? undefined;
-		if (account.role !== role) {
-			await ctx.db.patch("access_control_service_accounts", account._id, { role, updatedAt: Date.now() });
-			// Losing the old role's shares must make a running Move of this account ask for review, like a
-			// lost grant in `access_control_db_set_service_account_grant`.
-			if (account.role !== undefined) {
-				await files_media_validation_db_advance_version(ctx, {
-					organizationId: account.organizationId,
-					workspaceId: account.workspaceId,
-				});
-			}
-			await access_control_changes_db_record(ctx, [
-				{
-					scope: { kind: "service_account", serviceAccountId: account._id },
-					event: { kind: "refresh", reason: "permissions" },
-				},
-			]);
-		}
-
-		return Result({ _yay: null });
-	},
-});
-
 export const revoke_service_account = mutation({
 	args: {
 		membershipId: v.id("organizations_workspaces_users"),
@@ -2454,12 +2315,7 @@ export const revoke_service_account = mutation({
 
 		if (account.revokedAt === null) {
 			const now = Date.now();
-			// The role goes too. A revoked account cannot get it back, so it would block `delete_role` for good.
-			await ctx.db.patch("access_control_service_accounts", account._id, {
-				revokedAt: now,
-				updatedAt: now,
-				role: undefined,
-			});
+			await ctx.db.patch("access_control_service_accounts", account._id, { revokedAt: now, updatedAt: now });
 			await access_control_changes_db_record(ctx, [
 				{
 					scope: { kind: "service_account", serviceAccountId: account._id },
@@ -2502,29 +2358,20 @@ export const list_service_account_grants = query({
 		}
 
 		const page = await ctx.db
-			.query("access_control_permission_grants")
-			.withIndex("by_org_workspace_serviceAccount_permission_resource", (q) =>
-				q
-					.eq("organizationId", membership.organizationId)
-					.eq("workspaceId", membership.workspaceId)
-					.eq("serviceAccountId", account._id)
-					.eq("principalKind", "service_account")
-					.eq("permission", "content.read"),
+			.query("files_space_members")
+			.withIndex("by_workspace_principal_lifetime_level", (q) =>
+				q.eq("workspaceId", membership.workspaceId).eq("principal.id", account._id),
 			)
 			.paginate({ ...args.paginationOpts, numItems: Math.min(50, args.paginationOpts.numItems) });
 
+		// General is one entry of its own, so the first page adds it before the spaces.
+		const resources = [
+			...(args.paginationOpts.cursor === null ? [{ kind: "workspace" as const }] : []),
+			...page.page.map((member) => ({ kind: "file" as const, nodeId: member.spaceId })),
+		];
 		const entries = await Promise.all(
-			page.page.map(async (grant) => {
-				const nodeId = grant.resourceKind === "file" ? ctx.db.normalizeId("files_nodes", grant.resourceId) : null;
-				if (grant.resourceKind !== "workspace" && !nodeId) {
-					return null;
-				}
-
-				const entry = await db_get_service_account_grant_entry(ctx, {
-					...context._yay,
-					account,
-					resource: nodeId ? { kind: "file", nodeId } : { kind: "workspace" },
-				});
+			resources.map(async (resource) => {
+				const entry = await db_get_service_account_grant_entry(ctx, { ...context._yay, account, resource });
 				return entry?.level ? { ...entry, level: entry.level } : null;
 			}),
 		);
@@ -2533,6 +2380,10 @@ export const list_service_account_grants = query({
 	},
 });
 
+/**
+ * What the account has on one resource and what the caller may change there. An item inside a private
+ * space answers for its whole space. An item in General answers null: it has no list of its own.
+ */
 export const get_service_account_grant_management_state = query({
 	args: {
 		membershipId: v.id("organizations_workspaces_users"),
@@ -2561,15 +2412,15 @@ export const get_service_account_grant_management_state = query({
 
 		let resource = args.resource;
 		if (resource.kind === "file") {
-			const node = await ctx.db.get("files_nodes", resource.nodeId);
-			if (!node || node.organizationId !== membership.organizationId || node.workspaceId !== membership.workspaceId) {
+			const node = await files_saved_placement_db_get_node(ctx.db, resource.nodeId);
+			if (
+				!node?.restrictedScopeNodeId ||
+				node.organizationId !== membership.organizationId ||
+				node.workspaceId !== membership.workspaceId
+			) {
 				return null;
 			}
-
-			const scopeNodeId = node.restrictedScopeNodeId;
-			if (scopeNodeId) {
-				resource = { kind: "file", nodeId: scopeNodeId };
-			}
+			resource = { kind: "file", nodeId: node.restrictedScopeNodeId };
 		}
 
 		return await db_get_service_account_grant_entry(ctx, { ...context._yay, account, resource });
@@ -3129,18 +2980,6 @@ export const delete_role = mutation({
 		if (assignments.length > MAX_ROLE_ASSIGNMENT_COUNT) {
 			return Result({ _nay: { message: "Too many members hold this role to delete it" } });
 		}
-		const account = await ctx.db
-			.query("access_control_service_accounts")
-			.withIndex("by_organization_role", (q) => q.eq("organizationId", role.organizationId).eq("role", role._id))
-			.first();
-		if (account) {
-			const workspace = await ctx.db.get("organizations_workspaces", account.workspaceId);
-			return Result({
-				_nay: {
-					message: `The service account "${account.name}" in workspace "${workspace?.name ?? "unknown"}" still uses this role`,
-				},
-			});
-		}
 
 		const memberships = await Promise.all(
 			assignments.map((assignment) =>
@@ -3247,8 +3086,7 @@ export const delete_role = mutation({
 // #region Role assignment
 
 /**
- * Why the caller may not give `role`, or `null` when they may. Used by `set_user_role` and
- * `set_service_account_role`.
+ * Why the caller may not give `role`, or `null` when they may. Used by `set_user_role`.
  *
  * Nobody may give out more than they have. We compare every permission in the role, even one that
  * would do nothing in this workspace today. That way the saved assignment never promises more than

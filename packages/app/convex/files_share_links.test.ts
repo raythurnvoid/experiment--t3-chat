@@ -9,7 +9,6 @@ import {
 	test_run_with_flush,
 	test_spy_handler,
 } from "./setup.test.ts";
-import { access_control_db_set_service_account_grant } from "./access_control.ts";
 import { files_nodes_db_set_restricted_scope } from "./files_sharing_db.ts";
 import { files_share_links_db_delete_for_scope, files_share_links_MAX_PER_WORKSPACE } from "./files_share_links_db.ts";
 import { files_subtree_ops_STEP_MAX_NODES } from "./files_subtree_ops_rebuild.ts";
@@ -692,54 +691,6 @@ describe("files_share_links_db_delete_for_scope", () => {
 			}),
 		);
 		expect(await f.t.run((ctx) => ctx.db.query("files_share_links").collect())).toEqual([kept]);
-	});
-});
-
-describe("access_control_db_set_service_account_grant", () => {
-	test("removing or lowering a file write grant ends the file's link", async () => {
-		const f = await fixture();
-		const serviceAccountId = await f.t.run((ctx) =>
-			ctx.db.insert("access_control_service_accounts", {
-				organizationId: f.db.organizationId,
-				workspaceId: f.db.workspaceId,
-				name: "Importer",
-				createdBy: f.db.userId,
-				createdAt: Date.now(),
-				updatedAt: Date.now(),
-				revokedAt: null,
-			}),
-		);
-		const set_grant = (
-			resource: { kind: "workspace" } | { kind: "file"; nodeId: Id<"files_nodes"> },
-			level: "read" | "write" | null,
-		) =>
-			f.t.run(async (ctx) => {
-				const result = await access_control_db_set_service_account_grant(ctx, {
-					organizationId: f.db.organizationId,
-					workspaceId: f.db.workspaceId,
-					serviceAccountId,
-					resource,
-					level,
-				});
-				expect(result._nay).toBeUndefined();
-			});
-		const file = { kind: "file", nodeId: f.nodeId } as const;
-
-		await set_grant(file, "write");
-		await set_grant({ kind: "workspace" }, "write");
-		const link = await link_on(f, f.nodeId);
-
-		// A workspace grant is not the file's own writer list, so removing it keeps the link.
-		await set_grant({ kind: "workspace" }, null);
-		expect(await read_links(f.t, f.nodeId)).toEqual([link]);
-
-		await set_grant(file, "read");
-		expect(await read_links(f.t, f.nodeId)).toEqual([]);
-
-		// A new link after the change stays while the account only reads.
-		const fresh = await link_on(f, f.nodeId);
-		await set_grant(file, null);
-		expect(await read_links(f.t, f.nodeId)).toEqual([fresh]);
 	});
 });
 

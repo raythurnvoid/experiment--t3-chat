@@ -4,7 +4,6 @@ import type { MutationCtx } from "./_generated/server.js";
 import { internal } from "./_generated/api.js";
 import { internalMutation } from "./functions.ts";
 import { access_control_create_file_checker } from "./access_control.ts";
-import { plugins_file_grants_db_retire_anchor } from "./plugins_file_grants_cleanup.ts";
 import { files_saved_placement_db_get_node } from "../server/files-saved-placement.ts";
 import {
 	plugins_file_grants_db_get_authority_pins,
@@ -200,11 +199,6 @@ export const advance = internalMutation({
 						updatedAt: Date.now(),
 					},
 		);
-		if (!readAllowed) {
-			const previousPair = pair ?? (await ctx.db.get("plugins_file_pairs", consent.pairId));
-			if (previousPair && consent.rootNodeId !== null)
-				await plugins_file_grants_db_retire_anchor(ctx, { nodeId: consent.rootNodeId, userId: previousPair.userId });
-		}
 		await db_finish_consent(ctx, job);
 		return null;
 	},

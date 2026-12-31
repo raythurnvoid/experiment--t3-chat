@@ -264,8 +264,12 @@ describe("FilesShareModal", () => {
 	test("a manager leaves only once the loaded list has another current manager, and names that person", async () => {
 		mockShareState({ ...SPACE_SHARE, space: { ...SPACE_SHARE.space, leaveNeedsManager: true } });
 		const loadMore = vi.fn();
-		// Ada is the caller. The former member still has a Can manage row, which does not count.
-		let loaded = [...SPACE_MEMBERS, { userId: "user_5", name: null, level: "manage" }];
+		// Ada is the caller. A former member and a service account can have a Can manage row. Neither counts.
+		let loaded: object[] = [
+			...SPACE_MEMBERS,
+			{ userId: "user_5", name: null, level: "manage" },
+			{ serviceAccountId: "account_1", name: "Build bot", level: "manage" },
+		];
 		pageMock.mockImplementation((query: string) => ({
 			results: query === "space_members" ? loaded : [],
 			status: "CanLoadMore",

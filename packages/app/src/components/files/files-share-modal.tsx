@@ -2,7 +2,7 @@ import "./files-share-modal.css";
 
 import { usePaginatedQuery, useQuery } from "convex/react";
 import { ConvexError } from "convex/values";
-import { FolderLock, Link2, LogOut, Plus, Trash2 } from "lucide-react";
+import { FolderLock, Link2, LogOut, Plug, Plus, Trash2 } from "lucide-react";
 import { memo, useId, useRef, useState, type RefObject } from "react";
 import { toast } from "sonner";
 
@@ -189,6 +189,56 @@ const FilesShareModalEntry = memo(function FilesShareModalEntry(props: FilesShar
 	);
 });
 // #endregion entry row
+
+// #region account row
+type FilesShareModalAccount_ClassNames = "FilesShareModalAccount";
+
+type FilesShareModalAccount_Props = {
+	serviceAccountId: app_convex_Id<"access_control_service_accounts">;
+	/** Null when the account was revoked. */
+	name: string | null;
+	level: access_control_FileShareLevel;
+};
+
+/**
+ * A service account in the member list. It has no controls: changing an account needs the permission
+ * to manage service accounts, and that page has them.
+ */
+const FilesShareModalAccount = memo(function FilesShareModalAccount(props: FilesShareModalAccount_Props) {
+	const { serviceAccountId, name, level } = props;
+
+	return (
+		<li
+			className={cn(
+				"FilesShareModalAccount" satisfies FilesShareModalAccount_ClassNames,
+				"FilesShareModalEntry" satisfies FilesShareModalEntry_ClassNames,
+			)}
+			data-share-principal={PrincipalPicker.value({ kind: "service_account", serviceAccountId })}
+			data-share-level={level}
+		>
+			<div className={"FilesShareModalEntry-icon" satisfies FilesShareModalEntry_ClassNames}>
+				<Plug aria-hidden />
+			</div>
+			<div className={"FilesShareModalEntry-main" satisfies FilesShareModalEntry_ClassNames}>
+				<span className={"FilesShareModalEntry-name" satisfies FilesShareModalEntry_ClassNames}>
+					{name ?? "Revoked account"}
+				</span>
+				<span className={"FilesShareModalEntry-meta" satisfies FilesShareModalEntry_ClassNames}>
+					{name === null
+						? "This account was revoked, so it has no access."
+						: "Service account. Change its access in Service accounts."}
+				</span>
+			</div>
+			<div className={"FilesShareModalEntry-actions" satisfies FilesShareModalEntry_ClassNames}>
+				<MyBadge variant="outline">
+					<span className="sr-only">Access: </span>
+					{access_control_FILE_SHARE_LEVELS[level].label}
+				</MyBadge>
+			</div>
+		</li>
+	);
+});
+// #endregion account row
 
 // #region add
 type FilesShareModalAdd_ClassNames = "FilesShareModalAdd" | "FilesShareModalAdd-level-trigger";
@@ -1111,13 +1161,12 @@ export const FilesShareModal = memo(function FilesShareModal(props: FilesShareMo
 		app_convex_api.users_anagraphics.get_anagraphic,
 		canEditList ? { userId: shareState.organizationOwnerUserId } : "skip",
 	);
+	const people = members.results.filter((entry) => entry.userId !== undefined);
 	// A person without a name left the workspace. When they are back, a manager can add them again.
 	const taken = new Set(
-		members.results.flatMap(({ userId, name }) =>
-			name === null ? [] : [PrincipalPicker.value({ kind: "user", userId })],
-		),
+		people.flatMap(({ userId, name }) => (name === null ? [] : [PrincipalPicker.value({ kind: "user", userId })])),
 	);
-	const otherManager = members.results.find(
+	const otherManager = people.find(
 		({ userId, name, level }) => level === "manage" && name !== null && userId !== shareState?.callerUserId,
 	);
 	const busy = pendingKey !== null;
@@ -1419,29 +1468,42 @@ export const FilesShareModal = memo(function FilesShareModal(props: FilesShareMo
 												onRemove={(userId) => changeMember(userId, null, null)}
 												onOpenPerson={resetAndClose}
 											/>
-											{members.results.map((entry) => (
-												<FilesShareModalEntry
-													key={entry.userId}
-													userId={entry.userId}
-													name={entry.name === null ? "Former member" : entry.name || "Workspace member"}
-													meta={
-														entry.name === null
-															? "Left the workspace, so they have no access."
-															: shareState.callerUserId === entry.userId
-																? "This is you."
-																: access_control_FILE_SHARE_LEVELS[entry.level].description
-													}
-													level={entry.level}
-													mode={
-														entry.name === null ? "remove" : shareState.callerUserId === entry.userId ? "read" : "edit"
-													}
-													pending={pendingKey === PrincipalPicker.value({ kind: "user", userId: entry.userId })}
-													busy={busy}
-													onLevelChange={(userId, next) => changeMember(userId, next, null)}
-													onRemove={(userId) => changeMember(userId, null, null)}
-													onOpenPerson={resetAndClose}
-												/>
-											))}
+											{members.results.map((entry) =>
+												entry.serviceAccountId !== undefined ? (
+													<FilesShareModalAccount
+														key={entry.serviceAccountId}
+														serviceAccountId={entry.serviceAccountId}
+														name={entry.name}
+														level={entry.level}
+													/>
+												) : (
+													<FilesShareModalEntry
+														key={entry.userId}
+														userId={entry.userId}
+														name={entry.name === null ? "Former member" : entry.name || "Workspace member"}
+														meta={
+															entry.name === null
+																? "Left the workspace, so they have no access."
+																: shareState.callerUserId === entry.userId
+																	? "This is you."
+																	: access_control_FILE_SHARE_LEVELS[entry.level].description
+														}
+														level={entry.level}
+														mode={
+															entry.name === null
+																? "remove"
+																: shareState.callerUserId === entry.userId
+																	? "read"
+																	: "edit"
+														}
+														pending={pendingKey === PrincipalPicker.value({ kind: "user", userId: entry.userId })}
+														busy={busy}
+														onLevelChange={(userId, next) => changeMember(userId, next, null)}
+														onRemove={(userId) => changeMember(userId, null, null)}
+														onOpenPerson={resetAndClose}
+													/>
+												),
+											)}
 										</ul>
 										{members.status === "CanLoadMore" && (
 											<MyButton variant="ghost" onClick={() => members.loadMore(25)}>

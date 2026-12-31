@@ -1,3 +1,4 @@
+import { R2 } from "@convex-dev/r2";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
@@ -20,7 +21,10 @@ import { expect_under_convex_limits, transaction_cost } from "./files_pending_ov
 import { files_saved_placement_db_get_node } from "../server/files-saved-placement.ts";
 import { public_api_file_archives_db_archive } from "./public_api_file_archives.ts";
 import { files_archive_operation_id_new } from "../shared/files.ts";
+import { crypto_sha256_hex } from "../server/crypto-utils.ts";
+import { insert_plugin_run } from "./plugins.setup.test.ts";
 import {
+	create_space,
 	fixture,
 	insert_installation,
 	mock_share_storage,
@@ -62,7 +66,7 @@ async function consent(
 	rootNodeId: Id<"files_nodes"> | null,
 	appliedLevel: "read" | "write" | null,
 ) {
-	const consentId = await f.t.run((ctx) =>
+	return await f.t.run((ctx) =>
 		ctx.db.insert("plugins_file_consents", {
 			organizationId: f.db.organizationId,
 			workspaceId: f.db.workspaceId,
@@ -78,16 +82,6 @@ async function consent(
 			updatedAt: Date.now(),
 		}),
 	);
-	if (rootNodeId === null) return consentId;
-	const node = await f.t.run((ctx) => ctx.db.get("files_nodes", rootNodeId));
-	if (node!.restrictedScopeNodeId !== rootNodeId) {
-		await f.t.mutation(internal.files_subtree_ops.extend_node, {
-			organizationId: f.db.organizationId,
-			workspaceId: f.db.workspaceId,
-			nodeId: rootNodeId,
-		});
-	}
-	return consentId;
 }
 
 async function levels(f: Fixture, pairId: Id<"plugins_file_pairs">, nodeId: Id<"files_nodes"> | null) {
@@ -112,17 +106,16 @@ async function folder(f: Fixture, path: string) {
 	return { folderId: node!.parentId as Id<"files_nodes">, fileId };
 }
 
-async function restrict(f: Fixture, nodeId: Id<"files_nodes">, restricted: boolean) {
+async function set_member_level(f: Fixture, spaceId: Id<"files_nodes">, level: "read" | "write" | null) {
 	await reset_rate_limits(f.t, [f.db.userId]);
-	const result = await f.asOwner.mutation(
-		restricted ? api.files_sharing.restrict_node : api.files_sharing.unrestrict_node,
-		{
+	expect(
+		await f.asOwner.mutation(api.files_sharing.set_space_member, {
 			membershipId: f.db.membershipId,
-			nodeId,
-		},
-	);
-	expect(result._nay).toBeUndefined();
-	await f.t.finishAllScheduledFunctions(vi.runAllTimers);
+			nodeId: spaceId,
+			userId: f.memberId,
+			level,
+		}),
+	).toEqual({ _yay: null });
 }
 
 async function archive(f: Fixture, nodeId: Id<"files_nodes">) {
@@ -168,23 +161,150 @@ test.each(["read", "write", null] as const)(
 	},
 );
 
-test("workspace consent stops at restricted and nested restricted folders", async () => {
+test("workspace consent stops at private spaces", async () => {
 	const f = await fixture();
 	const pairId = await pair(f);
 	await consent(f, pairId, null, "write");
-	const privateFolder = await folder(f, "/private");
-	const nested = await folder(f, "/private/nested");
-	await restrict(f, privateFolder.folderId, true);
-	await restrict(f, nested.folderId, true);
-	expect(await levels(f, pairId, f.nodeId), "open files keep workspace access").toEqual(write);
-	for (const nodeId of [privateFolder.folderId, privateFolder.fileId, nested.folderId, nested.fileId]) {
-		expect(await levels(f, pairId, nodeId), "workspace consent cannot cross a restricted boundary").toEqual(denied);
+	const space = await create_space(f, "/private");
+	const other = await create_space(f, "/other");
+	expect(await levels(f, pairId, f.nodeId), "General keeps workspace access").toEqual(write);
+	for (const nodeId of [space.folderId, space.fileId, other.folderId, other.fileId]) {
+		expect(await levels(f, pairId, nodeId), "workspace consent opens General only").toEqual(denied);
 	}
-	await consent(f, pairId, privateFolder.folderId, "read");
-	expect(await levels(f, pairId, privateFolder.fileId), "separate consent opens the selected restricted area").toEqual(
-		read,
-	);
-	expect(await levels(f, pairId, nested.fileId), "the nested restriction still needs its own consent").toEqual(denied);
+	await consent(f, pairId, space.folderId, "read");
+	expect(await levels(f, pairId, space.fileId), "a space needs its own choice").toEqual(read);
+	expect(await levels(f, pairId, other.fileId), "a choice of one space opens no other space").toEqual(denied);
+});
+
+test("a choice of one folder in a space does not open the rest of the space", async () => {
+	const f = await fixture();
+	const pairId = await pair(f);
+	const space = await create_space(f, "/private");
+	const chosen = await folder(f, "/private/docs");
+	await consent(f, pairId, chosen.folderId, "write");
+	expect(await levels(f, pairId, chosen.fileId), "the chosen folder in a space").toEqual(write);
+	for (const nodeId of [space.folderId, space.fileId, f.nodeId]) {
+		expect(await levels(f, pairId, nodeId), "a narrow choice stays narrow").toEqual(denied);
+	}
+});
+
+test("a plugin loses a space item as soon as its person does, before the worker runs", async () => {
+	const f = await fixture();
+	const { folderId, fileId } = await create_space(f, "/private");
+	const goneId = await test_create_saved_text_file(f.t, { membershipId: f.db.membershipId, path: "/private/gone.md" });
+	await archive(f, goneId);
+	await set_member_level(f, folderId, "write");
+	const granted = await f.asMember.mutation(api.plugins_access.grant_file_access_as_me, {
+		membershipId: f.memberMembershipId,
+		installationId: await insert_installation(f),
+		rootNodeId: folderId,
+		level: "write",
+	});
+	if (granted._nay) throw new Error(granted._nay.message);
+	await f.t.finishAllScheduledFunctions(vi.runAllTimers);
+	const stored = () => f.t.run(async (ctx) => (await ctx.db.get("plugins_file_consents", granted._yay.consentId))!);
+	const { pairId, appliedLevel } = await stored();
+	expect(appliedLevel, "the worker applied the choice").toBe("write");
+	for (const nodeId of [fileId, goneId]) {
+		expect(await levels(f, pairId, nodeId), "the plugin has what its person has").toEqual(write);
+	}
+
+	await set_member_level(f, folderId, "read");
+	expect((await stored()).appliedLevel, "the worker did not run yet").toBe("write");
+	for (const nodeId of [fileId, goneId]) {
+		expect(await levels(f, pairId, nodeId), "the plugin cannot edit what its person can only view").toEqual(read);
+	}
+
+	await set_member_level(f, folderId, null);
+	expect((await stored()).appliedLevel, "the worker still did not run").toBe("write");
+	for (const nodeId of [fileId, goneId]) {
+		expect(await levels(f, pairId, nodeId), "the plugin cannot open what its person cannot open").toEqual(denied);
+	}
+
+	await f.t.finishAllScheduledFunctions(vi.runAllTimers);
+	await set_member_level(f, folderId, "write");
+	await f.t.finishAllScheduledFunctions(vi.runAllTimers);
+	expect(await levels(f, pairId, fileId), "a choice that ended does not come back with the person").toEqual(denied);
+});
+
+test("a plugin loses General as soon as its person does, before the worker runs", async () => {
+	const f = await fixture();
+	const pairId = await pair(f, f.memberMembershipId);
+	await consent(f, pairId, null, "write");
+	for (const nodeId of [null, f.nodeId]) {
+		expect(await levels(f, pairId, nodeId), "the member role opens General").toEqual(write);
+	}
+	await f.t.run(async (ctx) => {
+		const assignments = await ctx.db.query("access_control_role_assignments").collect();
+		for (const assignment of assignments.filter((entry) => entry.userId === f.memberId)) {
+			await ctx.db.delete("access_control_role_assignments", assignment._id);
+		}
+	});
+	for (const nodeId of [null, f.nodeId]) {
+		expect(await levels(f, pairId, nodeId), "the applied choice alone opens nothing").toEqual(denied);
+	}
+});
+
+test("a running plugin cannot download its source file after its person loses the space", async () => {
+	const f = await fixture();
+	const getUrl = vi.spyOn(R2.prototype, "getUrl").mockResolvedValue("https://r2.test/object");
+	const { folderId, fileId } = await create_space(f, "/private");
+	await set_member_level(f, folderId, "read");
+	const installationId = await insert_installation(f);
+	const pairId = await pair(f, f.memberMembershipId, installationId);
+	const consentId = await consent(f, pairId, folderId, "read");
+	const apiToken = `plr_${"a".repeat(64)}`;
+	await f.t.run(async (ctx) => {
+		const installation = (await ctx.db.get("plugins_workspace_installations", installationId))!;
+		const version = (await ctx.db.get("plugins_versions", installation.pluginVersionId))!;
+		await ctx.db.insert("plugins_service_account_bindings", {
+			organizationId: f.db.organizationId,
+			workspaceId: f.db.workspaceId,
+			pluginName: version.name,
+			publisherUserId: version.createdBy,
+			sourceRepositoryUrl: version.sourceRepositoryUrl,
+			serviceAccountId: installation.serviceAccountId,
+		});
+		await insert_plugin_run(ctx, {
+			organizationId: f.db.organizationId,
+			workspaceId: f.db.workspaceId,
+			serviceAccountId: installation.serviceAccountId,
+			filePairId: pairId,
+			assetId: (await ctx.db.get("files_nodes", fileId))!.assetId!,
+			fileNodeId: fileId,
+			actorUserId: f.memberId,
+			installationId,
+			pluginVersionId: installation.pluginVersionId,
+			event: "files.upload.completed",
+			eventId: "plugin:lost-space",
+			apiTokenHash: await crypto_sha256_hex(apiToken),
+			apiTokenExpiresAt: Date.now() + 30 * 60 * 1000,
+			status: "running",
+			acceptedCapabilities: [],
+			deadlineAt: Date.now() + 30 * 60 * 1000,
+			apiCallCount: 0,
+			outputWriteCount: 0,
+			errorMessage: null,
+			updatedAt: Date.now(),
+		});
+	});
+	const download = () =>
+		f.t.fetch("/api/v1/files/download-urls", {
+			method: "POST",
+			headers: { Authorization: `Bearer ${apiToken}`, "Content-Type": "application/json" },
+			body: JSON.stringify({ fileNodeIds: [fileId], savedOnly: true }),
+		});
+	const allowed = await download();
+	expect(allowed.status, await allowed.clone().text()).toBe(200);
+	expect(await allowed.json()).toMatchObject({ items: [{ fileNodeId: fileId }], errors: [] });
+
+	getUrl.mockClear();
+	await set_member_level(f, folderId, null);
+	expect((await f.t.run((ctx) => ctx.db.get("plugins_file_consents", consentId)))?.appliedLevel).toBe("read");
+	const refused = await download();
+	expect(refused.status, "the run is still live, but its person cannot open the file").toBe(404);
+	expect(await refused.json()).toEqual({ message: "Not found", errorCode: "not_found" });
+	expect(getUrl, "nothing is signed").not.toHaveBeenCalled();
 });
 
 test("workspace consent stays with its pair, tenant and membership lifetime", async () => {
@@ -257,9 +377,8 @@ test.each(["workspace", "folder"] as const)("removing %s consent keeps overlappi
 	const workspaceConsent = await consent(f, pairId, null, "read");
 	const selected = await folder(f, "/selected");
 	const folderConsent = await consent(f, pairId, selected.folderId, "write");
-	const privateFolder = await folder(f, "/private");
-	await restrict(f, privateFolder.folderId, true);
-	await consent(f, pairId, privateFolder.folderId, "read");
+	const space = await create_space(f, "/private");
+	await consent(f, pairId, space.folderId, "read");
 	expect(await levels(f, pairId, selected.fileId), "folder Edit adds to workspace View").toEqual(write);
 	await f.t.run((ctx) =>
 		ctx.db.patch("plugins_file_consents", removed === "workspace" ? workspaceConsent : folderConsent, {
@@ -274,7 +393,7 @@ test.each(["workspace", "folder"] as const)("removing %s consent keeps overlappi
 	expect(await levels(f, pairId, null), "only workspace consent opens the root").toEqual(
 		removed === "workspace" ? denied : read,
 	);
-	expect(await levels(f, pairId, privateFolder.fileId), "the separate restricted selection stays open").toEqual(read);
+	expect(await levels(f, pairId, space.fileId), "the separate choice of a space stays open").toEqual(read);
 });
 
 test.each(["read", "write", null] as const)(
@@ -301,21 +420,6 @@ test("a file selection gives no access to its parent or siblings", async () => {
 	expect(await levels(f, pairId, fileId), "the selected file can be edited").toEqual(write);
 	expect(await levels(f, pairId, folderId), "selecting a file does not allow creating a sibling").toEqual(denied);
 	expect(await levels(f, pairId, f.nodeId)).toEqual(denied);
-});
-
-test("a selected folder stops at the next restricted boundary", async () => {
-	const f = await fixture();
-	const pairId = await pair(f);
-	const outer = await folder(f, "/selected");
-	const inner = await folder(f, "/selected/private");
-	await consent(f, pairId, outer.folderId, "write");
-	await restrict(f, inner.folderId, true);
-	expect(await levels(f, pairId, outer.fileId)).toEqual(write);
-	expect(await levels(f, pairId, inner.fileId), "a parent selection cannot cross a restricted boundary").toEqual(
-		denied,
-	);
-	await consent(f, pairId, inner.folderId, "read");
-	expect(await levels(f, pairId, inner.fileId), "a separate restricted-root selection reaches its child").toEqual(read);
 });
 
 test("a Trash item follows its live folder by id, not its path", async () => {
@@ -355,37 +459,32 @@ test("a Trash item follows its live folder by id, not its path", async () => {
 	expect(await levels(f, pairId, newId), "a new item at a chosen folder's Trash path stays denied").toEqual(denied);
 });
 
-test("a Trash item takes its folder's answer, but a restricted folder in Trash needs its own choice", async () => {
+test("a Trash item takes its folder's answer, but a private space in Trash needs its own choice", async () => {
 	const f = await fixture();
 	const pairId = await pair(f);
 	await consent(f, pairId, null, "write");
 	const topId = await test_create_saved_text_file(f.t, { membershipId: f.db.membershipId, path: "/top.md" });
 	const open = await folder(f, "/open");
-	const privateFolder = await folder(f, "/private");
-	const inner = await folder(f, "/private/inner");
-	await restrict(f, privateFolder.folderId, true);
-	await consent(f, pairId, privateFolder.folderId, "read");
-	await restrict(f, inner.folderId, true);
-	for (const nodeId of [topId, open.fileId, privateFolder.fileId, inner.folderId]) await archive(f, nodeId);
+	const space = await create_space(f, "/private");
+	const other = await create_space(f, "/other");
+	await consent(f, pairId, space.folderId, "read");
+	for (const nodeId of [topId, open.fileId, space.fileId, other.folderId]) await archive(f, nodeId);
 
 	expect(await levels(f, pairId, topId), "an item at the root takes the workspace choice").toEqual(write);
 	expect(await levels(f, pairId, open.fileId), "an item in an open folder takes the workspace choice").toEqual(write);
-	expect(await levels(f, pairId, privateFolder.fileId), "an item in a chosen restricted folder").toEqual(read);
-	expect(await levels(f, pairId, inner.folderId), "a restricted folder in Trash, without its own choice").toEqual(
-		denied,
-	);
-	expect(await levels(f, pairId, inner.fileId), "an item whose folder is in Trash").toEqual(denied);
-	await consent(f, pairId, inner.folderId, "write");
-	expect(await levels(f, pairId, inner.folderId), "its own choice opens the restricted folder in Trash").toEqual(write);
+	expect(await levels(f, pairId, space.fileId), "an item in a chosen space").toEqual(read);
+	expect(await levels(f, pairId, other.folderId), "a space in Trash, without its own choice").toEqual(denied);
+	expect(await levels(f, pairId, other.fileId), "an item whose folder is in Trash").toEqual(denied);
+	await consent(f, pairId, other.folderId, "write");
+	expect(await levels(f, pairId, other.folderId), "its own choice opens the space in Trash").toEqual(write);
 });
 
-test("a chosen restricted folder keeps its Trash items after it moved", async () => {
+test("a chosen folder keeps its Trash items after a Move into a private space", async () => {
 	const f = await fixture();
 	const pairId = await pair(f);
-	const chosen = await folder(f, "/private");
-	const target = await folder(f, "/target");
-	const goneId = await test_create_saved_text_file(f.t, { membershipId: f.db.membershipId, path: "/private/gone.md" });
-	await restrict(f, chosen.folderId, true);
+	const chosen = await folder(f, "/docs");
+	const target = await create_space(f, "/private");
+	const goneId = await test_create_saved_text_file(f.t, { membershipId: f.db.membershipId, path: "/docs/gone.md" });
 	await consent(f, pairId, chosen.folderId, "write");
 	await archive(f, goneId);
 
@@ -399,36 +498,11 @@ test("a chosen restricted folder keeps its Trash items after it moved", async ()
 	expect(moved._nay).toBeUndefined();
 	await f.t.finishAllScheduledFunctions(vi.runAllTimers);
 	expect(await f.t.run((ctx) => ctx.db.get("files_nodes", goneId))).toMatchObject({
-		path: "/private/gone.md",
-		restrictedScopeNodeId: chosen.folderId,
+		path: "/docs/gone.md",
+		restrictedScopeNodeId: target.folderId,
 	});
 
 	expect(await levels(f, pairId, goneId), "the Trash file follows its moved folder").toEqual(write);
-});
-
-test("a chosen folder keeps its Trash items after the restricted folder above it is opened", async () => {
-	const f = await fixture();
-	const pairId = await pair(f);
-	const outer = await folder(f, "/private");
-	const chosen = await folder(f, "/private/docs");
-	const goneId = await test_create_saved_text_file(f.t, {
-		membershipId: f.db.membershipId,
-		path: "/private/docs/gone.md",
-	});
-	await restrict(f, outer.folderId, true);
-	await consent(f, pairId, chosen.folderId, "write");
-	await archive(f, goneId);
-
-	// The live chosen folder and its Trash file move to the open area.
-	await restrict(f, outer.folderId, false);
-	expect(await f.t.run((ctx) => ctx.db.get("files_nodes", chosen.folderId))).toMatchObject({
-		restrictedScopeNodeId: null,
-	});
-	expect(await f.t.run((ctx) => ctx.db.get("files_nodes", goneId))).toMatchObject({
-		restrictedScopeNodeId: null,
-	});
-
-	expect(await levels(f, pairId, goneId), "the Trash file follows its folder into the open part").toEqual(write);
 });
 
 test("a separately selected child survives ended parent consent", async () => {
@@ -478,60 +552,6 @@ test("an ended membership lifetime refuses even a stored applied grant", async (
 	expect(await levels(f, pairId, f.nodeId), "old pair consent does not survive leaving and rejoining").toEqual(denied);
 });
 
-test.each(["user", "service_account"] as const)(
-	"removing the last %s share keeps a plugin-only anchor",
-	async (kind) => {
-		const f = await fixture();
-		const pairId = await pair(f);
-		const { folderId, fileId } = await folder(f, "/selected");
-		const accountId = await f.t.run(async (ctx) => {
-			const selectedPair = (await ctx.db.get("plugins_file_pairs", pairId))!;
-			return (await ctx.db.get("plugins_workspace_installations", selectedPair.installationId))!.serviceAccountId;
-		});
-		const principal =
-			kind === "user" ? ({ kind, userId: f.memberId } as const) : ({ kind, serviceAccountId: accountId } as const);
-		await reset_rate_limits(f.t, [f.db.userId]);
-		expect(
-			(
-				await f.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-					membershipId: f.db.membershipId,
-					nodeId: folderId,
-					principal,
-					level: "read",
-				})
-			)._nay,
-		).toBeUndefined();
-		await consent(f, pairId, folderId, "read");
-		await reset_rate_limits(f.t, [f.db.userId]);
-		expect(
-			(
-				await f.asOwner.mutation(api.files_sharing.remove_node_share_grant, {
-					membershipId: f.db.membershipId,
-					nodeId: folderId,
-					principal,
-				})
-			)._nay,
-		).toBeUndefined();
-		await f.t.finishAllScheduledFunctions(vi.runAllTimers);
-		const node = await f.t.run((ctx) => ctx.db.get("files_nodes", folderId));
-		expect(node!.extendedScopeNodeId, "plugin consent keeps the anchor after the last ordinary share").toBe(folderId);
-		expect(await levels(f, pairId, fileId), "plugin-only consent still reaches the child").toEqual(read);
-	},
-);
-
-test("unrestrict keeps a plugin-only anchor and descendant access", async () => {
-	const f = await fixture();
-	const pairId = await pair(f);
-	const { folderId, fileId } = await folder(f, "/selected");
-	await restrict(f, folderId, true);
-	await consent(f, pairId, folderId, "read");
-	expect(await levels(f, pairId, fileId)).toEqual(read);
-	await restrict(f, folderId, false);
-	const node = await f.t.run((ctx) => ctx.db.get("files_nodes", folderId));
-	expect(node!.extendedScopeNodeId, "unrestrict retains an anchor for plugin-only consent").toBe(folderId);
-	expect(await levels(f, pairId, fileId), "the plugin still reads the child after unrestrict").toEqual(read);
-});
-
 test("a pair uses the published Move placement while physical cleanup is pending", async () => {
 	const f = await fixture();
 	const pairId = await pair(f);
@@ -568,15 +588,14 @@ test("a pair uses the published Move placement while physical cleanup is pending
 	expect(await levels(f, pairId, moved.fileId)).toEqual(denied);
 });
 
-test.each(["into", "out of"] as const)("workspace consent follows a Move %s a restricted folder", async (direction) => {
+test.each(["into", "out of"] as const)("workspace consent follows a Move %s a private space", async (direction) => {
 	const f = await fixture();
 	const pairId = await pair(f);
 	const open = await folder(f, "/open");
-	const privateFolder = await folder(f, "/private");
+	const space = await create_space(f, "/private");
 	const sourcePath = direction === "into" ? "/open/moved" : "/private/moved";
 	const targetPath = direction === "into" ? "/private/moved" : "/open/moved";
 	const moved = await folder(f, sourcePath);
-	await restrict(f, privateFolder.folderId, true);
 	await consent(f, pairId, null, "read");
 	expect(await levels(f, pairId, moved.fileId)).toEqual(direction === "into" ? read : denied);
 	let checked = false;
@@ -584,7 +603,7 @@ test.each(["into", "out of"] as const)("workspace consent follows a Move %s a re
 	const result = await test_move_nodes(f.t, f.asOwner, {
 		membershipId: f.db.membershipId,
 		itemIds: [moved.folderId],
-		targetParentId: direction === "into" ? privateFolder.folderId : open.folderId,
+		targetParentId: direction === "into" ? space.folderId : open.folderId,
 		onStep: async () => {
 			const placements = await f.t.run(async (ctx) => ({
 				physical: await ctx.db.get("files_nodes", moved.fileId),
@@ -593,7 +612,7 @@ test.each(["into", "out of"] as const)("workspace consent follows a Move %s a re
 			if (placements.physical?.path !== `${sourcePath}/doc.md` || placements.saved?.path !== `${targetPath}/doc.md`)
 				return;
 			checked = true;
-			expect(await levels(f, pairId, moved.fileId), "workspace consent uses the published restricted scope").toEqual(
+			expect(await levels(f, pairId, moved.fileId), "workspace consent uses the published space").toEqual(
 				direction === "into" ? denied : read,
 			);
 		},
@@ -728,7 +747,7 @@ test.each(["rename", "move"] as const)(
 	120_000,
 );
 
-test("100 checks on separate deep chains of shared folders fit one transaction", async () => {
+test("100 checks on separate deep chains of chosen folders fit one transaction", async () => {
 	const f = await fixture();
 	const installationId = await insert_installation(f);
 	const pairId = await pair(f, f.memberMembershipId, installationId);
@@ -747,10 +766,9 @@ test("100 checks on separate deep chains of shared folders fit one transaction",
 				restrictedScopeNodeId: null,
 			};
 			let parentId: Id<"files_nodes"> | "root" = "root";
-			let parentExtendedScopeNodeId: Id<"files_nodes"> | null = null;
 			let path = "";
 			let topId: Id<"files_nodes"> | null = null;
-			// 64 levels, each an "Add people" root of another pair. That pair's choices give this pair nothing.
+			// 64 levels, each chosen by another pair. That pair's choices give this pair nothing.
 			for (let depth = 0; depth < 64; depth++) {
 				const name = depth === 0 ? `c${chain}` : "x";
 				path += `/${name}`;
@@ -762,10 +780,7 @@ test("100 checks on separate deep chains of shared folders fit one transaction",
 					path,
 					treePath: `${path}/`,
 					pathDepth: depth + 1,
-					parentExtendedScopeNodeId,
-					extendedScopeNodeId: null,
 				});
-				await ctx.db.patch("files_nodes", nodeId, { extendedScopeNodeId: nodeId });
 				await ctx.db.insert("plugins_file_consents", {
 					organizationId: f.db.organizationId,
 					workspaceId: f.db.workspaceId,
@@ -782,7 +797,6 @@ test("100 checks on separate deep chains of shared folders fit one transaction",
 				});
 				topId ??= nodeId;
 				parentId = nodeId;
-				parentExtendedScopeNodeId = nodeId;
 			}
 			const leafId = await ctx.db.insert("files_nodes", {
 				...base,
@@ -792,7 +806,6 @@ test("100 checks on separate deep chains of shared folders fit one transaction",
 				path: `${path}/leaf`,
 				treePath: `${path}/leaf/`,
 				pathDepth: 65,
-				extendedScopeNodeId: parentExtendedScopeNodeId,
 			});
 			return { topId: topId!, leafId };
 		});
@@ -836,9 +849,9 @@ test("100 checks on deep Trash items cost the same at depth 4 and 64", async () 
 			restrictedScopeNodeId: null,
 			archiveOperationId,
 		};
-		// One delete of /c/d. It is its own "Add people" root, like every folder below it.
-		const topId = await f.t.run(async (ctx) => {
-			const nodeId = await ctx.db.insert("files_nodes", {
+		// One delete of /c/d, with everything below it.
+		const topId = await f.t.run((ctx) =>
+			ctx.db.insert("files_nodes", {
 				...base,
 				parentId: chosen.folderId,
 				name: "d",
@@ -846,12 +859,8 @@ test("100 checks on deep Trash items cost the same at depth 4 and 64", async () 
 				path: "/c/d",
 				treePath: "/c/d/",
 				pathDepth: 2,
-				parentExtendedScopeNodeId: chosen.folderId,
-				extendedScopeNodeId: null,
-			});
-			await ctx.db.patch("files_nodes", nodeId, { extendedScopeNodeId: nodeId });
-			return nodeId;
-		});
+			}),
+		);
 		const leaves: Array<Id<"files_nodes">> = [];
 		for (let branch = 0; branch < 100; branch++) {
 			leaves.push(
@@ -870,10 +879,7 @@ test("100 checks on deep Trash items cost the same at depth 4 and 64", async () 
 							path,
 							treePath: `${path}/`,
 							pathDepth: depth + 3,
-							parentExtendedScopeNodeId: parentId,
-							extendedScopeNodeId: null,
 						});
-						await ctx.db.patch("files_nodes", nodeId, { extendedScopeNodeId: nodeId });
 						parentId = nodeId;
 					}
 					return await ctx.db.insert("files_nodes", {
@@ -884,7 +890,6 @@ test("100 checks on deep Trash items cost the same at depth 4 and 64", async () 
 						path: `${path}/leaf${branch}`,
 						treePath: `${path}/leaf${branch}/`,
 						pathDepth: levels + 3,
-						extendedScopeNodeId: parentId,
 					});
 				}),
 			);
@@ -939,10 +944,7 @@ test("a plugin delete loads the pair's choices once, not once per item", async (
 					path: `/${name}`,
 					treePath: `/${name}/`,
 					pathDepth: 1,
-					extendedScopeNodeId: null,
-					parentExtendedScopeNodeId: null,
 				});
-				await ctx.db.patch("files_nodes", rootId, { extendedScopeNodeId: rootId });
 				await ctx.db.insert("plugins_file_consents", {
 					organizationId: f.db.organizationId,
 					workspaceId: f.db.workspaceId,
@@ -967,7 +969,6 @@ test("a plugin delete loads the pair's choices once, not once per item", async (
 					path: "/r0/del",
 					treePath: "/r0/del/",
 					pathDepth: 2,
-					extendedScopeNodeId: rootId,
 				});
 				for (let child = 0; child < 29; child++) {
 					const childName = `k${child}`;
@@ -979,7 +980,6 @@ test("a plugin delete loads the pair's choices once, not once per item", async (
 						path: `/r0/del/${childName}`,
 						treePath: `/r0/del/${childName}/`,
 						pathDepth: 3,
-						extendedScopeNodeId: rootId,
 					});
 				}
 			}

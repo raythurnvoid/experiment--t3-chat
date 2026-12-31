@@ -50,7 +50,7 @@ import { files_sort_text_key } from "../shared/files-sort.ts";
 import { organizations_membership_lifetimes_db_ensure } from "./organizations_membership_lifetimes.ts";
 import { ai_chat_runs_db_insert_node } from "./ai_chat_runs.ts";
 import { ai_chat_DEFAULT_MODEL_ID } from "../shared/ai-chat.ts";
-import type { FunctionArgs } from "convex/server";
+import type { FunctionArgs, FunctionReturnType } from "convex/server";
 
 type TestConvex = ReturnType<typeof test_convex>;
 
@@ -490,6 +490,20 @@ async function access_control_test_seed_open_folder(
 	return folder._yay!.nodeId;
 }
 
+async function access_control_test_seed_space(
+	fixture: Awaited<ReturnType<typeof access_control_test_seed_enforcement_fixture>>,
+	args: { name: string },
+) {
+	const space = await fixture.asOwner.mutation(api.files_nodes.create_folder_node, {
+		membershipId: fixture.ownerMembershipId,
+		parentId: files_ROOT_ID,
+		path: args.name,
+		privateSpace: true,
+	});
+	expect(space._nay).toBeUndefined();
+	return space._yay!.nodeId;
+}
+
 async function access_control_test_seed_comment_file(
 	t: TestConvex,
 	fixture: Awaited<ReturnType<typeof access_control_test_seed_enforcement_fixture>>,
@@ -537,69 +551,95 @@ function access_control_test_send_comment(
 }
 
 describe("access_control_db_set_service_account_grant", () => {
-	test("changes only the named account grants and preserves human grants", async () => {
+	test("keeps one level per space and leaves people and General alone", async () => {
 		const t = test_convex();
+		const fixture = await access_control_test_seed_enforcement_fixture(t, {
+			name: "Space account",
+			suffix: "space-account",
+		});
+		const spaceId = await access_control_test_seed_space(fixture, { name: "private" });
 		await test_run_with_flush(t, async (ctx) => {
-			const userId = await ctx.db.insert("users", { clerkUserId: "service-grant-owner" });
-			const membership = await test_mocks_fill_db_with.membership(ctx, { userId });
-			const { organizationId, workspaceId } = membership;
+			const scope = { organizationId: fixture.organizationId, workspaceId: fixture.defaultWorkspaceId };
 			const serviceAccountId = await ctx.db.insert("access_control_service_accounts", {
-				organizationId,
-				workspaceId,
+				...scope,
 				name: "Script",
-				createdBy: userId,
+				createdBy: fixture.ownerId,
 				createdAt: 10,
 				updatedAt: 10,
 				revokedAt: null,
 			});
+			const people = await ctx.db.query("files_space_members").collect();
+			const set = async (
+				resource: { kind: "workspace" } | { kind: "file"; nodeId: Id<"files_nodes"> },
+				level: "read" | "write" | "manage" | null,
+			) =>
+				(await access_control_db_set_service_account_grant(ctx, { ...scope, serviceAccountId, resource, level }))._yay;
+			const space = { kind: "file", nodeId: spaceId } as const;
+			const account_rows = async () =>
+				(await ctx.db.query("files_space_members").collect())
+					.filter((member) => member.principal.kind === "service_account")
+					.map((member) => ({ spaceId: member.spaceId, id: member.principal.id, level: member.level }));
 
-			const nodeId = await ctx.db.insert("files_nodes", {
-				...test_mocks.files.base(),
-				organizationId,
-				workspaceId,
-				createdBy: userId,
-				updatedBy: userId,
-			});
-			await ctx.db.patch("files_nodes", nodeId, { restrictedScopeNodeId: nodeId });
+			expect(await set({ kind: "workspace" }, "read")).toEqual({ changed: true });
+			const general = await ctx.db.query("access_control_permission_grants").collect();
+			expect(general.map((grant) => [grant.resourceKind, grant.permission])).toEqual([["workspace", "content.read"]]);
 
-			const humanGrantId = await ctx.db.insert("access_control_permission_grants", {
-				organizationId,
-				workspaceId,
-				resourceKind: "file",
-				resourceId: nodeId,
-				principalKind: "user",
-				userId,
-				permission: "content.read",
-				createdAt: 20,
-				updatedAt: 21,
-			});
-			const humanGrant = await ctx.db.get("access_control_permission_grants", humanGrantId);
+			for (const level of ["manage", "read", "write"] as const) {
+				expect(await set(space, level)).toEqual({ changed: true });
+				expect(await set(space, level), "the same level again changes nothing").toEqual({ changed: false });
+				expect(await account_rows()).toEqual([{ spaceId, id: serviceAccountId, level }]);
+			}
+			expect(await set(space, null)).toEqual({ changed: true });
+			expect(await set(space, null)).toEqual({ changed: false });
+			expect(await ctx.db.query("files_space_members").collect(), "the people stay").toEqual(people);
+			expect(await ctx.db.query("access_control_permission_grants").collect(), "General stays").toEqual(general);
+		});
+	});
 
-			const args = { organizationId, workspaceId, serviceAccountId, resource: { kind: "file" as const, nodeId } };
-			expect((await access_control_db_set_service_account_grant(ctx, { ...args, level: "manage" }))._yay).toEqual({
-				changed: true,
+	test("takes only a live private space, never one item or a space in Trash", async () => {
+		const t = test_convex();
+		const fixture = await access_control_test_seed_enforcement_fixture(t, {
+			name: "Space only",
+			suffix: "space-only",
+		});
+		const spaceId = await access_control_test_seed_space(fixture, { name: "private" });
+		const generalFolderId = await access_control_test_seed_open_folder(fixture, { name: "open" });
+		const generalFileId = await access_control_test_seed_comment_file(t, fixture);
+		const insideFileId = await access_control_test_seed_comment_file(t, fixture, spaceId);
+		const insideFolder = await fixture.asOwner.mutation(api.files_nodes.create_folder_node, {
+			membershipId: fixture.ownerMembershipId,
+			parentId: spaceId,
+			path: "inside",
+		});
+		expect(insideFolder._nay).toBeUndefined();
+		await test_run_with_flush(t, async (ctx) => {
+			const scope = { organizationId: fixture.organizationId, workspaceId: fixture.defaultWorkspaceId };
+			const serviceAccountId = await ctx.db.insert("access_control_service_accounts", {
+				...scope,
+				name: "Script",
+				createdBy: fixture.ownerId,
+				createdAt: 10,
+				updatedAt: 10,
+				revokedAt: null,
 			});
-			const first = await ctx.db.query("access_control_permission_grants").collect();
-			expect(
-				first
-					.filter((grant) => grant.serviceAccountId === serviceAccountId)
-					.map((grant) => grant.permission)
-					.sort(),
-			).toEqual(["content.permissions.manage", "content.read", "content.write"]);
+			const set = (nodeId: Id<"files_nodes">) =>
+				access_control_db_set_service_account_grant(ctx, {
+					...scope,
+					serviceAccountId,
+					resource: { kind: "file", nodeId },
+					level: "read",
+				});
+			const members = await ctx.db.query("files_space_members").collect();
+			for (const nodeId of [generalFolderId, generalFileId, insideFolder._yay!.nodeId, insideFileId]) {
+				expect((await set(nodeId))._nay?.message).toBe("Choose a live private space.");
+			}
+			await ctx.db.patch("files_nodes", spaceId, { archiveOperationId: "in-trash" });
+			expect((await set(spaceId))._nay?.message).toBe('"private" is in Trash. Restore it first.');
+			expect(await ctx.db.query("files_space_members").collect()).toEqual(members);
+			expect(await ctx.db.query("access_control_permission_grants").collect()).toEqual([]);
 
-			expect((await access_control_db_set_service_account_grant(ctx, { ...args, level: "manage" }))._yay).toEqual({
-				changed: false,
-			});
-			expect(await ctx.db.query("access_control_permission_grants").collect()).toEqual(first);
-
-			expect((await access_control_db_set_service_account_grant(ctx, { ...args, level: "read" }))._yay).toEqual({
-				changed: true,
-			});
-
-			expect((await access_control_db_set_service_account_grant(ctx, { ...args, level: null }))._yay).toEqual({
-				changed: true,
-			});
-			expect(await ctx.db.query("access_control_permission_grants").collect()).toEqual([humanGrant]);
+			await ctx.db.patch("files_nodes", spaceId, { archiveOperationId: null });
+			expect((await set(spaceId))._yay, "the live space itself is fine").toEqual({ changed: true });
 		});
 	});
 
@@ -858,7 +898,7 @@ describe("service account controls", () => {
 		expect(first.page.map((account) => account.name).sort()).toEqual(["Backup daily", "Backup weekly"]);
 	});
 
-	test("requires account management and the exact resource ceiling, without workspace content authority", async () => {
+	test("needs account management and Can manage on the space, not workspace content rights", async () => {
 		const t = test_convex();
 		const fixture = await access_control_test_seed_enforcement_fixture(t, {
 			name: "Account ceiling",
@@ -869,9 +909,37 @@ describe("service account controls", () => {
 			name: "Limited",
 		});
 		const serviceAccountId = created._yay!.serviceAccountId;
-		const nodeId = await access_control_test_seed_open_folder(fixture, { name: "private" });
+		const nodeId = await access_control_test_seed_space(fixture, { name: "private" });
+		const set_member_level = async (level: "write" | "manage") => {
+			await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
+			expect(
+				await fixture.asOwner.mutation(api.files_sharing.set_space_member, {
+					membershipId: fixture.ownerMembershipId,
+					nodeId,
+					userId: fixture.memberId,
+					level,
+				}),
+			).toEqual({ _yay: null });
+		};
+		await set_member_level("manage");
+
+		const args = {
+			membershipId: fixture.memberMembershipId,
+			serviceAccountId,
+			resource: { kind: "file" as const, nodeId },
+		};
+		const set = async (level: "read" | "write" | "manage", resource: { kind: "workspace" } | typeof args.resource) => {
+			await access_control_test_reset_write_rate_limit(t, fixture.memberId);
+			return await fixture.asMember.mutation(api.access_control.set_service_account_grant, {
+				...args,
+				resource,
+				level,
+			});
+		};
+		expect((await set("read", args.resource))._nay?.message, "Can manage alone is not enough").toBe(
+			"Permission denied",
+		);
 		await t.run(async (ctx) => {
-			await ctx.db.patch("files_nodes", nodeId, { restrictedScopeNodeId: nodeId });
 			const role = await ctx.db.insert("access_control_roles", {
 				organizationId: fixture.organizationId,
 				name: "Accounts only",
@@ -892,54 +960,84 @@ describe("service account controls", () => {
 				)
 				.first();
 			await ctx.db.patch("access_control_role_assignments", assignment!._id, { role });
-			for (const permission of ["content.read", "content.permissions.manage"] as const) {
-				await ctx.db.insert("access_control_permission_grants", {
-					organizationId: fixture.organizationId,
-					workspaceId: fixture.defaultWorkspaceId,
-					resourceKind: "file",
-					resourceId: nodeId,
-					principalKind: "user",
-					userId: fixture.memberId,
-					permission,
-					createdAt: 1,
-					updatedAt: 1,
-				});
-			}
 		});
 
-		const args = {
-			membershipId: fixture.memberMembershipId,
-			serviceAccountId,
-			resource: { kind: "file" as const, nodeId },
-		};
-		const state = await fixture.asMember.query(api.access_control.get_service_account_grant_management_state, args);
-		expect(state).toMatchObject({ resource: args.resource, level: null, canManage: true, grantableLevels: ["read"] });
-		expect(
-			(await fixture.asMember.mutation(api.access_control.set_service_account_grant, { ...args, level: "write" }))._nay
-				?.message,
-		).toContain("Edit workspace content");
-
-		expect(
-			(await fixture.asMember.mutation(api.access_control.set_service_account_grant, { ...args, level: "read" }))._nay,
-		).toBeUndefined();
-
-		expect(
-			(
-				await fixture.asMember.mutation(api.access_control.set_service_account_grant, {
-					...args,
-					resource: { kind: "workspace" },
-					level: "read",
-				})
-			)._nay,
-		).toBeDefined();
-
+		const state = () => fixture.asMember.query(api.access_control.get_service_account_grant_management_state, args);
+		expect(await state()).toMatchObject({
+			resource: args.resource,
+			level: null,
+			canManage: true,
+			grantableLevels: ["read", "write", "manage"],
+		});
+		for (const level of ["read", "write", "manage"] as const) {
+			expect(await set(level, args.resource)).toEqual({ _yay: null });
+		}
+		expect((await set("read", { kind: "workspace" }))._nay, "the space gives nothing in General").toBeDefined();
 		const page = await fixture.asMember.query(api.access_control.list_service_account_grants, {
 			membershipId: fixture.memberMembershipId,
 			serviceAccountId,
 			paginationOpts: { cursor: null, numItems: 1 },
 		});
-		expect(page.page).toHaveLength(1);
-		expect(page.page[0]).toMatchObject({ resource: args.resource, level: "read", grantableLevels: ["read"] });
+		expect(page.page).toMatchObject([{ resource: args.resource, level: "manage", canManage: true }]);
+
+		await set_member_level("write");
+		expect(await state()).toMatchObject({ canManage: false, grantableLevels: [] });
+		expect((await set("read", args.resource))._nay, "Can edit does not manage the account").toBeDefined();
+	});
+
+	test("lists General and each space once, and an item answers for its space", async () => {
+		const t = test_convex();
+		const fixture = await access_control_test_seed_enforcement_fixture(t, {
+			name: "Account list",
+			suffix: "account-list",
+		});
+		const created = await fixture.asOwner.mutation(api.access_control.create_service_account, {
+			membershipId: fixture.ownerMembershipId,
+			name: "Listed",
+		});
+		const args = { membershipId: fixture.ownerMembershipId, serviceAccountId: created._yay!.serviceAccountId };
+		const spaceIds = [];
+		for (const name of ["one", "two", "three"]) {
+			spaceIds.push(await access_control_test_seed_space(fixture, { name }));
+		}
+		for (const resource of [
+			{ kind: "workspace" as const },
+			...spaceIds.map((nodeId) => ({ kind: "file" as const, nodeId })),
+		]) {
+			await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
+			expect(
+				await fixture.asOwner.mutation(api.access_control.set_service_account_grant, {
+					...args,
+					resource,
+					level: "read",
+				}),
+			).toEqual({ _yay: null });
+		}
+
+		const listed = [];
+		let cursor: string | null = null;
+		for (let index = 0; index < 5; index += 1) {
+			const page: FunctionReturnType<typeof api.access_control.list_service_account_grants> =
+				await fixture.asOwner.query(api.access_control.list_service_account_grants, {
+					...args,
+					paginationOpts: { cursor, numItems: 2 },
+				});
+			listed.push(...page.page.map((entry) => (entry.resource.kind === "file" ? entry.resource.nodeId : "General")));
+			if (page.isDone) break;
+			cursor = page.continueCursor;
+		}
+		expect(listed[0]).toBe("General");
+		expect([...listed].sort()).toEqual(["General", ...spaceIds].sort());
+
+		const state = async (nodeId: Id<"files_nodes">) =>
+			await fixture.asOwner.query(api.access_control.get_service_account_grant_management_state, {
+				...args,
+				resource: { kind: "file", nodeId },
+			});
+		const insideId = await access_control_test_seed_comment_file(t, fixture, spaceIds[0]!);
+		expect(await state(insideId)).toMatchObject({ resource: { kind: "file", nodeId: spaceIds[0]! }, level: "read" });
+		const generalId = await access_control_test_seed_comment_file(t, fixture);
+		expect(await state(generalId), "one item of General has no list of its own").toBeNull();
 	});
 });
 
@@ -955,12 +1053,14 @@ describe("access_control_db_has_permission service accounts", () => {
 			name: "Exact",
 		});
 		const serviceAccountId = created._yay!.serviceAccountId;
-		const nodeId = await access_control_test_seed_open_folder(fixture, { name: "exact" });
-		const otherId = await access_control_test_seed_open_folder(fixture, { name: "other" });
+		const nodeId = await access_control_test_seed_space(fixture, { name: "exact" });
+		const otherId = await access_control_test_seed_space(fixture, { name: "other" });
+		const openId = await access_control_test_seed_open_folder(fixture, { name: "open" });
 
 		await t.run(async (ctx) => {
 			const node = (await ctx.db.get("files_nodes", nodeId))!;
 			const other = (await ctx.db.get("files_nodes", otherId))!;
+			const open = (await ctx.db.get("files_nodes", openId))!;
 			const common = {
 				organizationId: fixture.organizationId,
 				workspaceId: fixture.defaultWorkspaceId,
@@ -976,7 +1076,7 @@ describe("access_control_db_has_permission service accounts", () => {
 				access_control_db_can_act_on_file_node(ctx, { ...common, subject, fileNode, permission: "content.write" });
 
 			// The owner made the account, but the account acts alone: it starts with no reach.
-			expect(await readable([node, other])).toEqual([]);
+			expect(await readable([node, other, open])).toEqual([]);
 			expect(await can_write(node)).toBe(false);
 			expect(await can_write(null)).toBe(false);
 
@@ -986,10 +1086,8 @@ describe("access_control_db_has_permission service accounts", () => {
 				resource: { kind: "file", nodeId },
 				level: "read",
 			});
-			// The grant made the folder an extended root, so read it again.
-			const extended = (await ctx.db.get("files_nodes", nodeId))!;
-			expect(await readable([extended, other])).toEqual([nodeId]);
-			expect(await can_write(extended)).toBe(false);
+			expect(await readable([node, other, open]), "a space opens only itself").toEqual([nodeId]);
+			expect(await can_write(node)).toBe(false);
 
 			await access_control_db_set_service_account_grant(ctx, {
 				...common,
@@ -997,13 +1095,11 @@ describe("access_control_db_has_permission service accounts", () => {
 				resource: { kind: "workspace" },
 				level: "write",
 			});
-			expect(await can_write(other)).toBe(true);
+			expect(await can_write(open)).toBe(true);
 			expect(await can_write(null)).toBe(true);
-
-			await ctx.db.patch("files_nodes", otherId, { restrictedScopeNodeId: otherId });
-			const restricted = (await ctx.db.get("files_nodes", otherId))!;
-			// A workspace grant does not reach into a restricted folder.
-			expect(await readable([restricted])).toEqual([]);
+			// General does not reach into a private space, and its Edit does not raise View in one.
+			expect(await readable([other])).toEqual([]);
+			expect(await can_write(node)).toBe(false);
 
 			await access_control_db_set_service_account_grant(ctx, {
 				...common,
@@ -1011,206 +1107,14 @@ describe("access_control_db_has_permission service accounts", () => {
 				resource: { kind: "file", nodeId: otherId },
 				level: "write",
 			});
-			// No person has to be in the folder too: the account's own grant decides.
-			expect(await can_write(restricted)).toBe(true);
+			// No person has to be in the space too: the account's own row decides.
+			expect(await can_write(other)).toBe(true);
+			expect(await can_write(node), "each space keeps its own level").toBe(false);
 
 			await ctx.db.patch("access_control_service_accounts", serviceAccountId, { revokedAt: 1 });
-			expect(await readable([node, restricted])).toEqual([]);
-			expect(await can_write(restricted)).toBe(false);
+			expect(await readable([node, other, open])).toEqual([]);
+			expect(await can_write(other)).toBe(false);
 		});
-	});
-
-	test("a service account with a role reads the restricted folders shared with that role, nothing more", async () => {
-		const t = test_convex();
-		const fixture = await access_control_test_seed_enforcement_fixture(t, {
-			name: "Account role",
-			suffix: "account-role",
-		});
-		const created = await fixture.asOwner.mutation(api.access_control.create_service_account, {
-			membershipId: fixture.ownerMembershipId,
-			name: "Reporter",
-		});
-		const serviceAccountId = created._yay!.serviceAccountId;
-		const shared = await access_control_test_seed_open_folder(fixture, { name: "shared" });
-		const open = await access_control_test_seed_open_folder(fixture, { name: "open" });
-		expect(
-			(
-				await fixture.asOwner.mutation(api.files_sharing.restrict_node, {
-					membershipId: fixture.ownerMembershipId,
-					nodeId: shared,
-				})
-			)._nay,
-		).toBeUndefined();
-		await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
-		expect(
-			(
-				await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-					membershipId: fixture.ownerMembershipId,
-					nodeId: shared,
-					principal: { kind: "role", role: "member" },
-					level: "read",
-				})
-			)._nay,
-		).toBeUndefined();
-		const subject = { kind: "service_account" as const, serviceAccountId };
-		const scope = { organizationId: fixture.organizationId, workspaceId: fixture.defaultWorkspaceId };
-		const can = (nodeId: Id<"files_nodes">) =>
-			t.run(async (ctx) =>
-				access_control_db_can_act_on_file_node(ctx, {
-					...scope,
-					subject,
-					fileNode: (await ctx.db.get("files_nodes", nodeId))!,
-					permission: "content.read",
-				}),
-			);
-		expect(await can(shared)).toBe(false);
-
-		await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
-		expect(
-			await fixture.asOwner.mutation(api.access_control.set_service_account_role, {
-				membershipId: fixture.ownerMembershipId,
-				serviceAccountId,
-				role: "member",
-			}),
-		).toEqual({ _yay: null });
-		expect(await can(shared)).toBe(true);
-		// The role's own workspace permissions do not come with it.
-		expect(await can(open)).toBe(false);
-
-		await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
-		expect(
-			await fixture.asOwner.mutation(api.access_control.set_service_account_role, {
-				membershipId: fixture.ownerMembershipId,
-				serviceAccountId,
-				role: null,
-			}),
-		).toEqual({ _yay: null });
-		expect(await can(shared)).toBe(false);
-	});
-
-	test("a service-account manager cannot give a role above their own", async () => {
-		const t = test_convex();
-		const fixture = await access_control_test_seed_enforcement_fixture(t, {
-			name: "Account role ceiling",
-			suffix: "account-role-ceiling",
-		});
-		const created = await fixture.asOwner.mutation(api.access_control.create_service_account, {
-			membershipId: fixture.ownerMembershipId,
-			name: "Key holder",
-		});
-		const serviceAccountId = created._yay!.serviceAccountId;
-		const set_member_role = async (permissions: Array<access_control_Permission>, name: string) => {
-			await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
-			const role = await fixture.asOwner.mutation(api.access_control.create_role, {
-				organizationId: fixture.organizationId,
-				name,
-				description: "",
-				permissions,
-			});
-			expect(role._nay).toBeUndefined();
-			await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
-			expect(
-				(
-					await fixture.asOwner.mutation(api.access_control.set_user_role, {
-						organizationId: fixture.organizationId,
-						workspaceId: fixture.defaultWorkspaceId,
-						userId: fixture.memberId,
-						role: role._yay!.roleId,
-					})
-				)._nay,
-			).toBeUndefined();
-		};
-		const give = async (role: "admin" | "viewer") => {
-			await access_control_test_reset_write_rate_limit(t, fixture.memberId);
-			return await fixture.asMember.mutation(api.access_control.set_service_account_role, {
-				membershipId: fixture.memberMembershipId,
-				serviceAccountId,
-				role,
-			});
-		};
-
-		// Managing accounts alone is not enough: giving a role needs the members rule too.
-		await set_member_role(["content.read", "workspace.service_accounts.manage"], "Accounts only");
-		expect((await give("viewer"))._nay?.message).toBe("Permission denied");
-
-		// With members manage, the role still may not grant more than the caller holds.
-		await set_member_role(
-			["content.read", "workspace.service_accounts.manage", "organization.members.manage"],
-			"Accounts and members",
-		);
-		const refused = await give("admin");
-		expect(refused._nay?.message).toMatch(/^You cannot assign a role that grants/);
-		// `t.run` turns a missing field into null.
-		const kept = await t.run(
-			async (ctx) => (await ctx.db.get("access_control_service_accounts", serviceAccountId))?.role,
-		);
-		expect(kept).toBe(null);
-		expect(await give("viewer")).toEqual({ _yay: null });
-	});
-
-	test("a role a service account holds cannot be deleted", async () => {
-		const t = test_convex();
-		const fixture = await access_control_test_seed_enforcement_fixture(t, {
-			name: "Account role delete",
-			suffix: "account-role-delete",
-		});
-		const created = await fixture.asOwner.mutation(api.access_control.create_service_account, {
-			membershipId: fixture.ownerMembershipId,
-			name: "Holder",
-		});
-		const role = await fixture.asOwner.mutation(api.access_control.create_role, {
-			organizationId: fixture.organizationId,
-			name: "Reports",
-			description: "",
-			permissions: ["content.read"],
-		});
-		await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
-		expect(
-			await fixture.asOwner.mutation(api.access_control.set_service_account_role, {
-				membershipId: fixture.ownerMembershipId,
-				serviceAccountId: created._yay!.serviceAccountId,
-				role: role._yay!.roleId,
-			}),
-		).toEqual({ _yay: null });
-		await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
-		expect(
-			(await fixture.asOwner.mutation(api.access_control.delete_role, { roleId: role._yay!.roleId }))._nay?.message,
-		).toMatch(/^The service account "Holder" in workspace ".+" still uses this role$/);
-
-		// Revoking the account removes its role, so the role can be deleted.
-		await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
-		expect(
-			await fixture.asOwner.mutation(api.access_control.revoke_service_account, {
-				membershipId: fixture.ownerMembershipId,
-				serviceAccountId: created._yay!.serviceAccountId,
-			}),
-		).toEqual({ _yay: null });
-		await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
-		expect(
-			await fixture.asOwner.mutation(api.access_control.set_service_account_role, {
-				membershipId: fixture.ownerMembershipId,
-				serviceAccountId: created._yay!.serviceAccountId,
-				role: role._yay!.roleId,
-			}),
-		).toEqual({ _nay: { message: "Service account is unavailable" } });
-		await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
-		expect(await fixture.asOwner.mutation(api.access_control.delete_role, { roleId: role._yay!.roleId })).toEqual({
-			_yay: null,
-		});
-
-		// Even the owner cannot store a role that no longer exists.
-		const other = await fixture.asOwner.mutation(api.access_control.create_service_account, {
-			membershipId: fixture.ownerMembershipId,
-			name: "Other",
-		});
-		await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
-		expect(
-			await fixture.asOwner.mutation(api.access_control.set_service_account_role, {
-				membershipId: fixture.ownerMembershipId,
-				serviceAccountId: other._yay!.serviceAccountId,
-				role: role._yay!.roleId,
-			}),
-		).toEqual({ _nay: { message: "Not found" } });
 	});
 
 	test("a guest cannot act on an open file through can_act", async () => {
@@ -1418,7 +1322,7 @@ describe("plugin subject", () => {
 				level: "write",
 			});
 			if (granted._nay) throw new Error(granted._nay.message);
-			// `/r/sub` is an open folder inside `/r`, so the account's grant on `/r` covers it.
+			// `/r/sub` is inside the private space `/r`, so the account's level in `/r` covers it.
 			await ctx.db.insert("files_nodes", {
 				...test_mocks.files.base(),
 				...scope,
@@ -1454,108 +1358,6 @@ describe("plugin subject", () => {
 			}),
 		);
 		expect(created._nay).toBeUndefined();
-	});
-});
-
-describe("set_node_share_grant service accounts", () => {
-	test("the share state names the plugin a service account serves", async () => {
-		const t = test_convex();
-		const fixture = await access_control_test_seed_enforcement_fixture(t, {
-			name: "Plugin account share",
-			suffix: "plugin-account-share",
-		});
-		const installationId = await access_control_test_seed_plugin_installation({ t, fixture });
-		const installation = (await t.run(async (ctx) => {
-			const doc = await ctx.db.get("plugins_workspace_installations", installationId);
-			await ctx.db.patch("plugins_versions", doc!.pluginVersionId, { displayName: "Access Plugin" });
-			return doc;
-		}))!;
-		const nodeId = await access_control_test_seed_open_folder(fixture, { name: "plugin-input" });
-		const principal = { kind: "service_account" as const, serviceAccountId: installation.serviceAccountId };
-		expect(
-			(
-				await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, {
-					membershipId: fixture.ownerMembershipId,
-					nodeId,
-					principal,
-					level: "read",
-				})
-			)._nay,
-		).toBeUndefined();
-
-		expect(
-			await fixture.asOwner.query(api.files_sharing.get_node_share_state, {
-				membershipId: fixture.ownerMembershipId,
-				nodeId,
-			}),
-		).toMatchObject({ entries: [{ principal, servicePluginName: "Access Plugin" }] });
-	});
-
-	test("shares exact open nodes and removes a stored grant after a move changes its scope", async () => {
-		const t = test_convex();
-		const fixture = await access_control_test_seed_enforcement_fixture(t, {
-			name: "Account shares",
-			suffix: "account-shares",
-		});
-		const created = await fixture.asOwner.mutation(api.access_control.create_service_account, {
-			membershipId: fixture.ownerMembershipId,
-			name: "Writer",
-		});
-		const serviceAccountId = created._yay!.serviceAccountId;
-		const nodeId = await access_control_test_seed_open_folder(fixture, { name: "output" });
-		const scopeId = await access_control_test_seed_open_folder(fixture, { name: "restricted" });
-		const args = {
-			membershipId: fixture.ownerMembershipId,
-			nodeId,
-			principal: { kind: "service_account" as const, serviceAccountId },
-		};
-
-		expect(
-			(await fixture.asOwner.mutation(api.files_sharing.set_node_share_grant, { ...args, level: "write" }))._nay,
-		).toBeUndefined();
-		// An account can manage only a restricted root, so an open item offers view and edit.
-		expect(
-			await fixture.asOwner.query(api.files_sharing.get_node_share_state, {
-				membershipId: fixture.ownerMembershipId,
-				nodeId,
-			}),
-		).toMatchObject({
-			entries: [{ principal: args.principal, level: "write", serviceAccountName: "Writer", servicePluginName: null }],
-			canShareWithServiceAccounts: true,
-			serviceGrantableLevels: ["read", "write"],
-		});
-
-		await t.run(async (ctx) => {
-			await ctx.db.patch("files_nodes", scopeId, { restrictedScopeNodeId: scopeId });
-			await ctx.db.patch("files_nodes", nodeId, { restrictedScopeNodeId: scopeId, parentId: scopeId });
-		});
-
-		expect(
-			(
-				await fixture.asOwner.query(api.access_control.get_service_account_grant_management_state, {
-					membershipId: fixture.ownerMembershipId,
-					serviceAccountId,
-					resource: { kind: "file", nodeId },
-				})
-			)?.resource,
-		).toEqual({ kind: "file", nodeId: scopeId });
-
-		await access_control_test_reset_write_rate_limit(t, fixture.ownerId);
-		expect((await fixture.asOwner.mutation(api.files_sharing.remove_node_share_grant, args))._nay).toBeUndefined();
-		expect(
-			await t.run(
-				async (ctx) =>
-					await ctx.db
-						.query("access_control_permission_grants")
-						.withIndex("by_organization_workspace_serviceAccount", (q) =>
-							q
-								.eq("organizationId", fixture.organizationId)
-								.eq("workspaceId", fixture.defaultWorkspaceId)
-								.eq("serviceAccountId", serviceAccountId),
-						)
-						.collect(),
-			),
-		).toEqual([]);
 	});
 });
 

@@ -722,7 +722,7 @@ describe("RoutePluginsPluginConsentModal", () => {
 		render(<PageComponent />);
 		expect(
 			screen.queryByText(
-				"Access changes apply in the background. The plugin keeps its current access until each change finishes.",
+				"New choices apply in the background. The plugin can never do more than you can. When you lose access to an item, the plugin loses it at once.",
 			),
 			"members must see active personal file choices",
 		).not.toBeNull();

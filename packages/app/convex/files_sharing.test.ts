@@ -259,6 +259,35 @@ describe("list_space_members", () => {
 	});
 });
 
+describe("list_space_members", () => {
+	test("shows service accounts with their level, and no name once an account is revoked", async () => {
+		const f = await fixture();
+		const { owner, ana } = await people(f);
+		const spaceId = await create_space(ana, "plans");
+		const created = await owner.asUser.mutation(api.access_control.create_service_account, {
+			membershipId: owner.membershipId,
+			name: "Build bot",
+		});
+		if (created._nay) throw new Error(created._nay.message);
+		const { serviceAccountId } = created._yay;
+		expect(
+			await owner.asUser.mutation(api.access_control.set_service_account_grant, {
+				membershipId: owner.membershipId,
+				serviceAccountId,
+				resource: { kind: "file", nodeId: spaceId },
+				level: "write",
+			}),
+		).toEqual({ _yay: null });
+		const accounts = async () => (await list_members(ana, spaceId)).filter((entry) => "serviceAccountId" in entry);
+		expect(await accounts()).toEqual([{ serviceAccountId, name: "Build bot", level: "write" }]);
+
+		await f.t.run((ctx) =>
+			ctx.db.patch("access_control_service_accounts", serviceAccountId, { revokedAt: Date.now() }),
+		);
+		expect(await accounts()).toEqual([{ serviceAccountId, name: null, level: "write" }]);
+	});
+});
+
 describe("a page that grew", () => {
 	test("splits before it looks up members, spaces or links", async () => {
 		const f = await fixture();

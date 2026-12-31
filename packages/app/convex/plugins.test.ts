@@ -227,6 +227,7 @@ describe("install_version service accounts", () => {
 			membershipId: membership.membershipId,
 			parentId: files_ROOT_ID,
 			path: "shared",
+			privateSpace: true,
 		});
 		if (folder._nay) {
 			throw new Error(folder._nay.message);
@@ -319,6 +320,7 @@ describe("install_version service accounts", () => {
 			accounts: await ctx.db.query("access_control_service_accounts").collect(),
 			bindings: await ctx.db.query("plugins_service_account_bindings").collect(),
 			grants: await ctx.db.query("access_control_permission_grants").collect(),
+			members: await ctx.db.query("files_space_members").collect(),
 		}));
 		expect(beforeUninstall.grants).toContainEqual(
 			expect.objectContaining({
@@ -329,16 +331,14 @@ describe("install_version service accounts", () => {
 				permission: "workspace.plugins.manage",
 			}),
 		);
-		expect(beforeUninstall.grants).toContainEqual(
+		expect(beforeUninstall.members).toContainEqual(
 			expect.objectContaining({
-				resourceKind: "file",
-				resourceId: folder._yay.nodeId,
-				principalKind: "service_account",
-				serviceAccountId: before!.serviceAccountId,
-				permission: "content.read",
+				spaceId: folder._yay.nodeId,
+				principal: { kind: "service_account", id: before!.serviceAccountId },
+				level: "read",
 			}),
 		);
-		// Uninstall removes this installation's access; account and Files grants stay.
+		// Uninstall removes this installation's access. The account keeps General and its spaces.
 		const retained = {
 			...beforeUninstall,
 			grants: beforeUninstall.grants.filter(
@@ -361,6 +361,7 @@ describe("install_version service accounts", () => {
 				accounts: await ctx.db.query("access_control_service_accounts").collect(),
 				bindings: await ctx.db.query("plugins_service_account_bindings").collect(),
 				grants: await ctx.db.query("access_control_permission_grants").collect(),
+				members: await ctx.db.query("files_space_members").collect(),
 			})),
 		).toEqual(retained);
 
@@ -375,7 +376,7 @@ describe("install_version service accounts", () => {
 		expect(await t.run((ctx) => ctx.db.query("access_control_permission_grants").collect())).toEqual(retained.grants);
 	});
 
-	test("keeps file-only account grants when an authorized manager chooses the account", async () => {
+	test("keeps an account's space when an authorized manager chooses the account", async () => {
 		const t = test_convex();
 		const membership = await t.run((ctx) => test_mocks_fill_db_with.membership(ctx));
 		const version = await register_media_plugin({ t, userId: membership.userId, events: [] });
@@ -384,12 +385,12 @@ describe("install_version service accounts", () => {
 			membershipId: membership.membershipId,
 			parentId: files_ROOT_ID,
 			path: "private",
+			privateSpace: true,
 		});
 		if (folder._nay) {
 			throw new Error(folder._nay.message);
 		}
 		const nodeId = folder._yay.nodeId;
-		await asOwner.mutation(api.files_sharing.restrict_node, { membershipId: membership.membershipId, nodeId });
 
 		const operator = await t.run(async (ctx) => {
 			const userId = await ctx.db.insert("users", { clerkUserId: "clerk-account-operator" });
@@ -403,26 +404,27 @@ describe("install_version service accounts", () => {
 				displayName: "",
 				sortDisplayName: "",
 			});
-			for (const permission of [
-				"workspace.service_accounts.manage",
-				"content.read",
-				"content.permissions.manage",
-			] as const) {
-				const fileGrant = permission === "content.read" || permission === "content.permissions.manage";
-				await ctx.db.insert("access_control_permission_grants", {
-					organizationId: membership.organizationId,
-					workspaceId: membership.workspaceId,
-					resourceKind: fileGrant ? "file" : "workspace",
-					resourceId: fileGrant ? nodeId : membership.workspaceId,
-					principalKind: "user",
-					userId,
-					permission,
-					createdAt: 1,
-					updatedAt: 1,
-				});
-			}
+			await ctx.db.insert("access_control_permission_grants", {
+				organizationId: membership.organizationId,
+				workspaceId: membership.workspaceId,
+				resourceKind: "workspace",
+				resourceId: membership.workspaceId,
+				principalKind: "user",
+				userId,
+				permission: "workspace.service_accounts.manage",
+				createdAt: 1,
+				updatedAt: 1,
+			});
 			return { userId, membershipId };
 		});
+		expect(
+			await asOwner.mutation(api.files_sharing.set_space_member, {
+				membershipId: membership.membershipId,
+				nodeId,
+				userId: operator.userId,
+				level: "manage",
+			}),
+		).toEqual({ _yay: null });
 		expect(
 			(
 				await asOwner.mutation(api.plugins_access.update_workspace_install_access, {
@@ -441,7 +443,7 @@ describe("install_version service accounts", () => {
 
 		const account = await asOperator.mutation(api.access_control.create_service_account, {
 			membershipId: operator.membershipId,
-			name: "File-only account",
+			name: "Space-only account",
 		});
 		if (account._nay) throw new Error(account._nay.message);
 		const serviceAccountId = account._yay.serviceAccountId;
@@ -450,11 +452,12 @@ describe("install_version service accounts", () => {
 				await asOperator.mutation(api.access_control.set_service_account_grant, {
 					membershipId: operator.membershipId,
 					serviceAccountId,
-					resource: { kind: "file", nodeId },
-					level: "write",
+					resource: { kind: "workspace" },
+					level: "read",
 				})
-			)._nay?.message,
-		).toContain("Edit workspace content");
+			)._nay,
+			"a manager of one space cannot open General for an account",
+		).toBeDefined();
 		vi.advanceTimersByTime(60_000);
 		expect(
 			await asOperator.mutation(api.access_control.set_service_account_grant, {
@@ -465,6 +468,7 @@ describe("install_version service accounts", () => {
 			}),
 		).toEqual({ _yay: null });
 		const before = await t.run((ctx) => ctx.db.query("access_control_permission_grants").collect());
+		const members = await t.run((ctx) => ctx.db.query("files_space_members").collect());
 		const installed = await asOperator.mutation(api.plugins.install_version, { ...args, serviceAccountId });
 		if (installed._nay) throw new Error(installed._nay.message);
 		expect(
@@ -485,9 +489,14 @@ describe("install_version service accounts", () => {
 				permission: "workspace.plugins.manage",
 			}),
 		]);
-		expect(before.filter((grant) => grant.principalKind === "service_account")).toMatchObject([
-			{ resourceKind: "file", resourceId: nodeId, permission: "content.read" },
-		]);
+		expect(await t.run((ctx) => ctx.db.query("files_space_members").collect())).toEqual(members);
+		expect(members).toContainEqual(
+			expect.objectContaining({
+				spaceId: nodeId,
+				principal: { kind: "service_account", id: serviceAccountId },
+				level: "read",
+			}),
+		);
 	});
 
 	test.each(["publisher", "source", "tenant"] as const)(

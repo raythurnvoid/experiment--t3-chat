@@ -124,26 +124,44 @@ async function get_workspace_content_permissions(
 	// Personal plugin selections give no workspace-wide permission.
 	if (subject.kind === "plugin_pair") return { read: false, write: false };
 	if (subject.kind === "service_account") {
-		// An account often holds folder grants only. The route needs to know only that the account
-		// reaches some file. Each file check then decides with the account's own grants.
-		const holds = async (permission: "content.read" | "content.write") =>
+		// An account can have General, private spaces, or both. The route needs to know only that the
+		// account reaches some file. Each file check then decides with the account's own access.
+		const has_general = async (permission: "content.read" | "content.write") =>
 			(await ctx.db
 				.query("access_control_permission_grants")
-				.withIndex("by_org_workspace_serviceAccount_permission_resource", (q) =>
+				.withIndex("by_organization_workspace_resource_serviceAccount_permission", (q) =>
 					q
 						.eq("organizationId", args.organizationId)
 						.eq("workspaceId", args.workspaceId)
-						.eq("serviceAccountId", subject.serviceAccountId)
+						.eq("resourceKind", "workspace")
+						.eq("resourceId", args.workspaceId)
 						.eq("principalKind", "service_account")
+						.eq("serviceAccountId", subject.serviceAccountId)
 						.eq("permission", permission),
 				)
 				.first()) !== null;
-		// A role reaches the restricted folders shared with it, so it counts as reaching some file.
-		if ((await ctx.db.get("access_control_service_accounts", subject.serviceAccountId))?.role !== undefined) {
-			return { read: true, write: true };
-		}
-		const [read, write] = await Promise.all([holds("content.read"), holds("content.write")]);
-		return { read, write };
+		// Ask the index for one space at each level. So the cost stays the same for an account in many spaces.
+		const has_space = async (level: "read" | "write" | "manage") =>
+			(await ctx.db
+				.query("files_space_members")
+				.withIndex("by_workspace_principal_lifetime_level", (q) =>
+					q
+						.eq("workspaceId", args.workspaceId)
+						.eq("principal.id", subject.serviceAccountId)
+						// An account row has no membership lifetime.
+						.eq("principal.lifetime", undefined)
+						.eq("level", level),
+				)
+				.first()) !== null;
+		const [generalRead, generalWrite, spaceRead, spaceWrite, spaceManage] = await Promise.all([
+			has_general("content.read"),
+			has_general("content.write"),
+			has_space("read"),
+			has_space("write"),
+			has_space("manage"),
+		]);
+		const write = generalWrite || spaceWrite || spaceManage;
+		return { read: generalRead || spaceRead || write, write };
 	}
 
 	// The route gate asks about the person. The grants of a plugin's service account limit each file

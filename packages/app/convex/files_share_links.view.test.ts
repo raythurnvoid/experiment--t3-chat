@@ -306,9 +306,10 @@ describe("get_share_link_view", () => {
 			contentType: "image/png",
 			public: true,
 		});
+		const spaceId = await insert_restricted_folder(f, "team");
 		const nodeId = await test_create_saved_text_file(f.t, {
 			membershipId: f.db.membershipId,
-			path: "/page.md",
+			path: "/team/page.md",
 			textContent: `![Photo](bonobo-file://${imageId})`,
 		});
 		const link = await link_on(f, nodeId);
@@ -342,19 +343,17 @@ describe("get_share_link_view", () => {
 		expect(await available()).toBe(true);
 		const shown = await view_of(f, link.token);
 
-		await set_grant({ kind: "file", nodeId }, "write");
+		// The account can edit the page but cannot read the image in General.
+		await set_grant({ kind: "file", nodeId: spaceId }, "write");
 		expect(await available()).toBe(true);
 		expect((await view_of(f, link.token))?.revision).toBe(shown?.revision);
 
-		await set_grant({ kind: "file", nodeId: imageId }, "read");
-		expect(await available()).toBe(true);
-
-		await set_grant({ kind: "file", nodeId: imageId }, null);
 		await set_grant({ kind: "workspace" }, "read");
 		expect(await available()).toBe(true);
 
 		await set_grant({ kind: "workspace" }, null);
-		await set_grant({ kind: "file", nodeId: imageId }, "read");
+		expect(await available()).toBe(true);
+
 		// Another writer's revocation does not undo the owner's choice to make the image public.
 		await f.t.run((ctx) =>
 			ctx.db.patch("access_control_service_accounts", serviceAccountId, { revokedAt: Date.now() }),
@@ -718,17 +717,20 @@ describe("create_share_link_download_urls", () => {
 			}),
 		);
 		// Create the page after the store, so every object its writes read back is kept.
+		const teamId = await insert_restricted_folder(f, "team");
 		const pageId = await test_create_saved_text_file(f.t, {
 			membershipId: f.db.membershipId,
-			path: "/page.md",
+			path: "/team/page.md",
 			textContent: "Start.\n",
 		});
 		const privateFolderId = await insert_restricted_folder(f, "private");
+		// The account gets the page's space only, so it can read this image and neither of the next two.
 		const readableId = await insert_media_file(f, {
-			parentId: "root",
-			path: "/readable.png",
+			parentId: teamId,
+			path: "/team/readable.png",
 			contentType: "image/png",
 		});
+		await f.t.run((ctx) => ctx.db.patch("files_nodes", readableId, { restrictedScopeNodeId: teamId }));
 		const unreadableId = await insert_media_file(f, {
 			parentId: "root",
 			path: "/unreadable.png",
@@ -751,19 +753,15 @@ describe("create_share_link_download_urls", () => {
 			}),
 		);
 		await f.t.run(async (ctx) => {
-			for (const [nodeId, level] of [
-				[pageId, "write"],
-				[readableId, "read"],
-			] as const) {
-				const granted = await access_control_db_set_service_account_grant(ctx, {
-					organizationId: f.db.organizationId,
-					workspaceId: f.db.workspaceId,
-					serviceAccountId,
-					resource: { kind: "file", nodeId },
-					level,
-				});
-				expect(granted._nay).toBeUndefined();
-			}
+			await ctx.db.patch("files_nodes", restrictedId, { restrictedScopeNodeId: privateFolderId });
+			const granted = await access_control_db_set_service_account_grant(ctx, {
+				organizationId: f.db.organizationId,
+				workspaceId: f.db.workspaceId,
+				serviceAccountId,
+				resource: { kind: "file", nodeId: teamId },
+				level: "write",
+			});
+			expect(granted._nay).toBeUndefined();
 		});
 		// Only a signed-in account may create an API key.
 		await f.t.run((ctx) => ctx.db.patch("users", f.db.userId, { clerkUserId: "clerk-share-owner" }));
@@ -784,7 +782,7 @@ describe("create_share_link_download_urls", () => {
 			method: "POST",
 			headers,
 			body: JSON.stringify({
-				path: "/page.md",
+				path: "/team/page.md",
 				content: [readableId, unreadableId, restrictedId].map((id) => `![x](bonobo-file://${id})`).join("\n\n"),
 			}),
 		});
@@ -836,7 +834,7 @@ describe("create_share_link_download_urls", () => {
 		const removed = await f.t.fetch("/api/v1/files/write", {
 			method: "POST",
 			headers,
-			body: JSON.stringify({ path: "/page.md", content: "No images now.\n" }),
+			body: JSON.stringify({ path: "/team/page.md", content: "No images now.\n" }),
 		});
 		expect(removed.status).toBe(200);
 		expect(await read_links(f.t, pageId)).toEqual([link]);

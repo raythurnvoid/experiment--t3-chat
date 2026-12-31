@@ -281,15 +281,15 @@ describe("view", () => {
 			expect(await shown(f, link.token)).toEqual([true, true]);
 		}, 60_000);
 
-		test("an account with write on a folder above the page adds an open image: hidden until public", async () => {
+		test("an account with write on the page's space only adds an image of General: hidden until public", async () => {
 			const f = await fixture();
 			mock_object_store();
+			const spaceId = await insert_restricted_folder(f, "z");
 			const pageId = await test_create_saved_text_file(f.t, {
 				membershipId: f.db.membershipId,
 				path: "/z/page.md",
 				textContent: "Start.\n",
 			});
-			const folderId = (await read_node(f, pageId))!.parentId as Id<"files_nodes">;
 			const imageId = await insert_media_file(f, { parentId: "root", path: "/photo.png", contentType: "image/png" });
 			const serviceAccountId = await insert_service_account(f, "Importer");
 			await f.t.run(async (ctx) => {
@@ -297,7 +297,7 @@ describe("view", () => {
 					organizationId: f.db.organizationId,
 					workspaceId: f.db.workspaceId,
 					serviceAccountId,
-					resource: { kind: "file", nodeId: folderId },
+					resource: { kind: "file", nodeId: spaceId },
 					level: "write",
 				});
 				expect(granted._nay).toBeUndefined();

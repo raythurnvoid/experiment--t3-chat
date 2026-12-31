@@ -70,7 +70,6 @@ async function fixture() {
 			organizationId: owner.organizationId,
 			workspaceId: owner.workspaceId,
 			name: "File grant test",
-			role: "viewer",
 			createdBy: owner.userId,
 			createdAt: 1,
 			updatedAt: 1,
@@ -117,20 +116,13 @@ async function fixture() {
 				isRestrictedScopeRoot: true,
 			});
 			await ctx.db.patch("files_nodes", rootNodeId, { restrictedScopeNodeId: rootNodeId });
-			const grant = async (permission: "content.read" | "content.write") =>
-				ctx.db.insert("access_control_permission_grants", {
-					organizationId: owner.organizationId,
-					workspaceId: owner.workspaceId,
-					userId: data.userId,
-					resourceKind: "file",
-					resourceId: rootNodeId,
-					principalKind: "user",
-					permission,
-					createdAt: 1,
-					updatedAt: 1,
-				});
-			const readGrant = await grant("content.read");
-			const writeGrant = await grant("content.write");
+			const memberId = await ctx.db.insert("files_space_members", {
+				organizationId: owner.organizationId,
+				workspaceId: owner.workspaceId,
+				spaceId: rootNodeId,
+				principal: { kind: "user", id: data.userId, lifetime: data.pair.membershipLifetime },
+				level: "write",
+			});
 			const consentId = await ctx.db.insert("plugins_file_consents", {
 				organizationId: owner.organizationId,
 				workspaceId: owner.workspaceId,
@@ -145,7 +137,7 @@ async function fixture() {
 				createdAt: 1,
 				updatedAt: 1,
 			});
-			return { rootNodeId, consentId, readGrant, writeGrant };
+			return { rootNodeId, consentId, memberId };
 		});
 	const write = async (fn: (ctx: MutationCtx) => Promise<unknown>) =>
 		t.run(async (ctx) => {
@@ -351,7 +343,7 @@ describe("plugin file grant worker", () => {
 	test("keeps old write until apply, downgrades to read, and restores only requested write", async () => {
 		const f = await fixture();
 		const selected = await f.add();
-		await f.write((ctx) => ctx.db.delete("access_control_permission_grants", selected.writeGrant));
+		await f.write((ctx) => ctx.db.patch("files_space_members", selected.memberId, { level: "read" }));
 		for (let i = 0; i < 3; i++) await f.step();
 		expect((await f.job())?.phase).toBe("apply");
 		expect((await f.consent(selected.consentId))?.appliedLevel, "old write remains until apply").toBe("write");
@@ -362,19 +354,7 @@ describe("plugin file grant worker", () => {
 			open: true,
 		});
 		await f.drain();
-		await f.write((ctx) =>
-			ctx.db.insert("access_control_permission_grants", {
-				organizationId: f.owner.organizationId,
-				workspaceId: f.owner.workspaceId,
-				userId: f.userId,
-				resourceKind: "file",
-				resourceId: selected.rootNodeId,
-				principalKind: "user",
-				permission: "content.write",
-				createdAt: 1,
-				updatedAt: 1,
-			}),
-		);
+		await f.write((ctx) => ctx.db.patch("files_space_members", selected.memberId, { level: "write" }));
 		await f.drain();
 		expect((await f.consent(selected.consentId))?.appliedLevel, "open Edit consent can regain write").toBe("write");
 		await f.write((ctx) =>
@@ -391,10 +371,7 @@ describe("plugin file grant worker", () => {
 	test("ends lost read without reviving consent when access returns", async () => {
 		const f = await fixture();
 		const selected = await f.add();
-		await f.write(async (ctx) => {
-			await ctx.db.delete("access_control_permission_grants", selected.readGrant);
-			await ctx.db.delete("access_control_permission_grants", selected.writeGrant);
-		});
+		await f.write((ctx) => ctx.db.delete("files_space_members", selected.memberId));
 		await f.drain();
 		expect(await f.consent(selected.consentId), "lost read closes the exact selection").toMatchObject({
 			appliedLevel: null,
@@ -402,16 +379,12 @@ describe("plugin file grant worker", () => {
 			state: "ended",
 		});
 		await f.write((ctx) =>
-			ctx.db.insert("access_control_permission_grants", {
+			ctx.db.insert("files_space_members", {
 				organizationId: f.owner.organizationId,
 				workspaceId: f.owner.workspaceId,
-				userId: f.userId,
-				resourceKind: "file",
-				resourceId: selected.rootNodeId,
-				principalKind: "user",
-				permission: "content.read",
-				createdAt: 1,
-				updatedAt: 1,
+				spaceId: selected.rootNodeId,
+				principal: { kind: "user", id: f.userId, lifetime: f.pair.membershipLifetime },
+				level: "read",
 			}),
 		);
 		await f.drain();
@@ -573,10 +546,13 @@ describe("plugin file grant worker", () => {
 			} = (await ctx.db.get("files_nodes", selected.rootNodeId))!;
 			const rootNodeId = await ctx.db.insert("files_nodes", { ...node, workspaceId });
 			await ctx.db.patch("files_nodes", rootNodeId, { restrictedScopeNodeId: rootNodeId });
-			for (const grantId of [selected.readGrant, selected.writeGrant]) {
-				const { _id, _creationTime, ...grant } = (await ctx.db.get("access_control_permission_grants", grantId))!;
-				await ctx.db.insert("access_control_permission_grants", { ...grant, workspaceId, resourceId: rootNodeId });
-			}
+			await ctx.db.insert("files_space_members", {
+				organizationId: f.owner.organizationId,
+				workspaceId,
+				spaceId: rootNodeId,
+				principal: { kind: "user", id: f.userId, lifetime: membershipLifetime },
+				level: "write",
+			});
 			const {
 				_id: _consentId,
 				_creationTime: _consentTime,
@@ -629,29 +605,22 @@ describe("plugin file grant worker", () => {
 		);
 	});
 
-	test("checks a 64-folder chain within one transaction including the wrapper", async () => {
+	test("checks a folder 64 levels down inside a space without reading the folders above it", async () => {
 		const f = await fixture();
 		const selected = await f.add();
 		await f.t.run(async (ctx) => {
-			await ctx.db.patch("files_nodes", selected.rootNodeId, {
-				isRestrictedScopeRoot: false,
-				restrictedScopeNodeId: null,
-				extendedScopeNodeId: selected.rootNodeId,
-				parentExtendedScopeNodeId: null,
-			});
 			const { _id, _creationTime, ...template } = (await ctx.db.get("files_nodes", selected.rootNodeId))!;
 			let parent = { id: selected.rootNodeId, path: template.path };
 			for (let depth = 2; depth <= 64; depth++) {
 				const path = `${parent.path}/a`;
 				const id = await ctx.db.insert("files_nodes", {
 					...template,
+					isRestrictedScopeRoot: false,
 					parentId: parent.id,
-					parentExtendedScopeNodeId: parent.id,
 					path,
 					treePath: `${path}/`,
 					pathDepth: depth,
 				});
-				await ctx.db.patch("files_nodes", id, { extendedScopeNodeId: id });
 				parent = { id, path };
 			}
 			await ctx.db.patch("plugins_file_consents", selected.consentId, {
@@ -674,8 +643,7 @@ describe("plugin file grant worker", () => {
 				const after = await ctx.meta.getTransactionMetrics();
 				return transaction_cost(before, after);
 			});
-			expect(cost.documentsRead, `${phase} walks the 64-folder chain`).toBeGreaterThan(64);
-			expect(cost.databaseQueries, `${phase} includes wrapper and worker reads`).toBeLessThan(4096);
+			expect(cost.documentsRead, `${phase} reads no folder above the chosen one`).toBeLessThan(64);
 			expect_under_convex_limits(cost);
 		}
 		await f.drain();

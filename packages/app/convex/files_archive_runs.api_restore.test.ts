@@ -71,26 +71,35 @@ async function create_owner_key(f: Fixture) {
 	return await create_key({ asUser: f.asOwner, membershipId: f.db.membershipId });
 }
 
+async function create_space(f: Fixture, name: string) {
+	const created = await f.asOwner.mutation(api.files_nodes.create_folder_node, {
+		membershipId: f.db.membershipId,
+		parentId: "root",
+		path: name,
+		privateSpace: true,
+	});
+	if (created._nay) throw new Error(created._nay.message);
+	return created._yay.nodeId;
+}
+
 /**
- * A key bound to a new service account with grants on the given folders. The owner makes it.
+ * A key bound to a new service account that is in one private space. The owner makes it.
  */
-async function create_account_key(f: Fixture, grants: Array<{ nodeId: Id<"files_nodes">; level: "read" | "write" }>) {
+async function create_account_key(f: Fixture, spaceId: Id<"files_nodes">, level: "read" | "write") {
 	await f.t.run((ctx) => ctx.db.patch("users", f.db.userId, { clerkUserId: "clerk-restore-key-owner" }));
 	const account = await f.asOwner.mutation(api.access_control.create_service_account, {
 		membershipId: f.db.membershipId,
 		name: "Trash bot",
 	});
 	if (account._nay) throw new Error(account._nay.message);
-	for (const grant of grants) {
-		expect(
-			await f.asOwner.mutation(api.access_control.set_service_account_grant, {
-				membershipId: f.db.membershipId,
-				serviceAccountId: account._yay.serviceAccountId,
-				resource: { kind: "file", nodeId: grant.nodeId },
-				level: grant.level,
-			}),
-		).toEqual({ _yay: null });
-	}
+	expect(
+		await f.asOwner.mutation(api.access_control.set_service_account_grant, {
+			membershipId: f.db.membershipId,
+			serviceAccountId: account._yay.serviceAccountId,
+			resource: { kind: "file", nodeId: spaceId },
+			level,
+		}),
+	).toEqual({ _yay: null });
 	// Key creation has a small rate bucket. Let it refill first.
 	vi.advanceTimersByTime(60_000);
 	const created = await f.asOwner.mutation(api.public_api.api_credential_create, {
@@ -1286,11 +1295,11 @@ describe("files/restore", () => {
 		});
 	});
 
-	test("an account key follows its folder grant after a rename", async () => {
+	test("an account key follows its private space after a rename", async () => {
 		const f = await fixture();
 		const ownerKey = await create_owner_key(f);
-		const sharedId = await folder(f, "/shared");
-		const accountKey = await create_account_key(f, [{ nodeId: sharedId, level: "write" }]);
+		const sharedId = await create_space(f, "shared");
+		const accountKey = await create_account_key(f, sharedId, "write");
 		const itemId = await folder(f, "/shared/item");
 		expect(await archive(f, [itemId])).toEqual({ _yay: null });
 		expect(
@@ -1311,39 +1320,6 @@ describe("files/restore", () => {
 			await post(f, "/api/v1/files/restore", ownerKey.credential, body),
 			"the person can write there",
 		).toMatchObject({ status: 200, body: { refused: [] } });
-	});
-
-	test("Restore stays in the renamed restricted folder with Can edit", async () => {
-		const f = await fixture();
-		const ownerKey = await create_owner_key(f);
-		const teamId = await folder(f, "/team");
-		expect(
-			await f.asOwner.mutation(api.files_sharing.restrict_node, { membershipId: f.db.membershipId, nodeId: teamId }),
-		).toEqual({ _yay: null });
-		const itemId = await folder(f, "/team/item");
-		expect(await archive(f, [itemId])).toEqual({ _yay: null });
-		expect(
-			(await test_rename_node(f.t, f.asOwner, { membershipId: f.db.membershipId, nodeId: teamId, path: "/team-old" }))
-				._nay,
-		).toBeUndefined();
-		const openId = await folder(f, "/team");
-		const accountKey = await create_account_key(f, [
-			{ nodeId: teamId, level: "write" },
-			{ nodeId: openId, level: "write" },
-		]);
-		const body = {
-			nodes: [{ nodeId: itemId, archiveOperationId: (await read_node(f, itemId)).archiveOperationId! }],
-			dryRun: true,
-		};
-
-		expect(await post(f, "/api/v1/files/restore", accountKey.credential, body)).toMatchObject({
-			status: 200,
-			body: { refused: [] },
-		});
-		expect(await post(f, "/api/v1/files/restore", ownerKey.credential, body), "the owner can manage it").toMatchObject({
-			status: 200,
-			body: { refused: [] },
-		});
 	});
 
 	test("a dry run says what the restore would do and saves nothing", async () => {
@@ -1576,12 +1552,12 @@ describe("files/trash/list", () => {
 		).toMatchObject({ status: 200, body: { refused: [] } });
 	});
 
-	test("an account key with one folder grant lists that folder's Trash, and gets 403 for root and all", async () => {
+	test("an account key in one private space lists that space's Trash, and gets 403 for root and all", async () => {
 		const f = await fixture();
-		const sharedId = await folder(f, "/shared");
+		const sharedId = await create_space(f, "shared");
 		const otherId = await folder(f, "/other");
-		const accountKey = await create_account_key(f, [{ nodeId: sharedId, level: "read" }]);
-		// Five deletes directly inside the folder. More items in Trash outside it and more active items inside
+		const accountKey = await create_account_key(f, sharedId, "read");
+		// Five deletes directly inside the space. More items in Trash outside it and more active items inside
 		// it than one page, and an item in Trash one level down.
 		const itemIds = [];
 		for (const name of ["a", "b", "c", "d", "e"]) itemIds.push(await folder(f, `/shared/${name}`));

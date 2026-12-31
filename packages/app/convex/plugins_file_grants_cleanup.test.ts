@@ -4,7 +4,6 @@ import type { Id } from "./_generated/dataModel.js";
 import { data_deletion_db_request } from "./data_deletion_requests.ts";
 import { fixture, insert_installation, mock_share_storage, type Fixture } from "./files_share_links.setup.test.ts";
 import { organizations_membership_lifetimes_db_ensure } from "./organizations_membership_lifetimes.ts";
-import { test_create_saved_text_file } from "./setup.test.ts";
 
 beforeEach(mock_share_storage);
 
@@ -19,7 +18,6 @@ async function seed(
 	args: {
 		count: number;
 		membershipId?: Id<"organizations_workspaces_users">;
-		rootNodeId?: Id<"files_nodes">;
 		withWorkspace?: boolean;
 	},
 ) {
@@ -40,7 +38,7 @@ async function seed(
 				organizationId: membership.organizationId,
 				workspaceId: membership.workspaceId,
 				pairId,
-				rootNodeId: args.withWorkspace && i % 2 === 0 ? null : (args.rootNodeId ?? f.nodeId),
+				rootNodeId: args.withWorkspace && i % 2 === 0 ? null : f.nodeId,
 				requestedLevel: "read",
 				appliedLevel: i === 0 ? "read" : null,
 				open: i === 0,
@@ -75,16 +73,6 @@ test("uninstall drains several pages of mixed workspace and saved consents befor
 	let done = first.done;
 	for (let i = 0; i < 20 && !done; i++) done = (await drain()).done;
 	expect(done).toBe(true);
-	const anchors = await f.t.run(async (ctx) =>
-		(await ctx.db.system.query("_scheduled_functions").collect()).filter(
-			(job) => job.name === "plugins_file_grants_cleanup:retire_anchor",
-		),
-	);
-	expect(anchors.length, "saved choices still schedule anchor cleanup").toBeGreaterThan(0);
-	for (const anchor of anchors)
-		expect(anchor.args[0], "workspace choices must not schedule a null saved anchor").toMatchObject({
-			nodeId: f.nodeId,
-		});
 	expect(
 		await f.t.run((ctx) =>
 			ctx.db
@@ -186,35 +174,4 @@ test("workspace cleanup removes pairs and grants before the installation", async
 				.collect(),
 		),
 	).toEqual([]);
-});
-
-test("anchor cleanup waits for the last open consent", async () => {
-	const f = await fixture();
-	const childId = await test_create_saved_text_file(f.t, { membershipId: f.db.membershipId, path: "/selected/doc.md" });
-	const child = await f.t.run((ctx) => ctx.db.get("files_nodes", childId));
-	const rootNodeId = child!.parentId as Id<"files_nodes">;
-	const selected = await seed(f, { count: 1, rootNodeId });
-	await f.t.mutation(internal.files_subtree_ops.extend_node, {
-		organizationId: f.db.organizationId,
-		workspaceId: f.db.workspaceId,
-		nodeId: rootNodeId,
-	});
-	const args = { nodeId: rootNodeId, userId: f.db.userId };
-	await f.t.mutation(internal.plugins_file_grants_cleanup.retire_anchor, args);
-	expect(
-		(await f.t.run((ctx) => ctx.db.get("files_nodes", rootNodeId)))?.extendedScopeNodeId,
-		"an open consent must keep its inheritance root",
-	).toBe(rootNodeId);
-	await f.t.run(async (ctx) => {
-		const consent = (await ctx.db
-			.query("plugins_file_consents")
-			.withIndex("by_pair", (q) => q.eq("pairId", selected.pairId))
-			.first())!;
-		await ctx.db.patch("plugins_file_consents", consent._id, { open: false, appliedLevel: null, state: "ended" });
-	});
-	await f.t.mutation(internal.plugins_file_grants_cleanup.retire_anchor, args);
-	expect(
-		(await f.t.run((ctx) => ctx.db.get("files_nodes", rootNodeId)))?.extendedScopeNodeId,
-		"an empty inheritance root must retire",
-	).toBeNull();
 });

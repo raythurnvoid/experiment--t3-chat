@@ -13,8 +13,6 @@ import {
 	access_control_db_has_permission,
 } from "./access_control.ts";
 import { access_control_changes_db_record } from "./access_control_changes.ts";
-import { files_nodes_db_set_extended_scope } from "./files_sharing_db.ts";
-import { files_subtree_ops_db_start_rebuild, files_subtree_ops_STEP_MAX_NODES } from "./files_subtree_ops_rebuild.ts";
 import { organizations_db_get_membership } from "./organizations_memberships_db.ts";
 import {
 	organizations_membership_lifetimes_db_ensure,
@@ -25,7 +23,6 @@ import {
 	plugins_scheduled_access_db_validate_grant,
 } from "./plugins_scheduled_access.ts";
 import { plugins_schedules_db_cancel } from "./plugins_schedules_db.ts";
-import { plugins_file_grants_db_retire_anchor } from "./plugins_file_grants_cleanup.ts";
 import { rate_limiter_limit_by_key } from "./rate_limiter.ts";
 import { access_control_is_system_role } from "../shared/access-control.ts";
 import { should_never_happen } from "../shared/shared-utils.ts";
@@ -718,20 +715,6 @@ export const grant_file_access_as_me = mutation({
 				updatedAt: now,
 			});
 		}
-		// Keep this anchor. Live items match the pair's choices by path, but an item deleted later keeps the
-		// stored "Add people" chain that this scope job writes. New choices need a live item.
-		if (node && node.restrictedScopeNodeId !== node._id && node.parentExtendedScopeNodeId === undefined) {
-			await files_nodes_db_set_extended_scope(ctx, { nodeId: node._id, extended: true });
-			await files_subtree_ops_db_start_rebuild(ctx, {
-				organizationId: membership.organizationId,
-				workspaceId: membership.workspaceId,
-				userId: userAuth.id,
-				membership,
-				roots: [node],
-				budget: { nodes: files_subtree_ops_STEP_MAX_NODES, hasPaginated: false },
-				now,
-			});
-		}
 		return Result({ _yay: { consentId } });
 	},
 });
@@ -765,18 +748,15 @@ export const revoke_file_access_as_me = mutation({
 		if (!pair || pair.membershipId !== membership._id || consent?.pairId !== pair._id)
 			return Result({ _nay: { message: "Not found" } });
 		if (!consent.open) return Result({ _yay: null });
-		const now = Date.now();
+		// Giving up access must work after the person loses access to the item. So this checks no file access.
 		await ctx.db.patch("plugins_file_consents", consent._id, {
 			open: false,
 			appliedLevel: null,
 			revision: consent.revision + 1,
 			state: "ended",
 			endedReason: "You removed this permission.",
-			updatedAt: now,
+			updatedAt: Date.now(),
 		});
-		// Giving up access must work after the person loses access to the item.
-		if (consent.rootNodeId !== null)
-			await plugins_file_grants_db_retire_anchor(ctx, { nodeId: consent.rootNodeId, userId: userAuth.id });
 		return Result({ _yay: null });
 	},
 });
