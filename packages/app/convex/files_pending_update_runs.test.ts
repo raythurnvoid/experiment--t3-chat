@@ -871,7 +871,9 @@ describe("review jobs", () => {
 			section: "active",
 			paginationOpts: { cursor: null, numItems: 50 },
 		});
-		expect(active.page.map((activity) => activity.source.id).sort()).toEqual([running.runId, copy._yay.runId].sort());
+		expect(active.page.map((activity) => ("source" in activity ? activity.source.id : null)).sort()).toEqual(
+			[running.runId, copy._yay.runId].sort(),
+		);
 	});
 
 	test("replays a repeated review request and page and refuses a changed one", async () => {

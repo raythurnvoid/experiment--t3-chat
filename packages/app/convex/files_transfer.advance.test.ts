@@ -903,7 +903,7 @@ describe("advance", () => {
 				paginationOpts: { cursor: null, numItems: 50 },
 			})
 		).page;
-		expect(activities.find((activity) => activity.source.id === runId)).toMatchObject({
+		expect(activities.find((activity) => "source" in activity && activity.source.id === runId)).toMatchObject({
 			status: "partial",
 			errorMessage: "The source file is still saving. Try again.",
 		});
