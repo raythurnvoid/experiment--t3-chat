@@ -1305,7 +1305,7 @@ describe("catalog lifecycle", () => {
 			vi.runOnlyPendingTimers();
 			await t.finishInProgressScheduledFunctions();
 		}
-		await test_finish_transfer_run(asOwner, renamed._yay.runId);
+		await test_finish_transfer_run(asOwner, renamed._yay!.runId);
 		expect((await t.run((ctx) => ctx.db.get("files_nodes", a)))?.path).toBe("/renamed");
 		expect(await visible_rows(t, scope)).toEqual(rows);
 	});
