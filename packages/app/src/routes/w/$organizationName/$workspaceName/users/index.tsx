@@ -2,11 +2,12 @@ import "./index.css";
 
 import { createFileRoute } from "@tanstack/react-router";
 import { usePaginatedQuery, useQueries, useQuery } from "convex/react";
-import { Crown, FolderLock, LogOut, Search, Trash2, UserPlus, Users as UsersIcon } from "lucide-react";
+import { Crown, LogOut, Search, Trash2, UserPlus, Users as UsersIcon } from "lucide-react";
 import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
 import { AppAuthProvider } from "@/components/app-auth.tsx";
+import { FilesSpaceIcon } from "@/components/files/files-space-icon.tsx";
 import { MyAvatar, MyAvatarFallback, MyAvatarImage } from "@/components/my-avatar.tsx";
 import { MyBadge } from "@/components/my-badge.tsx";
 import { MyButton, type MyButton_ClassNames } from "@/components/my-button.tsx";
@@ -265,7 +266,7 @@ const RouteUsersUserListItem = memo(function RouteUsersUserListItem(props: Route
 						params={{ organizationName, workspaceName, userId }}
 						aria-label={`Spaces of ${displayName}`}
 					>
-						<FolderLock aria-hidden />
+						<FilesSpaceIcon />
 						Spaces
 					</MyLink>
 				) : null}
