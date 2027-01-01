@@ -577,10 +577,12 @@ test("do not save parents that the stored ancestors already give", async () => {
 	assert.deepEqual(prepare(data, choices(data)).chains, {});
 });
 
-test("only the waiting timer for old Bash results may stay open during the switch", () => {
+test("only the two waiting cleanup timers may stay open during the switch", () => {
 	const allowed = (component, name, kind) => is_allowed_timer(component, { name, state: { kind } });
 	assert.equal(allowed("", "ai_chat_files.js:expire_bash_invocation_result", "pending"), true);
 	assert.equal(allowed("", "ai_chat_files.js:expire_bash_invocation_result", "inProgress"), false);
+	assert.equal(allowed("", "plugins_service_grant_requests.js:cleanup", "pending"), true);
+	assert.equal(allowed("", "plugins_service_grant_requests.js:cleanup", "inProgress"), false);
 	assert.equal(allowed("", "ai_chat_files.js:expire_browser_invocation_result", "pending"), false);
 	assert.equal(allowed("r2", "ai_chat_files.js:expire_bash_invocation_result", "pending"), false);
 });
