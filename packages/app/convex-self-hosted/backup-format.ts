@@ -174,7 +174,7 @@ export async function seal(
 }
 
 /**
- * Decrypt a sealed file into `output` with the private key from NordPass.
+ * Decrypt a sealed file into `output` with the private key from My Dear Vault.
  */
 export async function open_sealed(file: string, privateText: string, output: string) {
 	const privateKey = read_private_key(privateText);
