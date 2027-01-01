@@ -152,6 +152,9 @@ wait for `#identifier-field` times out. Poll `window.__mounted` in short calls b
 
 After the code, Clerk itself moves the tab into the app (`/w/personal/home/files`), so the call that typed the code can end in a Playwright error. The sign-in has landed anyway. In the next call, read `window.Clerk.user` and check that `localStorage["app::auth::anonymous_token"]` is `null`, then `unroute` the scratch URL. No anonymous user is created this way.
 
+On the GitHub Pages site (`/experiment--t3-chat/`) Clerk moves the tab to the root of the domain, which shows
+a 404. The sign-in has landed. Open the app URL yourself (seen 2027-01-01).
+
 If the app was already loaded, use the cleanup path below.
 
 The first app load in a fresh scratch profile mints an anonymous user with its own org and workspace. Signing in does not remove it, and after sign-in the tab no longer holds its token. So delete it **before** you sign in: `app_convex.action(app_convex_api.users.delete_current_user_account, {})` from that tab, then wait for `window.Clerk?.loaded` (see the reload note below). If you already signed in, record its id and creation time from the `users` table and delete it as operator cleanup. Seen 2026-09-30: two scratch browsers left two anonymous users.

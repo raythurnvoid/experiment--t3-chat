@@ -36,6 +36,10 @@ keyboard: `await page.evaluate(...)` calls `button.focus()` and checks `document
 Notifications popover timed out while a hit test found the button on top; focus plus Enter opened
 the job dialog.
 
+In an app menu (`MyMenu`), do not focus a menu item from page code. Enter runs the item with
+`data-active-item`, which is the first one, so on 2027-01-01 `Move to Trash` ran `Cut`. Open the menu, press
+`End` or an arrow key, read `[role=menuitem][data-active-item]`, and press Enter only when it is the right item.
+
 A timed-out key press can still land. On 2026-12-01, in owned background tabs on the hosted app,
 `locator.press("Enter")` and an awaited `page.keyboard.press("Enter")` both timed out, but the search
 hit opened, the sort applied, and the chat message was sent. Read the URL or the DOM before you press
