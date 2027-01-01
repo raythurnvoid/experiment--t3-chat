@@ -8326,15 +8326,12 @@ export async function public_api_http_download_urls(args: {
 		} as const;
 	}
 
-	const includeRevision =
-		body.data.savedOnly &&
-		body.data.includeRevision &&
-		principal.kind === "user_api_key" &&
-		principal.scopes.includes("files:list") &&
-		principal.scopes.includes("files:write");
-	const signingScopes: public_api_Scope[] = includeRevision
-		? ["files:download", "files:list", "files:write"]
-		: ["files:download"];
+	const includeLocation =
+		body.data.savedOnly && principal.kind === "user_api_key" && principal.scopes.includes("files:list");
+	const includeRevision = includeLocation && body.data.includeRevision && principal.scopes.includes("files:write");
+	const signingScopes: public_api_Scope[] = ["files:download"];
+	if (includeLocation) signingScopes.push("files:list");
+	if (includeRevision) signingScopes.push("files:write");
 	// Per-node queries keep each file in its own Convex cache entry, so one changed
 	// file invalidates only its own result.
 	const datas: r2_get_data_for_public_download_url_Result[] = await Promise.all(
@@ -8498,7 +8495,8 @@ export async function public_api_http_download_urls(args: {
 				// Take the version from the signed asset. The file can get new bytes before this route answers.
 				contentVersion: await public_api_get_content_version({ nodeId: data.fileNode._id, assetId: signAsset._id }),
 				revision: data.revision,
-				revisionPath: data.fileNode.path,
+				// The saved asset has a location even while typing leaves it without a usable revision.
+				location: { path: data.fileNode.path, inPrivateSpace: data.fileNode.restrictedScopeNodeId !== null },
 				locked: false,
 			};
 		}),
@@ -8509,6 +8507,7 @@ export async function public_api_http_download_urls(args: {
 		url: string;
 		expiresAt: number;
 		contentVersion: string;
+		savedLocation?: { path: string; inPrivateSpace: boolean };
 		revision?: string;
 		revisionPath?: string;
 	}> = [];
@@ -8523,7 +8522,8 @@ export async function public_api_http_download_urls(args: {
 				url: entry.url,
 				expiresAt,
 				contentVersion: entry.contentVersion,
-				...(entry.revision ? { revision: entry.revision, revisionPath: entry.revisionPath } : {}),
+				...(includeLocation ? { savedLocation: entry.location } : {}),
+				...(entry.revision ? { revision: entry.revision, revisionPath: entry.location.path } : {}),
 			});
 		} else if (entry.locked) {
 			errors.push({ fileNodeId: entry.fileNodeId, message: "Permission denied", errorCode: "permission_denied" });

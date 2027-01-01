@@ -599,12 +599,22 @@ export async function fixture() {
 			if (!body.savedOnly) throw new Error("A sync must not save a document.");
 			// The real route answers for the first 20 IDs only, and says so in `truncated`.
 			const ids = body.fileNodeIds!.slice(0, 20);
-			const is_open = (id: string) => listed().some((each) => each.nodeId === id && each.contentVersion !== null);
+			const paths = new Map(
+				listed()
+					.filter((node) => node.contentVersion !== null)
+					.map((node) => [node.nodeId, node.path]),
+			);
+			const is_open = (id: string) => paths.has(id);
 			// An item in a locked folder is locked too. An item in the Trash, a pending file and an open folder are not found.
 			function is_locked(id: string): boolean {
 				if (id === "root") return remote.root.locked;
 				const item = items.get(id);
 				return item !== undefined && !item.gone && (item.locked || is_locked(item.parentId));
+			}
+			function in_private_space(id: string): boolean {
+				if (id === "root") return remote.root.restricted;
+				const item = items.get(id)!;
+				return item.restricted || in_private_space(item.parentId);
 			}
 			json(response, {
 				items: ids.filter(is_open).map((id) => ({
@@ -614,10 +624,11 @@ export async function fixture() {
 					url: `${storage}/${id}`,
 					expiresAt: Date.now() + 900_000,
 					contentVersion: `${id}-v${items.get(id)!.version}`,
+					savedLocation: { path: paths.get(id), inPrivateSpace: in_private_space(id) },
 					...(body.includeRevision
 						? {
 								revision: `${id}-r${items.get(id)!.version}`,
-								revisionPath: listed().find((node) => node.nodeId === id)!.path,
+								revisionPath: paths.get(id),
 							}
 						: {}),
 				})),

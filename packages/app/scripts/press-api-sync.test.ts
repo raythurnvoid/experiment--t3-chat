@@ -193,6 +193,23 @@ describe("sync", () => {
 		expect(f.kept()).toEqual([]);
 	});
 
+	test("refreshes the list before retrying a move later in a batch", async () => {
+		const f = await fixture();
+		f.add("root", "a.md", "first");
+		const b = f.add("root", "b.md", "second");
+		f.remote.api = (route) => {
+			if (route === "files/download-urls") {
+				f.remote.api = undefined;
+				f.change(b, { name: "c.md" });
+			}
+			return false;
+		};
+		const result = await f.sync();
+		expect(f.disk()).toEqual(["a.md=first", "c.md=second"]);
+		expect(result.code, result.stderr).toBe(0);
+		expect(f.gets).toHaveLength(2);
+	});
+
 	test("loads a file once when it changes in the cloud after the list", async () => {
 		const f = await synced();
 		f.change(f.a, { content: "cloud-a2" });
@@ -513,6 +530,25 @@ describe("sync reads the cloud", () => {
 		};
 		expect((await f.sync()).report.runError?.code).toBe("invalid_response");
 		expect(f.disk()).toEqual(before);
+	});
+
+	test("stops before downloading from an older server without saved locations", async () => {
+		const f = await synced();
+		f.change(f.a, { content: "cloud-a2" });
+		f.remote.api = (route, _body, response) => {
+			if (route !== "files/download-urls") return false;
+			const link = {
+				fileNodeId: f.a,
+				url: `${f.storage}/${f.a}`,
+				expiresAt: Date.now() + 900_000,
+				contentVersion: "new",
+			};
+			json(response, { items: [link], errors: [] });
+			return true;
+		};
+		expect((await f.sync()).report.runError?.code).toBe("old_server");
+		expect(f.gets).toEqual([]);
+		expect(f.disk()).toEqual(ALL);
 	});
 
 	test("does not save bytes without their version", async () => {

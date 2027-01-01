@@ -1139,13 +1139,18 @@ describe("unsharedOnly", () => {
 		expect(copied).toMatchObject({ status: 400, body: { errorCode: "invalid_input" } });
 	});
 
-	test("only a two-way key gets the saved revision and its path together", async () => {
+	test("saved locations need list access and saved revisions also need write access", async () => {
 		const f = await notes_fixture();
 		const path = "/notes/one.md";
 		const [target] = await delete_targets(f, [path]);
 		const body = { fileNodeIds: [target!.nodeId], savedOnly: true, includeRevision: true };
 		const signed = await f.call("files/download-urls", body);
-		expect(signed.body.items).toMatchObject([{ revision: target!.expectedRevision, revisionPath: path }]);
+		const savedLocation = { path, inPrivateSpace: false };
+		expect(signed.body.items).toMatchObject([
+			{ savedLocation, revision: target!.expectedRevision, revisionPath: path },
+		]);
+		const live = await f.call("files/download-urls", { fileNodeIds: body.fileNodeIds });
+		expect((live.body.items as unknown[])[0]).not.toHaveProperty("savedLocation");
 		for (const scope of ["files:write", "files:list"] as const) {
 			const key = await f.asOwner.mutation(api.public_api.api_credential_create, {
 				serviceAccountId: null,
@@ -1157,6 +1162,8 @@ describe("unsharedOnly", () => {
 			const result = await f.call("files/download-urls", body, key._yay.credential);
 			expect(result.body.items).toMatchObject([{ fileNodeId: target!.nodeId }]);
 			const [item] = result.body.items as unknown[];
+			if (scope === "files:list") expect(item).toMatchObject({ savedLocation });
+			else expect(item).not.toHaveProperty("savedLocation");
 			expect(item).not.toHaveProperty("revision");
 			expect(item).not.toHaveProperty("revisionPath");
 		}

@@ -5,6 +5,7 @@ import path from "node:path";
 import { R2 } from "@convex-dev/r2";
 import { Workpool } from "@convex-dev/workpool";
 import { afterEach, describe, expect, test, vi } from "vitest";
+import { encodeStateAsUpdate } from "yjs";
 import { api, internal } from "./_generated/api.js";
 import type { Id } from "./_generated/dataModel.js";
 import { quotas_db_ensure } from "./quotas.ts";
@@ -15,11 +16,14 @@ import {
 	test_finish_file_index,
 	test_finish_index_queue,
 	test_finish_transfer_run,
+	test_get_file_yjs_pointers,
 	test_mocks_fill_db_with,
 	test_move_nodes,
 	test_rename_node,
 } from "./setup.test.ts";
 import { fixture as sync_fixture, listen } from "../scripts/press-api-sync.test-fixtures.ts";
+import { files_u8_to_array_buffer } from "../server/files.ts";
+import { files_yjs_doc_create_from_text } from "../shared/files-tiptap.ts";
 
 // The other tests of `sync` use a fake server and live in `scripts/`. These run the real CLI against the real routes, so
 // they need `convex-test` and live here.
@@ -315,6 +319,68 @@ describe("sync with the real routes", () => {
 		const result = await f.sync();
 		expect(result.code, result.stderr).toBe(0);
 		expect((await f.live()).some((node) => node._id === original._id)).toBe(false);
+	});
+
+	test.each([
+		["one-way", "unchanged bytes"],
+		["one-way", "typing"],
+		["one-way", "same path"],
+		["two-way", "typing"],
+		["two-way", "same path"],
+	] as const)("%s skips a file moved to a private space before signing (%s)", async (mode, change) => {
+		const edited = mode === "two-way" && change === "typing";
+		const f = await personal_fixture(edited ? { "a.md": "original" } : {});
+		if (edited) f.local.write("a.md", "local edit");
+		const written = await call(f.origin, f.key, "files/write", { path: "/notes/a.md", content: "general" });
+		const nodeId = written.nodeId as Id<"files_nodes">;
+		const membershipId = f.db.membershipId;
+		const before = f.hooks.before_call;
+		let moved = false;
+		f.downloads.length = 0;
+		f.hooks.before_call = async (route) => {
+			await before(route);
+			if (route !== "files/download-urls") return;
+			f.hooks.before_call = before;
+			// A different folder can take the same name, even for the same file ID.
+			if (change === "same path") {
+				const notes = (await f.live()).find((node) => node.path === "/notes")!;
+				await test_rename_node(f.t, f.asOwner, { membershipId, nodeId: notes._id, path: "old" });
+			}
+			const name = change === "same path" ? "notes" : "private";
+			const space = await test_create_space(f.t, f.db, name);
+			const result = await test_move_nodes(f.t, f.asOwner, {
+				membershipId,
+				itemIds: [nodeId],
+				targetParentId: space.nodeId,
+			});
+			expect(result._nay).toBeUndefined();
+			if (change === "typing") {
+				const saved = await call(f.origin, f.key, "files/write", { path: "/private/a.md", content: "private" });
+				expect(saved.nodeId).toBe(nodeId);
+				await before(route);
+				const doc = files_yjs_doc_create_from_text({ rootKind: "rich_text", text: "still typing" });
+				if ("_nay" in doc) throw new Error(doc._nay.message);
+				const pushed = await f.asOwner.mutation(api.files_nodes.yjs_push_update, {
+					membershipId,
+					nodeId,
+					expectedYjsLastSequenceId: (await test_get_file_yjs_pointers(f.t, nodeId)).yjsLastSequenceId,
+					update: files_u8_to_array_buffer(encodeStateAsUpdate(doc)),
+					sessionId: "sync-move",
+				});
+				doc.destroy();
+				expect(pushed._nay).toBeUndefined();
+			}
+			moved = true;
+		};
+		const target = mode === "one-way" ? f.local.target + "-one-way" : f.local.target;
+		const result = await f.local.sync([], { T3_API_ORIGIN: f.origin, T3_API_KEY: f.key }, target);
+		expect(moved).toBe(true);
+		expect(f.downloads, "no bytes for the old location").toEqual([]);
+		if (change === "same path") {
+			expect(result.report.runError?.code).toBe(mode === "one-way" ? "source_changed" : "private_space");
+		} else expect(result.code, result.stderr).toBe(0);
+		expect(f.local.disk(target)).toEqual([]);
+		expect(f.local.kept(target)).toEqual(edited ? ["local edit"] : []);
 	});
 
 	test("copies, follows changes and removes what the caller cannot open any more", async () => {
@@ -865,6 +931,7 @@ describe("sync with the real routes", () => {
 		await f.post("files/delete", { paths: ["/notes/gone.md"], requestId: "gone" });
 
 		const local = await sync_fixture();
+		local.remote.root.restricted = true;
 		const d = local.add("root", "d");
 		const team = local.add("root", "team");
 		const fakeIds: Record<string, string> = {

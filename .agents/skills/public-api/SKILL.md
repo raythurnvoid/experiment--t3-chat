@@ -165,6 +165,11 @@ they are and materializes nothing. A plugin run always gets the saved bytes. Eac
 `contentVersion` of exactly the bytes behind its URL, also when somebody saves the file while the
 route signs.
 
+With `savedOnly: true`, an API key with `files:list` and `files:download` also gets
+`savedLocation: { path, inPrivateSpace }` for each readable file. Use the same saved node that
+selected the asset. A later access check cannot tell where those bytes came from. Check both
+scopes before and after signing. Download-only keys and plugins get no location.
+
 An id of a locked file or folder answers `permission_denied` in `errors`. An id that is in the
 Trash, missing, still `pending`, or a folder that the caller can open answers `not_found`.
 
@@ -806,8 +811,8 @@ The server cannot see where a new text came from. So the client must not read a 
 - `check_private_spaces` runs on each listing, before a download or a send. It stops with `private_space` when the listing shows a private space that `--exclude` does not skip. Private spaces are only at the top level, so this can happen only for a sync of `/`.
 - It stops also when the saved state has copies from a space, because an older client read it. This works also when the space is deleted now. Then the user needs a new empty folder.
 - `open_round` stops when the synced folder is a private space or is inside one. Such a folder could move to General later.
-- `download` compares `revisionPath` with the path in the list. When the file moved after the list, it loads nothing and reads the cloud again. The new folder can be a private space.
-- Clients before 1.15.0 do not have these checks. Update them before a workspace gets its first private space.
+- Both sync modes compare `savedLocation` with the listed path and space before downloading. Refresh the list before retrying a moved file. Stop if the same path changed between General and a private space. Only one-way sync can read a space that was private from the start. This works while typing leaves no saved revision. A move after the asset read can still appear on the next sync.
+- Use client 1.16.0 or later with a server that returns `savedLocation`. Earlier clients can miss a move while someone is typing.
 
 - Only API keys can send it, on `write-many`, `upload-stages`, `mkdir`, `move` and `delete`. `copy` refuses it as an unknown field. The direct `upload-urls` route rejects a protected request with 409 before signing or creating anything. Ordinary uploads keep their original contract.
 - The workspace check reads at most three docs once per checker. The space check reads nothing: every item has the ID of its space. Only a Move changes this ID, and a running Move refuses first.

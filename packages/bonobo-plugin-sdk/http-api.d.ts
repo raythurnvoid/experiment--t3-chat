@@ -1987,6 +1987,10 @@ export type BonoboHttpApi = {
 							url: string;
 							expiresAt: number;
 							contentVersion: string;
+							savedLocation?: {
+								path: string;
+								inPrivateSpace: boolean;
+							} | undefined;
 							revision?: string | undefined;
 							revisionPath?: string | undefined;
 						}[];
