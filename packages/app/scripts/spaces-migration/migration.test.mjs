@@ -578,7 +578,7 @@ test("do not save parents that the stored ancestors already give", async () => {
 });
 
 test("only the two waiting cleanup timers may stay open during the switch", () => {
-	const allowed = (component, name, kind) => is_allowed_timer(component, { name, state: { kind } });
+	const allowed = (component, udfPath, type) => is_allowed_timer(component, { udfPath, state: { type } });
 	assert.equal(allowed("", "ai_chat_files.js:expire_bash_invocation_result", "pending"), true);
 	assert.equal(allowed("", "ai_chat_files.js:expire_bash_invocation_result", "inProgress"), false);
 	assert.equal(allowed("", "plugins_service_grant_requests.js:cleanup", "pending"), true);

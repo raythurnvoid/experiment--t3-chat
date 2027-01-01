@@ -14,7 +14,7 @@ import { readFileSync } from "node:fs";
 const allowed_timers = ["ai_chat_files.js:expire_bash_invocation_result", "plugins_service_grant_requests.js:cleanup"];
 
 export function is_allowed_timer(componentPath, row) {
-	return componentPath === "" && allowed_timers.includes(row.name) && row.state.kind === "pending";
+	return componentPath === "" && allowed_timers.includes(row.udfPath) && row.state.type === "pending";
 }
 
 // As in convex/src/cli/lib/run.ts, query system tables through a subscription.
@@ -24,7 +24,7 @@ export async function assert_drained(url, key) {
 	const pools = [...config.matchAll(/app\.use\(workpool, \{ name: "([^"]+)" /g)].map((m) => m[1]);
 	if (pools.length !== 11) throw Error("Check changed Workpool list");
 	const timers = [];
-	for (const componentPath of [
+	const components = [
 		"",
 		"polar",
 		"presence",
@@ -32,8 +32,9 @@ export async function assert_drained(url, key) {
 		"migrations",
 		"r2",
 		"r2/actionRetrier",
-		...pools,
-	]) {
+		...pools.flatMap((pool) => [pool, pool + "/batchWorker"]),
+	];
+	async function check(componentPath) {
 		let resolve, reject;
 		const client = new BaseConvexClient(
 			url,
@@ -50,7 +51,7 @@ export async function assert_drained(url, key) {
 			{ webSocketConstructor: WebSocket, unsavedChangesWarning: false, logger: false },
 		);
 		client.setAdminAuth(key);
-		async function inspect(table, active) {
+		async function inspect(name, args, active) {
 			let cursor = null;
 			do {
 				const result = new Promise((ok, fail) => {
@@ -59,19 +60,22 @@ export async function assert_drained(url, key) {
 				});
 				const timer = setTimeout(() => reject(Error("Queue check timed out for " + componentPath)), 15000);
 				const sub = client.subscribe(
-					"_system/cli/tableData",
-					{
-						table,
-						order: "desc",
-						paginationOpts: { cursor, numItems: 100 },
-					},
+					name,
+					{ ...args, paginationOpts: { cursor, numItems: 100 } },
 					{ componentPath: componentPath || undefined },
 				);
 				try {
 					const page = await result;
 					const row = page.page.find(active);
 					if (row)
-						throw Error("Finish " + (componentPath || "app") + "/" + table + " " + (row.name ?? row.fnName ?? ""));
+						throw Error(
+							"Finish " +
+								(componentPath || "app") +
+								" " +
+								(args.table ?? "timer") +
+								" " +
+								(row.udfPath ?? row.fnName ?? ""),
+						);
 					cursor = page.isDone ? null : page.continueCursor;
 				} finally {
 					clearTimeout(timer);
@@ -79,23 +83,29 @@ export async function assert_drained(url, key) {
 				}
 			} while (cursor !== null);
 		}
+		const inspect_table = (table, active) => inspect("_system/cli/tableData", { table, order: "desc" }, active);
 		try {
-			await inspect("_scheduled_functions", (row) => {
-				if (!is_allowed_timer(componentPath, row)) return !["success", "failed", "canceled"].includes(row.state.kind);
-				timers.push({ id: row._id, due: row.scheduledTime });
+			// This list has an index with only the waiting and the running jobs. The table of all jobs also keeps
+			// 7 days of finished ones. Reading it took about two minutes on the cloud.
+			await inspect("_system/frontend/paginatedScheduledJobs", { componentId: null }, (row) => {
+				if (!is_allowed_timer(componentPath, row)) return true;
+				timers.push({ id: row._id, due: Number(row.nextTs / 1_000_000n) });
 				return false;
 			});
 			if (pools.includes(componentPath)) {
 				for (const table of ["work", "pendingStart", "pendingCompletion", "pendingCancelation", "payload"])
-					await inspect(table, () => true);
-				await inspect("internalState", (row) => row.running.length > 0);
+					await inspect_table(table, () => true);
+				await inspect_table("internalState", (row) => row.running.length > 0);
 			}
-			if (componentPath === "r2/actionRetrier") await inspect("runs", (row) => row.state.type !== "completed");
+			if (componentPath === "r2/actionRetrier") await inspect_table("runs", (row) => row.state.type !== "completed");
 			console.log(JSON.stringify({ drained: componentPath || "app" }));
 		} finally {
 			await client.close();
 		}
 	}
+	// Wait for every answer, also after a failed one. Then all clients are closed.
+	const failed = (await Promise.allSettled(components.map(check))).find((answer) => answer.status === "rejected");
+	if (failed) throw failed.reason;
 	timers.sort((a, b) => a.due - b.due);
 	console.log(
 		JSON.stringify({ allowedTimers: timers.length, due: timers.map((timer) => new Date(timer.due).toISOString()) }),
