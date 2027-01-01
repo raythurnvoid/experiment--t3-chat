@@ -205,7 +205,7 @@ sees:
   `https://dev-gmail-site.bonobo-senate.com/oauth/google/callback`. A second Pub/Sub subscription
   on the shared topic sends notifications to the local Gmail plugin tunnel. Keep the local
   `GMAIL_PUSH_TOPIC` and its own `GMAIL_PUSH_TOKEN` in the Gmail plugin's ignored env file.
-  The token also lives in NordPass. The plugin reset restores these two local settings when present.
+  The token also lives in My Dear Vault. The plugin reset restores these two local settings when present.
   See the [Gmail setup](../../../plugins/bonobo-plugin-gmail/self-hosted/README.md).
 
 ## Local Clerk instance
@@ -271,7 +271,7 @@ After the relink, check one billing event in this PC's organization and one sign
 
 For several laptops running at once, use the [self-hosted laptops skill](../../../.agents/skills/self-hosted-laptops/SKILL.md). It covers the shared local Clerk accounts, one Polar organization per PC and owner-run manual refreshes. To give a second PC the data of the first one while both keep running, follow "Copy the data of another PC". The transfer below assumes one active writer.
 
-NordPass holds two items for the Polar organization of each PC: **polar.sh - Bonobo Senate local rt0 - organization
+My Dear Vault holds two items for the Polar organization of each PC: **polar.sh - Bonobo Senate local rt0 - organization
 token** and **polar.sh - Bonobo Senate local rt0 - webhook secret** for the laptop rt0, and the same two names without
 "rt0" for rt0n. The local Clerk key has no item. Copy it from the Clerk dashboard.
 On the new laptop, write these values directly into `packages/app/.env.self-hosted.local`.
@@ -416,7 +416,7 @@ The tunnel hosts answer with HTTP 530 until the laptop is back.
   is complete and no kept database needs the old one.
 - **Clean-up.** A day counts only when it has the database of the app. Nothing is deleted before two days have one.
 - **The key.** Everything is encrypted before the upload, for one key pair. This PC has only the public key
-  (`backup-public.pem`), so it can write backups and cannot open them. The private key is only in NordPass.
+  (`backup-public.pem`), so it can write backups and cannot open them. The private key is in My Dear Vault, the password app of the user.
   `make_key_pair` in [backup-format.ts](backup-format.ts) makes the pair for another PC.
 - **Limits.** The script stops when the backup bucket would grow over 5 GB, or when less than 10 GB are free on the disk.
 - **Convex keeps a copy of each export** inside its own volume for some weeks. The database export is about 0.3 GB.
@@ -468,9 +468,9 @@ After `sync-cli` is merged into `main` and a new backup is made, the printed com
 Run all commands from `packages/app` in PowerShell 7.
 
 1. Check out `main` with its submodules and install the packages. A new PC also needs its computer name in `pcs.ts`.
-2. Write `backup-r2.env` with the values from NordPass. Then get the newest backup and all packs:
+2. Write `backup-r2.env` with the values from My Dear Vault. Then get the newest backup and all packs:
    `backup.mjs fetch <folder>`.
-3. Open all files with the private key from NordPass. This asks for the key and does not show it:
+3. Open all files with the private key from My Dear Vault. This asks for the key and does not show it:
 
    ```powershell
    $key = Read-Host -MaskInput

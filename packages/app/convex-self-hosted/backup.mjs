@@ -65,7 +65,7 @@ const PRIVATE = join(homedir(), ".bonobo-senate-selfhost");
 const FOLDER = join(PRIVATE, "backup");
 const STATE_FILE = join(FOLDER, "state.json");
 const PUBLIC_KEY_FILE = join(PRIVATE, "backup-public.pem");
-// The key and the name of the backup bucket. NordPass has the same lines, so `fetch` works on a new PC.
+// The key and the name of the backup bucket. My Dear Vault has the same lines, so `fetch` works on a new PC.
 const BUCKET_FILE = join(PRIVATE, "backup-r2.env");
 
 const NEW_SET_DAYS = 90;
